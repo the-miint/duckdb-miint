@@ -61,6 +61,10 @@ struct F1Score {
 	static double ScoreForReport(uint32_t c, uint32_t m, uint32_t total);
 };
 
+// The tree's nodes in preorder: entry p is the node at preorder position p, so each node comes after
+// its parent, and a node's subtree is the entries tree.pre(v) to tree.last(v).
+std::vector<uint32_t> PreorderNodes(const TreeIndex &tree);
+
 // Counts of taxonomy names over a tree's subtrees: for a node, a rank and a name, how many
 // informative tips below the node carry the name, in two binary searches.
 //

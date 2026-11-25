@@ -6,7 +6,7 @@
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
 #include "miint_named_parameter.hpp"
-#include "read_newick.hpp"
+#include "table_function_common.hpp"
 #include "taxonomy_relation.hpp"
 #include "tree_function_utils.hpp"
 #include "tree_table_reader.hpp"
@@ -39,15 +39,6 @@ constexpr char kLineages[] = "tree_lineages";
 // The tree, as both kinds of function read it.
 // =============================================================================
 
-std::string RelationArgument(const char *fn, TableFunctionBindInput &input, idx_t i, const char *what) {
-	if (input.inputs[i].IsNull()) {
-		throw BinderException("%s: the %s must be a relation name, not NULL", fn, what);
-	}
-	std::string relation = input.inputs[i].ToString();
-	RejectCTERelationName(input, relation);
-	return relation;
-}
-
 // A tree table's columns, as bound.
 struct TreeColumns {
 	// VARCHAR, BIGINT or UUID: the type tip names are matched and emitted in.
@@ -57,9 +48,12 @@ struct TreeColumns {
 	bool has_edge_id = false;
 };
 
+// BindTreeOutput's checks, but `name` is required (a tip's name is its id) and branch_length and
+// edge_id are noted, since these functions read every row and return them with their node_index,
+// where the functions BindTreeOutput serves build a NewickTree and number its nodes anew.
 TreeColumns BindTree(ClientContext &context, const char *fn, const std::string &tree) {
-	ValidateTreeTableSchema(context, tree);
 	const auto columns = GetTableOrViewColumns(context, tree, "Tree table");
+	CheckTreeColumns(columns, tree);
 	TreeColumns out;
 	out.name_type = TipNameType(fn, tree, columns);
 	out.has_label = BindLabelColumn(fn, tree, columns);
@@ -238,14 +232,6 @@ std::vector<uint32_t> TipsBelow(const miint::TreeIndex &tree, const std::vector<
 	return tips;
 }
 
-std::vector<uint32_t> NodesByPreorder(const miint::TreeIndex &tree) {
-	std::vector<uint32_t> node_at(tree.size());
-	for (uint32_t v = 0; v < tree.size(); v++) {
-		node_at[tree.pre(v)] = v;
-	}
-	return node_at;
-}
-
 // The name a label gives at `rank`, or nullptr.
 const std::string *NameAtRank(const std::vector<miint::LabelPart> &label, size_t rank) {
 	for (const auto &part : label) {
@@ -254,16 +240,6 @@ const std::string *NameAtRank(const std::vector<miint::LabelPart> &label, size_t
 		}
 	}
 	return nullptr;
-}
-
-void SetText(Vector &out, idx_t row, std::optional<std::string_view> text) {
-	auto &validity = FlatVector::ValidityMutable(out);
-	if (!text) {
-		validity.SetInvalid(row);
-		return;
-	}
-	FlatVector::GetDataMutable<string_t>(out)[row] = StringVector::AddString(out, text->data(), text->size());
-	validity.SetValid(row);
 }
 
 template <class T>
@@ -286,8 +262,9 @@ void SetId(Vector &out, idx_t row, const std::optional<std::string> &id, const L
 }
 
 // =============================================================================
-// tree_decorate, tree_decorate_diagnostics and tree_decorate_scores: one Bind and one run of the
-// stages, three outputs.
+// tree_decorate, tree_decorate_diagnostics and tree_decorate_scores: one Bind and one InitGlobal,
+// which reads the inputs and runs the stages; each function does so on its own, so the three agree
+// when given the same relations, as they are, and the same parameters.
 // =============================================================================
 
 enum class DecorateOutput { kTree, kDiagnostics, kScores };
@@ -352,16 +329,18 @@ template <const char *kFn, DecorateOutput kOutput>
 unique_ptr<FunctionData> DecorateBind(ClientContext &context, TableFunctionBindInput &input,
                                       vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto data = make_uniq<DecorateBindData>();
-	data->tree = RelationArgument(kFn, input, 0, "tree");
-	data->taxonomy = RelationArgument(kFn, input, 1, "taxonomy");
+	data->tree = RelationNameArgument(input, 0, kFn, "tree");
+	data->taxonomy = RelationNameArgument(input, 1, kFn, "taxonomy");
 
 	// Schemas only: no rows are read until InitGlobal (docs/internals/architecture.md).
 	data->tree_columns = BindTree(context, kFn, data->tree);
 	RejectTreeAs(kFn, data->tree, data->taxonomy, "pass the taxonomy as a relation of its own");
 	data->taxonomy_columns = BindTaxonomyColumns(
 	    kFn, data->taxonomy, GetTableOrViewColumns(context, data->taxonomy, std::string(kFn) + ": taxonomy table"));
-	// A VARCHAR tree matches ids of any type by their text; a typed tree only its own type, since an
-	// id matched by text could name a different value.
+	// A VARCHAR tree matches ids of any type by their text. A typed tree takes only its own type: a
+	// taxonomy id is reported in the tree's type (feature_id in the diagnostics), which another type's
+	// id cannot always be written in, and matching by text would miss ids that are equal as values
+	// ('007' and 7).
 	const auto &name_type = data->tree_columns.name_type;
 	const auto &id_type = data->taxonomy_columns.id_type;
 	if (name_type.id() != LogicalTypeId::VARCHAR && id_type != name_type) {
@@ -398,17 +377,9 @@ unique_ptr<FunctionData> DecorateBind(ClientContext &context, TableFunctionBindI
 		return_types.push_back(type);
 	};
 	switch (kOutput) {
-	case DecorateOutput::kTree: {
-		std::vector<std::string> schema_names;
-		std::vector<LogicalType> schema_types;
-		ReadNewickTableFunction::GetSchema(schema_names, schema_types, false);
-		schema_types[1] = name_type;
-		for (size_t i = 0; i < schema_names.size(); i++) {
-			add(schema_names[i].c_str(), schema_types[i]);
-		}
-		add("label", LogicalType::VARCHAR);
+	case DecorateOutput::kTree:
+		AddTreeOutputSchema(name_type, true, return_types, names);
 		break;
-	}
 	case DecorateOutput::kDiagnostics:
 		add("kind", LogicalType::VARCHAR);
 		add("rank", LogicalType::VARCHAR);
@@ -445,7 +416,7 @@ void AddRepeatDiagnostics(const miint::TreeIndex &tree, const TreeRows &rows,
 	if (lineages.repeats.empty()) {
 		return;
 	}
-	const auto node_at = NodesByPreorder(tree);
+	const auto node_at = miint::PreorderNodes(tree);
 	for (const auto &repeat : lineages.repeats) {
 		const std::string detail = *NameAtRank(parts[repeat.ancestor], repeat.rank) + " at node " +
 		                           std::to_string(rows.node_ids[repeat.ancestor]) + ", " +
@@ -624,8 +595,8 @@ void DecorateTreeExecute(ClientContext &, TableFunctionInput &data_p, DataChunk 
 		SetValue(output.data[4], i,
 		         parent == miint::TreeIndex::NO_PARENT ? std::nullopt : std::optional<int64_t>(tree.node_ids[parent]));
 		is_tip[i] = state.is_tip[v];
-		SetText(output.data[6], i,
-		        state.labels[v].empty() ? std::nullopt : std::optional<std::string_view>(state.labels[v]));
+		SetResultTextCell(output.data[6], i,
+		                  state.labels[v].empty() ? std::nullopt : std::optional<std::string_view>(state.labels[v]));
 	}
 	state.next += count;
 	output.SetChildCardinality(count);
@@ -637,12 +608,12 @@ void DecorateDiagnosticsExecute(ClientContext &, TableFunctionInput &data_p, Dat
 	const idx_t count = NextBlock(state.next, state.diagnostics.size());
 	for (idx_t i = 0; i < count; i++) {
 		const auto &row = state.diagnostics[state.next + i];
-		SetText(output.data[0], i, row.kind);
-		SetText(output.data[1], i, row.rank);
-		SetText(output.data[2], i, row.name);
+		SetResultTextCell(output.data[0], i, row.kind);
+		SetResultTextCell(output.data[1], i, row.rank);
+		SetResultTextCell(output.data[2], i, row.name);
 		SetValue(output.data[3], i, row.node_index);
 		SetId(output.data[4], i, row.feature_id, bind.tree_columns.name_type);
-		SetText(output.data[5], i, row.detail);
+		SetResultTextCell(output.data[5], i, row.detail);
 	}
 	state.next += count;
 	output.SetChildCardinality(count);
@@ -653,8 +624,8 @@ void DecorateScoresExecute(ClientContext &, TableFunctionInput &data_p, DataChun
 	const idx_t count = NextBlock(state.next, state.scores.size());
 	for (idx_t i = 0; i < count; i++) {
 		const auto &row = state.scores[state.next + i];
-		SetText(output.data[0], i, row.rank);
-		SetText(output.data[1], i, row.name);
+		SetResultTextCell(output.data[0], i, row.rank);
+		SetResultTextCell(output.data[1], i, row.name);
 		FlatVector::GetDataMutable<int64_t>(output.data[2])[i] = row.node_index;
 		FlatVector::GetDataMutable<double>(output.data[3])[i] = row.f1;
 		FlatVector::GetDataMutable<int64_t>(output.data[4])[i] = row.clade_count;
@@ -699,7 +670,7 @@ struct LineagesState : public GlobalTableFunctionState {
 unique_ptr<FunctionData> LineagesBind(ClientContext &context, TableFunctionBindInput &input,
                                       vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto data = make_uniq<LineagesBindData>();
-	data->tree = RelationArgument(kLineages, input, 0, "tree");
+	data->tree = RelationNameArgument(input, 0, kLineages, "tree");
 	// Schemas only: no rows are read until InitGlobal (docs/internals/architecture.md).
 	data->columns = BindTree(context, kLineages, data->tree);
 	data->allow_repeated_ranks = GetBoolParam(input, "allow_repeated_ranks", false);
@@ -751,7 +722,7 @@ unique_ptr<GlobalTableFunctionState> LineagesInit(ClientContext &context, TableF
 	const auto &repeats = state->lineages.repeats;
 	if (!repeats.empty() && !bind.allow_repeated_ranks) {
 		const auto &repeat = repeats.front();
-		const uint32_t tip = TipsBelow(tree.index, NodesByPreorder(tree.index), repeat.node).front();
+		const uint32_t tip = TipsBelow(tree.index, miint::PreorderNodes(tree.index), repeat.node).front();
 		throw InvalidInputException(
 		    "%s: tip '%s' has two names at %s on its path: '%s' at node %d and '%s' at node %d; pass "
 		    "allow_repeated_ranks := true to take the shallower",
@@ -773,10 +744,10 @@ void LineagesExecute(ClientContext &, TableFunctionInput &data_p, DataChunk &out
 		SetId(output.data[0], i, state.names[lineages.tips[t]], bind.columns.name_type);
 		for (size_t r = 0; r < kRanks; r++) {
 			const uint32_t holder = lineages.holders[t][r];
-			SetText(output.data[r + 1], i,
-			        holder == miint::EmittedLineages::kNone
-			            ? std::nullopt
-			            : std::optional<std::string_view>(*NameAtRank(state.labels[holder], r)));
+			SetResultTextCell(output.data[r + 1], i,
+			                  holder == miint::EmittedLineages::kNone
+			                      ? std::nullopt
+			                      : std::optional<std::string_view>(*NameAtRank(state.labels[holder], r)));
 		}
 	}
 	state.next += count;

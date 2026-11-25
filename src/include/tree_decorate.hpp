@@ -7,13 +7,15 @@ namespace duckdb {
 
 // tax2tree's decoration as table functions (miint::Decorate and miint::EmitLineages):
 //
-//   tree_decorate(tree, taxonomy, min_count := 2, bad_name_tokens := NULL)
+//   tree_decorate(tree, taxonomy, min_count, bad_name_tokens)
 //   tree_decorate_diagnostics(tree, taxonomy, ...)   the same arguments
 //   tree_decorate_scores(tree, taxonomy, ...)        the same arguments
-//   tree_lineages(tree, allow_repeated_ranks := false)
+//   tree_lineages(tree, allow_repeated_ranks)
 //
-// tree_decorate returns the tree with a label on each internal node; the diagnostics and scores
-// report what the same run did; tree_lineages gives each tip of a labeled tree its lineage.
+// tree_decorate returns every row of the tree with its node_index, branch_length, edge_id and
+// parent_index, its tips' names, and in `label` the decoration of each internal node (NULL where
+// none was placed); internal names are replaced. The diagnostics and scores report what decorating
+// the same inputs passes over and places. tree_lineages gives each tip of a labeled tree its lineage.
 class TreeDecorateFunctions {
 public:
 	static void Register(ExtensionLoader &loader);

@@ -10,7 +10,7 @@
 #include <vector>
 
 // A taxonomy passed to a table function by name: feature_id and the shared lineage schema's eight
-// rank columns (taxonomy_lineage), shared by taxonomy_violations and tree_decorate.
+// rank columns (taxonomy_lineage).
 
 namespace duckdb {
 

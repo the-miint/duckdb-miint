@@ -7,10 +7,11 @@ require miint
 # tax2tree places each taxonomy name on the node of a tree that best holds the tips carrying it
 # (by F1), keeps each node's deepest name, fills the ranks above it from the taxonomy's hierarchy
 # down to its nearest named ancestor, and moves names its labeled descendants agree on up to it.
-# The C++ stages (miint::Decorate) are held to tax2tree by test_TaxonomyDecoratorParity.cpp; these
-# tests hold the SQL functions to the stages: every input row comes back unchanged with a label on
-# each internal node, the diagnostics name every event the run passed over, the scores are the
-# assignment's, ids keep their type, and every rule on the inputs is an error naming what broke.
+# The C++ stages (miint::Decorate) are held to tax2tree's own output by a parity test; these tests
+# hold the SQL functions to the stages: every input row comes back, with its node_index, lengths,
+# edge id, parent and tip name as they were, and a label on each internal node a name reached; the
+# diagnostics name every event decorating the same inputs passes over; the scores are the
+# assignment's; ids keep their type; and every rule on the inputs is an error naming what broke.
 
 # =============================================================================
 # Worked example. The read_newick numbering (postorder) is pinned first, since every expected
@@ -522,9 +523,47 @@ a1	D1	P1	C1	O1	NULL	NULL	NULL	NULL
 b1	D1	P1	C1	O1	NULL	NULL	NULL	NULL
 b2	D1	P1	C1	O1	NULL	NULL	NULL	NULL
 
+# Every node a diagnostic or an error names is named by its node_index, not by its place in the
+# tree: the same tree numbered 3v + 10 (an order-keeping renumbering) names node 2 as 16 and node
+# 6 as 28.
+statement ok
+CREATE TABLE inv_shift AS SELECT node_index * 3 + 10 AS node_index, name, parent_index * 3 + 10 AS parent_index FROM inv;
+
+query TTITT
+SELECT kind, name, node_index, feature_id, detail FROM tree_decorate_diagnostics('inv_shift', 'inv_tax')
+WHERE kind IN ('inverted_rank_backfill', 'repeated_rank_on_path');
+----
+inverted_rank_backfill	C2	16	NULL	its nearest named ancestor, node 28, is named at order
+repeated_rank_on_path	NULL	NULL	b1	C1 at node 28, C2 at node 16
+repeated_rank_on_path	NULL	NULL	b2	C1 at node 28, C2 at node 16
+
+statement ok
+CREATE TABLE inv_shift_dec AS SELECT * FROM tree_decorate('inv_shift', 'inv_tax');
+
+statement error
+SELECT * FROM tree_lineages('inv_shift_dec');
+----
+<REGEX>:.*tree_lineages: tip 'b1' has two names at class on its path: 'C1' at node 28 and 'C2' at node 16; .*
+
+statement ok
+CREATE TABLE ex_named_shift AS
+SELECT node_index * 3 + 10 AS node_index, name, parent_index * 3 + 10 AS parent_index FROM ex_named;
+
+query IT
+SELECT node_index, detail FROM tree_decorate_diagnostics('ex_named_shift', 'ex_tax')
+WHERE kind = 'internal_label_discarded' ORDER BY node_index;
+----
+16	n1
+25	n2
+28	n3
+37	n4
+43	n5
+46	root
+
 # =============================================================================
-# Scores: one row per placed name, from the same run, by rank and then the order the taxonomy
-# first gives each name. f1 = 2c / (total + m).
+# Scores: one row per placed name, from decorating the same inputs, by rank and then the order the
+# taxonomy first gives each name. f1 = 2 clade_count / (total + informative_tip_count): clade_count
+# is the node's informative tips carrying the name, total the tree's.
 # =============================================================================
 
 query TTIRIII
@@ -557,6 +596,24 @@ CREATE TABLE ex_tax_big AS
 SELECT CASE WHEN feature_id = 'X1' THEN 1099 ELSE 1000 + substr(feature_id, 2)::BIGINT END AS feature_id,
        * EXCLUDE (feature_id)
 FROM ex_tax;
+
+# ex_big is stored in hash order; the rows still come by ascending node_index.
+query I
+SELECT node_index FROM tree_decorate('ex_big', 'ex_tax_big');
+----
+10
+13
+16
+19
+22
+25
+28
+31
+34
+37
+40
+43
+46
 
 query IT
 SELECT node_index, label FROM tree_decorate('ex_big', 'ex_tax_big') WHERE NOT is_tip ORDER BY node_index;
@@ -657,6 +714,57 @@ query TT
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_lineages('ex_uuid_dec')) WHERE column_name = 'feature_id';
 ----
 feature_id	UUID
+
+query TT
+SELECT feature_id, kind FROM tree_decorate_diagnostics('ex_uuid', 'ex_tax_uuid');
+----
+00000000-0000-0000-0000-000000000009	taxonomy_without_tip
+00000000-0000-0000-0000-000000000007	tip_without_taxonomy
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_decorate_diagnostics('ex_uuid', 'ex_tax_uuid'))
+WHERE column_name = 'feature_id';
+----
+feature_id	UUID
+
+# A typed tree's internal names are ids, not labels, but decoration replaces them as it does a
+# VARCHAR tree's: the internal node's id and its label column's text are each reported, and its
+# name comes back NULL.
+statement ok
+CREATE TABLE ex_big_named AS
+SELECT node_index, CASE WHEN node_index = 46 THEN 999 ELSE name END AS name, branch_length, edge_id, parent_index,
+       CASE WHEN node_index = 46 THEN 'f__Old' END AS label
+FROM ex_big;
+
+query IT
+SELECT node_index, detail FROM tree_decorate_diagnostics('ex_big_named', 'ex_tax_big')
+WHERE kind = 'internal_label_discarded' ORDER BY detail;
+----
+46	999
+46	f__Old
+
+query II
+SELECT node_index, name FROM tree_decorate('ex_big_named', 'ex_tax_big') WHERE node_index = 46;
+----
+46	NULL
+
+# edge_id comes back as it was; a tree without branch_length or edge_id gets NULL in both.
+statement ok
+CREATE TABLE ex_edges AS SELECT * REPLACE (node_index * 10 + 1 AS edge_id) FROM ex;
+
+query II
+SELECT node_index, edge_id FROM tree_decorate('ex_edges', 'ex_tax') WHERE node_index IN (0, 12) ORDER BY node_index;
+----
+0	1
+12	121
+
+statement ok
+CREATE TABLE ex_bare AS SELECT node_index, name, parent_index FROM ex;
+
+query IIII
+SELECT count(*), count(branch_length), count(edge_id), count(label) FROM tree_decorate('ex_bare', 'ex_tax');
+----
+13	0	0	6
 
 # A VARCHAR tree takes a BIGINT taxonomy, matched by text; its internal names are ''.
 statement ok
@@ -769,6 +877,35 @@ statement error
 SELECT * FROM tree_decorate_scores('empty_tip', 'ex_tax');
 ----
 <REGEX>:.*tree_decorate_scores: the tip with node_index 10 in tree 'empty_tip' has an empty name.*
+
+# The tip is named by its node_index (T7 is node 10, numbered 40 in ex_big).
+statement ok
+CREATE TABLE null_tip_big AS SELECT node_index, CASE WHEN name = 1007 THEN NULL ELSE name END AS name, parent_index
+FROM ex_big;
+
+statement error
+SELECT * FROM tree_decorate('null_tip_big', 'ex_tax_big');
+----
+<REGEX>:.*tree_decorate: the tip with node_index 40 in tree 'null_tip_big' has a NULL name.*
+
+statement ok
+CREATE TABLE null_node AS SELECT CASE WHEN node_index = 3 THEN NULL ELSE node_index END AS node_index, name, parent_index
+FROM ex;
+
+statement error
+SELECT * FROM tree_decorate('null_node', 'ex_tax');
+----
+<REGEX>:.*tree_decorate: the tree 'null_node' cannot be decorated: a row's node_index is NULL.*
+
+statement error
+SELECT * FROM tree_decorate('nope', 'ex_tax');
+----
+does not exist
+
+statement error
+SELECT * FROM tree_decorate('ex', 'nope');
+----
+does not exist
 
 statement ok
 CREATE TABLE two_roots AS SELECT node_index, name, CASE WHEN node_index = 11 THEN NULL ELSE parent_index END AS parent_index
@@ -902,9 +1039,72 @@ SELECT * FROM tree_decorate('ex', 'ex_tax', bad_name_tokens := ['uncultured', NU
 <REGEX>:.*tree_decorate: a bad-name token is NULL.*
 
 # =============================================================================
-# Each relation is read exactly once, at execution. The volatility sits in a column the read must
-# evaluate (docs/internals/reading-tables-views.md), and it is inert. The three tree_decorate
-# functions share their read, so tree_decorate stands for all three.
+# A tree and a taxonomy larger than one chunk, read and returned whole and in order: 3000 tips in
+# 1500 cherries under a root. Every tip shares a lineage down to F, and each cherry's two tips a
+# genus of their own, so the root takes d__D to f__F and each cherry its genus.
+# =============================================================================
+
+statement ok
+CREATE TABLE big AS
+SELECT i AS node_index, 'T' || i AS name, 3000 + i // 2 AS parent_index FROM range(3000) t(i)
+UNION ALL SELECT 3000 + k, '', 4500 FROM range(1500) t(k)
+UNION ALL SELECT 4500, '', NULL;
+
+statement ok
+CREATE TABLE big_tax AS
+SELECT 'T' || i AS feature_id, 'D' AS domain, 'P' AS phylum, 'C' AS class, 'O' AS "order", 'F' AS family,
+       'G' || (i // 2) AS genus, NULL::VARCHAR AS species, NULL::VARCHAR AS strain
+FROM range(3000) t(i);
+
+query IIII
+SELECT count(*), count(label), count(DISTINCT label), count(*) FILTER (WHERE is_tip) FROM tree_decorate('big', 'big_tax');
+----
+4501	1501	1501	3000
+
+query IT
+SELECT node_index, label FROM tree_decorate('big', 'big_tax') WHERE node_index IN (3000, 4499, 4500) ORDER BY node_index;
+----
+3000	g__G0
+4499	g__G1499
+4500	d__D; p__P; c__C; o__O; f__F
+
+# The last row of the last chunk is the last node.
+query I
+SELECT node_index FROM tree_decorate('big', 'big_tax') LIMIT 1 OFFSET 4500;
+----
+4500
+
+statement ok
+CREATE TABLE big_dec AS SELECT * FROM tree_decorate('big', 'big_tax');
+
+query III
+SELECT count(*), count(*) FILTER (WHERE domain = 'D' AND family = 'F'), count(DISTINCT genus) FROM tree_lineages('big_dec');
+----
+3000	3000	1500
+
+query TT
+SELECT feature_id, genus FROM tree_lineages('big_dec') LIMIT 1 OFFSET 2999;
+----
+T2999	G1499
+
+query II
+SELECT count(*), count(*) FILTER (WHERE rank = 'genus') FROM tree_decorate_scores('big', 'big_tax');
+----
+1505	1500
+
+# 6000 diagnostics rows: no taxonomy id is a tip's, and no tip has a taxonomy row.
+statement ok
+CREATE TABLE big_tax_x AS SELECT 'X' || substr(feature_id, 2) AS feature_id, * EXCLUDE (feature_id) FROM big_tax;
+
+query TI
+SELECT kind, count(*) FROM tree_decorate_diagnostics('big', 'big_tax_x') GROUP BY kind ORDER BY kind;
+----
+taxonomy_without_tip	3000
+tip_without_taxonomy	3000
+
+# =============================================================================
+# Each relation is read exactly once, at execution, by each of the three functions. The volatility
+# sits in a column the read must evaluate (docs/internals/reading-tables-views.md), and it is inert.
 # =============================================================================
 
 statement ok
@@ -935,6 +1135,31 @@ query II
 SELECT currval('dec_tree_seq'), currval('dec_tax_seq');
 ----
 13	7
+
+statement ok
+EXPLAIN SELECT * FROM tree_decorate_diagnostics('ex_volatile', 'ex_tax_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate_diagnostics('ex_volatile', 'ex_tax_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+statement ok
+EXPLAIN SELECT * FROM tree_decorate_scores('ex_volatile', 'ex_tax_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate_scores('ex_volatile', 'ex_tax_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_decorate_scores('ex', 'ex_tax'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+query II
+SELECT currval('dec_tree_seq'), currval('dec_tax_seq');
+----
+39	21
 
 # Planning reads no rows of either relation.
 statement ok

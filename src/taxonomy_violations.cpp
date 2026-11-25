@@ -3,6 +3,7 @@
 #include "TaxonomyStore.hpp"
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
+#include "table_function_common.hpp"
 #include "taxonomy_relation.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -47,12 +48,8 @@ struct GlobalState : public GlobalTableFunctionState {
 
 unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
                               vector<Identifier> &names) {
-	if (input.inputs[0].IsNull()) {
-		throw BinderException("%s: the taxonomy must be a relation name, not NULL", kFn);
-	}
 	auto data = make_uniq<BindData>();
-	data->taxonomy = input.inputs[0].ToString();
-	RejectCTERelationName(input, data->taxonomy);
+	data->taxonomy = RelationNameArgument(input, 0, kFn, "taxonomy");
 
 	// Schemas only: no rows are read until InitGlobal (docs/internals/architecture.md).
 	auto columns = GetTableOrViewColumns(context, data->taxonomy, std::string(kFn) + ": taxonomy table");
@@ -112,32 +109,22 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	return std::move(state);
 }
 
-void SetText(Vector &out, idx_t row, std::optional<std::string_view> text) {
-	auto &validity = FlatVector::ValidityMutable(out);
-	if (!text) {
-		validity.SetInvalid(row);
-		return;
-	}
-	FlatVector::GetDataMutable<string_t>(out)[row] = StringVector::AddString(out, text->data(), text->size());
-	validity.SetValid(row);
-}
-
 void Execute(ClientContext &, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<BindData>();
 	auto &state = data_p.global_state->Cast<GlobalState>();
 	const idx_t count = std::min<idx_t>(STANDARD_VECTOR_SIZE, state.violations.size() - state.next);
 	for (idx_t i = 0; i < count; i++) {
 		const auto &v = state.violations[state.next + i];
-		SetText(output.data[0], i, v.kind);
+		SetResultTextCell(output.data[0], i, v.kind);
 		if (state.id_null[v.row]) {
 			FlatVector::ValidityMutable(output.data[1]).SetInvalid(i);
 		} else {
 			EmitIdCell(output.data[1], i, state.rows[v.row].feature_id, bind.columns.id_type);
 		}
-		SetText(output.data[2], i, v.rank);
-		SetText(output.data[3], i, v.name);
-		SetText(output.data[4], i, v.parent);
-		SetText(output.data[5], i, v.detail);
+		SetResultTextCell(output.data[2], i, v.rank);
+		SetResultTextCell(output.data[3], i, v.name);
+		SetResultTextCell(output.data[4], i, v.parent);
+		SetResultTextCell(output.data[5], i, v.detail);
 	}
 	state.next += count;
 	output.SetChildCardinality(count);

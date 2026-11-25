@@ -5,9 +5,9 @@
 // searches, and a name's nodes by walking up from its lowest ones, so an indexing off-by-one
 // or a missed candidate cannot hide in both.
 //
-// The last test holds the SQL functions to the C++ stages on the same kind of cases: what
-// tree_decorate_scores, tree_decorate and tree_lineages return must be what AssignNames, Decorate
-// and EmitLineages give, under the tree's own node_index values.
+// "tree_decorate, tree_decorate_scores and tree_lineages agree with the stages" holds the SQL
+// functions to the C++ stages on the same kind of cases: what they return must be what
+// AssignNames, Decorate and EmitLineages give, under the tree's own node_index values.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -15,6 +15,7 @@
 #include "TaxonomyStore.hpp"
 #include "taxonomy_decorator_fixtures.hpp"
 
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
@@ -312,17 +313,6 @@ int64_t NodeId(uint32_t v) {
 	return 3 * int64_t(v) + 10;
 }
 
-std::string Quote(const std::string &text) {
-	std::string out = "'";
-	for (const char ch : text) {
-		out += ch;
-		if (ch == '\'') {
-			out += '\'';
-		}
-	}
-	return out + "'";
-}
-
 // A cell as text, NULL as a marker no value here can be, so rows compare and print alike.
 constexpr const char *kNull = "<NULL>";
 std::string Cell(const duckdb::Value &value) {
@@ -350,17 +340,23 @@ Rows Query(duckdb::Connection &con, const std::string &sql) {
 }
 
 // Replaces dtree and dtax with one case: every node with its parent and, on a tip, the name the
-// case's rows give it (T<v>, whether or not it has a row), internal nodes unnamed; and every
-// taxonomy row.
-void LoadRelations(duckdb::Connection &con, const TaxonomyCase &c) {
+// case's rows give it (T<v>, whether or not it has a row), internal nodes unnamed, inserted in an
+// order drawn from `rng`, so the functions cannot lean on the relation's order; and every taxonomy
+// row, in the case's order, which the scores' order follows.
+void LoadRelations(duckdb::Connection &con, const TaxonomyCase &c, std::mt19937 &rng) {
 	Exec(con, "DELETE FROM dtree");
 	Exec(con, "DELETE FROM dtax");
 	const auto internal = has_child(c.tree);
+	std::vector<uint32_t> order(c.tree.parent.size());
+	for (uint32_t v = 0; v < order.size(); v++) {
+		order[v] = v;
+	}
+	std::shuffle(order.begin(), order.end(), rng);
 	std::string nodes = "INSERT INTO dtree VALUES ";
-	for (uint32_t v = 0; v < c.tree.parent.size(); v++) {
+	for (const uint32_t v : order) {
 		const uint32_t parent = c.tree.parent[v];
-		nodes += (v ? ", (" : "(") + std::to_string(NodeId(v)) + ", " +
-		         (internal[v] ? std::string("NULL") : Quote("T" + std::to_string(v))) + ", " +
+		nodes += (v == order.front() ? "(" : ", (") + std::to_string(NodeId(v)) + ", " +
+		         (internal[v] ? std::string("NULL") : duckdb::SQLString::ToString("T" + std::to_string(v))) + ", " +
 		         (parent == kNoParent ? std::string("NULL") : std::to_string(NodeId(parent))) + ")";
 	}
 	Exec(con, nodes);
@@ -369,9 +365,9 @@ void LoadRelations(duckdb::Connection &con, const TaxonomyCase &c) {
 	}
 	std::string rows = "INSERT INTO dtax VALUES ";
 	for (size_t i = 0; i < c.rows.size(); i++) {
-		rows += (i ? ", (" : "(") + Quote(c.rows[i].feature_id);
+		rows += (i ? ", (" : "(") + duckdb::SQLString::ToString(c.rows[i].feature_id);
 		for (const auto &name : c.rows[i].ranks) {
-			rows += ", " + (name ? Quote(*name) : std::string("NULL"));
+			rows += ", " + (name ? duckdb::SQLString::ToString(*name) : std::string("NULL"));
 		}
 		rows += ")";
 	}
@@ -469,10 +465,11 @@ TEST_CASE("tree_decorate, tree_decorate_scores and tree_lineages agree with the 
 	     "CREATE TABLE dtax (feature_id VARCHAR, domain VARCHAR, phylum VARCHAR, class VARCHAR, \"order\" VARCHAR, "
 	     "family VARCHAR, genus VARCHAR, species VARCHAR, strain VARCHAR)");
 	std::optional<size_t> loaded;
+	std::mt19937 order_rng(20261125);
 	for (const auto &e : expected) {
 		INFO("trial " << e.trial << ", " << cases[e.trial].tree.parent.size() << " nodes, min_count " << e.min_count);
 		if (loaded != e.trial) {
-			LoadRelations(con, cases[e.trial]);
+			LoadRelations(con, cases[e.trial], order_rng);
 			loaded = e.trial;
 		}
 		const std::string args = "('dtree', 'dtax', min_count := " + std::to_string(e.min_count) + ")";
