@@ -2,6 +2,7 @@
 
 #include "NewickTree.hpp"
 #include "TreeIndex.hpp"
+#include "catalog_utils.hpp"
 #include "read_newick.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -35,6 +36,10 @@ struct TreeNameColumns {
 	LogicalType name_type = LogicalType::VARCHAR;
 	bool has_label = false;
 };
+
+// Whether a tree table has a `label` column; throws BinderException, naming `fn`, when it is not
+// VARCHAR.
+bool BindLabelColumn(const char *fn, const std::string &table_name, const TableOrViewColumns &columns);
 
 // Bind a tree table for a function that returns a tree: check it (ValidateTreeTableSchema; `name`
 // an id type; `label` VARCHAR), throwing BinderException naming `fn` otherwise, and set the output
