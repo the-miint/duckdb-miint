@@ -94,6 +94,31 @@ SELECT count(*) FROM (
 ----
 0
 
+# Decoration never reads a branch length, so one no distance could use (infinite) or a negative
+# one, as neighbour joining can give, stops nothing, and comes back as it was.
+statement ok
+CREATE TABLE ex_len AS
+SELECT * REPLACE (CASE WHEN node_index = 0 THEN 'inf'::DOUBLE WHEN node_index = 1 THEN -0.5 ELSE branch_length END
+                  AS branch_length)
+FROM ex;
+
+query IT
+SELECT node_index, label FROM tree_decorate('ex_len', 'ex_tax') WHERE NOT is_tip ORDER BY node_index;
+----
+2	g__Bacillus; s__Bacillus subtilis
+5	g__Priestia; s__Priestia megaterium
+6	c__Bacilli; o__Bacillales; f__Bacillaceae
+9	s__Blautia obeum
+11	c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia
+12	d__Bacteria; p__Bacillota
+
+query IT
+SELECT node_index, branch_length::VARCHAR FROM tree_decorate('ex_len', 'ex_tax') WHERE node_index IN (0, 1)
+ORDER BY node_index;
+----
+0	inf
+1	-0.5
+
 # The tree-table convention: read_newick's columns, then label.
 query TT
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_decorate('ex', 'ex_tax'));
@@ -835,6 +860,16 @@ statement error
 SELECT * FROM tree_decorate('ex', 'tax_dup');
 ----
 <REGEX>:.*tree_decorate: taxonomy: .*T1.* appears 2 times.*
+
+# A NULL feature_id is named as NULL, not as the empty id its text would be.
+statement ok
+CREATE TABLE tax_null_id AS SELECT * REPLACE (CASE WHEN feature_id = 'X1' THEN NULL ELSE feature_id END AS feature_id)
+FROM ex_tax;
+
+statement error
+SELECT * FROM tree_decorate('ex', 'tax_null_id');
+----
+<REGEX>:.*tree_decorate: taxonomy 'tax_null_id': row 7 has a NULL feature_id.*
 
 statement ok
 CREATE TABLE tax_two_parents AS SELECT * REPLACE (CASE WHEN feature_id = 'T5' THEN 'Pseudomonadota' ELSE phylum END AS phylum)
