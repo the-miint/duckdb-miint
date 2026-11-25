@@ -68,9 +68,8 @@ TreeColumns BindTree(ClientContext &context, const char *fn, const std::string &
 	return out;
 }
 
-// A tree's rows, by dense index (ascending node_index), and its index.
+// A tree's rows, by dense index (ascending node_index).
 struct TreeRows {
-	miint::TreeIndex index;
 	std::vector<int64_t> node_ids;
 	// Each node's name as text (as ExtractIdColumnAsStrings writes it); nullopt for NULL.
 	std::vector<std::optional<std::string>> names;
@@ -81,11 +80,17 @@ struct TreeRows {
 	std::vector<std::optional<int64_t>> edge_ids;
 };
 
+// A tree's index and its rows, apart, since decoration takes the index over (CladeCountIndex).
+struct IndexedTreeRows {
+	miint::TreeIndex index;
+	TreeRows rows;
+};
+
 // Read a tree once, each column checked against its bound type (ReadRelation), number its rows
 // by node_index (DenseTree) and index it; with `row_values`, keep branch_length and edge_id too.
 // A tree that cannot be numbered or indexed is "<fn>: the tree '<tree>' cannot be <use>: <why>".
-TreeRows ReadTree(ClientContext &context, const char *fn, const std::string &tree, const TreeColumns &columns,
-                  bool row_values, const char *use) {
+IndexedTreeRows ReadTree(ClientContext &context, const char *fn, const std::string &tree, const TreeColumns &columns,
+                         bool row_values, const char *use) {
 	std::vector<std::pair<std::string, LogicalType>> read {{"node_index::BIGINT", LogicalType::BIGINT},
 	                                                       {"parent_index::BIGINT", LogicalType::BIGINT},
 	                                                       {"name", columns.name_type}};
@@ -155,7 +160,7 @@ TreeRows ReadTree(ClientContext &context, const char *fn, const std::string &tre
 	    },
 	    "tree table");
 
-	TreeRows out;
+	IndexedTreeRows out;
 	miint::DenseTree dense;
 	try {
 		// Decoration and emission never read a length, so the index gets none: a length it would
@@ -169,42 +174,43 @@ TreeRows ReadTree(ClientContext &context, const char *fn, const std::string &tre
 	}
 	// The rows came in the relation's order; the index numbers them by node_index.
 	const size_t n = ids.size();
-	out.names.resize(n);
-	out.labels.resize(columns.has_label ? n : 0);
-	out.branch_lengths.resize(row_values ? n : 0);
-	out.edge_ids.resize(row_values ? n : 0);
+	out.rows.names.resize(n);
+	out.rows.labels.resize(columns.has_label ? n : 0);
+	out.rows.branch_lengths.resize(row_values ? n : 0);
+	out.rows.edge_ids.resize(row_values ? n : 0);
 	for (size_t i = 0; i < n; i++) {
 		const uint32_t v = dense.find(ids[i]);
-		out.names[v] = std::move(names[i]);
+		out.rows.names[v] = std::move(names[i]);
 		if (columns.has_label) {
-			out.labels[v] = std::move(labels[i]);
+			out.rows.labels[v] = std::move(labels[i]);
 		}
 		if (row_values) {
-			out.branch_lengths[v] = length_values[i];
-			out.edge_ids[v] = edge_values[i];
+			out.rows.branch_lengths[v] = length_values[i];
+			out.rows.edge_ids[v] = edge_values[i];
 		}
 	}
-	out.node_ids = std::move(dense.node_ids);
+	out.rows.node_ids = std::move(dense.node_ids);
 	return out;
 }
 
 // A tip's name is its id, so it is never NULL or empty and is on one tip only. Returns the tips by
 // ascending node.
-std::vector<uint32_t> CheckTipNames(const char *fn, const std::string &tree, const TreeRows &rows) {
+std::vector<uint32_t> CheckTipNames(const char *fn, const std::string &tree_name, const IndexedTreeRows &tree) {
+	const auto &rows = tree.rows;
 	std::vector<uint32_t> tips;
 	std::unordered_map<std::string_view, uint32_t> count;
 	for (uint32_t v = 0; v < rows.names.size(); v++) {
-		if (!rows.index.is_tip(v)) {
+		if (!tree.index.is_tip(v)) {
 			continue;
 		}
 		const auto &name = rows.names[v];
 		if (!name) {
 			throw InvalidInputException("%s: the tip with node_index %d in tree '%s' has a NULL name", fn,
-			                            rows.node_ids[v], tree);
+			                            rows.node_ids[v], tree_name);
 		}
 		if (name->empty()) {
 			throw InvalidInputException("%s: the tip with node_index %d in tree '%s' has an empty name", fn,
-			                            rows.node_ids[v], tree);
+			                            rows.node_ids[v], tree_name);
 		}
 		count[*name]++;
 		tips.push_back(v);
@@ -214,7 +220,7 @@ std::vector<uint32_t> CheckTipNames(const char *fn, const std::string &tree, con
 		if (c > 1) {
 			throw InvalidInputException(
 			    "%s: tip name '%s' is on %d tips of the tree '%s'; a tip's name is its id, so it must be on one tip",
-			    fn, *rows.names[v], static_cast<int64_t>(c), tree);
+			    fn, *rows.names[v], static_cast<int64_t>(c), tree_name);
 		}
 	}
 	return tips;
@@ -472,8 +478,10 @@ miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const Dec
 
 // What the inputs held that decoration passes over: lineages cleaning cut or emptied, ids on one
 // side only, and the tree's own internal labels, which decoration replaces.
-void AddInputDiagnostics(const miint::TaxonomyStore &store, const TreeRows &tree, const std::vector<uint32_t> &tips,
-                         const std::vector<std::optional<size_t>> &row_of_node, std::vector<DiagnosticRow> &out) {
+void AddInputDiagnostics(const miint::TaxonomyStore &store, const IndexedTreeRows &indexed,
+                         const std::vector<uint32_t> &tips, const std::vector<std::optional<size_t>> &row_of_node,
+                         std::vector<DiagnosticRow> &out) {
+	const auto &tree = indexed.rows;
 	for (const auto &cut : store.Truncations()) {
 		out.push_back({"lineage_truncated", miint::kLineageRanks[cut.rank].column, std::nullopt, std::nullopt,
 		               store.FeatureId(cut.row), cut.token});
@@ -500,7 +508,7 @@ void AddInputDiagnostics(const miint::TaxonomyStore &store, const TreeRows &tree
 		}
 	}
 	for (uint32_t v = 0; v < tree.names.size(); v++) {
-		if (tree.index.is_tip(v)) {
+		if (indexed.index.is_tip(v)) {
 			continue;
 		}
 		for (const auto *text : {&tree.names[v], tree.labels.empty() ? nullptr : &tree.labels[v]}) {
@@ -535,21 +543,23 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 	auto state = make_uniq<DecorateState>();
 
 	const auto store = ReadStore(context, kFn, bind);
-	auto tree = ReadTree(context, kFn, bind.tree, bind.tree_columns, kOutput == DecorateOutput::kTree, "decorated");
-	const auto tips = CheckTipNames(kFn, bind.tree, tree);
-	const size_t n = tree.names.size();
+	auto read = ReadTree(context, kFn, bind.tree, bind.tree_columns, kOutput == DecorateOutput::kTree, "decorated");
+	const auto tips = CheckTipNames(kFn, bind.tree, read);
+	auto &rows = read.rows;
+	const size_t n = rows.names.size();
 	std::vector<std::optional<size_t>> row_of_node(n);
 	for (const uint32_t v : tips) {
-		row_of_node[v] = store.FindRow(*tree.names[v]);
+		row_of_node[v] = store.FindRow(*rows.names[v]);
 	}
 	if (kOutput == DecorateOutput::kDiagnostics) {
-		AddInputDiagnostics(store, tree, tips, row_of_node, state->diagnostics);
+		AddInputDiagnostics(store, read, tips, row_of_node, state->diagnostics);
 	}
 
+	// Decoration takes the index over; from here on the tree is read through index->Tree().
 	std::optional<miint::CladeCountIndex> index;
 	std::optional<miint::DecorateResult> result;
 	try {
-		index.emplace(std::move(tree.index), store, row_of_node);
+		index.emplace(std::move(read.index), store, row_of_node);
 		result.emplace(miint::Decorate(*index, store, bind.min_count));
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: the tree '%s' cannot be decorated: %s", kFn, bind.tree, e.what());
@@ -568,15 +578,15 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 				state->labels[v] = miint::FormatLabel(result->labels[v], store);
 			}
 		}
-		state->tree = std::move(tree);
+		state->tree = std::move(rows);
 		break;
 	case DecorateOutput::kDiagnostics:
-		AddStageDiagnostics(*result, store, indexed, tree, state->diagnostics);
+		AddStageDiagnostics(*result, store, indexed, rows, state->diagnostics);
 		break;
 	case DecorateOutput::kScores:
 		for (const auto &s : result->assignment.Scores()) {
 			state->scores.push_back({miint::kLineageRanks[s.rank].column, store.NameText(s.rank, s.name),
-			                         tree.node_ids[s.node], miint::F1Score::ScoreForReport(s.c, s.m, s.total), s.c, s.m,
+			                         rows.node_ids[s.node], miint::F1Score::ScoreForReport(s.c, s.m, s.total), s.c, s.m,
 			                         s.total});
 		}
 		break;
@@ -584,8 +594,9 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 	return std::move(state);
 }
 
-idx_t NextBlock(DecorateState &state, size_t rows) {
-	return std::min<idx_t>(STANDARD_VECTOR_SIZE, rows - state.next);
+// How many rows the next output chunk holds, `next` rows of `rows` having been emitted.
+idx_t NextBlock(idx_t next, size_t rows) {
+	return std::min<idx_t>(STANDARD_VECTOR_SIZE, rows - next);
 }
 
 void DecorateTreeExecute(ClientContext &, TableFunctionInput &data_p, DataChunk &output) {
@@ -593,7 +604,7 @@ void DecorateTreeExecute(ClientContext &, TableFunctionInput &data_p, DataChunk 
 	auto &state = data_p.global_state->Cast<DecorateState>();
 	const auto &tree = state.tree;
 	const auto &name_type = bind.tree_columns.name_type;
-	const idx_t count = NextBlock(state, tree.node_ids.size());
+	const idx_t count = NextBlock(state.next, tree.node_ids.size());
 	auto node_index = FlatVector::GetDataMutable<int64_t>(output.data[0]);
 	auto is_tip = FlatVector::GetDataMutable<bool>(output.data[5]);
 	for (idx_t i = 0; i < count; i++) {
@@ -623,7 +634,7 @@ void DecorateTreeExecute(ClientContext &, TableFunctionInput &data_p, DataChunk 
 void DecorateDiagnosticsExecute(ClientContext &, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<DecorateBindData>();
 	auto &state = data_p.global_state->Cast<DecorateState>();
-	const idx_t count = NextBlock(state, state.diagnostics.size());
+	const idx_t count = NextBlock(state.next, state.diagnostics.size());
 	for (idx_t i = 0; i < count; i++) {
 		const auto &row = state.diagnostics[state.next + i];
 		SetText(output.data[0], i, row.kind);
@@ -639,7 +650,7 @@ void DecorateDiagnosticsExecute(ClientContext &, TableFunctionInput &data_p, Dat
 
 void DecorateScoresExecute(ClientContext &, TableFunctionInput &data_p, DataChunk &output) {
 	auto &state = data_p.global_state->Cast<DecorateState>();
-	const idx_t count = NextBlock(state, state.scores.size());
+	const idx_t count = NextBlock(state.next, state.scores.size());
 	for (idx_t i = 0; i < count; i++) {
 		const auto &row = state.scores[state.next + i];
 		SetText(output.data[0], i, row.rank);
@@ -711,13 +722,15 @@ unique_ptr<GlobalTableFunctionState> LineagesInit(ClientContext &context, TableF
 	// An internal node's label is in the label column when the tree has one, and otherwise in a
 	// VARCHAR tree's names; a typed tree's names are ids, never labels.
 	const bool labels_in_names = !bind.columns.has_label && bind.columns.name_type.id() == LogicalTypeId::VARCHAR;
-	const size_t n = tree.names.size();
+	const size_t n = tree.rows.names.size();
 	state->labels.resize(n);
 	for (uint32_t v = 0; v < n; v++) {
 		if (tree.index.is_tip(v)) {
 			continue;
 		}
-		const auto *text = bind.columns.has_label ? &tree.labels[v] : labels_in_names ? &tree.names[v] : nullptr;
+		const auto *text = bind.columns.has_label ? &tree.rows.labels[v]
+		                   : labels_in_names      ? &tree.rows.names[v]
+		                                          : nullptr;
 		if (!text || !*text || (*text)->empty()) {
 			continue;
 		}
@@ -730,7 +743,7 @@ unique_ptr<GlobalTableFunctionState> LineagesInit(ClientContext &context, TableF
 				why.erase(0, prefix.size());
 			}
 			throw InvalidInputException("%s: the label of node %d in tree '%s' cannot be read: %s", kLineages,
-			                            tree.node_ids[v], bind.tree, why);
+			                            tree.rows.node_ids[v], bind.tree, why);
 		}
 	}
 	state->lineages = miint::EmitLineages(tree.index, state->labels);
@@ -742,11 +755,11 @@ unique_ptr<GlobalTableFunctionState> LineagesInit(ClientContext &context, TableF
 		throw InvalidInputException(
 		    "%s: tip '%s' has two names at %s on its path: '%s' at node %d and '%s' at node %d; pass "
 		    "allow_repeated_ranks := true to take the shallower",
-		    kLineages, *tree.names[tip], miint::kLineageRanks[repeat.rank].column,
-		    *NameAtRank(state->labels[repeat.ancestor], repeat.rank), tree.node_ids[repeat.ancestor],
-		    *NameAtRank(state->labels[repeat.node], repeat.rank), tree.node_ids[repeat.node]);
+		    kLineages, *tree.rows.names[tip], miint::kLineageRanks[repeat.rank].column,
+		    *NameAtRank(state->labels[repeat.ancestor], repeat.rank), tree.rows.node_ids[repeat.ancestor],
+		    *NameAtRank(state->labels[repeat.node], repeat.rank), tree.rows.node_ids[repeat.node]);
 	}
-	state->names = std::move(tree.names);
+	state->names = std::move(tree.rows.names);
 	return std::move(state);
 }
 
@@ -754,7 +767,7 @@ void LineagesExecute(ClientContext &, TableFunctionInput &data_p, DataChunk &out
 	auto &bind = data_p.bind_data->Cast<LineagesBindData>();
 	auto &state = data_p.global_state->Cast<LineagesState>();
 	const auto &lineages = state.lineages;
-	const idx_t count = std::min<idx_t>(STANDARD_VECTOR_SIZE, lineages.tips.size() - state.next);
+	const idx_t count = NextBlock(state.next, lineages.tips.size());
 	for (idx_t i = 0; i < count; i++) {
 		const size_t t = state.next + i;
 		SetId(output.data[0], i, state.names[lineages.tips[t]], bind.columns.name_type);
