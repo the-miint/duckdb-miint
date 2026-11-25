@@ -116,7 +116,7 @@ T1	D	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 T5	D	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 
 # A label column of NULLs (a constant, as a view gives it) holds no labels, and a view that filters
-# its rows reads as the table does.
+# its rows reads as the table does: here the filter drops a decoy row, stored first.
 statement ok
 CREATE VIEW lt_lab_null AS SELECT node_index, name, parent_index, NULL::VARCHAR AS label FROM lt_lab;
 
@@ -129,7 +129,13 @@ T1	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 T5	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 
 statement ok
-CREATE VIEW lt_lab_filtered AS SELECT * FROM lt_lab WHERE node_index % 1 = 0;
+CREATE TABLE lt_lab_decoy AS SELECT -1 AS node_index, 'decoy' AS name, -1 AS parent_index, 'junk' AS label;
+
+statement ok
+INSERT INTO lt_lab_decoy SELECT * FROM lt_lab;
+
+statement ok
+CREATE VIEW lt_lab_filtered AS SELECT * FROM lt_lab_decoy WHERE node_index + coalesce(parent_index, 0) <> -2;
 
 query TTTTTTTTT
 SELECT * FROM tree_lineages('lt_lab_filtered');

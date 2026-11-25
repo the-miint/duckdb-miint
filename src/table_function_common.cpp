@@ -189,9 +189,6 @@ void SetResultVectorString(Vector &result_vector, const std::vector<std::string>
 	}
 }
 
-// Empty strings are treated as NULL. This convention is used for fields like
-// spectrum_type, polarity, and activation_method where an empty string indicates
-// the value was absent in the source data.
 void SetResultTextCell(Vector &result_vector, idx_t row, std::optional<std::string_view> text) {
 	auto &validity = FlatVector::ValidityMutable(result_vector);
 	if (!text) {
@@ -203,6 +200,9 @@ void SetResultTextCell(Vector &result_vector, idx_t row, std::optional<std::stri
 	validity.SetValid(row);
 }
 
+// Empty strings are treated as NULL. This convention is used for fields like
+// spectrum_type, polarity, and activation_method where an empty string indicates
+// the value was absent in the source data.
 void SetResultVectorStringNullable(Vector &result_vector, const std::vector<std::string> &values) {
 	auto result_data = FlatVector::GetDataMutable<string_t>(result_vector);
 	auto &validity = FlatVector::ValidityMutable(result_vector);

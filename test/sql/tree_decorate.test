@@ -563,7 +563,8 @@ WHERE kind = 'internal_label_discarded' ORDER BY node_index;
 # =============================================================================
 # Scores: one row per placed name, from decorating the same inputs, by rank and then the order the
 # taxonomy first gives each name. f1 = 2 clade_count / (total + informative_tip_count): clade_count
-# is the node's informative tips carrying the name, total the tree's.
+# is the node's informative tips carrying the name, total the tree's, and informative_tip_count
+# the node's informative tips.
 # =============================================================================
 
 query TTIRIII
@@ -1091,6 +1092,30 @@ query II
 SELECT count(*), count(*) FILTER (WHERE rank = 'genus') FROM tree_decorate_scores('big', 'big_tax');
 ----
 1505	1500
+
+# Scores past one chunk: 6000 tips in 3000 cherries give 3005 placed names, the last a genus on the
+# last cherry.
+statement ok
+CREATE TABLE big6k AS
+SELECT i AS node_index, 'T' || i AS name, 6000 + i // 2 AS parent_index FROM range(6000) t(i)
+UNION ALL SELECT 6000 + k, '', 9000 FROM range(3000) t(k)
+UNION ALL SELECT 9000, '', NULL;
+
+statement ok
+CREATE TABLE big6k_tax AS
+SELECT 'T' || i AS feature_id, 'D' AS domain, 'P' AS phylum, 'C' AS class, 'O' AS "order", 'F' AS family,
+       'G' || (i // 2) AS genus, NULL::VARCHAR AS species, NULL::VARCHAR AS strain
+FROM range(6000) t(i);
+
+query I
+SELECT count(*) FROM tree_decorate_scores('big6k', 'big6k_tax');
+----
+3005
+
+query TTIRIII
+SELECT * FROM tree_decorate_scores('big6k', 'big6k_tax') LIMIT 1 OFFSET 3004;
+----
+genus	G2999	8999	1.0	2	2	2
 
 # 6000 diagnostics rows: no taxonomy id is a tip's, and no tip has a taxonomy row.
 statement ok

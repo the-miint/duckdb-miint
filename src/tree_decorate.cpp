@@ -48,9 +48,10 @@ struct TreeColumns {
 	bool has_edge_id = false;
 };
 
-// BindTreeOutput's checks, but `name` is required (a tip's name is its id) and branch_length and
-// edge_id are noted, since these functions read every row and return them with their node_index,
-// where the functions BindTreeOutput serves build a NewickTree and number its nodes anew.
+// BindTreeOutput's checks, but `name` is required (a tip's name is its id), and branch_length and
+// edge_id are noted: tree_decorate returns every row with its node_index and those columns as they
+// were, where the functions BindTreeOutput serves build a NewickTree and number its nodes anew.
+// The other functions here return no tree.
 TreeColumns BindTree(ClientContext &context, const char *fn, const std::string &tree) {
 	const auto columns = GetTableOrViewColumns(context, tree, "Tree table");
 	CheckTreeColumns(columns, tree);
