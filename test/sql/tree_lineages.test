@@ -357,6 +357,44 @@ SELECT * FROM tree_lineages(NULL);
 <REGEX>:.*tree_lineages: the tree must be a relation name, not NULL.*
 
 # =============================================================================
+# The tree is read exactly once, at execution. The volatility sits in a column the read must
+# evaluate (docs/internals/reading-tables-views.md), and it is inert.
+# =============================================================================
+
+statement ok
+CREATE SEQUENCE lin_seq START 1;
+
+statement ok
+CREATE VIEW lt_volatile AS SELECT node_index + 0 * nextval('lin_seq') AS node_index, name, parent_index FROM lt;
+
+statement ok
+EXPLAIN SELECT * FROM tree_lineages('lt_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_lineages('lt_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_lineages('lt'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+query I
+SELECT currval('lin_seq');
+----
+12
+
+# Planning reads no rows.
+statement ok
+CREATE VIEW lt_boom AS SELECT CAST(error('read at planning') AS BIGINT) AS node_index, name, parent_index FROM lt;
+
+statement ok
+EXPLAIN SELECT * FROM tree_lineages('lt_boom');
+
+statement error
+SELECT * FROM tree_lineages('lt_boom');
+----
+read at planning
+
+# =============================================================================
 # Output types are fixed at bind. A view can change type without a catalog change (one over a file
 # that is rewritten, under a prepared statement), so each read checks its types against the bound
 # ones: an id read in another type would be emitted under the wrong one, and a label column read

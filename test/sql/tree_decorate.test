@@ -902,6 +902,65 @@ SELECT * FROM tree_decorate('ex', 'ex_tax', bad_name_tokens := ['uncultured', NU
 <REGEX>:.*tree_decorate: a bad-name token is NULL.*
 
 # =============================================================================
+# Each relation is read exactly once, at execution. The volatility sits in a column the read must
+# evaluate (docs/internals/reading-tables-views.md), and it is inert. The three tree_decorate
+# functions share their read, so tree_decorate stands for all three.
+# =============================================================================
+
+statement ok
+CREATE SEQUENCE dec_tree_seq START 1;
+
+statement ok
+CREATE SEQUENCE dec_tax_seq START 1;
+
+statement ok
+CREATE VIEW ex_volatile AS
+SELECT node_index + 0 * nextval('dec_tree_seq') AS node_index, name, branch_length, edge_id, parent_index FROM ex;
+
+statement ok
+CREATE VIEW ex_tax_volatile AS
+SELECT concat(feature_id, repeat('x', 0 * nextval('dec_tax_seq'))) AS feature_id, * EXCLUDE (feature_id) FROM ex_tax;
+
+statement ok
+EXPLAIN SELECT * FROM tree_decorate('ex_volatile', 'ex_tax_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate('ex_volatile', 'ex_tax_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_decorate('ex', 'ex_tax'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+query II
+SELECT currval('dec_tree_seq'), currval('dec_tax_seq');
+----
+13	7
+
+# Planning reads no rows of either relation.
+statement ok
+CREATE VIEW ex_boom AS SELECT CAST(error('read at planning') AS BIGINT) AS node_index, name, parent_index FROM ex;
+
+statement ok
+CREATE VIEW ex_tax_boom AS SELECT CAST(error('read at planning') AS VARCHAR) AS feature_id, * EXCLUDE (feature_id)
+FROM ex_tax;
+
+statement ok
+EXPLAIN SELECT * FROM tree_decorate('ex_boom', 'ex_tax');
+
+statement ok
+EXPLAIN SELECT * FROM tree_decorate('ex', 'ex_tax_boom');
+
+statement error
+SELECT * FROM tree_decorate('ex_boom', 'ex_tax');
+----
+read at planning
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax_boom');
+----
+read at planning
+
+# =============================================================================
 # Output types are fixed at bind. A view can change type without a catalog change (one over a file
 # that is rewritten, under a prepared statement), and an id read in another type would be matched
 # wrongly, so each read checks its own types against the bound ones.
