@@ -250,18 +250,14 @@ const std::string *NameAtRank(const std::vector<miint::LabelPart> &label, size_t
 	return nullptr;
 }
 
-void SetText(Vector &out, idx_t row, const std::string *text) {
+void SetText(Vector &out, idx_t row, std::optional<std::string_view> text) {
 	auto &validity = FlatVector::ValidityMutable(out);
 	if (!text) {
 		validity.SetInvalid(row);
 		return;
 	}
-	FlatVector::GetDataMutable<string_t>(out)[row] = StringVector::AddString(out, *text);
+	FlatVector::GetDataMutable<string_t>(out)[row] = StringVector::AddString(out, text->data(), text->size());
 	validity.SetValid(row);
-}
-
-void SetText(Vector &out, idx_t row, const std::optional<std::string> &text) {
-	SetText(out, row, text ? &*text : nullptr);
 }
 
 template <class T>
@@ -300,8 +296,8 @@ struct DecorateBindData : public TableFunctionData {
 };
 
 struct DiagnosticRow {
-	const char *kind;
-	const char *rank;
+	std::string_view kind;
+	std::optional<std::string_view> rank;
 	std::optional<std::string> name;
 	std::optional<int64_t> node_index;
 	std::optional<std::string> feature_id;
@@ -456,83 +452,105 @@ void AddRepeatDiagnostics(const miint::TreeIndex &tree, const TreeRows &rows,
 	}
 }
 
-template <const char *kFn, DecorateOutput kOutput>
-unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableFunctionInitInput &input) {
-	auto &bind = input.bind_data->Cast<DecorateBindData>();
-	auto state = make_uniq<DecorateState>();
-	constexpr bool kDiag = kOutput == DecorateOutput::kDiagnostics;
-
-	std::optional<miint::TaxonomyStore> store;
-	{
-		std::vector<miint::TaxonomyRow> rows;
-		std::vector<bool> id_null;
-		ReadTaxonomy(context, kFn, bind.taxonomy, bind.taxonomy_columns, rows, id_null);
-		// TaxonomyStore sees a NULL id as the empty text it was read as, so it is named here.
-		const auto null_id = std::find(id_null.begin(), id_null.end(), true);
-		if (null_id != id_null.end()) {
-			throw InvalidInputException("%s: taxonomy '%s': row %d has a NULL feature_id", kFn, bind.taxonomy,
-			                            static_cast<int64_t>(null_id - id_null.begin() + 1));
-		}
-		try {
-			store.emplace(rows, bind.bad_name_tokens);
-		} catch (const std::invalid_argument &e) {
-			throw InvalidInputException("%s: %s", kFn, e.what());
-		}
+// The taxonomy, read and checked (TaxonomyStore's errors, prefixed with `fn`).
+miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const DecorateBindData &bind) {
+	std::vector<miint::TaxonomyRow> rows;
+	std::vector<bool> id_null;
+	ReadTaxonomy(context, fn, bind.taxonomy, bind.taxonomy_columns, rows, id_null);
+	// TaxonomyStore sees a NULL id as the empty text it was read as, so it is named here.
+	const auto null_id = std::find(id_null.begin(), id_null.end(), true);
+	if (null_id != id_null.end()) {
+		throw InvalidInputException("%s: taxonomy '%s': row %d has a NULL feature_id", fn, bind.taxonomy,
+		                            static_cast<int64_t>(null_id - id_null.begin() + 1));
 	}
-	auto tree = ReadTree(context, kFn, bind.tree, bind.tree_columns, kOutput == DecorateOutput::kTree, "decorated");
-	const auto tips = CheckTipNames(kFn, bind.tree, tree);
-	const size_t n = tree.names.size();
+	try {
+		return miint::TaxonomyStore(rows, bind.bad_name_tokens);
+	} catch (const std::invalid_argument &e) {
+		throw InvalidInputException("%s: %s", fn, e.what());
+	}
+}
 
-	std::vector<std::optional<size_t>> row_of_node(n);
-	std::vector<bool> row_on_tip(store->RowCount(), false);
+// What the inputs held that decoration passes over: lineages cleaning cut or emptied, ids on one
+// side only, and the tree's own internal labels, which decoration replaces.
+void AddInputDiagnostics(const miint::TaxonomyStore &store, const TreeRows &tree, const std::vector<uint32_t> &tips,
+                         const std::vector<std::optional<size_t>> &row_of_node, std::vector<DiagnosticRow> &out) {
+	for (const auto &cut : store.Truncations()) {
+		out.push_back({"lineage_truncated", miint::kLineageRanks[cut.rank].column, std::nullopt, std::nullopt,
+		               store.FeatureId(cut.row), cut.token});
+	}
+	for (const size_t row : store.WipedRows()) {
+		out.push_back({"lineage_wiped", std::nullopt, std::nullopt, std::nullopt, store.FeatureId(row), std::nullopt});
+	}
+	std::vector<bool> row_on_tip(store.RowCount(), false);
 	for (const uint32_t v : tips) {
-		row_of_node[v] = store->FindRow(*tree.names[v]);
 		if (row_of_node[v]) {
 			row_on_tip[*row_of_node[v]] = true;
 		}
 	}
+	for (size_t row = 0; row < store.RowCount(); row++) {
+		if (!row_on_tip[row]) {
+			out.push_back(
+			    {"taxonomy_without_tip", std::nullopt, std::nullopt, std::nullopt, store.FeatureId(row), std::nullopt});
+		}
+	}
+	for (const uint32_t v : tips) {
+		if (!row_of_node[v]) {
+			out.push_back(
+			    {"tip_without_taxonomy", std::nullopt, std::nullopt, std::nullopt, tree.names[v], std::nullopt});
+		}
+	}
+	for (uint32_t v = 0; v < tree.names.size(); v++) {
+		if (tree.index.is_tip(v)) {
+			continue;
+		}
+		for (const auto *text : {&tree.names[v], tree.labels.empty() ? nullptr : &tree.labels[v]}) {
+			if (text && *text && !(*text)->empty()) {
+				out.push_back(
+				    {"internal_label_discarded", std::nullopt, std::nullopt, tree.node_ids[v], std::nullopt, **text});
+			}
+		}
+	}
+}
 
-	auto &diagnostics = state->diagnostics;
-	if (kDiag) {
-		for (const auto &cut : store->Truncations()) {
-			diagnostics.push_back({"lineage_truncated", miint::kLineageRanks[cut.rank].column, std::nullopt,
-			                       std::nullopt, store->FeatureId(cut.row), cut.token});
-		}
-		for (const size_t row : store->WipedRows()) {
-			diagnostics.push_back(
-			    {"lineage_wiped", nullptr, std::nullopt, std::nullopt, store->FeatureId(row), std::nullopt});
-		}
-		for (size_t row = 0; row < store->RowCount(); row++) {
-			if (!row_on_tip[row]) {
-				diagnostics.push_back(
-				    {"taxonomy_without_tip", nullptr, std::nullopt, std::nullopt, store->FeatureId(row), std::nullopt});
-			}
-		}
-		for (const uint32_t v : tips) {
-			if (!row_of_node[v]) {
-				diagnostics.push_back(
-				    {"tip_without_taxonomy", nullptr, std::nullopt, std::nullopt, tree.names[v], std::nullopt});
-			}
-		}
-		// The tree's own internal labels, in its name and label columns: decoration replaces them.
-		for (uint32_t v = 0; v < n; v++) {
-			if (tree.index.is_tip(v)) {
-				continue;
-			}
-			for (const auto *text : {&tree.names[v], tree.labels.empty() ? nullptr : &tree.labels[v]}) {
-				if (text && *text && !(*text)->empty()) {
-					diagnostics.push_back(
-					    {"internal_label_discarded", nullptr, std::nullopt, tree.node_ids[v], std::nullopt, **text});
-				}
-			}
-		}
+// What the stages passed over: names placed nowhere, inversions, and the ranks they repeat on a
+// path.
+void AddStageDiagnostics(const miint::DecorateResult &result, const miint::TaxonomyStore &store,
+                         const miint::TreeIndex &tree, const TreeRows &rows, std::vector<DiagnosticRow> &out) {
+	for (const auto &name : result.assignment.NotPlaced()) {
+		out.push_back({"name_not_placed", miint::kLineageRanks[name.rank].column, store.NameText(name.rank, name.name),
+		               std::nullopt, std::nullopt, NotPlacedDetail(name.reason)});
+	}
+	for (const auto &inv : result.inverted) {
+		out.push_back({"inverted_rank_backfill", miint::kLineageRanks[inv.rank].column,
+		               store.NameText(inv.rank, inv.name), rows.node_ids[inv.node], std::nullopt,
+		               "its nearest named ancestor, node " + std::to_string(rows.node_ids[inv.ancestor]) +
+		                   ", is named at " + miint::kLineageRanks[inv.ancestor_rank].column});
+	}
+	AddRepeatDiagnostics(tree, rows, result.labels, store, out);
+}
+
+template <const char *kFn, DecorateOutput kOutput>
+unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind = input.bind_data->Cast<DecorateBindData>();
+	auto state = make_uniq<DecorateState>();
+
+	const auto store = ReadStore(context, kFn, bind);
+	auto tree = ReadTree(context, kFn, bind.tree, bind.tree_columns, kOutput == DecorateOutput::kTree, "decorated");
+	const auto tips = CheckTipNames(kFn, bind.tree, tree);
+	const size_t n = tree.names.size();
+	std::vector<std::optional<size_t>> row_of_node(n);
+	for (const uint32_t v : tips) {
+		row_of_node[v] = store.FindRow(*tree.names[v]);
+	}
+	if (kOutput == DecorateOutput::kDiagnostics) {
+		AddInputDiagnostics(store, tree, tips, row_of_node, state->diagnostics);
 	}
 
 	std::optional<miint::CladeCountIndex> index;
 	std::optional<miint::DecorateResult> result;
 	try {
-		index.emplace(std::move(tree.index), *store, row_of_node);
-		result.emplace(miint::Decorate(*index, *store, bind.min_count));
+		index.emplace(std::move(tree.index), store, row_of_node);
+		result.emplace(miint::Decorate(*index, store, bind.min_count));
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: the tree '%s' cannot be decorated: %s", kFn, bind.tree, e.what());
 	}
@@ -547,28 +565,17 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 			state->parent[v] = indexed.parent(v);
 			state->is_tip[v] = indexed.is_tip(v);
 			if (!indexed.is_tip(v)) {
-				state->labels[v] = miint::FormatLabel(result->labels[v], *store);
+				state->labels[v] = miint::FormatLabel(result->labels[v], store);
 			}
 		}
 		state->tree = std::move(tree);
 		break;
 	case DecorateOutput::kDiagnostics:
-		for (const auto &name : result->assignment.NotPlaced()) {
-			diagnostics.push_back({"name_not_placed", miint::kLineageRanks[name.rank].column,
-			                       store->NameText(name.rank, name.name), std::nullopt, std::nullopt,
-			                       NotPlacedDetail(name.reason)});
-		}
-		for (const auto &inv : result->inverted) {
-			diagnostics.push_back({"inverted_rank_backfill", miint::kLineageRanks[inv.rank].column,
-			                       store->NameText(inv.rank, inv.name), tree.node_ids[inv.node], std::nullopt,
-			                       "its nearest named ancestor, node " + std::to_string(tree.node_ids[inv.ancestor]) +
-			                           ", is named at " + miint::kLineageRanks[inv.ancestor_rank].column});
-		}
-		AddRepeatDiagnostics(indexed, tree, result->labels, *store, diagnostics);
+		AddStageDiagnostics(*result, store, indexed, tree, state->diagnostics);
 		break;
 	case DecorateOutput::kScores:
 		for (const auto &s : result->assignment.Scores()) {
-			state->scores.push_back({miint::kLineageRanks[s.rank].column, store->NameText(s.rank, s.name),
+			state->scores.push_back({miint::kLineageRanks[s.rank].column, store.NameText(s.rank, s.name),
 			                         tree.node_ids[s.node], miint::F1Score::ScoreForReport(s.c, s.m, s.total), s.c, s.m,
 			                         s.total});
 		}
@@ -606,7 +613,8 @@ void DecorateTreeExecute(ClientContext &, TableFunctionInput &data_p, DataChunk 
 		SetValue(output.data[4], i,
 		         parent == miint::TreeIndex::NO_PARENT ? std::nullopt : std::optional<int64_t>(tree.node_ids[parent]));
 		is_tip[i] = state.is_tip[v];
-		SetText(output.data[6], i, state.labels[v].empty() ? nullptr : &state.labels[v]);
+		SetText(output.data[6], i,
+		        state.labels[v].empty() ? std::nullopt : std::optional<std::string_view>(state.labels[v]));
 	}
 	state.next += count;
 	output.SetChildCardinality(count);
@@ -618,10 +626,8 @@ void DecorateDiagnosticsExecute(ClientContext &, TableFunctionInput &data_p, Dat
 	const idx_t count = NextBlock(state, state.diagnostics.size());
 	for (idx_t i = 0; i < count; i++) {
 		const auto &row = state.diagnostics[state.next + i];
-		const std::string kind = row.kind;
-		SetText(output.data[0], i, &kind);
-		const std::optional<std::string> rank = row.rank ? std::optional<std::string>(row.rank) : std::nullopt;
-		SetText(output.data[1], i, rank);
+		SetText(output.data[0], i, row.kind);
+		SetText(output.data[1], i, row.rank);
 		SetText(output.data[2], i, row.name);
 		SetValue(output.data[3], i, row.node_index);
 		SetId(output.data[4], i, row.feature_id, bind.tree_columns.name_type);
@@ -636,9 +642,8 @@ void DecorateScoresExecute(ClientContext &, TableFunctionInput &data_p, DataChun
 	const idx_t count = NextBlock(state, state.scores.size());
 	for (idx_t i = 0; i < count; i++) {
 		const auto &row = state.scores[state.next + i];
-		const std::string rank = row.rank;
-		SetText(output.data[0], i, &rank);
-		SetText(output.data[1], i, &row.name);
+		SetText(output.data[0], i, row.rank);
+		SetText(output.data[1], i, row.name);
 		FlatVector::GetDataMutable<int64_t>(output.data[2])[i] = row.node_index;
 		FlatVector::GetDataMutable<double>(output.data[3])[i] = row.f1;
 		FlatVector::GetDataMutable<int64_t>(output.data[4])[i] = row.clade_count;
@@ -756,7 +761,9 @@ void LineagesExecute(ClientContext &, TableFunctionInput &data_p, DataChunk &out
 		for (size_t r = 0; r < kRanks; r++) {
 			const uint32_t holder = lineages.holders[t][r];
 			SetText(output.data[r + 1], i,
-			        holder == miint::EmittedLineages::kNone ? nullptr : NameAtRank(state.labels[holder], r));
+			        holder == miint::EmittedLineages::kNone
+			            ? std::nullopt
+			            : std::optional<std::string_view>(*NameAtRank(state.labels[holder], r)));
 		}
 	}
 	state.next += count;
