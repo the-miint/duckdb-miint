@@ -610,6 +610,36 @@ WITH c AS (SELECT 1 AS x) SELECT * FROM tree_ancestors('nope', nodes_table := 'c
 tree_ancestors: 'c' is a common table expression
 
 statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_decorate('c', 'nope');
+----
+tree_decorate: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_decorate('nope', 'c');
+----
+tree_decorate: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_decorate_diagnostics('c', 'nope');
+----
+tree_decorate_diagnostics: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_decorate_diagnostics('nope', 'c');
+----
+tree_decorate_diagnostics: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_decorate_scores('c', 'nope');
+----
+tree_decorate_scores: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_decorate_scores('nope', 'c');
+----
+tree_decorate_scores: 'c' is a common table expression
+
+statement error
 WITH c AS (SELECT 1 AS x) SELECT * FROM tree_lca('c', 'nope');
 ----
 tree_lca: 'c' is a common table expression
@@ -618,6 +648,11 @@ statement error
 WITH c AS (SELECT 1 AS x) SELECT * FROM tree_lca('nope', 'c');
 ----
 tree_lca: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_lineages('c');
+----
+tree_lineages: 'c' is a common table expression
 
 statement error
 WITH c AS (SELECT 1 AS x) SELECT * FROM tree_nearest_tip('c', 'nope', 'nope');

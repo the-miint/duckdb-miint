@@ -412,6 +412,7 @@ list(
   src/TaxonomyDecorator.cpp
   src/TaxonomyStore.cpp
   src/tree_ancestors.cpp
+  src/tree_decorate.cpp
   src/tree_function_utils.cpp
   src/tree_lca.cpp
   src/tree_nearest_tip.cpp

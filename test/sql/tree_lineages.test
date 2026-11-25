@@ -1,0 +1,395 @@
+# name: test/sql/tree_lineages.test
+# description: tree_lineages gives each tip of a labeled tree its lineage from the labels on its path, reading each label strictly
+# group: [sql]
+
+require miint
+
+# A tip's lineage is read off the internal nodes above it: each label ("f__Bacillaceae;
+# g__Bacillus") names ranks, and a tip gets every rank some label on its path names, NULL for the
+# rest. tree_decorate writes such labels, and so do other tools (tax2tree, a Newick file from
+# elsewhere), so the reader takes any order of components and k__ for the domain, but refuses a
+# label it cannot read exactly, and a path that names one rank twice, rather than guess which
+# name a tip belongs to. The C++ reader and walk (ParseNodeLabel, EmitLineages) are tested in
+# test_TaxonomyDecorator.cpp; these tests hold the SQL function to them: where it finds labels,
+# which tips it returns and in what type, and that every rule is an error naming what broke.
+# tree_decorate.test runs it on decorated trees, the golden case and the Newick round trip.
+
+# =============================================================================
+# Labels in a Newick file's internal names, as another tool would write them. The read_newick
+# numbering (postorder) is pinned first, since the errors below name nodes by it.
+# =============================================================================
+
+statement ok
+COPY (SELECT '(((A1,A2)''g__G1;s__S1'',A3)''k__K; p__P; c__C; o__O; f__F'',((B1,B2)''c__Q1; o__; f__'',B3)''p__Q; d__D'',C1);')
+TO '{TEST_DIR}/lin_lt.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE lt AS SELECT * FROM read_newick('{TEST_DIR}/lin_lt.nwk');
+
+query ITI
+SELECT node_index, name, parent_index FROM lt ORDER BY node_index;
+----
+0	A1	2
+1	A2	2
+2	g__G1;s__S1	4
+3	A3	4
+4	k__K; p__P; c__C; o__O; f__F	11
+5	B1	7
+6	B2	7
+7	c__Q1; o__; f__	9
+8	B3	9
+9	p__Q; d__D	11
+10	C1	11
+11	(empty)	NULL
+
+# - Node 4's k__ is the domain; node 2's components need no space after the ';'.
+# - Node 9 names its phylum before its domain: components are assigned by their letter.
+# - Node 7's empty order and family, below its last named rank, name nothing.
+# - The root's '' is no label, so C1, under no other node, has no lineage at all.
+# Rows come by ascending node_index of the tip.
+query TTTTTTTTT
+SELECT * FROM tree_lineages('lt');
+----
+A1	K	P	C	O	F	G1	S1	NULL
+A2	K	P	C	O	F	G1	S1	NULL
+A3	K	P	C	O	F	NULL	NULL	NULL
+B1	D	Q	Q1	NULL	NULL	NULL	NULL	NULL
+B2	D	Q	Q1	NULL	NULL	NULL	NULL	NULL
+B3	D	Q	NULL	NULL	NULL	NULL	NULL	NULL
+C1	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+# The columns: the tip's id in the name column's type, then the taxonomy's eight rank columns.
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_lineages('lt'));
+----
+feature_id	VARCHAR
+domain	VARCHAR
+phylum	VARCHAR
+class	VARCHAR
+order	VARCHAR
+family	VARCHAR
+genus	VARCHAR
+species	VARCHAR
+strain	VARCHAR
+
+# A NULL internal name is no label, as '' is.
+statement ok
+CREATE TABLE lt_null AS SELECT node_index, NULLIF(name, '') AS name, parent_index FROM lt;
+
+query TTTTTTTTT
+SELECT * FROM tree_lineages('lt_null');
+----
+A1	K	P	C	O	F	G1	S1	NULL
+A2	K	P	C	O	F	G1	S1	NULL
+A3	K	P	C	O	F	NULL	NULL	NULL
+B1	D	Q	Q1	NULL	NULL	NULL	NULL	NULL
+B2	D	Q	Q1	NULL	NULL	NULL	NULL	NULL
+B3	D	Q	NULL	NULL	NULL	NULL	NULL	NULL
+C1	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+# =============================================================================
+# A label column. When the relation has one, it is where every internal node's label is read,
+# and name is never read as a label, even where label is NULL: a tree carries its labels in one
+# column, and a name that happens to look like a label (node 50's) is not one. A tip's label is
+# never read either, its name being its id: T9's would be an error and T1's would add a genus.
+# The rows are inserted out of order, and the node_index values are neither dense nor in name
+# order, so the output order is the tips' node_index order.
+# =============================================================================
+
+statement ok
+CREATE TABLE lt_lab AS SELECT * FROM (VALUES
+    (70, 'T5', 50, NULL),
+    (20, 'n1', 100, 'p__P; c__C'),
+    (60, 'T1', 50, 'g__Tip'),
+    (100, 'root', NULL, 'd__D'),
+    (41, 'T2', 20, NULL),
+    (50, 'p__Z', 100, NULL),
+    (35, 'T9', 20, 'junk')
+) AS v(node_index, name, parent_index, label);
+
+query TTTTTTTTT
+SELECT * FROM tree_lineages('lt_lab');
+----
+T9	D	P	C	NULL	NULL	NULL	NULL	NULL
+T2	D	P	C	NULL	NULL	NULL	NULL	NULL
+T1	D	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+T5	D	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+# =============================================================================
+# Id types. A BIGINT- or UUID-named tree keeps its type in feature_id; its internal names are
+# NULL (they cannot hold text), so its labels are in a label column.
+# =============================================================================
+
+statement ok
+CREATE TABLE lt_big AS SELECT node_index, name::BIGINT AS name, parent_index, label FROM (VALUES
+    (20, NULL, 100, 'p__P; c__C'),
+    (35, 9, 20, NULL),
+    (41, 2, 20, NULL),
+    (50, NULL, 100, NULL),
+    (60, 1, 50, NULL),
+    (70, 5, 50, NULL),
+    (100, NULL, NULL, 'd__D')
+) AS v(node_index, name, parent_index, label);
+
+query ITTTTTTTT
+SELECT * FROM tree_lineages('lt_big');
+----
+9	D	P	C	NULL	NULL	NULL	NULL	NULL
+2	D	P	C	NULL	NULL	NULL	NULL	NULL
+1	D	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+5	D	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_lineages('lt_big')) WHERE column_name = 'feature_id';
+----
+feature_id	BIGINT
+
+# Without a label column a typed tree has no labels: an internal node's number (node 50's 999) is
+# an id, not a label, so it is no error, and no tip gets a lineage.
+statement ok
+CREATE TABLE lt_big_nolab AS
+SELECT node_index, CASE WHEN node_index = 50 THEN 999 ELSE name END AS name, parent_index FROM lt_big;
+
+query ITTTTTTTT
+SELECT * FROM tree_lineages('lt_big_nolab');
+----
+9	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+2	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+1	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+5	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+statement ok
+CREATE TABLE lt_uuid AS
+SELECT node_index, ('00000000-0000-0000-0000-' || lpad(name::VARCHAR, 12, '0'))::UUID AS name, parent_index, label
+FROM lt_big;
+
+query TTT
+SELECT feature_id, domain, class FROM tree_lineages('lt_uuid');
+----
+00000000-0000-0000-0000-000000000009	D	C
+00000000-0000-0000-0000-000000000002	D	C
+00000000-0000-0000-0000-000000000001	D	NULL
+00000000-0000-0000-0000-000000000005	D	NULL
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_lineages('lt_uuid')) WHERE column_name = 'feature_id';
+----
+feature_id	UUID
+
+# =============================================================================
+# A rank named twice on a path. Decoration never nests two names at one rank, except where a
+# name was placed inside a clade already named deeper (an inversion, which tree_decorate_diagnostics
+# reports); another tool's labels can do it anywhere. Which name the tips below belong to is then
+# a guess, so it is an error, even when the two names are the same, unless the caller lets the
+# shallower name win, as tax2tree does.
+# =============================================================================
+
+# Node 2 repeats node 4's family with the same name.
+statement ok
+CREATE TABLE lt_rep_same AS
+SELECT node_index, CASE WHEN node_index = 2 THEN 'f__F; g__G1' ELSE name END AS name, parent_index FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_rep_same');
+----
+<REGEX>:.*tree_lineages: tip 'A1' has two names at family on its path: 'F' at node 4 and 'F' at node 2; pass allow_repeated_ranks := true to take the shallower.*
+
+query TTTTTTTTT
+SELECT * FROM tree_lineages('lt_rep_same', allow_repeated_ranks := true) WHERE feature_id IN ('A1', 'A2');
+----
+A1	K	P	C	O	F	G1	NULL	NULL
+A2	K	P	C	O	F	G1	NULL	NULL
+
+# Node 2 gives the family another name: the shallower, node 4's, wins.
+statement ok
+CREATE TABLE lt_rep AS
+SELECT node_index, CASE WHEN node_index = 2 THEN 'f__F2; g__G1' ELSE name END AS name, parent_index FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_rep');
+----
+<REGEX>:.*tree_lineages: tip 'A1' has two names at family on its path: 'F' at node 4 and 'F2' at node 2; pass allow_repeated_ranks := true to take the shallower.*
+
+query TTTTTTTTT
+SELECT * FROM tree_lineages('lt_rep', allow_repeated_ranks := true) WHERE feature_id IN ('A1', 'A2', 'A3');
+----
+A1	K	P	C	O	F	G1	NULL	NULL
+A2	K	P	C	O	F	G1	NULL	NULL
+A3	K	P	C	O	F	NULL	NULL	NULL
+
+statement error
+SELECT * FROM tree_lineages('lt_rep', allow_repeated_ranks := false);
+----
+<REGEX>:.*tree_lineages: tip 'A1' has two names at family on its path.*
+
+# A NULL allow_repeated_ranks is false, as every BOOLEAN option reads it.
+statement error
+SELECT * FROM tree_lineages('lt_rep', allow_repeated_ranks := NULL);
+----
+<REGEX>:.*tree_lineages: tip 'A1' has two names at family on its path.*
+
+# =============================================================================
+# Errors: one per rule, each naming what broke.
+# =============================================================================
+
+# Labels are read strictly (each a rank letter, two underscores and a name, with no gap), and an
+# error names the node, the label and the component.
+statement ok
+CREATE TABLE lt_bad AS
+SELECT node_index, CASE WHEN node_index = 7 THEN 'x__Bad' ELSE name END AS name, parent_index FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_bad');
+----
+<REGEX>:.*tree_lineages: the label of node 7 in tree 'lt_bad' cannot be read: label "x__Bad": component "x__Bad" has an unknown rank letter.*
+
+# A support value where a label would be: not a label, and not silently skipped.
+statement ok
+CREATE TABLE lt_support AS
+SELECT node_index, CASE WHEN node_index = 9 THEN '95' ELSE name END AS name, parent_index FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_support');
+----
+<REGEX>:.*tree_lineages: the label of node 9 in tree 'lt_support' cannot be read: label "95": component "95" is not a rank letter, two underscores and a name.*
+
+# A rank left out between two named ones is a gap.
+statement ok
+CREATE TABLE lt_gap AS
+SELECT node_index, CASE WHEN node_index = 4 THEN 'p__P; o__O' ELSE name END AS name, parent_index FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_gap');
+----
+<REGEX>:.*tree_lineages: the label of node 4 in tree 'lt_gap' cannot be read: label "p__P; o__O": component "o__O" has no class above it in the label: a gap.*
+
+# So is an empty name above a named rank.
+statement ok
+CREATE TABLE lt_gap_empty AS
+SELECT node_index, CASE WHEN node_index = 4 THEN 'p__P; c__; o__O' ELSE name END AS name, parent_index FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_gap_empty');
+----
+<REGEX>:.*tree_lineages: the label of node 4 in tree 'lt_gap_empty' cannot be read: label "p__P; c__; o__O": component "c__" has an empty name, but the label names a deeper rank: a gap.*
+
+# k__ and d__ both name the domain, so one label cannot give both.
+statement ok
+CREATE TABLE lt_kd AS
+SELECT node_index, CASE WHEN node_index = 9 THEN 'k__K; d__D' ELSE name END AS name, parent_index FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_kd');
+----
+<REGEX>:.*tree_lineages: the label of node 9 in tree 'lt_kd' cannot be read: label "k__K; d__D": component "d__D" gives a rank the label already has.*
+
+# A tip's name is its id, so it must be there, and no two tips may share one: two rows with one
+# feature_id would leave a reader unable to tell which lineage is that feature's.
+statement ok
+CREATE TABLE lt_dup AS SELECT node_index, CASE WHEN name = 'A2' THEN 'A1' ELSE name END AS name, parent_index FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_dup');
+----
+<REGEX>:.*tree_lineages: tip name 'A1' is on 2 tips of the tree 'lt_dup'.*
+
+statement ok
+CREATE TABLE lt_null_tip AS SELECT node_index, CASE WHEN name = 'C1' THEN NULL ELSE name END AS name, parent_index FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_null_tip');
+----
+<REGEX>:.*tree_lineages: the tip with node_index 10 in tree 'lt_null_tip' has a NULL name.*
+
+statement ok
+CREATE TABLE lt_empty_tip AS SELECT node_index, CASE WHEN name = 'C1' THEN '' ELSE name END AS name, parent_index FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_empty_tip');
+----
+<REGEX>:.*tree_lineages: the tip with node_index 10 in tree 'lt_empty_tip' has an empty name.*
+
+# The schema.
+statement ok
+CREATE TABLE lt_no_parent AS SELECT node_index, name FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_no_parent');
+----
+<REGEX>:.*lt_no_parent.*parent_index.*
+
+statement ok
+CREATE TABLE lt_no_name AS SELECT node_index, parent_index, label FROM lt_lab;
+
+statement error
+SELECT * FROM tree_lineages('lt_no_name');
+----
+<REGEX>:.*tree_lineages: tree table 'lt_no_name' has no 'name' column.*
+
+statement ok
+CREATE TABLE lt_int_name AS SELECT node_index, parent_index, name::INTEGER AS name, label FROM lt_big;
+
+statement error
+SELECT * FROM tree_lineages('lt_int_name');
+----
+<REGEX>:.*tree_lineages: tip names must be VARCHAR, BIGINT, or UUID, but they are INTEGER.*
+
+statement ok
+CREATE TABLE lt_int_label AS SELECT *, 7 AS label FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_int_label');
+----
+<REGEX>:.*tree_lineages: tree table 'lt_int_label' column 'label' must be VARCHAR, got INTEGER.*
+
+statement ok
+CREATE TABLE lt_two_roots AS
+SELECT node_index, name, CASE WHEN node_index = 9 THEN NULL ELSE parent_index END AS parent_index FROM lt;
+
+statement error
+SELECT * FROM tree_lineages('lt_two_roots');
+----
+<REGEX>:.*tree_lineages: the tree 'lt_two_roots' cannot be.*
+
+statement error
+SELECT * FROM tree_lineages(NULL);
+----
+<REGEX>:.*tree_lineages: the tree must be a relation name, not NULL.*
+
+# =============================================================================
+# Output types are fixed at bind. A view can change type without a catalog change (one over a file
+# that is rewritten, under a prepared statement), so each read checks its types against the bound
+# ones: an id read in another type would be emitted under the wrong one, and a label column read
+# as text it no longer holds would be read wrongly.
+# =============================================================================
+
+statement ok
+COPY (SELECT * FROM lt_big) TO '{TEST_DIR}/lin_prep_tree.csv';
+
+statement ok
+CREATE VIEW prep_lt AS SELECT * FROM read_csv('{TEST_DIR}/lin_prep_tree.csv');
+
+statement ok
+PREPARE prep_lin AS SELECT feature_id, class FROM tree_lineages('prep_lt') WHERE feature_id = 9;
+
+query IT
+EXECUTE prep_lin;
+----
+9	C
+
+statement ok
+COPY (SELECT node_index, CASE WHEN name IS NOT NULL THEN 'x' || name END AS name, parent_index, label FROM lt_big)
+TO '{TEST_DIR}/lin_prep_tree.csv';
+
+statement error
+EXECUTE prep_lin;
+----
+<REGEX>:.*tree_lineages: column 'name' of tree table 'prep_lt' is VARCHAR now but was BIGINT when the statement was bound.*
+
+statement ok
+COPY (SELECT node_index, name, parent_index, length(label) AS label FROM lt_big) TO '{TEST_DIR}/lin_prep_tree.csv';
+
+statement error
+EXECUTE prep_lin;
+----
+<REGEX>:.*tree_lineages: column 'label' of tree table 'prep_lt' is BIGINT now but was VARCHAR when the statement was bound.*

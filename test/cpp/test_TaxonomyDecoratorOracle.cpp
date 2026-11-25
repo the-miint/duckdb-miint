@@ -4,6 +4,10 @@
 // fold as joins and window functions. The C++ finds a subtree by preorder ranges and binary
 // searches, and a name's nodes by walking up from its lowest ones, so an indexing off-by-one
 // or a missed candidate cannot hide in both.
+//
+// The last test holds the SQL functions to the C++ stages on the same kind of cases: what
+// tree_decorate_scores, tree_decorate and tree_lineages return must be what AssignNames, Decorate
+// and EmitLineages give, under the tree's own node_index values.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -11,12 +15,14 @@
 #include "TaxonomyStore.hpp"
 #include "taxonomy_decorator_fixtures.hpp"
 
+#include "duckdb/common/types/value.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <random>
 #include <string>
 #include <tuple>
@@ -294,5 +300,194 @@ TEST_CASE("AssignNames agrees with a relational assignment", "[taxonomy_decorato
 		const auto assignment = AssignNames(build_index(trial.c, store), trial.min_count);
 		REQUIRE(assignment.Scores() == trial.winners);
 		REQUIRE(assignment.NotPlaced() == trial.unassigned);
+	}
+}
+
+namespace {
+
+// The tree's node_index for node v. Not v itself, so a dense index emitted in its place cannot
+// pass; increasing in v, since sibling order (ascending node_index) decides the fold's postorder
+// tie-break, and the C++ runs on the case's own numbering.
+int64_t NodeId(uint32_t v) {
+	return 3 * int64_t(v) + 10;
+}
+
+std::string Quote(const std::string &text) {
+	std::string out = "'";
+	for (const char ch : text) {
+		out += ch;
+		if (ch == '\'') {
+			out += '\'';
+		}
+	}
+	return out + "'";
+}
+
+// A cell as text, NULL as a marker no value here can be, so rows compare and print alike.
+constexpr const char *kNull = "<NULL>";
+std::string Cell(const duckdb::Value &value) {
+	return value.IsNull() ? kNull : value.ToString();
+}
+
+using Rows = std::vector<std::vector<std::string>>;
+
+// A query's rows, in the order it returns them.
+Rows Query(duckdb::Connection &con, const std::string &sql) {
+	auto result = con.Query(sql);
+	INFO(sql << ": " << result->GetError());
+	REQUIRE_FALSE(result->HasError());
+	Rows rows;
+	while (auto chunk = result->Fetch()) {
+		for (duckdb::idx_t row = 0; row < chunk->size(); row++) {
+			std::vector<std::string> cells;
+			for (duckdb::idx_t col = 0; col < chunk->ColumnCount(); col++) {
+				cells.push_back(Cell(chunk->GetValue(col, row)));
+			}
+			rows.push_back(std::move(cells));
+		}
+	}
+	return rows;
+}
+
+// Replaces dtree and dtax with one case: every node with its parent and, on a tip, the name the
+// case's rows give it (T<v>, whether or not it has a row), internal nodes unnamed; and every
+// taxonomy row.
+void LoadRelations(duckdb::Connection &con, const TaxonomyCase &c) {
+	Exec(con, "DELETE FROM dtree");
+	Exec(con, "DELETE FROM dtax");
+	const auto internal = has_child(c.tree);
+	std::string nodes = "INSERT INTO dtree VALUES ";
+	for (uint32_t v = 0; v < c.tree.parent.size(); v++) {
+		const uint32_t parent = c.tree.parent[v];
+		nodes += (v ? ", (" : "(") + std::to_string(NodeId(v)) + ", " +
+		         (internal[v] ? std::string("NULL") : Quote("T" + std::to_string(v))) + ", " +
+		         (parent == kNoParent ? std::string("NULL") : std::to_string(NodeId(parent))) + ")";
+	}
+	Exec(con, nodes);
+	if (c.rows.empty()) {
+		return;
+	}
+	std::string rows = "INSERT INTO dtax VALUES ";
+	for (size_t i = 0; i < c.rows.size(); i++) {
+		rows += (i ? ", (" : "(") + Quote(c.rows[i].feature_id);
+		for (const auto &name : c.rows[i].ranks) {
+			rows += ", " + (name ? Quote(*name) : std::string("NULL"));
+		}
+		rows += ")";
+	}
+	Exec(con, rows);
+}
+
+// What the SQL functions should return for one case and min_count, from the C++ stages.
+struct SqlExpected {
+	size_t trial;
+	uint32_t min_count;
+	// tree_decorate_scores: AssignNames' scores, in its order.
+	Rows scores;
+	// tree_decorate's node_index, name, parent_index, is_tip and label: every node, by node_index;
+	// tips keep their names, internal nodes get '' and Decorate's label (NULL when it is empty).
+	Rows nodes;
+	// tree_lineages on that output, the shallower name winning: EmitLineages' holders, as names.
+	Rows lineages;
+	// Whether some path names a rank twice, so tree_lineages must refuse it by default.
+	bool repeats;
+};
+
+SqlExpected ExpectedFromStages(size_t trial, const TaxonomyCase &c, uint32_t min_count) {
+	TaxonomyStore store(c.rows);
+	const auto result = Decorate(build_index(c, store), store, min_count);
+	SqlExpected out {trial, min_count, {}, {}, {}, false};
+	for (const auto &s : result.assignment.Scores()) {
+		out.scores.push_back({kLineageRanks[s.rank].column, store.NameText(s.rank, s.name),
+		                      std::to_string(NodeId(s.node)),
+		                      Cell(duckdb::Value::DOUBLE(F1Score::ScoreForReport(s.c, s.m, s.total))),
+		                      std::to_string(s.c), std::to_string(s.m), std::to_string(s.total)});
+	}
+	const auto internal = has_child(c.tree);
+	const uint32_t n = static_cast<uint32_t>(c.tree.parent.size());
+	std::vector<std::vector<LabelPart>> parts(n);
+	for (uint32_t v = 0; v < n; v++) {
+		const uint32_t parent = c.tree.parent[v];
+		std::string label;
+		if (internal[v]) {
+			label = FormatLabel(result.labels[v], store);
+			for (const auto &rank_name : result.labels[v]) {
+				parts[v].push_back({rank_name.rank, store.NameText(rank_name.rank, rank_name.name)});
+			}
+		}
+		out.nodes.push_back({std::to_string(NodeId(v)), internal[v] ? "" : "T" + std::to_string(v),
+		                     parent == kNoParent ? kNull : std::to_string(NodeId(parent)),
+		                     internal[v] ? "false" : "true", label.empty() ? kNull : label});
+	}
+	const auto lineages = EmitLineages(TreeIndex::Build(c.tree.parent, c.tree.length), parts);
+	for (size_t i = 0; i < lineages.tips.size(); i++) {
+		std::vector<std::string> row {"T" + std::to_string(lineages.tips[i])};
+		for (size_t r = 0; r < kRankCount; r++) {
+			const std::string name = HolderName(parts, lineages.holders[i][r], r);
+			row.push_back(name.empty() ? kNull : name);
+		}
+		out.lineages.push_back(std::move(row));
+	}
+	out.repeats = !lineages.repeats.empty();
+	return out;
+}
+
+} // namespace
+
+// The SQL functions must return what the stages give on random cases: the scores in
+// AssignNames' order, every row of the tree with Decorate's labels, and the lineages
+// EmitLineages reads from them. Every expected value is computed first, and the cases must reach
+// enough of each kind of result for agreement to mean something, which holds whatever state the
+// SQL functions are in.
+TEST_CASE("tree_decorate, tree_decorate_scores and tree_lineages agree with the stages", "[taxonomy_decorator]") {
+	std::vector<TaxonomyCase> cases;
+	std::vector<SqlExpected> expected;
+	std::mt19937 rng(20261124);
+	size_t scored = 0, labeled = 0, with_repeats = 0;
+	for (size_t trial = 0; trial < 40; trial++) {
+		const uint32_t n = std::uniform_int_distribution<uint32_t>(1, 50)(rng);
+		cases.push_back(random_taxonomy_case(rng, n));
+		for (uint32_t min_count = 1; min_count <= 3; min_count++) {
+			expected.push_back(ExpectedFromStages(trial, cases.back(), min_count));
+			const auto &e = expected.back();
+			scored += e.scores.size();
+			labeled += std::count_if(e.nodes.begin(), e.nodes.end(), [](const auto &row) { return row[4] != kNull; });
+			with_repeats += e.repeats;
+		}
+	}
+	INFO("scored " << scored << ", labeled " << labeled << ", with repeats " << with_repeats << " of "
+	               << expected.size());
+	CHECK(scored > 300);
+	CHECK(labeled > 300);
+	CHECK(with_repeats > 0);
+	CHECK(with_repeats < expected.size());
+
+	duckdb::DuckDB db(nullptr);
+	duckdb::Connection con(db);
+	Exec(con, "CREATE TABLE dtree (node_index BIGINT, name VARCHAR, parent_index BIGINT)");
+	Exec(con,
+	     "CREATE TABLE dtax (feature_id VARCHAR, domain VARCHAR, phylum VARCHAR, class VARCHAR, \"order\" VARCHAR, "
+	     "family VARCHAR, genus VARCHAR, species VARCHAR, strain VARCHAR)");
+	std::optional<size_t> loaded;
+	for (const auto &e : expected) {
+		INFO("trial " << e.trial << ", " << cases[e.trial].tree.parent.size() << " nodes, min_count " << e.min_count);
+		if (loaded != e.trial) {
+			LoadRelations(con, cases[e.trial]);
+			loaded = e.trial;
+		}
+		const std::string args = "('dtree', 'dtax', min_count := " + std::to_string(e.min_count) + ")";
+		REQUIRE(Query(con, "SELECT * FROM tree_decorate_scores" + args) == e.scores);
+		REQUIRE(Query(con, "SELECT node_index, name, parent_index, is_tip, label FROM tree_decorate" + args) ==
+		        e.nodes);
+
+		Exec(con, "CREATE OR REPLACE TABLE ddec AS SELECT * FROM tree_decorate" + args);
+		REQUIRE(Query(con, "SELECT * FROM tree_lineages('ddec', allow_repeated_ranks := true)") == e.lineages);
+		if (e.repeats) {
+			auto refused = con.Query("SELECT * FROM tree_lineages('ddec')");
+			REQUIRE(refused->HasError());
+			CHECK(refused->GetError().find("has two names at") != std::string::npos);
+		} else {
+			REQUIRE(Query(con, "SELECT * FROM tree_lineages('ddec')") == e.lineages);
+		}
 	}
 }
