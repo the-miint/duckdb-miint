@@ -29,10 +29,10 @@ struct TaxonomyColumns {
 // misspelled rank column is reported as that rank's column missing.
 TaxonomyColumns BindTaxonomyColumns(const char *fn, const std::string &taxonomy, const TableOrViewColumns &columns);
 
-// The taxonomy's rows, in the relation's order, ids as text (ReadRelation, which names the
-// relation with `kind`). A NULL id is "" with id_null set, since its text cannot tell it from an
-// empty VARCHAR id.
+// The taxonomy's rows, in the relation's order, ids as text (ReadRelation, whose type-change error
+// names it "taxonomy '<name>'"). A NULL id is "" with id_null set, since its text cannot tell it
+// from an empty VARCHAR id.
 void ReadTaxonomy(ClientContext &context, const char *fn, const std::string &taxonomy, const TaxonomyColumns &columns,
-                  const char *kind, std::vector<miint::TaxonomyRow> &rows, std::vector<bool> &id_null);
+                  std::vector<miint::TaxonomyRow> &rows, std::vector<bool> &id_null);
 
 } // namespace duckdb

@@ -72,7 +72,7 @@ unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &in
 unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<BindData>();
 	auto state = make_uniq<GlobalState>();
-	ReadTaxonomy(context, kFn, bind.taxonomy, bind.columns, nullptr, state->rows, state->id_null);
+	ReadTaxonomy(context, kFn, bind.taxonomy, bind.columns, state->rows, state->id_null);
 
 	const auto &rows = state->rows;
 	auto &violations = state->violations;

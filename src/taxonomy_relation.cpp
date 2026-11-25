@@ -34,7 +34,7 @@ TaxonomyColumns BindTaxonomyColumns(const char *fn, const std::string &taxonomy,
 }
 
 void ReadTaxonomy(ClientContext &context, const char *fn, const std::string &taxonomy, const TaxonomyColumns &columns,
-                  const char *kind, std::vector<miint::TaxonomyRow> &rows, std::vector<bool> &id_null) {
+                  std::vector<miint::TaxonomyRow> &rows, std::vector<bool> &id_null) {
 	constexpr size_t kRanks = miint::kLineageRanks.size();
 	std::vector<std::pair<std::string, LogicalType>> read {{SQLIdentifier::ToString("feature_id"), columns.id_type}};
 	for (size_t r = 0; r < kRanks; r++) {
@@ -62,7 +62,7 @@ void ReadTaxonomy(ClientContext &context, const char *fn, const std::string &tax
 			    id_null.push_back(nulls[i]);
 		    }
 	    },
-	    kind);
+	    "taxonomy");
 }
 
 } // namespace duckdb

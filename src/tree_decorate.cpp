@@ -466,7 +466,13 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 	{
 		std::vector<miint::TaxonomyRow> rows;
 		std::vector<bool> id_null;
-		ReadTaxonomy(context, kFn, bind.taxonomy, bind.taxonomy_columns, "taxonomy", rows, id_null);
+		ReadTaxonomy(context, kFn, bind.taxonomy, bind.taxonomy_columns, rows, id_null);
+		// TaxonomyStore sees a NULL id as the empty text it was read as, so it is named here.
+		const auto null_id = std::find(id_null.begin(), id_null.end(), true);
+		if (null_id != id_null.end()) {
+			throw InvalidInputException("%s: taxonomy '%s': row %d has a NULL feature_id", kFn, bind.taxonomy,
+			                            static_cast<int64_t>(null_id - id_null.begin() + 1));
+		}
 		try {
 			store.emplace(rows, bind.bad_name_tokens);
 		} catch (const std::invalid_argument &e) {
