@@ -982,12 +982,11 @@ TEST_CASE("ResolveRunsBatch: UNKNOWN-type falls back to per-accession fetch", "[
 	}
 }
 
-// ---- ENAPortalRowStream: read_ena's batched run search (#447) ----
+// ---- ENAPortalRowStream: read_ena's batched run search ----
 //
-// read_ena given a list used to send one Portal search per accession under ENA's
-// ~3 req/s cap (11,000 runs took 1h45m). These tests pin that a list of runs is
-// fetched ceil(N / batch) requests at a time, and that the rows a user gets are the
-// same rows, in the same order, the per-accession path gives.
+// These tests pin that a list of N runs is fetched in ceil(N / batch) requests, and
+// that the rows a user gets are the same rows, in the same order, the per-accession
+// path gives.
 
 // A Portal stand-in answering result=read_run searches as ENA does: run_accession="X"
 // and run_accession IN ("X",...) give the rows of the known runs asked for, and

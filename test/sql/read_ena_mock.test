@@ -13,10 +13,9 @@ require-env MIINT_ENA_PORTAL_URL_BASE
 # run_tests.sh points the Portal API at test/scripts/ena_webin_mock.py, which answers
 # read_run searches by run_accession, single or "IN (...)", for ERR1074767 and
 # ERR9999999, and with no rows for any other run. A list of runs is searched in
-# batches (#447): the last queries below check that through the mock's per-run search
-# counts, and the ENAPortalRowStream tests in test/cpp/test_ENAClient.cpp pin the request
-# count for each batch size. The live tests of the same function run only with
-# MIINT_ENA_LIVE_TEST=1 (read_ena.test).
+# batches: the last queries below check that through the mock's per-run search counts,
+# and the C++ tests of ENAPortalRowStream pin the request count for each batch size. The
+# live tests of the same function run only with MIINT_ENA_LIVE_TEST=1.
 
 # A lone run takes the single-accession search.
 query III

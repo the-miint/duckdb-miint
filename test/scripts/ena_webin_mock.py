@@ -36,7 +36,8 @@ Behavior:
         keep round-tripping without rewriting their attribute MAPs.
 
   - On GET to /portal/api/search with `result=read_run` and a
-    `run_accession` query (read_ena_sequences), answers the read_run row of
+    `run_accession` query, single or `IN (...)` (read_ena_sequences, and
+    read_ena for a list of runs), answers the read_run row of
     each queried run in _READ_RUNS, with fastq_ftp pointing back
     at this mock's /fastq/ and the size and md5 computed from the file. The
     aspera and submitted-file fields are empty, so nothing reaches EBI.
