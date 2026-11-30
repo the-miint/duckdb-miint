@@ -56,6 +56,15 @@ run-failure policy shared with `read_ena_sequences`, and filling the output vect
   blobs, and the next unit's, are hinted to the pool as soon as it is claimed. Closing a run drops
   its blocks; destroying the pool drops its queue and waits only for requests in flight, which is
   what stops a `LIMIT`. A WASM build without threads reads ranges directly instead.
+  `read_sra` on a URL goes through the same pool. `miint_sra_fetch_block_size` lowers the block
+  size for tests (the committed fixtures each fit in one 2 MiB block).
+- **Finding a run.** `read_ncbi_sra_sequences` builds the object's URL from the accession
+  (`miint_sra_run_url`, default `https://sra-pub-run-odp.s3.amazonaws.com/sra/{acc}/{acc}`) rather
+  than asking NCBI's SRA Data Locator (`locate.ncbi.nlm.nih.gov/sdl/2/retrieve`). For a public run
+  the locator returns exactly this URL (checked for DRR274142 on 2026-11-30), so a call would add a
+  request per run and a second service that can fail, for no other location. A run absent from
+  the bucket answers 404 and is skipped or fails as any run that cannot be opened. What the
+  locator would add is the object's md5, which the reader does not use.
 - **Interrupts.** A reader waiting for a block checks DuckDB's interrupt every 100 ms
   (`INTERRUPT_POLL_INTERVAL`), so Ctrl-C and `max_execution_time` end its wait. A request already
   in flight inside httpfs cannot be cancelled: the query returns once httpfs gives up on it, after
@@ -77,6 +86,13 @@ On a campus network, SRR7761321 (1.35 GB `.sra`, 20.25 million spots), with
   that day. `read_sra` on the local file took 6-8 s. `LIMIT 10` returned in about 6 s, having
   received about 110 MB.
 
+On 2026-11-30, from a host where one range request to the bucket took about 0.4 s on a new
+connection, `read_ncbi_sra_sequences` read DRR274142 (15 MB) in 2.6-3.1 s and SRR32306058 (49 MB)
+in 5.1-5.5 s at 8 to 32 threads (6.2 s at 4, 4.6 s and 14.3 s at 1), where `curl` downloaded the
+objects in 1.9-2.6 s and 6.1-8.4 s. Before the pool, `read_sra` on their URLs took 48 s (436
+sequential range requests) and 23 s (#510). Both runs' rows equal `read_sra`'s on the downloaded
+files.
+
 ## Tests
 
 - C++ (`[sra]`): each layer against the fixtures, with expected values read independently, and
@@ -84,5 +100,9 @@ On a campus network, SRR7761321 (1.35 GB `.sra`, 20.25 million spots), with
 - `read_sra.test`: `read_fastx` over the oracles equals `read_sra`, in both modes.
 - `read_sra_fastq_render.test`: the rows rendered as FASTQ match the md5 of every oracle file.
 - `read_sra_real_data.test` (`SRA_REAL_DATA`): two whole real runs against `fasterq-dump`'s md5s.
-- `read_ncbi_sra_sequences_mock.test`: the remote path against the test server, equal to `read_sra`.
+- `read_ncbi_sra_sequences_mock.test`: the remote path against the test server, equal to `read_sra`,
+  and each refusal with `read_sra`'s message.
+- `read_ncbi_sra_sequences_concurrency.test`: through the test server's `/track/` paths, which
+  hold each range request and count those in flight, a remote read keeps several requests in
+  flight (one on one thread) and its rows, read across 16 KiB blocks, equal `read_sra`'s.
 - `read_ncbi_sra_sequences_live.test` (`SRA_AWS_AVAILABLE`, nightly): NCBI's bucket itself.
