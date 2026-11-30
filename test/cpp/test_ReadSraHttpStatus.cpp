@@ -45,8 +45,11 @@ TEST_CASE("read_sra keeps the HTTP status of a failed fetch", "[read_sra][.httpf
 	auto load = con.Query("LOAD httpfs");
 	INFO((load->HasError() ? load->GetError() : std::string()));
 	REQUIRE_FALSE(load->HasError());
-	// One retry, so the 503 case spends httpfs's retries (the case a caller meets) in seconds, not a minute.
-	REQUIRE_FALSE(con.Query("SET http_retries = 1")->HasError());
+	// One quick retry: the 503 case still spends httpfs's retries, as a caller meets it, without the default
+	// backoff's half minute.
+	for (auto sql : {"SET http_retries = 1", "SET http_retry_wait_ms = 1", "SET http_retry_backoff = 1"}) {
+		REQUIRE_FALSE(con.Query(sql)->HasError());
+	}
 
 	const FetchFailure failures[] = {
 	    {"no object at the URL: the caller tries another source", "/sra/SRR0000000.sra", "SRR0000000", "404"},
