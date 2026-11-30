@@ -1,0 +1,70 @@
+// read_sra rewords a remote run's failed fetch as its own error, naming the run. A caller fetching runs from more
+// than one source decides what to do from the failure's HTTP status: a 404 means this source has no object for the
+// run, so it tries the next source; a 503 is transient, so it retries later. Recorded as permanent, a transient
+// failure loses the run. The status must therefore survive the rewording as httpfs's HTTPException carries it: as
+// `status_code` in the error's extra info, on an error still typed HTTP, since that is where clients read it
+// (duckdb-python's HTTPException.status_code is filled only for HTTP errors). Otherwise the only way to tell the two
+// apart is to parse the message, whose wording is no contract.
+//
+// The SQL test runner compares messages only, so these checks need the error object. They need httpfs installed
+// under HOME and the range server (test/scripts/range_http_server.py) at MIINT_HTTPS_TEST_URL, so they are hidden
+// from a plain run; run_tests.sh's httpfs pass runs them by their tag.
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include "duckdb/common/error_data.hpp"
+#include "duckdb/main/connection.hpp"
+#include "duckdb/main/database.hpp"
+
+#include <cstdlib>
+#include <string>
+
+namespace {
+
+using namespace duckdb;
+using Catch::Matchers::StartsWith;
+
+struct FetchFailure {
+	std::string why;
+	std::string path;
+	std::string accession;
+	std::string status_code;
+};
+
+} // namespace
+
+TEST_CASE("read_sra keeps the HTTP status of a failed fetch", "[read_sra][.httpfs]") {
+	const char *base = std::getenv("MIINT_HTTPS_TEST_URL");
+	if (base == nullptr || *base == '\0') {
+		// Selected by its tag, so its server must be there: a skip would hide that it never ran.
+		FAIL("MIINT_HTTPS_TEST_URL is not set; run_tests.sh's httpfs pass sets it and runs this test");
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto load = con.Query("LOAD httpfs");
+	INFO((load->HasError() ? load->GetError() : std::string()));
+	REQUIRE_FALSE(load->HasError());
+	// One retry, so the 503 case spends httpfs's retries (the case a caller meets) in seconds, not a minute.
+	REQUIRE_FALSE(con.Query("SET http_retries = 1")->HasError());
+
+	const FetchFailure failures[] = {
+	    {"no object at the URL: the caller tries another source", "/sra/SRR0000000.sra", "SRR0000000", "404"},
+	    // Answered to every request, so it is still the status once httpfs's retries are spent.
+	    {"service unavailable: the caller retries", "/status/503/sra/SRR4439672.sra", "SRR4439672", "503"},
+	};
+	for (const auto &f : failures) {
+		DYNAMIC_SECTION(f.status_code << ", " << f.why) {
+			auto result = con.Query("SELECT count(*) FROM read_sra('" + std::string(base) + f.path + "')");
+			REQUIRE(result->HasError());
+			const auto &error = result->GetErrorObject();
+			INFO(error.Message());
+			// Still read_sra's error, naming the run, with its wording unchanged.
+			CHECK_THAT(error.RawMessage(), StartsWith("read_sra: " + f.accession + ": "));
+			CHECK(error.Type() == ExceptionType::HTTP);
+			const auto status = error.ExtraInfo().find("status_code");
+			REQUIRE(status != error.ExtraInfo().end());
+			CHECK(status->second == f.status_code);
+		}
+	}
+}
