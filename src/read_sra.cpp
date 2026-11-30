@@ -126,7 +126,7 @@ struct WorkUnit {
 // Opens a run. A remote one is read through the scan's fetch pool, created with the first: one
 // pool for every run, sized from DuckDB's threads setting, so neither the threads nor the cache
 // grow with the number of runs (SraFetchPool). Called under the scan's lock.
-std::shared_ptr<const SraTable> OpenTable(ClientContext &context, const std::string &location,
+std::shared_ptr<const SraTable> OpenTable(ClientContext &context, const std::string &location, size_t block_size,
                                           std::shared_ptr<SraFetchPool> &pool) {
 	auto &fs = FileSystem::GetFileSystem(context);
 	std::shared_ptr<const SraByteSource> source;
@@ -141,6 +141,7 @@ std::shared_ptr<const SraTable> OpenTable(ClientContext &context, const std::str
 			// columns (bases and qualities); the cache holds each walk's current and previous
 			// block and its read-ahead: 72 MB per thread, at most 1 GiB in all.
 			SraFetchPool::Options options;
+			options.block_size = block_size;
 			idx_t threads = std::max<idx_t>(1, TaskScheduler::GetScheduler(context).NumberOfThreads());
 			// 32 requests in flight matched a 32-way plain download of the object; more were not
 			// measured (docs/internals/sra-reader.md, "Measurements"), so more threads open no more
@@ -183,6 +184,7 @@ struct GlobalState : public GlobalTableFunctionState {
 	std::string first_skip_error;
 	// Shared by every remote run of the scan; created with the first (OpenTable).
 	std::shared_ptr<SraFetchPool> fetch_pool;
+	size_t fetch_block_size = SraFetchPool::Options().block_size;
 
 	idx_t MaxThreads() const override {
 		// A run is split into many units, so even one run uses several threads, up to DuckDB's
@@ -211,7 +213,7 @@ struct GlobalState : public GlobalTableFunctionState {
 			run->location = input.location;
 			run->accession = input.accession;
 			try {
-				run->table = OpenTable(context, input.location, fetch_pool);
+				run->table = OpenTable(context, input.location, fetch_block_size, fetch_pool);
 				ClassifyRun(GatherRunFacts(*run->table));
 				run->prefetcher = std::make_unique<SpotReader>(run->table);
 				next_row = run->prefetcher->FirstRow();
@@ -434,6 +436,15 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	if (unit > 0) {
 		// Capped far above any run's spot count, so row arithmetic cannot overflow.
 		state->spots_per_unit = std::min<idx_t>(unit, idx_t(1) << 40);
+	}
+	idx_t block = GetNonNegativeOption(context, "miint_sra_fetch_block_size", 0, "0 uses the default");
+	if (block > state->fetch_block_size) {
+		// The cache's bound is set in blocks (OpenTable): larger blocks would raise its memory, and
+		// 2 MiB was measured to keep every request busy.
+		throw InvalidInputException("miint_sra_fetch_block_size must be at most %llu", idx_t(state->fetch_block_size));
+	}
+	if (block > 0) {
+		state->fetch_block_size = block;
 	}
 	return std::move(state);
 }

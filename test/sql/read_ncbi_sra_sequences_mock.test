@@ -130,3 +130,26 @@ statement error
 SELECT count(*) FROM read_ncbi_sra_sequences(['SRR4424282', 'SRR26779001']);
 ----
 read_ncbi_sra_sequences: SRR26779001: cSRA (aligned reads
+
+# Each refusal read_sra makes, read_ncbi_sra_sequences makes with the same error: a caller (such as
+# one falling back to ENA) tells what a run is from the message, so it must not depend on how the
+# run was fetched. cSRA is above; the run's unknown encodings are refused by the same
+# classification (test/cpp/test_SraRun.cpp, which crafts them).
+statement error
+SELECT count(*) FROM read_ncbi_sra_sequences('SRR2513321');
+----
+read_ncbi_sra_sequences: SRR2513321: a PacBio or Nanopore database with a CONSENSUS table
+
+statement error
+SELECT count(*) FROM read_ncbi_sra_sequences('SRR882123');
+----
+read_ncbi_sra_sequences: SRR882123: table type 'NCBI:SRA:_454_:tbl:v2#1.0.7' is not supported
+
+# NCBI serves SRA Lite under its own name; the fixture's copy ends in .sralite.
+statement ok
+SET miint_sra_run_url = '{MIINT_HTTPS_TEST_URL}/sra/{acc}.sralite';
+
+statement error
+SELECT count(*) FROM read_ncbi_sra_sequences('SRR4424282');
+----
+read_ncbi_sra_sequences: SRR4424282: SRA Lite (no original qualities) is not supported

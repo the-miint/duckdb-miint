@@ -391,6 +391,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                 "Spots per read_sra work unit, the unit of parallel decoding. 0 uses the default "
 	                                 "(131072).",
 	                                 LogicalType::BIGINT, Value::BIGINT(0));
+	// Bytes per range request when a remote .sra is read. Tests lower it to spread a small fixture
+	// over many blocks fetched at once.
+	ena_db_config.AddExtensionOption("miint_sra_fetch_block_size",
+	                                 "Bytes per range request when reading a remote .sra file. 0 uses the default "
+	                                 "(2097152), which is also the most allowed.",
+	                                 LogicalType::BIGINT, Value::BIGINT(0));
 
 	ScalarFunction version_func("miint_version", {}, LogicalType::VARCHAR, MiintVersionFunction);
 	loader.RegisterFunction(version_func);
