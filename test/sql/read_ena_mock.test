@@ -13,8 +13,9 @@ require-env MIINT_ENA_PORTAL_URL_BASE
 # run_tests.sh points the Portal API at test/scripts/ena_webin_mock.py, which answers
 # read_run searches by run_accession, single or "IN (...)", for ERR1074767 and
 # ERR9999999, and with no rows for any other run. A list of runs is searched in
-# batches (#447); the request counts are pinned by the ENAPortalRowStream tests in
-# test/cpp/test_ENAClient.cpp. The live tests of the same function run only with
+# batches (#447): the last queries below check that through the mock's per-run search
+# counts, and the ENAPortalRowStream tests in test/cpp/test_ENAClient.cpp pin the request
+# count for each batch size. The live tests of the same function run only with
 # MIINT_ENA_LIVE_TEST=1 (read_ena.test).
 
 # A lone run takes the single-accession search.
@@ -50,3 +51,33 @@ FROM read_ena(['ERR1074767', 'ERR9999999'], fields='run_accession,fastq_bytes');
 ----
 BIGINT[]	true
 BIGINT[]	true
+
+# Batching is what cuts the request count: a list of runs is one "IN (...)" search, where
+# the per-accession path sends one search per run. The mock counts each run's read_run
+# searches by form. These runs are unknown to the mock and used by no other test, so the
+# counts are this file's alone.
+statement ok
+SELECT * FROM read_text('{ENA_WEBIN_MOCK_URL}/_searches/reset');
+
+query I
+SELECT count(*) FROM read_ena(['ERR4470001', 'ERR4470002', 'ERR4470003'], fields='run_accession');
+----
+0
+
+query I
+SELECT count(*) FROM read_ena('ERR4470004', fields='run_accession');
+----
+0
+
+query III
+SELECT parse_filename(filename), content::JSON->>'single', content::JSON->>'batched'
+FROM read_text(['{ENA_WEBIN_MOCK_URL}/_searches/ERR4470001',
+                '{ENA_WEBIN_MOCK_URL}/_searches/ERR4470002',
+                '{ENA_WEBIN_MOCK_URL}/_searches/ERR4470003',
+                '{ENA_WEBIN_MOCK_URL}/_searches/ERR4470004'])
+ORDER BY 1;
+----
+ERR4470001	0	1
+ERR4470002	0	1
+ERR4470003	0	1
+ERR4470004	1	0

@@ -87,7 +87,7 @@ static BatchAnswer SearchBatch(const ENAFetcher &fetcher, const std::vector<std:
 	auto parsed = ENAParser::ParseTSV(fetcher(ENAParser::BuildSearchURLBatch(batch, type, result_type, fields)));
 	answer.column_names = std::move(parsed.column_names);
 	if (answer.column_names.empty()) {
-		// Header-only (or truly empty) TSV: nothing to group.
+		// Empty body, so no header and no rows: every input accession keeps its empty entry.
 		return answer;
 	}
 	auto group_name = ENAParser::QueryParamForAccessionType(type);
