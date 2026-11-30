@@ -30,7 +30,7 @@ public:
 		unique_ptr<miint::ENAClient> client;
 		// Rows reordered to match the schema column order
 		std::vector<std::vector<std::string>> rows;
-		// Portal answers one input accession at a time; runs are searched in batches
+		// Yields one input accession's search result at a time; runs are searched in batches
 		unique_ptr<miint::ENAPortalRowStream> stream;
 		size_t row_offset;
 
