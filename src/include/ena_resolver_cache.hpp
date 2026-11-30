@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ena_parser.hpp"
 #include "ena_run_info_extractor.hpp"
 #include <cstddef>
 #include <functional>
@@ -86,5 +87,48 @@ private:
 std::unordered_map<std::string, std::vector<ENARunInfo>>
 ResolveRunsBatch(const ENAFetcher &fetcher, ENAResolverCache &cache, const std::vector<std::string> &accessions,
                  const std::string &prefer_format, size_t max_batch_size = 50);
+
+// read_ena's Portal answers for a list of accessions, one input accession at a time, in
+// input order. Next() yields the parsed search result for each input accession: what
+// per_accession(accession) returns (read_ena's single-accession path), except that RUN
+// accessions under result=read_run are fetched together, up to max_batch_size per
+// "run_accession IN (...)" request, and each one's rows are split out of the batch.
+//
+// The rows for a batched accession are exactly the rows the single-accession search
+// would give (none for an accession ENA does not know); the header may carry an extra
+// run_accession column, appended to the request so rows can be matched to accessions.
+// Callers select columns by name, so the extra column is not seen.
+//
+// A batch is gathered from the next RUN accessions in the list, skipping over other
+// types, so a list mixing runs with studies still sends one request per batch of runs.
+// A batch that would hold a single accession goes through per_accession, so a lone run
+// keeps the single-accession query.
+//
+// A batched answer with a row for no accession of its batch, or with no run_accession
+// column, throws: the rows could not be attributed to the input accessions.
+class ENAPortalRowStream {
+public:
+	using PerAccessionSearch = std::function<ENATSVResult(const std::string &accession)>;
+
+	ENAPortalRowStream(ENAFetcher fetcher, PerAccessionSearch per_accession, std::vector<std::string> accessions,
+	                   std::string result_type, std::string fields, size_t max_batch_size = 50);
+
+	// The search result for the next input accession; false once every accession is done.
+	bool Next(ENATSVResult &out);
+
+private:
+	bool Batchable(const std::string &accession) const;
+	void FetchBatchFrom(size_t start);
+
+	ENAFetcher fetcher;
+	PerAccessionSearch per_accession;
+	std::vector<std::string> accessions;
+	std::string result_type;
+	std::string fields;
+	size_t max_batch_size;
+	size_t next_idx = 0;
+	// Batched answers not yet handed out, keyed by input accession.
+	std::unordered_map<std::string, ENATSVResult> pending;
+};
 
 } // namespace miint

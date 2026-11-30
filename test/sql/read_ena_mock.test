@@ -1,0 +1,52 @@
+# name: test/sql/read_ena_mock.test
+# description: read_ena over a list of runs against a mock Portal API: one batched search, the same rows as per accession
+# group: [sql]
+
+require httpfs
+
+require miint
+
+require-env ENA_WEBIN_MOCK_URL
+
+require-env MIINT_ENA_PORTAL_URL_BASE
+
+# run_tests.sh points the Portal API at test/scripts/ena_webin_mock.py, which answers
+# read_run searches by run_accession, single or "IN (...)", for ERR1074767 and
+# ERR9999999, and with no rows for any other run. A list of runs is searched in
+# batches (#447); the request counts are pinned by the ENAPortalRowStream tests in
+# test/cpp/test_ENAClient.cpp. The live tests of the same function run only with
+# MIINT_ENA_LIVE_TEST=1 (read_ena.test).
+
+# A lone run takes the single-accession search.
+query III
+SELECT run_accession, sample_accession, library_layout
+FROM read_ena('ERR1074767', fields='run_accession,sample_accession,library_layout');
+----
+ERR1074767	SAMEA3610311	SINGLE
+
+# Each run in a list gives the row it gives alone, in list order: a run ENA does not
+# know (ERR0000404) gives no row and no error, and a run listed twice gives its row twice.
+query III
+SELECT run_accession, sample_accession, library_layout
+FROM read_ena(['ERR9999999', 'ERR0000404', 'ERR1074767', 'ERR9999999'],
+              fields='run_accession,sample_accession,library_layout');
+----
+ERR9999999	SAMEA3610311	SINGLE
+ERR1074767	SAMEA3610311	SINGLE
+ERR9999999	SAMEA3610311	SINGLE
+
+# Without run_accession in the fields, the columns are still exactly the fields asked
+# for: the batch adds run_accession to its request to split its rows, and drops it.
+query II
+SELECT * FROM read_ena(['ERR1074767', 'ERR9999999'], fields='experiment_accession,study_accession');
+----
+ERX1154891	PRJEB11419
+ERX1154891	PRJEB11419
+
+# Typed columns are unchanged by batching.
+query II
+SELECT typeof(fastq_bytes), fastq_bytes[1] > 0
+FROM read_ena(['ERR1074767', 'ERR9999999'], fields='run_accession,fastq_bytes');
+----
+BIGINT[]	true
+BIGINT[]	true

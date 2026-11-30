@@ -1,10 +1,13 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include "ena_client.hpp"
 #include "ena_parser.hpp"
 #include "ena_resolver_cache.hpp"
 #include "ena_run_info_extractor.hpp"
 #include "env_test_helpers.hpp"
+#include <algorithm>
+#include <sstream>
 
 // ---- Step 1.1: Accession type detection ----
 
@@ -976,6 +979,341 @@ TEST_CASE("ResolveRunsBatch: UNKNOWN-type falls back to per-accession fetch", "[
 	for (const auto &u : fetch.urls()) {
 		CHECK(u.find("%3D%22") != std::string::npos);      // equality query
 		CHECK(u.find("%20IN%20%28") == std::string::npos); // NOT a batched query
+	}
+}
+
+// ---- ENAPortalRowStream: read_ena's batched run search (#447) ----
+//
+// read_ena given a list used to send one Portal search per accession under ENA's
+// ~3 req/s cap (11,000 runs took 1h45m). These tests pin that a list of runs is
+// fetched ceil(N / batch) requests at a time, and that the rows a user gets are the
+// same rows, in the same order, the per-accession path gives.
+
+// A Portal stand-in answering result=read_run searches as ENA does: run_accession="X"
+// and run_accession IN ("X",...) give the rows of the known runs asked for, and
+// study_accession="S" the runs of that study, each row carrying the requested fields
+// in the requested order. Unknown accessions give a header-only answer. Batched
+// answers come back in reverse request order: ENA does not promise input order.
+struct FakePortal {
+	struct Run {
+		std::string run_accession;
+		std::string sample_accession;
+		std::string study_accession;
+		std::string library_layout;
+	};
+	std::vector<Run> runs;
+	std::shared_ptr<std::vector<std::string>> urls {std::make_shared<std::vector<std::string>>()};
+
+	static std::string Decode(std::string s) {
+		const std::vector<std::pair<std::string, std::string>> codes = {{"%22", "\""}, {"%20", " "}, {"%28", "("},
+		                                                                {"%29", ")"},  {"%2C", ","}, {"%3D", "="}};
+		for (const auto &c : codes) {
+			for (auto pos = s.find(c.first); pos != std::string::npos; pos = s.find(c.first, pos)) {
+				s.replace(pos, c.first.size(), c.second);
+			}
+		}
+		return s;
+	}
+
+	static std::string Param(const std::string &url, const std::string &name) {
+		auto start = url.find(name + "=");
+		REQUIRE(start != std::string::npos);
+		start += name.size() + 1;
+		return url.substr(start, url.find('&', start) - start);
+	}
+
+	static std::vector<std::string> Quoted(const std::string &s) {
+		std::vector<std::string> out;
+		for (auto open = s.find('"'); open != std::string::npos; open = s.find('"', s.find('"', open + 1) + 1)) {
+			auto close = s.find('"', open + 1);
+			out.push_back(s.substr(open + 1, close - open - 1));
+		}
+		return out;
+	}
+
+	std::string Field(const Run &r, const std::string &name) const {
+		if (name == "run_accession") {
+			return r.run_accession;
+		}
+		if (name == "sample_accession") {
+			return r.sample_accession;
+		}
+		if (name == "study_accession") {
+			return r.study_accession;
+		}
+		if (name == "library_layout") {
+			return r.library_layout;
+		}
+		return "";
+	}
+
+	std::string operator()(const std::string &url) const {
+		urls->push_back(url);
+		REQUIRE(Param(url, "result") == "read_run");
+		std::vector<std::string> fields;
+		std::istringstream fs(Param(url, "fields"));
+		for (std::string f; std::getline(fs, f, ',');) {
+			fields.push_back(f);
+		}
+		auto query = Decode(Param(url, "query"));
+
+		std::vector<const Run *> hits;
+		if (query.rfind("run_accession IN (", 0) == 0) {
+			auto wanted = Quoted(query);
+			for (auto it = wanted.rbegin(); it != wanted.rend(); ++it) {
+				for (const auto &r : runs) {
+					if (r.run_accession == *it) {
+						hits.push_back(&r);
+					}
+				}
+			}
+		} else if (query.rfind("run_accession=", 0) == 0) {
+			auto wanted = Quoted(query).at(0);
+			for (const auto &r : runs) {
+				if (r.run_accession == wanted) {
+					hits.push_back(&r);
+				}
+			}
+		} else if (query.rfind("study_accession=", 0) == 0) {
+			auto wanted = Quoted(query).at(0);
+			for (const auto &r : runs) {
+				if (r.study_accession == wanted) {
+					hits.push_back(&r);
+				}
+			}
+		} else {
+			FAIL("FakePortal: unexpected query " << query);
+		}
+
+		std::string tsv;
+		for (size_t i = 0; i < fields.size(); i++) {
+			tsv += (i ? "\t" : "") + fields[i];
+		}
+		tsv += "\n";
+		for (const auto *r : hits) {
+			for (size_t i = 0; i < fields.size(); i++) {
+				tsv += (i ? "\t" : "") + Field(*r, fields[i]);
+			}
+			tsv += "\n";
+		}
+		return tsv;
+	}
+
+	size_t BatchedRequests() const {
+		size_t n = 0;
+		for (const auto &u : *urls) {
+			n += u.find("%20IN%20%28") != std::string::npos;
+		}
+		return n;
+	}
+};
+
+static FakePortal ExamplePortal() {
+	FakePortal portal;
+	portal.runs = {{"ERR1", "SAMEA1", "PRJEB9", "SINGLE"},
+	               {"ERR2", "SAMEA2", "PRJEB9", "PAIRED"},
+	               {"ERR3", "SAMEA3", "PRJEB8", "SINGLE"},
+	               {"ERR4", "SAMEA4", "PRJEB7", "PAIRED"}};
+	return portal;
+}
+
+// read_ena's single-accession path for result=read_run: one search per accession.
+static miint::ENAPortalRowStream::PerAccessionSearch
+PerAccession(const miint::ENAFetcher &fetcher, const std::string &result_type, const std::string &fields) {
+	return [=](const std::string &accession) {
+		return miint::ENAParser::ParseTSV(fetcher(miint::ENAParser::BuildSearchURL(accession, result_type, fields)));
+	};
+}
+
+// The rows a user sees: each result's rows with the requested columns, selected by
+// name as read_ena does, one input accession after another.
+using UserRows = std::vector<std::vector<std::string>>;
+
+static void AppendSelected(UserRows &out, const miint::ENATSVResult &result, const std::string &fields) {
+	std::vector<std::string> names;
+	std::istringstream fs(fields);
+	for (std::string f; std::getline(fs, f, ',');) {
+		names.push_back(f);
+	}
+	for (const auto &row : result.rows) {
+		std::vector<std::string> selected;
+		for (const auto &name : names) {
+			auto it = std::find(result.column_names.begin(), result.column_names.end(), name);
+			REQUIRE(it != result.column_names.end());
+			selected.push_back(row.at(it - result.column_names.begin()));
+		}
+		out.push_back(selected);
+	}
+}
+
+static UserRows PerAccessionRows(const FakePortal &portal, const std::vector<std::string> &accessions,
+                                 const std::string &fields) {
+	auto search = PerAccession(portal, "read_run", fields);
+	UserRows out;
+	for (const auto &acc : accessions) {
+		AppendSelected(out, search(acc), fields);
+	}
+	return out;
+}
+
+static UserRows StreamRows(miint::ENAPortalRowStream &stream, const std::string &fields, size_t *results = nullptr) {
+	UserRows out;
+	miint::ENATSVResult result;
+	size_t n = 0;
+	while (stream.Next(result)) {
+		AppendSelected(out, result, fields);
+		n++;
+	}
+	if (results) {
+		*results = n;
+	}
+	return out;
+}
+
+TEST_CASE("ENAPortalRowStream fetches N runs in ceil(N / batch) requests", "[ena]") {
+	FakePortal portal;
+	std::vector<std::string> accessions;
+	for (int i = 0; i < 120; i++) {
+		auto run = "ERR" + std::to_string(1000 + i);
+		portal.runs.push_back({run, "SAMEA" + std::to_string(i), "PRJEB1", "SINGLE"});
+		accessions.push_back(run);
+	}
+	const std::string fields = "run_accession,sample_accession";
+
+	miint::ENAPortalRowStream stream(portal, PerAccession(portal, "read_run", fields), accessions, "read_run", fields,
+	                                 50);
+	size_t results = 0;
+	auto rows = StreamRows(stream, fields, &results);
+
+	// 120 / 50 -> 3 requests, all batched, where the per-accession path sent 120.
+	CHECK(portal.urls->size() == 3);
+	CHECK(portal.BatchedRequests() == 3);
+	// One result per input accession, and every run's row, in input order.
+	CHECK(results == accessions.size());
+	REQUIRE(rows.size() == accessions.size());
+	for (size_t i = 0; i < accessions.size(); i++) {
+		CHECK(rows[i][0] == accessions[i]);
+	}
+}
+
+TEST_CASE("ENAPortalRowStream batch size bounds each request", "[ena]") {
+	auto portal = ExamplePortal();
+	const std::string fields = "run_accession";
+	std::vector<std::string> accessions = {"ERR1", "ERR2", "ERR3", "ERR4"};
+
+	miint::ENAPortalRowStream stream(portal, PerAccession(portal, "read_run", fields), accessions, "read_run", fields,
+	                                 3);
+	StreamRows(stream, fields);
+
+	// A batch of three, then the fourth run alone on the single-accession query.
+	REQUIRE(portal.urls->size() == 2);
+	CHECK(portal.BatchedRequests() == 1);
+	CHECK(portal.urls->at(1).find("run_accession%3D%22ERR4%22") != std::string::npos);
+}
+
+TEST_CASE("ENAPortalRowStream single run keeps the single-accession query", "[ena]") {
+	auto portal = ExamplePortal();
+	const std::string fields = "run_accession,library_layout";
+
+	miint::ENAPortalRowStream stream(portal, PerAccession(portal, "read_run", fields), {"ERR2"}, "read_run", fields);
+	auto rows = StreamRows(stream, fields);
+
+	REQUIRE(portal.urls->size() == 1);
+	CHECK(portal.urls->at(0) == miint::ENAParser::BuildSearchURL("ERR2", "read_run", fields));
+	CHECK(rows == UserRows {{"ERR2", "PAIRED"}});
+}
+
+TEST_CASE("ENAPortalRowStream rows match the per-accession path", "[ena]") {
+	// ERR404 is a run ENA knows nothing of: per accession it gives no rows and no error,
+	// and so it must in a batch. ERR1 is listed twice: per accession it is searched, and
+	// its row returned, twice.
+	std::vector<std::string> accessions = {"ERR3", "ERR404", "ERR1", "ERR2", "ERR1"};
+
+	// Without run_accession in the fields, the batch still needs it to split its rows; the
+	// user must not see it.
+	auto fields = GENERATE(std::string("run_accession,sample_accession,library_layout"),
+	                       std::string("library_layout,sample_accession"));
+	CAPTURE(fields);
+
+	auto expected = PerAccessionRows(ExamplePortal(), accessions, fields);
+	REQUIRE(expected.size() == 4); // ERR3, ERR1, ERR2, ERR1
+
+	auto portal = ExamplePortal();
+	miint::ENAPortalRowStream stream(portal, PerAccession(portal, "read_run", fields), accessions, "read_run", fields);
+	size_t results = 0;
+	auto actual = StreamRows(stream, fields, &results);
+
+	CHECK(actual == expected);
+	CHECK(results == accessions.size());
+	CHECK(portal.BatchedRequests() >= 1);
+	CHECK(portal.urls->size() < accessions.size());
+}
+
+TEST_CASE("ENAPortalRowStream list mixing runs and a study", "[ena]") {
+	std::vector<std::string> accessions = {"ERR3", "PRJEB9", "ERR4", "ERR404"};
+	const std::string fields = "run_accession,study_accession";
+
+	auto expected = PerAccessionRows(ExamplePortal(), accessions, fields);
+	// The study expands to its two runs, between ERR3 and ERR4.
+	REQUIRE(expected == UserRows {{"ERR3", "PRJEB8"}, {"ERR1", "PRJEB9"}, {"ERR2", "PRJEB9"}, {"ERR4", "PRJEB7"}});
+
+	auto portal = ExamplePortal();
+	miint::ENAPortalRowStream stream(portal, PerAccession(portal, "read_run", fields), accessions, "read_run", fields);
+	CHECK(StreamRows(stream, fields) == expected);
+
+	// The three runs share one batch across the study; the study keeps its own search.
+	CHECK(portal.urls->size() == 2);
+	CHECK(portal.BatchedRequests() == 1);
+	CHECK(std::count(portal.urls->begin(), portal.urls->end(),
+	                 miint::ENAParser::BuildSearchURL("PRJEB9", "read_run", fields)) == 1);
+}
+
+TEST_CASE("ENAPortalRowStream batches runs only for result=read_run", "[ena]") {
+	// Under result=sample or study, read_ena first resolves a run to its sample or study,
+	// so every accession keeps the single-accession path.
+	std::vector<std::string> accessions = {"ERR1", "ERR2", "ERR3"};
+	std::vector<std::string> searched;
+	miint::ENAFetcher no_fetch = [](const std::string &url) -> std::string {
+		FAIL("batched fetch for result=sample: " << url);
+		return "";
+	};
+	miint::ENAPortalRowStream stream(
+	    no_fetch,
+	    [&](const std::string &acc) {
+		    searched.push_back(acc);
+		    return miint::ENATSVResult {};
+	    },
+	    accessions, "sample", "sample_accession");
+	miint::ENATSVResult result;
+	while (stream.Next(result)) {
+	}
+	CHECK(searched == accessions);
+}
+
+TEST_CASE("ENAPortalRowStream throws on batched rows it cannot attribute", "[ena]") {
+	std::vector<std::string> accessions = {"ERR1", "ERR2"};
+	const std::string fields = "run_accession,sample_accession";
+	auto per_accession = [](const std::string &acc) -> miint::ENATSVResult {
+		FAIL("per-accession search for " << acc);
+		return {};
+	};
+
+	SECTION("a row for a run outside the batch") {
+		miint::ENAFetcher fetcher = [](const std::string &) {
+			return std::string("run_accession\tsample_accession\nERR1\tSAMEA1\nERR7\tSAMEA7\n");
+		};
+		miint::ENAPortalRowStream stream(fetcher, per_accession, accessions, "read_run", fields);
+		miint::ENATSVResult result;
+		CHECK_THROWS(stream.Next(result));
+	}
+
+	SECTION("no run_accession column") {
+		miint::ENAFetcher fetcher = [](const std::string &) {
+			return std::string("sample_accession\nSAMEA1\n");
+		};
+		miint::ENAPortalRowStream stream(fetcher, per_accession, accessions, "read_run", fields);
+		miint::ENATSVResult result;
+		CHECK_THROWS(stream.Next(result));
 	}
 }
 
