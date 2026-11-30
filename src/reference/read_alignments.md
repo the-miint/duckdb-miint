@@ -48,11 +48,22 @@ Use [`read_sequences_sam`](#read_sequences_samfilename) when you want sequence r
 | `mate_reference` | `VARCHAR` | Mate reference (RNEXT), `=` for the same reference, or `*` if unavailable. |
 | `mate_position` | `BIGINT` | 1-based mate start (PNEXT), or 0 if unavailable. |
 | `template_length` | `BIGINT` | Signed template length (TLEN). |
-| `tag_as`, `tag_xs`, `tag_ys`, `tag_xn`, `tag_xm`, `tag_xo`, `tag_xg`, `tag_nm` | `BIGINT` | The corresponding integer SAM tags, or `NULL` when absent. |
-| `tag_yt`, `tag_md`, `tag_sa` | `VARCHAR` | The corresponding text SAM tags, or `NULL` when absent. |
+| `tag_as` | `BIGINT` | `AS:i`, score assigned to the reported alignment by the aligner. |
+| `tag_xs` | `BIGINT` | `XS:i`, Bowtie 2's score for the best alternative alignment found for this read. |
+| `tag_ys` | `BIGINT` | `YS:i`, Bowtie 2's alignment score for the mate in the reported paired alignment. |
+| `tag_xn` | `BIGINT` | `XN:i`, Bowtie 2's count of ambiguous reference bases covered by the alignment. |
+| `tag_xm` | `BIGINT` | `XM:i`, Bowtie 2's mismatch count. |
+| `tag_xo` | `BIGINT` | `XO:i`, Bowtie 2's count of gap openings in the read and reference. |
+| `tag_xg` | `BIGINT` | `XG:i`, Bowtie 2's count of gap extensions in the read and reference. |
+| `tag_nm` | `BIGINT` | `NM:i`, edit distance to the reference, counting mismatches and inserted or deleted bases. |
+| `tag_yt` | `VARCHAR` | `YT:Z`, Bowtie 2's pairing status. `UU` denotes an unpaired read, `CP` a concordant pair, `DP` a discordant pair, and `UP` a pair with neither a concordant nor a discordant alignment. |
+| `tag_md` | `VARCHAR` | `MD:Z`, runs of matches and the reference bases at mismatches and deletions. |
+| `tag_sa` | `VARCHAR` | `SA:Z`, list of the other segments of a chimeric alignment. |
 | `sequence` | `VARCHAR` | SEQ, returned with `include_seq_qual = true`. |
 | `qual` | `UTINYINT[]` | Phred scores (0–93), returned with `include_seq_qual = true`. Missing qualities produce an empty list. |
 | `filepath` | `VARCHAR` | Source path, returned with `include_filepath = true`. |
+
+Missing tags return `NULL`. The `X` and `Y` tags are reserved for custom use, so their meanings can vary by aligner. See the [SAM optional fields specification](https://samtools.github.io/hts-specs/SAMtags.pdf) and the [Bowtie 2 SAM output manual](https://bowtie-bio.sourceforge.net/bowtie2/manual.shtml#sam-output).
 
 #### Paths, compression, and parallel reads
 
