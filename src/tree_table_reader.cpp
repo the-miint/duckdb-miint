@@ -15,7 +15,7 @@
 
 namespace duckdb {
 
-static void CheckTreeColumns(const TableOrViewColumns &info, const std::string &table_name) {
+void CheckTreeColumns(const TableOrViewColumns &info, const std::string &table_name) {
 	// node_index and parent_index are required; name/branch_length/edge_id are
 	// optional (ReadTreeTable substitutes NULL when they are absent).
 	for (const char *required : {"node_index", "parent_index"}) {
@@ -185,6 +185,18 @@ static miint::NewickTree BuildNewickTree(const std::vector<miint::NodeInput> &ro
 	}
 }
 
+bool BindLabelColumn(const char *fn, const std::string &table_name, const TableOrViewColumns &columns) {
+	LogicalType label_type;
+	if (!FindColumnType(columns, "label", label_type)) {
+		return false;
+	}
+	if (label_type.id() != LogicalTypeId::VARCHAR) {
+		throw BinderException("%s: tree table '%s' column 'label' must be VARCHAR, got %s", fn, table_name,
+		                      label_type.ToString());
+	}
+	return true;
+}
+
 TreeNameColumns BindTreeOutput(ClientContext &context, const char *fn, const std::string &table_name,
                                vector<LogicalType> &return_types, vector<Identifier> &names) {
 	auto info = GetTableOrViewColumns(context, table_name, "Tree table");
@@ -194,20 +206,18 @@ TreeNameColumns BindTreeOutput(ClientContext &context, const char *fn, const std
 	if (columns.has_name) {
 		columns.name_type = TipNameType(fn, table_name, info);
 	}
-	LogicalType label_type;
-	if (FindColumnType(info, "label", label_type)) {
-		if (label_type.id() != LogicalTypeId::VARCHAR) {
-			throw BinderException("%s: tree table '%s' column 'label' must be VARCHAR, got %s", fn, table_name,
-			                      label_type.ToString());
-		}
-		columns.has_label = true;
-	}
+	columns.has_label = BindLabelColumn(fn, table_name, info);
+	AddTreeOutputSchema(columns.name_type, columns.has_label, return_types, names);
+	return columns;
+}
 
+void AddTreeOutputSchema(const LogicalType &name_type, bool label, vector<LogicalType> &return_types,
+                         vector<Identifier> &names) {
 	std::vector<std::string> schema_names;
 	std::vector<LogicalType> schema_types;
 	ReadNewickTableFunction::GetSchema(schema_names, schema_types, false);
-	schema_types[1] = columns.name_type;
-	if (columns.has_label) {
+	schema_types[1] = name_type;
+	if (label) {
 		schema_names.emplace_back("label");
 		schema_types.emplace_back(LogicalType::VARCHAR);
 	}
@@ -215,7 +225,6 @@ TreeNameColumns BindTreeOutput(ClientContext &context, const char *fn, const std
 		names.emplace_back(name);
 	}
 	return_types.insert(return_types.end(), schema_types.begin(), schema_types.end());
-	return columns;
 }
 
 miint::NewickTree BuildTree(ClientContext &context, const char *fn, const std::string &table_name,

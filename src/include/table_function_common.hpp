@@ -1,5 +1,7 @@
 #pragma once
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -86,6 +88,8 @@ idx_t GetNonNegativeOption(ClientContext &context, const char *name, idx_t if_nu
 // Used by read_fastx, read_alignments, read_sequences_sam, and other table functions.
 
 void SetResultVectorNull(Vector &result_vector);
+// One text cell of a flat output vector: NULL for nullopt.
+void SetResultTextCell(Vector &result_vector, idx_t row, std::optional<std::string_view> text);
 void SetResultVectorString(Vector &result_vector, const std::vector<std::string> &values);
 void SetResultVectorStringNullable(Vector &result_vector, const std::vector<std::string> &values);
 void SetResultVectorFilepath(Vector &result_vector, const std::string &filepath);

@@ -41,10 +41,11 @@ void RejectTreeAs(const char *fn, const std::string &tree_table, const std::stri
 // anything a user supplied; the relation's name is quoted.
 //
 // Bind fixed the output types, so a column read with another type is refused rather than
-// emitted under the old one (CheckBoundType, which says why).
+// emitted under the old one (CheckBoundType, which says why). That error names the relation
+// "<kind> '<relation>'" ("tree table 'tree'"), or "'<relation>'" without a kind.
 void ReadRelation(ClientContext &context, const char *fn, const std::string &relation,
                   const std::vector<std::pair<std::string, LogicalType>> &columns,
-                  const std::function<void(DataChunk &)> &consume);
+                  const std::function<void(DataChunk &)> &consume, const char *kind = nullptr);
 
 // "'a', 'b', ... (n more)": the first ten names, quoted.
 std::string QuoteSome(const std::vector<std::string> &names);

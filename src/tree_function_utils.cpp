@@ -48,7 +48,7 @@ void RejectTreeAs(const char *fn, const std::string &tree_table, const std::stri
 
 void ReadRelation(ClientContext &context, const char *fn, const std::string &relation,
                   const std::vector<std::pair<std::string, LogicalType>> &columns,
-                  const std::function<void(DataChunk &)> &consume) {
+                  const std::function<void(DataChunk &)> &consume, const char *kind) {
 	std::string sql = "SELECT ";
 	for (size_t i = 0; i < columns.size(); ++i) {
 		sql += (i ? ", " : "") + columns[i].first;
@@ -61,8 +61,9 @@ void ReadRelation(ClientContext &context, const char *fn, const std::string &rel
 		throw InvalidInputException("%s: failed to read '%s': %s", fn, relation, stream->GetError());
 	}
 	auto &types = stream->GetTypes();
+	const std::string named = (kind ? std::string(kind) + " '" : "'") + relation + "'";
 	for (size_t i = 0; i < columns.size(); ++i) {
-		CheckBoundType(fn, "'" + relation + "'", columns[i].first, types[i], columns[i].second);
+		CheckBoundType(fn, named, columns[i].first, types[i], columns[i].second);
 	}
 	while (auto chunk = stream->Fetch()) {
 		if (chunk->size() == 0) {
