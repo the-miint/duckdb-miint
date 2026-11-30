@@ -10,6 +10,7 @@ A reader expands each path it is given as DuckDB's own readers do: a `file:` URI
 - [FASTA / FASTQ](#fasta-and-fastq) - FASTA and FASTQ sequence files.
 - [SAM / BAM](#sam-and-bam) - SAM and BAM alignment files.
     - [`read_alignment_header(path)`](#read_alignment_headerpath) - A header's `@SQ` lines as `(tid, reference, length)`.
+    - [`read_sequences_sam(filename)`](#read_sequences_samfilename) - The reads of SAM, BAM and uBAM files, in `read_fastx`'s schema.
 - [PAF](#paf) - PAF pairwise alignment files, as written by minimap2 and other long-read tools.
 - [GFA](#gfa) - GFA 1 assembly graphs.
     - [`read_gfa_segments(filename)`](#read_gfa_segmentsfilename) - A graph's segments as typed columns.
@@ -65,9 +66,12 @@ SELECT * FROM tree.nwk;            -- a name made of plain words needs no quotes
 - A single file's result is named after the file up to its first `.`, so `SELECT reads.read_id FROM 'reads.fq.gz'` works.
 - DuckDB autoloads only its own extensions by file name, so a session must `LOAD miint` first.
 
+<!-- BEGIN REFERENCE: read_fastx -->
 ### FASTA and FASTQ
 
-After [loading miint](#reading-a-file-by-its-name), read a FASTA or FASTQ file directly by name. DuckDB calls `read_fastx` for these suffixes.
+Read FASTA and FASTQ files, including paired-end reads. Pass a path, a glob, or a list of literal paths.
+
+After [loading miint](#reading-a-file-by-its-name), read a file directly by name. DuckDB calls `read_fastx` for these suffixes.
 
 ```sql
 SELECT * FROM 'sequences.fasta';
@@ -80,14 +84,16 @@ Use the [file suffix table](#reading-a-file-by-its-name) to see which names Duck
 
 ```sql
 SELECT * FROM read_fastx('R1.fastq', sequence2 = 'R2.fastq');
+```
 
+```sql
 SELECT * FROM 'samples/*.fastq';
 
 SELECT * FROM read_fastx('samples/*.fastq', include_filepath = true)
 ORDER BY filepath, sequence_index;
 ```
 
-Reads are paired by position. Ensure the read IDs appear in the same order in both mates. `read_fastx` does not validate the IDs.
+Reads are paired by position. Each pair must have matching read IDs after removing mate suffixes such as `/1` and `/2`.
 
 #### Parameters
 
@@ -208,12 +214,13 @@ FROM (
 GROUP BY read_id
 HAVING AVG(q) >= 30;
 ```
+<!-- END REFERENCE: read_fastx -->
 
 ### SAM and BAM
 
 Reading SAM/BAM alignment files occurs through the `read_alignments` table function. Header information is optional. SEQ and QUAL fields are by default not included. 
 
-Sequence data can be read from SAM/BAM into a `read_fastx` compatible schema using `read_sequences_sam`. 
+Sequence data can be read from SAM/BAM into a `read_fastx` compatible schema using [`read_sequences_sam`](#read_sequences_samfilename). 
 
 **Basic example:**
 
@@ -351,6 +358,47 @@ SELECT COUNT(*) = 0 AS header_is_name_sorted FROM (
   FROM read_alignment_header('sorted.bam')
 ) WHERE tid != expected_tid;
 ```
+
+#### `read_sequences_sam(filename)`
+
+Read the reads of SAM, BAM and uBAM files in [`read_fastx`'s schema](#output-columns), so they can be combined
+with FASTQ reads by `UNION ALL` or written by `COPY ... (FORMAT FASTQ)`. It reads the uBAM files
+`COPY ... (FORMAT UBAM)` writes ([Writing](writing.md#ubam)). Alignment fields, tags and read groups are not returned.
+
+```sql
+SELECT read_id, sequence1, qual1 FROM read_sequences_sam('reads.bam');
+
+SELECT * FROM read_sequences_sam('runs/*.bam', include_filepath = true);
+```
+
+**Parameters:**
+
+| Parameter | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `filename` | `VARCHAR` or `VARCHAR[]` | Required | Path, glob, or list of paths, as `read_alignments` takes them. `-` or `/dev/stdin` reads standard input, as the only path. |
+| `include_filepath` | `BOOLEAN` | `false` | Include the source path. |
+| `max_batch_bytes` | `VARCHAR` | `'64MiB'` | Set the soft limit on the bytes of the records produced at a time, a positive formatted byte size such as `'256MiB'`. |
+
+**Output columns:** those of `read_fastx`. `sequence_index` counts from 1 in each file, `read_id` is the record's
+QNAME, `sequence1` its SEQ, and `qual1` its raw Phred scores, or `NULL` for a record whose QUAL is `*`. `comment`,
+`sequence2` and `qual2` are always `NULL`.
+
+**Behavior:**
+
+- Returns every record, whatever its flags. A secondary or supplementary record whose SEQ is `*` has an empty
+  `sequence1` and a `NULL` `qual1`; a primary or unmapped one fails the scan.
+- Returns SEQ and QUAL as stored. For a reverse-strand alignment (flag 0x10) that is the reverse complement of the
+  read as sequenced, with its qualities reversed; a hard-clipped alignment holds only part of the read; and each
+  record of a pair is a row of its own, with `sequence2` `NULL`.
+- Rows come out in groups of up to 2,048 records. A group closes early once the bytes of its read IDs, sequences and
+  qualities reach `max_batch_bytes`, and a record that would take it past the limit waits for the next group, so only
+  a group of one record passes the limit. This bounds memory for long reads and assemblies stored as uBAM.
+- Reads files in parallel, one thread per file, up to DuckDB's `threads` setting. stdin is read on one thread. A
+  single file, other than stdin, is read with an htslib pool of one thread fewer than `threads`, at most four, and
+  none when `threads` is below 3.
+- Output order, and the memory it costs to keep it while reading several files, are as for `read_fastx`
+  ([Memory and parallel reads](#memory-and-parallel-reads)). Which `COPY` formats keep that order is in
+  [Writing](writing.md).
 
 ### PAF
 
@@ -1451,9 +1499,12 @@ The `attributes` column is automatically parsed from GFF format (semicolon-separ
 - Input: `ID=gene1;Name=TEST1;biotype=protein_coding`
 - Output: `{'ID': 'gene1', 'Name': 'TEST1', 'biotype': 'protein_coding'}`
 
+<!-- BEGIN REFERENCE: parse_gff_attributes -->
 #### `parse_gff_attributes(kvp_string)`
 
-The parsing above is done by `parse_gff_attributes`, which `read_gff` applies to column 9. It is also callable directly on any GFF-style attribute string.
+Parse a GFF3 attribute string into a map of keys to values.
+
+`read_gff` applies this macro to column 9. You can also call it directly.
 
 **Parameters:**
 
@@ -1467,6 +1518,7 @@ SELECT parse_gff_attributes('ID=gene1;Name=TEST1;biotype=protein_coding');
 ```
 
 - Access values using bracket notation: `attributes['ID']`
+<!-- END REFERENCE: parse_gff_attributes -->
 
 **GFF3 Format Notes:**
 
