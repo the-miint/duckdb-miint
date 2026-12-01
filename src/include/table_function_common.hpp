@@ -71,8 +71,8 @@ GlobExpansionResult ExpandPathArgument(FileSystem &fs, ClientContext &context, c
                                        const std::string &function_name);
 
 // The messages ParseAccessionList raises, after "<function_name>: ". The defaults are the ENA
-// query functions' wording; null_element nullptr means a NULL list element is not refused but read
-// as the text "NULL" (read_ena_sequences).
+// query functions' wording. Only null_element may be nullptr: a NULL list element is then not
+// refused but read as the text "NULL".
 struct AccessionListMessages {
 	const char *null_argument = "accession cannot be NULL";
 	const char *wrong_type = "first argument must be VARCHAR or VARCHAR[]";

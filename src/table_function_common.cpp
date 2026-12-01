@@ -163,6 +163,7 @@ GlobExpansionResult ExpandPathArgument(FileSystem &fs, ClientContext &context, c
 std::vector<std::string> ParseAccessionList(const Value &arg, const std::string &function_name,
                                             const AccessionListMessages &messages) {
 	auto fail = [&](const char *message) {
+		D_ASSERT(message);
 		throw InvalidInputException(function_name + ": " + message);
 	};
 	if (arg.IsNull()) {

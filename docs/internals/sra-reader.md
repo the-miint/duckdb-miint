@@ -93,15 +93,18 @@ objects in 1.9-2.6 s and 6.1-8.4 s. Before the pool, `read_sra` on their URLs to
 sequential range requests) and 23 s. Both runs' rows equal `read_sra`'s on the downloaded
 files.
 
-On 2026-12-01, from a host where a bare 32-way download of SRR7761321 ran at about 17 MB/s (so
-every setting below is bound by the network, not the reader), the CTAS above took 80-84 s at
-`threads = 32`, 92-94 s at 16 and 115-118 s at 8, with 679-681 range requests for the object's 644
-blocks. With the eviction before "blocks already read are dropped first" (two runs each,
-alternated), it took 79-86 s, 93 s and 122-123 s, with 683-684 requests at 32 and 16 and 702-704
-at 8: the change saves about 23 refetched blocks at 8 threads and next to none at 16 or 32. Both
-gave the same 20,250,661 rows, with the same hash over every column. Peak RSS was 9.0-9.5 GiB with
-the table held in memory, and 1.3 GiB at 32 threads for `count(*)` over the scan, which holds no
-table: the 1 GiB cache plus DuckDB itself.
+On 2026-12-01, from a host where a bare 32-way download of SRR7761321 ran at about 17 MB/s (about
+79 s for the object), the CTAS above took 80-84 s at `threads = 32`, 92-94 s at 16 and 115-118 s
+at 8, with 679-681 range requests for the object's 644 blocks. Against the same build with
+least-recently-used eviction only, before blocks already read were dropped first (two runs each,
+alternated), it took 79-86 s, 93 s and 122-123 s, with 683-684 requests at 32 and 16 and 702-704 at
+8. Three more alternated runs per build at 8 threads, of `count(*)` over the scan, gave 679-681
+requests against 700-703 and overlapping times (115-124 s against 118-126 s): the change saves
+about 22 refetched blocks at 8 threads and next to none at 16 or 32, which on this network does not
+show in the wall time. Both builds gave the same 20,250,661 rows, with the same hash over every
+column. Peak RSS was 9.0-9.5 GiB with the table held in memory; for `count(*)` over the scan,
+which holds no table, it was 1.3 GiB at 32 threads (where the cache reaches its 1 GiB bound) and
+0.74 GiB at 8.
 
 ## Tests
 

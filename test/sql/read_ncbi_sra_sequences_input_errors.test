@@ -40,6 +40,12 @@ SELECT * FROM read_ncbi_sra_sequences(['  ', NULL]);
 ----
 read_ncbi_sra_sequences: the accession cannot be NULL
 
+# The whole list is parsed before any accession is checked as a run.
+statement error
+SELECT * FROM read_ncbi_sra_sequences(['SRP000001', '  ']);
+----
+read_ncbi_sra_sequences: the accession cannot be empty
+
 statement error
 SELECT * FROM read_ncbi_sra_sequences(42);
 ----
