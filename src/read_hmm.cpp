@@ -3,9 +3,13 @@
 #include "HmmerProfile.hpp"
 #include "table_function_common.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 
+#include <algorithm>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace duckdb {
 
@@ -37,41 +41,73 @@ enum Column : idx_t {
 	VITERBI_LAMBDA,
 	FORWARD_TAU,
 	FORWARD_LAMBDA,
+	MATCH_EMISSIONS,
+	INSERT_EMISSIONS,
+	TRANSITIONS,
+	NODE0_INSERT_EMISSIONS,
+	NODE0_TRANSITIONS,
+	COMPOSITION,
+	ALIGNMENT_MAP,
+	REFERENCE_ANNOTATION,
+	MODEL_MASK,
+	CONSENSUS_STRUCTURE,
 	COLUMN_COUNT
 };
 
 struct ColumnSpec {
 	const char *name;
-	LogicalTypeId type;
+	LogicalType type;
 };
 
+// One node's transitions: a field per HMMER transition, in HMMER's order.
+LogicalType TransitionsType() {
+	child_list_t<LogicalType> fields;
+	for (const char *name : {"mm", "mi", "md", "im", "ii", "dm", "dd"}) {
+		fields.emplace_back(name, LogicalType::FLOAT);
+	}
+	return LogicalType::STRUCT(std::move(fields));
+}
+
 // In Column's order.
-constexpr ColumnSpec COLUMNS[] = {
-    {"hmm_name", LogicalTypeId::VARCHAR},
-    {"hmm_accession", LogicalTypeId::VARCHAR},
-    {"hmm_description", LogicalTypeId::VARCHAR},
-    {"hmm_length", LogicalTypeId::BIGINT},
-    {"alphabet", LogicalTypeId::VARCHAR},
-    {"format", LogicalTypeId::VARCHAR},
-    {"max_instance_length", LogicalTypeId::BIGINT},
-    {"sequence_count", LogicalTypeId::BIGINT},
-    {"effective_sequence_count", LogicalTypeId::FLOAT},
-    {"checksum", LogicalTypeId::UINTEGER},
-    {"gathering_threshold_sequence", LogicalTypeId::FLOAT},
-    {"gathering_threshold_domain", LogicalTypeId::FLOAT},
-    {"trusted_cutoff_sequence", LogicalTypeId::FLOAT},
-    {"trusted_cutoff_domain", LogicalTypeId::FLOAT},
-    {"noise_cutoff_sequence", LogicalTypeId::FLOAT},
-    {"noise_cutoff_domain", LogicalTypeId::FLOAT},
-    {"consensus", LogicalTypeId::VARCHAR},
-    {"msv_mu", LogicalTypeId::FLOAT},
-    {"msv_lambda", LogicalTypeId::FLOAT},
-    {"viterbi_mu", LogicalTypeId::FLOAT},
-    {"viterbi_lambda", LogicalTypeId::FLOAT},
-    {"forward_tau", LogicalTypeId::FLOAT},
-    {"forward_lambda", LogicalTypeId::FLOAT},
-};
-static_assert(sizeof(COLUMNS) / sizeof(COLUMNS[0]) == COLUMN_COUNT, "one ColumnSpec per Column");
+const ColumnSpec *Columns() {
+	static const ColumnSpec columns[] = {
+	    {"hmm_name", LogicalType::VARCHAR},
+	    {"hmm_accession", LogicalType::VARCHAR},
+	    {"hmm_description", LogicalType::VARCHAR},
+	    {"hmm_length", LogicalType::BIGINT},
+	    {"alphabet", LogicalType::VARCHAR},
+	    {"format", LogicalType::VARCHAR},
+	    {"max_instance_length", LogicalType::BIGINT},
+	    {"sequence_count", LogicalType::BIGINT},
+	    {"effective_sequence_count", LogicalType::FLOAT},
+	    {"checksum", LogicalType::UINTEGER},
+	    {"gathering_threshold_sequence", LogicalType::FLOAT},
+	    {"gathering_threshold_domain", LogicalType::FLOAT},
+	    {"trusted_cutoff_sequence", LogicalType::FLOAT},
+	    {"trusted_cutoff_domain", LogicalType::FLOAT},
+	    {"noise_cutoff_sequence", LogicalType::FLOAT},
+	    {"noise_cutoff_domain", LogicalType::FLOAT},
+	    {"consensus", LogicalType::VARCHAR},
+	    {"msv_mu", LogicalType::FLOAT},
+	    {"msv_lambda", LogicalType::FLOAT},
+	    {"viterbi_mu", LogicalType::FLOAT},
+	    {"viterbi_lambda", LogicalType::FLOAT},
+	    {"forward_tau", LogicalType::FLOAT},
+	    {"forward_lambda", LogicalType::FLOAT},
+	    {"match_emissions", LogicalType::LIST(LogicalType::LIST(LogicalType::FLOAT))},
+	    {"insert_emissions", LogicalType::LIST(LogicalType::LIST(LogicalType::FLOAT))},
+	    {"transitions", LogicalType::LIST(TransitionsType())},
+	    {"node0_insert_emissions", LogicalType::LIST(LogicalType::FLOAT)},
+	    {"node0_transitions", TransitionsType()},
+	    {"composition", LogicalType::LIST(LogicalType::FLOAT)},
+	    {"alignment_map", LogicalType::LIST(LogicalType::INTEGER)},
+	    {"reference_annotation", LogicalType::VARCHAR},
+	    {"model_mask", LogicalType::VARCHAR},
+	    {"consensus_structure", LogicalType::VARCHAR},
+	};
+	static_assert(sizeof(columns) / sizeof(columns[0]) == COLUMN_COUNT, "one ColumnSpec per Column");
+	return columns;
+}
 
 void SetOptionalString(Vector &vec, idx_t row, const std::optional<std::string> &value) {
 	if (!value) {
@@ -88,6 +124,67 @@ void SetNumber(Vector &vec, idx_t row, const std::optional<T> &value) {
 		return;
 	}
 	FlatVector::GetDataMutable<T>(vec)[row] = *value;
+}
+
+// Row <row> of a list column: <values>, appended to the list's child.
+template <class T>
+void SetList(Vector &vec, idx_t row, const std::vector<T> &values) {
+	const idx_t offset = ListVector::GetListSize(vec);
+	ListVector::Reserve(vec, offset + values.size());
+	auto data = FlatVector::GetDataMutable<T>(ListVector::GetChildMutable(vec));
+	std::copy(values.begin(), values.end(), data + offset);
+	ListVector::SetListSize(vec, offset + values.size());
+	FlatVector::GetDataMutable<list_entry_t>(vec)[row] = list_entry_t(offset, values.size());
+}
+
+template <class T>
+void SetOptionalList(Vector &vec, idx_t row, const std::optional<std::vector<T>> &values) {
+	if (!values) {
+		FlatVector::ValidityMutable(vec).SetInvalid(row);
+		return;
+	}
+	SetList(vec, row, *values);
+}
+
+// Row <row> of a list-of-lists column: one inner list of <width> values per
+// node, from <values>, which holds the nodes' values one node after another.
+void SetNodeLists(Vector &vec, idx_t row, const std::vector<float> &values, idx_t width) {
+	const idx_t nodes = width == 0 ? 0 : values.size() / width;
+	const idx_t node_offset = ListVector::GetListSize(vec);
+	ListVector::Reserve(vec, node_offset + nodes);
+	auto &node_lists = ListVector::GetChildMutable(vec);
+	const idx_t value_offset = ListVector::GetListSize(node_lists);
+	ListVector::Reserve(node_lists, value_offset + values.size());
+
+	auto entries = FlatVector::GetDataMutable<list_entry_t>(node_lists);
+	auto data = FlatVector::GetDataMutable<float>(ListVector::GetChildMutable(node_lists));
+	std::copy(values.begin(), values.end(), data + value_offset);
+	for (idx_t k = 0; k < nodes; k++) {
+		entries[node_offset + k] = list_entry_t(value_offset + k * width, width);
+	}
+	ListVector::SetListSize(node_lists, value_offset + values.size());
+	ListVector::SetListSize(vec, node_offset + nodes);
+	FlatVector::GetDataMutable<list_entry_t>(vec)[row] = list_entry_t(node_offset, nodes);
+}
+
+// Entry <at> of a transitions STRUCT vector.
+void SetTransitions(Vector &vec, idx_t at, const hmmer::NodeTransitions &t) {
+	auto &fields = StructVector::GetEntries(vec);
+	const float values[] = {t.mm, t.mi, t.md, t.im, t.ii, t.dm, t.dd};
+	for (idx_t field = 0; field < fields.size(); field++) {
+		FlatVector::GetDataMutable<float>(fields[field])[at] = values[field];
+	}
+}
+
+void SetTransitionsList(Vector &vec, idx_t row, const std::vector<hmmer::NodeTransitions> &transitions) {
+	const idx_t offset = ListVector::GetListSize(vec);
+	ListVector::Reserve(vec, offset + transitions.size());
+	auto &nodes = ListVector::GetChildMutable(vec);
+	for (idx_t k = 0; k < transitions.size(); k++) {
+		SetTransitions(nodes, offset + k, transitions[k]);
+	}
+	ListVector::SetListSize(vec, offset + transitions.size());
+	FlatVector::GetDataMutable<list_entry_t>(vec)[row] = list_entry_t(offset, transitions.size());
 }
 
 void WriteRow(DataChunk &output, idx_t row, const hmmer::ProfileHeader &h) {
@@ -115,6 +212,17 @@ void WriteRow(DataChunk &output, idx_t row, const hmmer::ProfileHeader &h) {
 	SetNumber(out[VITERBI_LAMBDA], row, h.viterbi_lambda);
 	SetNumber(out[FORWARD_TAU], row, h.forward_tau);
 	SetNumber(out[FORWARD_LAMBDA], row, h.forward_lambda);
+	const auto width = static_cast<idx_t>(h.alphabet_size);
+	SetNodeLists(out[MATCH_EMISSIONS], row, h.match_emissions, width);
+	SetNodeLists(out[INSERT_EMISSIONS], row, h.insert_emissions, width);
+	SetTransitionsList(out[TRANSITIONS], row, h.transitions);
+	SetList(out[NODE0_INSERT_EMISSIONS], row, h.node0_insert_emissions);
+	SetTransitions(out[NODE0_TRANSITIONS], row, h.node0_transitions);
+	SetOptionalList(out[COMPOSITION], row, h.composition);
+	SetOptionalList(out[ALIGNMENT_MAP], row, h.alignment_map);
+	SetOptionalString(out[REFERENCE_ANNOTATION], row, h.reference_annotation);
+	SetOptionalString(out[MODEL_MASK], row, h.model_mask);
+	SetOptionalString(out[CONSENSUS_STRUCTURE], row, h.consensus_structure);
 }
 
 // The smallest models HMMER ships, of one to six match states (testsuite/M1.hmm, and the
@@ -129,9 +237,10 @@ unique_ptr<NodeStatistics> ReadHmmCardinality(ClientContext &context, const Func
 
 unique_ptr<FunctionData> ReadHmmTableFunction::Bind(ClientContext &context, TableFunctionBindInput &input,
                                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
-	for (const auto &column : COLUMNS) {
-		names.emplace_back(column.name);
-		return_types.emplace_back(column.type);
+	const ColumnSpec *columns = Columns();
+	for (idx_t i = 0; i < COLUMN_COUNT; i++) {
+		names.emplace_back(columns[i].name);
+		return_types.emplace_back(columns[i].type);
 	}
 	return BindLineScan(context, input, names, return_types);
 }

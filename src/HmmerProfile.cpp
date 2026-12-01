@@ -104,6 +104,19 @@ std::string WithoutTrailingWhitespace(std::string_view message) {
 	return std::string(message.substr(0, end == std::string_view::npos ? 0 : end + 1));
 }
 
+// One node's row of HMMER's transitions, t[k][0..p7H_NTRANSITIONS).
+NodeTransitions Transitions(const float *t) {
+	NodeTransitions n;
+	n.mm = t[p7H_MM];
+	n.mi = t[p7H_MI];
+	n.md = t[p7H_MD];
+	n.im = t[p7H_IM];
+	n.ii = t[p7H_II];
+	n.dm = t[p7H_DM];
+	n.dd = t[p7H_DD];
+	return n;
+}
+
 } // namespace
 
 std::string_view FirstWord(std::string_view line) {
@@ -255,6 +268,39 @@ ProfileHeader ParseProfile(std::string_view record) {
 		h.viterbi_lambda = hmm->evparam[p7_VLAMBDA];
 		h.forward_tau = hmm->evparam[p7_FTAU];
 		h.forward_lambda = hmm->evparam[p7_FLAMBDA];
+	}
+
+	// The probabilities: rows 1..M of HMMER's [node][...] arrays, and row 0's
+	// insert emissions and transitions apart. mat[0] is not in the file: HMMER
+	// sets it by convention.
+	const int M = hmm->M;
+	const int K = hmm->abc->K;
+	h.alphabet_size = K;
+	h.match_emissions.reserve(static_cast<size_t>(M) * K);
+	h.insert_emissions.reserve(static_cast<size_t>(M) * K);
+	h.transitions.reserve(static_cast<size_t>(M));
+	for (int k = 1; k <= M; k++) {
+		h.match_emissions.insert(h.match_emissions.end(), hmm->mat[k], hmm->mat[k] + K);
+		h.insert_emissions.insert(h.insert_emissions.end(), hmm->ins[k], hmm->ins[k] + K);
+		h.transitions.push_back(Transitions(hmm->t[k]));
+	}
+	h.node0_insert_emissions.assign(hmm->ins[0], hmm->ins[0] + K);
+	h.node0_transitions = Transitions(hmm->t[0]);
+	if (hmm->flags & p7H_COMPO) {
+		h.composition.emplace(hmm->compo, hmm->compo + K);
+	}
+	// The per-node lines hold node k at [k]; [0] is a blank, or 0 in the map.
+	if (hmm->flags & p7H_MAP) {
+		h.alignment_map.emplace(hmm->map + 1, hmm->map + M + 1);
+	}
+	if (hmm->flags & p7H_RF) {
+		h.reference_annotation = hmm->rf + 1;
+	}
+	if (hmm->flags & p7H_MMASK) {
+		h.model_mask = hmm->mm + 1;
+	}
+	if (hmm->flags & p7H_CS) {
+		h.consensus_structure = hmm->cs + 1;
 	}
 	return h;
 }

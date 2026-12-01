@@ -169,7 +169,7 @@
   },
   {
     "name": "read_hmm_m1_probabilities",
-    "sql": "SELECT concat_ws(' ', len(match_emissions), len(match_emissions[1]), len(composition), match_emissions[1][1] = '0.723452747'::FLOAT, node0_transitions.dm, transitions[1].md, alignment_map) FROM read_hmm('/tmp/miint_l4_hmm_m1.hmm')",
+    "sql": "SELECT concat_ws(' ', len(match_emissions), len(match_emissions[1]), len(composition), match_emissions[1][1] = '0.723452747'::FLOAT, node0_transitions.dm, transitions[1].md, alignment_map::VARCHAR) FROM read_hmm('/tmp/miint_l4_hmm_m1.hmm')",
     "expect": "1 20 20 true 1.0 0.0 [1]"
   },
   {
