@@ -14,7 +14,7 @@ the format can be tested against fixtures without a database.
 
 | File | What it does |
 |---|---|
-| `sra_source` | `SraByteSource`: positional reads from a file, memory, or (in `read_sra.cpp`) a DuckDB `FileHandle`. `SraFetchPool` fetches remote files in fixed blocks with a pool of threads, read-ahead and one LRU cache, shared by every file of a scan; each file is read through an `SraPrefetchingSource` view. |
+| `sra_source` | `SraByteSource`: positional reads from a file, memory, or (in `read_sra.cpp`) a DuckDB `FileHandle`. `SraFetchPool` fetches remote files in fixed blocks with a pool of threads, read-ahead and one cache (blocks already read are dropped first, then the least recently used), shared by every file of a scan; each file is read through an `SraPrefetchingSource` view. |
 | `sra_archive` | The KAR container (header and table of contents), a KDB database or bare table inside it, the `md/cur` metadata tree, and static columns, whose single value is kept in metadata. |
 | `sra_column` | A physical column: its index (`idx`, the `idx0` journal, `idx1`/`idx2` block types), blob location, CRC32 blob checksums (always verified; MD5 blob checksums, which no public run in the survey used, are refused), and the VDB blob framing: headers and page maps that give each row's length. |
 | `sra_codecs` | Column encodings: `zip` (deflate) and `izip`/`irzip` (integer planes with delta and two-series modes). |
@@ -49,7 +49,7 @@ run-failure policy shared with `read_ena_sequences`, and filling the output vect
 - **Remote reads.** Throughput comes from concurrent range requests, not from bytes per request:
   one stream from the bucket gave about 4 MB/s and 16-32 concurrent ranges 35-47 MB/s. A scan
   has one `SraFetchPool`, shared by all its remote runs, each read through an
-  `SraPrefetchingSource`: 2 MiB blocks, 16 blocks of read-ahead per reader, one LRU cache. Its
+  `SraPrefetchingSource`: 2 MiB blocks, 16 blocks of read-ahead per reader, one cache. Its
   fetch threads are DuckDB's `threads`, at most 32 (`MAX_FETCH_THREADS`; 32 matched a 32-way plain
   download, more was not measured), so neither threads nor memory grow with the number of runs; a
   lower `threads` means fewer requests in flight, and slower reads. A claimed unit's
@@ -90,7 +90,7 @@ On 2026-11-30, from a host where one range request to the bucket took about 0.4 
 connection, `read_ncbi_sra_sequences` read DRR274142 (15 MB) in 2.6-3.1 s and SRR32306058 (49 MB)
 in 5.1-5.5 s at 8 to 32 threads (6.2 s at 4, 4.6 s and 14.3 s at 1), where `curl` downloaded the
 objects in 1.9-2.6 s and 6.1-8.4 s. Before the pool, `read_sra` on their URLs took 48 s (436
-sequential range requests) and 23 s (#510). Both runs' rows equal `read_sra`'s on the downloaded
+sequential range requests) and 23 s. Both runs' rows equal `read_sra`'s on the downloaded
 files.
 
 ## Tests

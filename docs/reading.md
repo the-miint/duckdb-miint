@@ -821,7 +821,7 @@ SELECT * FROM read_sra('SRR4424282.sra');
 - `path` (VARCHAR or VARCHAR[]): Path to `.sra` file(s) or a glob pattern
     - **Glob patterns**: a single VARCHAR containing `*`, `?` or `[` is expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are literal paths (no glob expansion)
-    - Remote paths (`https://`, `s3://`) are read through `httpfs` by many concurrent byte-range requests, as [`read_ncbi_sra_sequences`](insdc_ncbi.md#read-sra-runs) reads a run, so a remote file is read about as fast as it downloads
+    - Remote paths (`https://`, `s3://`) are read through `httpfs` by many concurrent byte-range requests, as [`read_ncbi_sra_sequences`](insdc_ncbi.md#read-sra-runs) reads a run, as many at once as DuckDB's `threads` setting allows (at most 32)
     - **Stdin not supported**: an `.sra` file is read at random positions
 - `split` (VARCHAR, optional, default `'split_3'`): How reads are laid out, matching `fasterq-dump`'s modes
     - `'split_3'` (`--split-3`): one row per spot. A spot with two biological reads fills `sequence1`/`qual1` and `sequence2`/`qual2`; a spot with fewer (what `fasterq-dump` writes to its unpaired file) fills `sequence1` only. Technical reads (barcodes, indexes) are always skipped. A run described as paired, by its archive or by ENA, can hold some or only such spots, so filtering on `sequence2 IS NOT NULL` keeps the pairs and drops the rest.
