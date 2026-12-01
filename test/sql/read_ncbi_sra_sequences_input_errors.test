@@ -34,6 +34,12 @@ SELECT * FROM read_ncbi_sra_sequences(['SRR4424282', '  ']);
 ----
 read_ncbi_sra_sequences: the accession cannot be empty
 
+# NULL elements are refused before any accession is trimmed, as read_ena refuses them.
+statement error
+SELECT * FROM read_ncbi_sra_sequences(['  ', NULL]);
+----
+read_ncbi_sra_sequences: the accession cannot be NULL
+
 statement error
 SELECT * FROM read_ncbi_sra_sequences(42);
 ----

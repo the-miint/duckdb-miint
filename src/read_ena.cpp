@@ -6,19 +6,11 @@
 #include <algorithm>
 #include <sstream>
 #include "miint_named_parameter.hpp"
+#include "table_function_common.hpp"
 
 namespace duckdb {
 
 // ---- Helpers ----
-
-static std::string TrimWhitespace(const std::string &s) {
-	auto start = s.find_first_not_of(" \t\n\r");
-	if (start == std::string::npos) {
-		return "";
-	}
-	auto end = s.find_last_not_of(" \t\n\r");
-	return s.substr(start, end - start + 1);
-}
 
 // Find a column value by name in a parsed TSV result.
 static std::string FindColumnValue(const miint::ENATSVResult &parsed, const std::string &column_name) {
@@ -185,33 +177,7 @@ bool ReadENATableFunction::GlobalState::FetchNextAccession() {
 
 unique_ptr<FunctionData> ReadENATableFunction::Bind(ClientContext &context, TableFunctionBindInput &input,
                                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
-	std::vector<std::string> accessions;
-	if (input.inputs[0].IsNull()) {
-		throw InvalidInputException("read_ena: accession cannot be NULL");
-	}
-	if (input.inputs[0].type().id() == LogicalTypeId::VARCHAR) {
-		accessions.push_back(input.inputs[0].ToString());
-	} else if (input.inputs[0].type().id() == LogicalTypeId::LIST) {
-		auto &list_children = ListValue::GetChildren(input.inputs[0]);
-		for (const auto &child : list_children) {
-			if (child.IsNull()) {
-				throw InvalidInputException("read_ena: accession list cannot contain NULL");
-			}
-			accessions.push_back(child.ToString());
-		}
-	} else {
-		throw InvalidInputException("read_ena: first argument must be VARCHAR or VARCHAR[]");
-	}
-
-	if (accessions.empty()) {
-		throw InvalidInputException("read_ena: at least one accession must be provided");
-	}
-	for (auto &acc : accessions) {
-		acc = TrimWhitespace(acc);
-		if (acc.empty()) {
-			throw InvalidInputException("read_ena: accession cannot be empty");
-		}
-	}
+	auto accessions = ParseAccessionList(input.inputs[0], "read_ena");
 
 	// Parse result type (default: read_run)
 	std::string result_type = "read_run";

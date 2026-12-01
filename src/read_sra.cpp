@@ -386,33 +386,12 @@ unique_ptr<FunctionData> ReadNcbiBind(ClientContext &context, TableFunctionBindI
 	auto data = make_uniq<SraScanData>();
 	data->function = "read_ncbi_sra_sequences";
 	data->remote_runs = true;
-	const std::string fn = data->function;
-	const Value &arg = input.inputs[0];
-	if (arg.IsNull()) {
-		throw InvalidInputException(fn + ": the accession cannot be NULL");
-	}
-	std::vector<Value> values;
-	if (arg.type().id() == LogicalTypeId::VARCHAR) {
-		values.push_back(arg);
-	} else if (arg.type().id() == LogicalTypeId::LIST) {
-		values = ListValue::GetChildren(arg);
-	} else {
-		throw InvalidInputException(fn + ": the accession must be VARCHAR or VARCHAR[]");
-	}
-	if (values.empty()) {
-		throw InvalidInputException(fn + ": at least one accession must be provided");
-	}
-	for (const auto &v : values) {
-		if (v.IsNull()) {
-			throw InvalidInputException(fn + ": the accession cannot be NULL");
-		}
-		std::string acc = v.ToString();
-		auto start = acc.find_first_not_of(" \t\n\r");
-		acc =
-		    start == std::string::npos ? std::string() : acc.substr(start, acc.find_last_not_of(" \t\n\r") - start + 1);
-		if (acc.empty()) {
-			throw InvalidInputException(fn + ": the accession cannot be empty");
-		}
+	AccessionListMessages messages;
+	messages.null_argument = "the accession cannot be NULL";
+	messages.wrong_type = "the accession must be VARCHAR or VARCHAR[]";
+	messages.null_element = "the accession cannot be NULL";
+	messages.empty_accession = "the accession cannot be empty";
+	for (const auto &acc : ParseAccessionList(input.inputs[0], data->function, messages)) {
 		// A run named twice is read once.
 		bool seen = false;
 		for (const auto &r : data->runs) {

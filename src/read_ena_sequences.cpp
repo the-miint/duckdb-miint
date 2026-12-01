@@ -3,6 +3,7 @@
 #include "ena_resolver_cache.hpp"
 #include "miint_log.hpp"
 #include "read_ena_sequences_policy.hpp"
+#include "table_function_common.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include <cerrno>
@@ -86,37 +87,13 @@ unique_ptr<FunctionData> ReadENASequencesTableFunction::Bind(ClientContext &cont
 
 	std::vector<std::string> accessions;
 	if (!deferred) {
-		if (input.inputs[0].IsNull()) {
-			throw InvalidInputException(
-			    "read_ena_sequences: accession cannot be NULL (use a VARCHAR literal, VARCHAR[] list, "
-			    "or a correlated column / subquery for lateral mode)");
-		}
-		if (input.inputs[0].type().id() == LogicalTypeId::VARCHAR) {
-			accessions.push_back(input.inputs[0].ToString());
-		} else if (input.inputs[0].type().id() == LogicalTypeId::LIST) {
-			auto &list_children = ListValue::GetChildren(input.inputs[0]);
-			for (const auto &child : list_children) {
-				accessions.push_back(child.ToString());
-			}
-		} else {
-			throw InvalidInputException("read_ena_sequences: first argument must be VARCHAR or VARCHAR[]");
-		}
-
-		if (accessions.empty()) {
-			throw InvalidInputException("read_ena_sequences: at least one accession must be provided");
-		}
-		for (auto &acc : accessions) {
-			// Trim whitespace
-			auto start = acc.find_first_not_of(" \t\n\r");
-			if (start == std::string::npos) {
-				acc.clear();
-			} else {
-				acc = acc.substr(start, acc.find_last_not_of(" \t\n\r") - start + 1);
-			}
-			if (acc.empty()) {
-				throw InvalidInputException("read_ena_sequences: accession cannot be empty");
-			}
-		}
+		AccessionListMessages messages;
+		messages.null_argument = "accession cannot be NULL (use a VARCHAR literal, VARCHAR[] list, or a correlated "
+		                         "column / subquery for lateral mode)";
+		// Not refused: a NULL element is read as the text "NULL", which names no run
+		// (read_ena_accession_list_mock.test).
+		messages.null_element = nullptr;
+		accessions = ParseAccessionList(input.inputs[0], "read_ena_sequences", messages);
 	}
 
 	bool include_filepath = false;
