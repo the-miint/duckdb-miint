@@ -99,6 +99,12 @@ list(JOIN CMAKE_CXX_COMPILER_LAUNCHER " " _miint_cxx_launcher)
 string(STRIP "${_miint_c_launcher} ${CMAKE_C_COMPILER}" _miint_cc)
 string(STRIP "${_miint_cxx_launcher} ${CMAKE_CXX_COMPILER}" _miint_cxx)
 set(MIINT_SUBBUILD_COMPILER_VARS "CC=${_miint_cc}" "CXX=${_miint_cxx}")
+# Under Emscripten the archiver is emar too: the host's `ar` on macOS writes a
+# BSD archive whose wasm members wasm-ld misreads ("malformed uleb128").
+if(EMSCRIPTEN)
+  list(APPEND MIINT_SUBBUILD_COMPILER_VARS "AR=${CMAKE_AR}"
+       "RANLIB=${CMAKE_RANLIB}")
+endif()
 set(MIINT_SUBBUILD_LAUNCHER_ARGS "")
 foreach(lang C CXX)
   if(CMAKE_${lang}_COMPILER_LAUNCHER)
