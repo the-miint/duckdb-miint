@@ -242,10 +242,11 @@ struct GlobalState : public GlobalTableFunctionState {
 				}
 				// The run could not be fetched (missing from the bucket, the network). With other
 				// runs asked for, skip it rather than lose theirs (read_ena_sequences' policy).
-				std::string msg = ErrorData(e).RawMessage();
+				ErrorData error(e);
 				if (!bind.remote_runs || !miint::ShouldSkipFailedRun(bind.runs.size())) {
-					throw IOException(bind.function + ": " + run->accession + ": " + msg);
+					ThrowFetchFailureForRun(bind, run->accession, error);
 				}
+				std::string msg = error.RawMessage();
 				if (skipped.empty()) {
 					first_skip_error = msg;
 				}
