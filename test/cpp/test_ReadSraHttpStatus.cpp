@@ -55,6 +55,8 @@ TEST_CASE("read_sra keeps the HTTP status of a failed fetch", "[read_sra][.httpf
 	    {"no object at the URL: the caller tries another source", "/sra/SRR0000000.sra", "SRR0000000", "404"},
 	    // Answered to every request, so it is still the status once httpfs's retries are spent.
 	    {"service unavailable: the caller retries", "/status/503/sra/SRR4439672.sra", "SRR4439672", "503"},
+	    // The HEAD that opens the file succeeds and its range GETs fail: the failure of a read, not of the open.
+	    {"reads unavailable once open: the caller retries", "/getstatus/503/sra/SRR4439672.sra", "SRR4439672", "503"},
 	};
 	for (const auto &f : failures) {
 		DYNAMIC_SECTION(f.status_code << ", " << f.why) {
