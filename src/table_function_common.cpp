@@ -174,7 +174,7 @@ std::vector<std::string> ParseAccessionList(const Value &arg, const std::string 
 		accessions.push_back(arg.ToString());
 	} else if (arg.type().id() == LogicalTypeId::LIST) {
 		for (const auto &child : ListValue::GetChildren(arg)) {
-			if (child.IsNull() && messages.null_element) {
+			if (child.IsNull()) {
 				fail(messages.null_element);
 			}
 			accessions.push_back(child.ToString());

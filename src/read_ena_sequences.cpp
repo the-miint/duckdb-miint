@@ -90,8 +90,6 @@ unique_ptr<FunctionData> ReadENASequencesTableFunction::Bind(ClientContext &cont
 		AccessionListMessages messages;
 		messages.null_argument = "accession cannot be NULL (use a VARCHAR literal, VARCHAR[] list, or a correlated "
 		                         "column / subquery for lateral mode)";
-		// Not refused: a NULL element is read as the text "NULL", which names no run.
-		messages.null_element = nullptr;
 		accessions = ParseAccessionList(input.inputs[0], "read_ena_sequences", messages);
 	}
 

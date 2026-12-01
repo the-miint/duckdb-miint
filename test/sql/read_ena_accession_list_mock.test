@@ -11,9 +11,8 @@ require-env ENA_WEBIN_MOCK_URL
 require-env MIINT_ENA_PORTAL_URL_BASE
 
 # run_tests.sh points the Portal API at test/scripts/ena_webin_mock.py, which
-# answers a fixed set of runs, ERR1074767 and ERR9999999 among them, and no run
-# named NULL. An accession sent with the
-# whitespace around it would be refused before any request (it holds characters
+# answers a fixed set of runs, ERR1074767 and ERR9999999 among them. An accession
+# sent with the whitespace around it would be refused before any request (it holds characters
 # an accession cannot), so a row back shows the accession was trimmed first.
 # The errors these functions raise at bind: read_ena_input_errors.test.
 
@@ -38,17 +37,3 @@ SELECT DISTINCT run_accession FROM read_ena_sequences([E'\tERR1074767', 'ERR9999
 ----
 ERR1074767
 ERR9999999
-
-# Unlike read_ena and read_ena_attributes, read_ena_sequences does not refuse a
-# NULL element: it is sent as the text 'NULL', which names no run, so it adds no
-# rows. This pins that behaviour so a change to it is a decision, not a side
-# effect of the shared parser.
-query II
-SELECT run_accession, count(*) FROM read_ena_sequences(['ERR1074767', NULL]) GROUP BY ALL;
-----
-ERR1074767	20939
-
-statement error
-SELECT * FROM read_ena_sequences([NULL]::VARCHAR[]);
-----
-read_ena_sequences: no sequence data found for the provided accession(s)

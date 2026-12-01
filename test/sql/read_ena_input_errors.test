@@ -71,6 +71,24 @@ SELECT * FROM read_ena_sequences(NULL::VARCHAR[]);
 ----
 read_ena_sequences: accession cannot be NULL (use a VARCHAR literal, VARCHAR[] list, or a correlated column / subquery for lateral mode)
 
+# Like read_ena and read_ena_attributes, read_ena_sequences refuses a NULL element
+# rather than sending it as the text 'NULL': with other runs beside it the NULL would
+# be dropped silently, and alone it would fail only as "no sequence data found".
+statement error
+SELECT * FROM read_ena_sequences(['ERR1074767', NULL]);
+----
+read_ena_sequences: accession list cannot contain NULL
+
+statement error
+SELECT * FROM read_ena_sequences([NULL]::VARCHAR[]);
+----
+read_ena_sequences: accession list cannot contain NULL
+
+statement error
+SELECT * FROM read_ena_sequences(['  ', NULL]);
+----
+read_ena_sequences: accession list cannot contain NULL
+
 statement error
 SELECT * FROM read_ena_sequences([]::VARCHAR[]);
 ----
