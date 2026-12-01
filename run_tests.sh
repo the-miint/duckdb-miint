@@ -834,6 +834,12 @@ run_httpfs_files() {
 
 run_httpfs_files "$HTTPFS_TESTS" "$PWD/build/release/httpfs_tests.log"
 
+# The C++ tests that need httpfs and the range server, hidden from the tests_duckdb run above
+# by their [.httpfs] tag: they check what the SQL runner cannot see, such as an error's extra info.
+echo "Running the C++ tests that need httpfs..."
+HOME="$HTTPFS_TEST_HOME" ${TIMEOUT_CMD:+"$TIMEOUT_CMD" --kill-after=60 "$HTTPFS_TIMEOUT_SECONDS"} \
+    ./build/release/extension/miint/tests_duckdb "[httpfs]"
+
 # The live ENA tests, which the pass above skipped (see MIINT_ENA_LIVE_TEST above).
 if [ "$ENA_LIVE" = "1" ]; then
     ENA_LIVE_TESTS=$(grep -rl --include='*.test' '^require-env ENA_AVAILABLE' test/sql | paste -sd, -)

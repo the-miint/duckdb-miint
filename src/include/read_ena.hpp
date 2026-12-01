@@ -2,6 +2,7 @@
 
 #include "ena_client.hpp"
 #include "ena_parser.hpp"
+#include "ena_resolver_cache.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -29,7 +30,8 @@ public:
 		unique_ptr<miint::ENAClient> client;
 		// Rows reordered to match the schema column order
 		std::vector<std::vector<std::string>> rows;
-		size_t next_accession_idx;
+		// Yields one input accession's search result at a time; runs are searched in batches
+		unique_ptr<miint::ENAPortalRowStream> stream;
 		size_t row_offset;
 
 		GlobalState(ClientContext &context, const std::vector<std::string> &accessions, const std::string &result_type,
@@ -42,9 +44,6 @@ public:
 		}
 
 	private:
-		std::vector<std::string> accessions;
-		std::string result_type;
-		std::string fields;
 		std::vector<std::string> schema_names; // Column order from user's fields param
 	};
 

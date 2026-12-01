@@ -10,6 +10,7 @@
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
@@ -83,8 +84,20 @@ bool IsFetchFailure(const std::exception &e) {
 	return type == ExceptionType::IO || type == ExceptionType::HTTP;
 }
 
+// Rethrows a failed fetch with the run named, keeping its type and extra info: an HTTP failure
+// stays an HTTPException with its status_code, which a caller reads to tell a missing object from
+// a transient failure (and which duckdb-python exposes only on HTTP errors).
+[[noreturn]] void ThrowFetchFailureForRun(const SraScanData &bind, const std::string &accession,
+                                          const ErrorData &error) {
+	auto msg = bind.function + ": " + accession + ": " + error.RawMessage();
+	if (error.Type() == ExceptionType::HTTP) {
+		throw HTTPException(error.ExtraInfo(), msg);
+	}
+	throw IOException(error.ExtraInfo(), msg);
+}
+
 // Runs fn, rewording what it throws as the run's error: damage and refusals as ThrowForRun does,
-// and a fetch that failed as an I/O error naming the run. Anything else is the query's failure and
+// and a fetch that failed as ThrowFetchFailureForRun does. Anything else is the query's failure and
 // passes as is. Opening a run (Claim) has its own handling, since a run that cannot be opened may
 // be skipped; once a run has been opened, a failure fails the query.
 template <typename Fn>
@@ -99,7 +112,7 @@ void WithRunErrors(const SraScanData &bind, const std::string &accession, Fn &&f
 		if (!IsFetchFailure(e)) {
 			throw;
 		}
-		throw IOException(bind.function + ": " + accession + ": " + ErrorData(e).RawMessage());
+		ThrowFetchFailureForRun(bind, accession, ErrorData(e));
 	}
 }
 
