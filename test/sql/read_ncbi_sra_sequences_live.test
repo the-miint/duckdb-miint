@@ -6,8 +6,9 @@ require httpfs
 
 require miint
 
-# run_tests.sh sets this only under MIINT_SRA_LIVE_TEST=1, when the bucket answers, and runs this
-# file without the template that points read_ncbi_sra_sequences at its test server.
+# run_tests.sh sets this only under MIINT_SRA_LIVE_TEST=1, when the bucket answers. This file
+# leaves miint_sra_run_url at its default, NCBI's bucket; the mock and concurrency tests point it
+# at the test server themselves.
 require-env SRA_AWS_AVAILABLE
 
 # The mock test serves the committed fixtures by byte range; this one checks the real service

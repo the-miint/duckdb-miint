@@ -96,6 +96,15 @@ miint_sra_fetch_block_size must be >= 0
 statement ok
 RESET miint_sra_fetch_block_size;
 
+# The default, 2 MiB, is also the largest block allowed: it is accepted when set explicitly.
+statement ok
+SET miint_sra_fetch_block_size = 2097152;
+
+query I
+SELECT count(*) FROM read_ncbi_sra_sequences('SRR4424282');
+----
+3
+
 # Larger blocks are refused rather than raising the read-ahead cache, whose bound is set in blocks.
 statement ok
 SET miint_sra_fetch_block_size = 2097153;

@@ -73,8 +73,9 @@ private:
 // bucket is several times slower than 16-32 at once (docs/internals/sra-reader.md,
 // "Measurements"), so files are fetched in fixed blocks by a pool of workers. A block read on
 // demand also queues the blocks after it, so each column a decoder walks through is fetched ahead
-// of it. Blocks stay cached up to a bound, least recently used (or fetched) first; the bound must
-// hold every reader's current and previous block and its read-ahead, or blocks are fetched twice.
+// of it. Blocks stay cached up to a bound; past it, blocks already read are dropped first, least
+// recently used first, then blocks fetched ahead and not yet read. The bound must hold every
+// reader's current and previous block and its read-ahead, or blocks are fetched twice.
 //
 // One pool serves every file of a scan, so neither its threads nor its memory grow with the number
 // of runs read; each file is read through an SraPrefetchingSource.

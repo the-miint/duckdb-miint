@@ -195,6 +195,33 @@ TEST_CASE("SraPrefetchingSource keeps blocks fetched ahead until their readers a
 	CHECK(backend->MostFetchesOfOneRange() == 1);
 }
 
+TEST_CASE("SraPrefetchingSource drops blocks already read before blocks fetched ahead", "[sra]") {
+	// The scan hints each claimed unit's blobs (Prefetch) on top of every reader's own read-ahead,
+	// so the cache can fill. Making room must drop a block a reader is done with, even one used
+	// more recently, rather than a block fetched ahead that its reader has yet to arrive at: that
+	// block would be fetched a second time. A cache of 10, no per-read read-ahead: 8 blocks hinted
+	// and fetched, then blocks 0 and 1 read, then 2 more hinted.
+	auto backend = std::make_shared<RecordingSource>(30'000);
+	auto o = SmallBlocks(10);
+	o.read_ahead = 0;
+	SraPrefetchingSource src(backend, o);
+	src.Prefetch(10'000, 8000);
+	for (int i = 0; i < 400 && backend->Offsets().size() < 8; i++) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	REQUIRE(backend->Offsets().size() == 8);
+	std::vector<uint8_t> buf(1000);
+	src.ReadAt(0, buf.data(), buf.size());
+	src.ReadAt(1000, buf.data(), buf.size());
+	REQUIRE(src.CachedBlocks() == 10);
+	src.Prefetch(20'000, 2000);
+	for (uint64_t pos = 10'000; pos < 18'000; pos += 1000) {
+		src.ReadAt(pos, buf.data(), buf.size());
+		REQUIRE(std::equal(buf.begin(), buf.end(), backend->Bytes().begin() + pos));
+	}
+	CHECK(backend->MostFetchesOfOneRange() == 1);
+}
+
 TEST_CASE("SraPrefetchingSource keeps reading ahead when blocks are never read to the end", "[sra]") {
 	// Column files end in bytes no decoder reads (an MD5 trailer, padding, columns that are not
 	// read). Blocks holding them must still age out, or they fill the cache, read-ahead stops,

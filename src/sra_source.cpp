@@ -73,6 +73,7 @@ struct SraFetchPool::State {
 		std::vector<uint8_t> data;
 		bool started = false;
 		bool done = false;
+		bool read = false; // a reader has taken bytes from it
 		std::exception_ptr error;
 		uint64_t last_use = 0;
 	};
@@ -95,9 +96,8 @@ struct SraFetchPool::State {
 	uint64_t clock = 0;
 
 	// Holds the lock. Returns the block, queueing it if it is not held: a demanded block jumps the
-	// queue and is always admitted; a block read ahead is admitted only if the cache has room, so
-	// read-ahead never pushes out a block another reader is about to use. Returns nullptr for
-	// read-ahead that did not fit.
+	// queue and is always admitted; a block read ahead is admitted only if a block nobody holds can
+	// be dropped (EvictOne). Returns nullptr for read-ahead that did not fit.
 	std::shared_ptr<Block> Ensure(Key k, bool demand) {
 		auto it = blocks.find(k);
 		if (it != blocks.end() && demand && it->second->done && it->second->error && it->second.use_count() == 1) {
@@ -130,15 +130,23 @@ struct SraFetchPool::State {
 		return block;
 	}
 
-	// Drops one block nobody holds: the least recently used fetched block (a fetch counts as a
-	// use, so a block read ahead and never read ages out like any other), or failing that the
-	// farthest read-ahead still waiting in the queue.
+	// Drops one block nobody holds: the least recently used fetched block that has been read, so a
+	// block fetched ahead is kept for the reader yet to arrive at it; failing that, the least
+	// recently used fetched block (a fetch counts as a use, so a block read ahead and never read
+	// still ages out); failing that, the farthest read-ahead still waiting in the queue.
 	bool EvictOne() {
 		auto victim = blocks.end();
 		for (auto it = blocks.begin(); it != blocks.end(); ++it) {
 			const auto &blk = it->second;
-			if (blk.use_count() == 1 && blk->done &&
-			    (victim == blocks.end() || blk->last_use < victim->second->last_use)) {
+			if (blk.use_count() != 1 || !blk->done) {
+				continue;
+			}
+			if (victim == blocks.end()) {
+				victim = it;
+				continue;
+			}
+			const auto &best = victim->second;
+			if (blk->read != best->read ? blk->read : blk->last_use < best->last_use) {
 				victim = it;
 			}
 		}
@@ -317,6 +325,7 @@ void SraPrefetchingSource::ReadAt(uint64_t pos, uint8_t *buf, size_t n) const {
 		auto &block = needed[i];
 		st.Wait(guard, block);
 		block->last_use = ++st.clock;
+		block->read = true;
 		if (block->error) {
 			// The failure is the reader's to handle; drop the block so a later read retries it.
 			auto failed = block->error;
