@@ -50,6 +50,7 @@
 #include <read_ncbi_lineage.hpp>
 #include <parse_lineage.hpp>
 #include <taxonomy_violations.hpp>
+#include <tree_decorate.hpp>
 #include <lineage_rank.hpp>
 #include <gtdb_label.hpp>
 #include <blast_search.hpp>
@@ -455,6 +456,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	ReadNCBILineageTableFunction::Register(loader);
 	ParseLineageFunction::Register(loader);
 	TaxonomyViolationsTableFunction::Register(loader);
+	TreeDecorateFunctions::Register(loader);
 	LineageRankFunction::Register(loader);
 	GtdbLabelFunctions::Register(loader);
 	BlastSearchTableFunction::Register(loader);

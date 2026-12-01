@@ -26,7 +26,8 @@ uint32_t CeilHalf(uint32_t total) {
 	return total / 2 + total % 2;
 }
 
-// The tree's nodes in preorder, so each comes after its parent.
+} // namespace
+
 std::vector<uint32_t> PreorderNodes(const TreeIndex &tree) {
 	std::vector<uint32_t> nodes(tree.size());
 	for (uint32_t v = 0; v < nodes.size(); v++) {
@@ -34,7 +35,6 @@ std::vector<uint32_t> PreorderNodes(const TreeIndex &tree) {
 	}
 	return nodes;
 }
-} // namespace
 
 uint32_t F1Score::Threshold(uint32_t total, uint32_t min_count) {
 	RequireMinCount("F1Score", min_count);

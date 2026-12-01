@@ -84,6 +84,15 @@ void RejectRelationNameAsLiteral(ClientContext &context, const std::string &func
 	    function_name, literal, kind, function_name, function_name, function_name, literal, literal, function_name);
 }
 
+std::string RelationNameArgument(TableFunctionBindInput &input, idx_t i, const char *fn, const char *what) {
+	if (input.inputs[i].IsNull()) {
+		throw BinderException("%s: the %s must be a relation name, not NULL", fn, what);
+	}
+	std::string relation = input.inputs[i].ToString();
+	RejectCTERelationName(input, relation);
+	return relation;
+}
+
 void RejectCTERelationName(TableFunctionBindInput &input, const std::string &relation_name) {
 	// Null when DuckDB re-binds a deserialized plan (LogicalGet::Deserialize); no
 	// query text, so no CTE, is in scope there.
