@@ -1,0 +1,299 @@
+# name: test/sql/tree_insert_name_holders.test
+# description: tree_insert_name_holders puts a zero-length unnamed node above every tip, keeping the tree's order
+# group: [sql]
+
+require miint
+
+# tax2tree never labels a tip, its name being its id, so a taxon held by one tip (a strain, or a
+# species of one genome) can only be named on a node whose clade is that tip: a name-holder
+# (DESIGN-tax2tree §6.10.1). The holder takes the tip's place under its parent, so sibling order,
+# which decides tree_decorate's tie-breaks and the Newick child order, is unchanged (tax2tree's
+# holders reorder it). The tip keeps its length and edge_id, so a placement on its edge, made on
+# the backbone before holders were added, lands below the holder. The C++ operation has tests of
+# its own, on random trees too; these hold the SQL function to it.
+
+# =============================================================================
+# A holder above every tip, numbered right after it. read_newick numbers in postorder:
+# a=0, b=1, c=2, d=3, e=4.
+# =============================================================================
+
+statement ok
+COPY (SELECT '((a:1{0},b:2{1})c:3{2},d:4{3})e:0.5{4};')
+TO '{TEST_DIR}/hn.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE hn AS SELECT * FROM read_newick('{TEST_DIR}/hn.nwk');
+
+query TI
+SELECT name, node_index FROM hn ORDER BY node_index;
+----
+a	0
+b	1
+c	2
+d	3
+e	4
+
+# Each tip keeps its name, length and edge_id; its holder has length 0, a NULL edge_id and an empty
+# name, and hangs from the tip's old parent. The input's nodes keep their order.
+query ITRIIT
+SELECT node_index, name, branch_length, edge_id, parent_index, is_tip
+FROM tree_insert_name_holders('hn') ORDER BY node_index;
+----
+0	a	1.0	0	1	true
+1	(empty)	0.0	NULL	4	false
+2	b	2.0	1	3	true
+3	(empty)	0.0	NULL	4	false
+4	c	3.0	2	7	false
+5	d	4.0	3	6	true
+6	(empty)	0.0	NULL	7	false
+7	e	0.5	4	NULL	false
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_insert_name_holders('hn'));
+----
+node_index	BIGINT
+name	VARCHAR
+branch_length	DOUBLE
+edge_id	BIGINT
+parent_index	BIGINT
+is_tip	BOOLEAN
+
+# The input's node_index need not be dense: its nodes keep their order, numbered densely, as
+# shear_tree numbers its output.
+statement ok
+CREATE TABLE hn_sparse AS SELECT node_index * 10 + 5 AS node_index, name, branch_length, edge_id,
+    parent_index * 10 + 5 AS parent_index
+FROM hn;
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM tree_insert_name_holders('hn_sparse')
+    EXCEPT
+    SELECT * FROM tree_insert_name_holders('hn'));
+----
+0
+
+# =============================================================================
+# A postorder-numbered tree stays postorder-numbered: written as Newick and read back, which
+# numbers in postorder, the held tree comes back row for row. The tree has a polytomy and a node
+# with one child, which gets a holder below it all the same.
+# =============================================================================
+
+statement ok
+COPY (SELECT '((a:1,(b:1,c:2,d:3)x:1)y:2,((e:1)u:1,f:2)z:1,g:4)r;')
+TO '{TEST_DIR}/hn_big.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE hn_big AS SELECT * FROM read_newick('{TEST_DIR}/hn_big.nwk');
+
+statement ok
+CREATE TABLE hn_big_held AS SELECT * FROM tree_insert_name_holders('hn_big');
+
+query II
+SELECT count(*), count(*) FILTER (WHERE is_tip) FROM hn_big_held;
+----
+19	7
+
+statement ok
+COPY hn_big_held TO '{TEST_DIR}/hn_big_held.nwk' (FORMAT NEWICK);
+
+query I
+SELECT count(*) FROM (
+    SELECT node_index, name, branch_length, parent_index, is_tip FROM hn_big_held
+    EXCEPT
+    SELECT node_index, name, branch_length, parent_index, is_tip FROM read_newick('{TEST_DIR}/hn_big_held.nwk'));
+----
+0
+
+# Every tip's parent is its holder, the next node.
+query I
+SELECT count(*) FROM hn_big_held t JOIN hn_big_held h ON t.parent_index = h.node_index
+WHERE t.is_tip AND (h.node_index <> t.node_index + 1 OR h.name <> '' OR h.branch_length <> 0 OR h.edge_id IS NOT NULL);
+----
+0
+
+# u, which had one child, keeps it: e's holder.
+query T
+SELECT h.name FROM hn_big_held h JOIN hn_big_held u ON h.parent_index = u.node_index WHERE u.name = 'u';
+----
+(empty)
+
+# =============================================================================
+# Typed names and labels. `name` keeps its id type; a holder's name is NULL in a BIGINT or UUID
+# tree, as an internal node's is, and '' in a VARCHAR one. A `label` column is carried, NULL on
+# the holders.
+# =============================================================================
+
+statement ok
+CREATE TABLE hn_text AS SELECT node_index, name, branch_length, edge_id, parent_index,
+    CASE WHEN NOT is_tip THEN 'n' || node_index END AS label
+FROM hn;
+
+statement ok
+CREATE TABLE hn_bigint AS SELECT node_index,
+    CASE name WHEN 'a' THEN 1 WHEN 'b' THEN 2 WHEN 'd' THEN 4 END::BIGINT AS name,
+    branch_length, edge_id, parent_index, label
+FROM hn_text;
+
+statement ok
+CREATE TABLE hn_uuid AS SELECT node_index,
+    CASE WHEN name IS NOT NULL THEN ('00000000-0000-0000-0000-00000000000' || name)::UUID END AS name,
+    branch_length, edge_id, parent_index, label
+FROM hn_bigint;
+
+query ITT
+SELECT node_index, name, label FROM tree_insert_name_holders('hn_text') ORDER BY node_index;
+----
+0	a	NULL
+1	(empty)	NULL
+2	b	NULL
+3	(empty)	NULL
+4	c	n2
+5	d	NULL
+6	(empty)	NULL
+7	e	n4
+
+query ITT
+SELECT node_index, name, label FROM tree_insert_name_holders('hn_bigint') ORDER BY node_index;
+----
+0	1	NULL
+1	NULL	NULL
+2	2	NULL
+3	NULL	NULL
+4	NULL	n2
+5	4	NULL
+6	NULL	NULL
+7	NULL	n4
+
+query ITT
+SELECT node_index, name, label FROM tree_insert_name_holders('hn_uuid') ORDER BY node_index;
+----
+0	00000000-0000-0000-0000-000000000001	NULL
+1	NULL	NULL
+2	00000000-0000-0000-0000-000000000002	NULL
+3	NULL	NULL
+4	NULL	n2
+5	00000000-0000-0000-0000-000000000004	NULL
+6	NULL	NULL
+7	NULL	n4
+
+query TT
+SELECT DISTINCT typeof(name), typeof(label) FROM tree_insert_name_holders('hn_bigint');
+----
+BIGINT	VARCHAR
+
+query T
+SELECT DISTINCT typeof(name) FROM tree_insert_name_holders('hn_uuid');
+----
+UUID
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_insert_name_holders('hn_bigint'));
+----
+node_index	BIGINT
+name	BIGINT
+branch_length	DOUBLE
+edge_id	BIGINT
+parent_index	BIGINT
+is_tip	BOOLEAN
+label	VARCHAR
+
+# A one-node tree gets a holder as its root.
+statement ok
+CREATE TABLE hn_one AS SELECT * FROM (VALUES (0::BIGINT, 'solo', NULL::DOUBLE, NULL::BIGINT, NULL::BIGINT))
+    AS v(node_index, name, branch_length, edge_id, parent_index);
+
+query ITRIIT
+SELECT node_index, name, branch_length, edge_id, parent_index, is_tip
+FROM tree_insert_name_holders('hn_one') ORDER BY node_index;
+----
+0	solo	NULL	NULL	1	true
+1	(empty)	0.0	NULL	NULL	false
+
+# =============================================================================
+# Why: a strain is one genome, so with no holder there is no node to name it on (DESIGN §6.2).
+# Decorating the held tree puts each strain on its tip's holder.
+# =============================================================================
+
+statement ok
+COPY (SELECT '(T1:1,T2:1);') TO '{TEST_DIR}/hn_strain.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE hd AS SELECT * FROM read_newick('{TEST_DIR}/hn_strain.nwk');
+
+statement ok
+CREATE TABLE hd_tax AS SELECT * FROM (VALUES
+    ('T1', 'D', 'P', 'C', 'O', 'F', 'G', 'G s', 'G s st1'),
+    ('T2', 'D', 'P', 'C', 'O', 'F', 'G', 'G s', 'G s st2')
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+query I
+SELECT count(*) FROM tree_decorate('hd', 'hd_tax') WHERE contains(label, 't__');
+----
+0
+
+statement ok
+CREATE TABLE hd_held AS SELECT * FROM tree_insert_name_holders('hd');
+
+query TT
+SELECT t.name, h.label
+FROM tree_decorate('hd_held', 'hd_tax') t JOIN tree_decorate('hd_held', 'hd_tax') h ON t.parent_index = h.node_index
+WHERE t.is_tip ORDER BY t.name;
+----
+T1	t__G s st1
+T2	t__G s st2
+
+# =============================================================================
+# Errors: the tree is checked as every function that returns a tree checks it.
+# =============================================================================
+
+statement error
+SELECT * FROM tree_insert_name_holders(NULL);
+----
+<REGEX>:.*tree_insert_name_holders: the tree must be a relation name, not NULL.*
+
+statement error
+SELECT * FROM tree_insert_name_holders('nope');
+----
+does not exist
+
+statement ok
+CREATE TABLE hn_no_parent AS SELECT node_index, name FROM hn;
+
+statement error
+SELECT * FROM tree_insert_name_holders('hn_no_parent');
+----
+<REGEX>:.*hn_no_parent.*parent_index.*
+
+statement ok
+CREATE TABLE hn_int_name AS SELECT node_index, node_index::INTEGER AS name, parent_index FROM hn;
+
+statement error
+SELECT * FROM tree_insert_name_holders('hn_int_name');
+----
+<REGEX>:.*tree_insert_name_holders: tip names must be VARCHAR, BIGINT, or UUID, but they are INTEGER.*
+
+statement ok
+CREATE TABLE hn_int_label AS SELECT node_index, name, parent_index, 1 AS label FROM hn;
+
+statement error
+SELECT * FROM tree_insert_name_holders('hn_int_label');
+----
+<REGEX>:.*tree_insert_name_holders: tree table 'hn_int_label' column 'label' must be VARCHAR, got INTEGER.*
+
+statement ok
+CREATE TABLE hn_empty AS SELECT * FROM hn WHERE false;
+
+statement error
+SELECT * FROM tree_insert_name_holders('hn_empty');
+----
+<REGEX>:.*Tree table 'hn_empty' is empty.*
+
+statement ok
+CREATE TABLE hn_two_roots AS SELECT node_index, name, CASE WHEN node_index = 2 THEN NULL ELSE parent_index END AS parent_index
+FROM hn;
+
+statement error
+SELECT * FROM tree_insert_name_holders('hn_two_roots');
+----
+<REGEX>:.*Failed to build tree from 'hn_two_roots'.*

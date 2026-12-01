@@ -29,6 +29,7 @@
 #include <tree_lca.hpp>
 #include <tree_nearest_tip.hpp>
 #include <tree_node_depths.hpp>
+#include <tree_insert_name_holders.hpp>
 #include <tree_resolve_multifurcations.hpp>
 #include <tree_resolve_placement.hpp>
 #include <kseq++/seqio.hpp>
@@ -51,6 +52,7 @@
 #include <parse_lineage.hpp>
 #include <taxonomy_violations.hpp>
 #include <tree_decorate.hpp>
+#include <tree_promote_to_multifurcation.hpp>
 #include <lineage_rank.hpp>
 #include <gtdb_label.hpp>
 #include <blast_search.hpp>
@@ -414,6 +416,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	TreeNodeDepthsTableFunction::Register(loader);
 	TreeAncestorsTableFunction::Register(loader);
 	TreeResolveMultifurcationsTableFunction::Register(loader);
+	TreeInsertNameHoldersTableFunction::Register(loader);
 	PhyloIndependentContrastsTableFunction::Register(loader);
 	PhyloAncestralStatesTableFunction::Register(loader);
 	PhyloAncestralParsimonyTableFunction::Register(loader);
@@ -449,6 +452,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	ParseLineageFunction::Register(loader);
 	TaxonomyViolationsTableFunction::Register(loader);
 	TreeDecorateFunctions::Register(loader);
+	TreePromoteToMultifurcationTableFunction::Register(loader);
 	LineageRankFunction::Register(loader);
 	GtdbLabelFunctions::Register(loader);
 	BlastSearchTableFunction::Register(loader);

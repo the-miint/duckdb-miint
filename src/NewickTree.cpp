@@ -1231,6 +1231,11 @@ NewickTree NewickTree::resolve_multifurcations() const {
 	return result;
 }
 
+NewickTree NewickTree::insert_name_holders(std::vector<uint32_t> *) const {
+	// Phase 1 stub (tax2tree M4): declared and tested, not yet implemented.
+	throw std::runtime_error("insert_name_holders: not implemented");
+}
+
 namespace {
 
 // Trait-independent scaffold for Felsenstein independent contrasts: the validated

@@ -714,4 +714,10 @@ EmittedLineages EmitLineages(const TreeIndex &tree, const std::vector<std::vecto
 	return out;
 }
 
+void PromoteToMultifurcation(const TreeIndex &, std::vector<std::optional<std::string>> &, const std::vector<bool> &,
+                             const std::vector<int64_t> *) {
+	// Phase 1 stub (tax2tree M4): declared and tested, not yet implemented.
+	throw std::runtime_error("PromoteToMultifurcation: not implemented");
+}
+
 } // namespace miint
