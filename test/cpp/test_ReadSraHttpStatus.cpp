@@ -72,4 +72,14 @@ TEST_CASE("read_sra keeps the HTTP status of a failed fetch", "[read_sra][.httpf
 			CHECK(status->second == f.status_code);
 		}
 	}
+	SECTION("no HTTP response: an I/O error, with no status") {
+		// Nothing listens on port 1, so the connection is refused before any response.
+		auto result = con.Query("SELECT count(*) FROM read_sra('http://127.0.0.1:1/sra/SRR4439672.sra')");
+		REQUIRE(result->HasError());
+		const auto &error = result->GetErrorObject();
+		INFO(error.Message());
+		CHECK_THAT(error.RawMessage(), StartsWith("read_sra: SRR4439672: "));
+		CHECK(error.Type() == ExceptionType::IO);
+		CHECK(error.ExtraInfo().find("status_code") == error.ExtraInfo().end());
+	}
 }
