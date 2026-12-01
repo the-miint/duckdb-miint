@@ -737,7 +737,8 @@ if(BUILD_UNITTESTS)
     test/cpp/test_CopyRecordDeferral.cpp
     test/cpp/test_CopySequenceOrder.cpp
     test/cpp/test_ReadFastxBatchIndex.cpp
-    test/cpp/test_ReadSequencesSamBatchIndex.cpp)
+    test/cpp/test_ReadSequencesSamBatchIndex.cpp
+    test/cpp/test_ReadSraHttpStatus.cpp)
   # They include SequenceReader.hpp and hfile_duckdb.hpp, whose declarations
   # depend on MIINT_STATIC_BUILD: compiled as the miint they link was, or the
   # two disagree on the classes.

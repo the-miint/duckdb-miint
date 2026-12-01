@@ -132,6 +132,8 @@ Core algorithms and internal utilities are tested using the Catch2 framework. C+
 
 `tests` links no DuckDB. A C++ test that needs a running database, one that opens an in-process `DuckDB` and drives miint code against it, goes in the second runner instead, `./build/release/extension/miint/tests_duckdb`, which links DuckDB and miint statically. List its file under `tests_duckdb` in `CMakeLists.txt`, not in `TEST_SOURCES`. It is built only where DuckDB builds `unittest`, so not in the WASM builds. `run_tests.sh` runs both.
 
+A `tests_duckdb` test that needs httpfs and the range server, such as one reading an error's extra info, which the SQL runner cannot see, carries the hidden tag `[.httpfs]`. A plain run leaves it out; `run_tests.sh` runs it after the httpfs pass, with that pass's `HOME` and `MIINT_HTTPS_TEST_URL` (`HOME=$PWD/build/release/httpfs_test_home MIINT_HTTPS_TEST_URL=... ./build/release/extension/miint/tests_duckdb "[httpfs]"`). It fails, not skips, when either is missing. The range server's `/status/CODE/` paths answer every request with that HTTP status, and its `/getstatus/CODE/` paths every GET (`test/scripts/range_http_server.py`).
+
 **Code organization for testing:**
 
 1. **`miint` namespace** - Pure C++ code (algorithms, parsers, utilities)
