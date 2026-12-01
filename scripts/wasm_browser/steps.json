@@ -168,6 +168,11 @@
     "expect": "M1 1 amino HMMER3/e A 0 -4.9046 no-accession"
   },
   {
+    "name": "read_hmm_m1_probabilities",
+    "sql": "SELECT concat_ws(' ', len(match_emissions), len(match_emissions[1]), len(composition), match_emissions[1][1] = '0.723452747'::FLOAT, node0_transitions.dm, transitions[1].md, alignment_map) FROM read_hmm('/tmp/miint_l4_hmm_m1.hmm')",
+    "expect": "1 20 20 true 1.0 0.0 [1]"
+  },
+  {
     "name": "setup_read_hmm_hmmer2",
     "sql": "COPY (SELECT 'HMMER2.0  [2.3.2]\nNAME  ecori\nLENG  6\nALPH  Nucleic\nRF    no\nCS    no\nMAP   yes\nCOM   hmmbuild ecori.hmm testsuite/ecori.sto\nNSEQ  2\nDATE  Tue May 18 13:30:52 2010\nCKSUM 3108\nXT      -9967     -1  -1000  -1000  -9967     -1  -9967     -1\nNULT      -1  -9967\nNULE       0      0      0      0\nHMM        A      C      G      T\n         m->m   m->i   m->d   i->m   i->i   d->m   d->d   b->m   m->e\n         -415      *  -2000\n     1   -585   -585   1000   -585     1\n     -      0      0      0      0\n     -    -21  -6672  -7714   -894  -1115   -701  -1378   -415      *\n     2   1000   -585   -585   -585     2\n     -      0      0      0      0\n     -    -21  -6672  -7714   -894  -1115   -701  -1378      *      *\n     3   1000   -585   -585   -585     3\n     -      0      0      0      0\n     -    -21  -6672  -7714   -894  -1115   -701  -1378      *      *\n     4   -585   -585   -585   1000     4\n     -      0      0      0      0\n     -    -21  -6672  -7714   -894  -1115   -701  -1378      *      *\n     5   -585   -585   -585   1000     5\n     -      0      0      0      0\n     -    -21  -6672  -7714   -894  -1115   -701  -1378      *      *\n     6   -585   1000   -585   -585     6\n     -      *      *      *      *\n     -      *      *      *      *      *      *      *      *      0\n//') TO '/tmp/miint_l4_hmm_ecori.hmm2' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\\x01')"
   },

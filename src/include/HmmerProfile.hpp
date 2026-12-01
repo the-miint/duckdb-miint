@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 // HMMER profile HMMs (HMMER 3.4, Easel 0.49), read one model at a time. Nothing
 // here exposes a HMMER or Easel type: code that includes only this header needs
@@ -34,8 +35,27 @@ void Initialize();
 // none was raised since the last call. Clears it.
 std::string TakeExceptionMessage();
 
-// The header of one model, which is one row of read_hmm. A field the model does
-// not have is nullopt: HMMER's own flags decide, never its placeholder values.
+// One node's transition probabilities, named as HMMER's file header names them
+// (m->m ... d->d) and in HMMER's order (its t[k][0..6]).
+struct NodeTransitions {
+	float mm = 0, mi = 0, md = 0; // M_k -> M_k+1, I_k, D_k+1
+	float im = 0, ii = 0;         // I_k -> M_k+1, I_k
+	float dm = 0, dd = 0;         // D_k -> M_k+1, D_k+1
+
+	bool operator==(const NodeTransitions &other) const {
+		return mm == other.mm && mi == other.mi && md == other.md && im == other.im && ii == other.ii &&
+		       dm == other.dm && dd == other.dd;
+	}
+	bool operator!=(const NodeTransitions &other) const {
+		return !(*this == other);
+	}
+};
+
+// One model, which is one row of read_hmm. A field the model does not have is
+// nullopt: HMMER's own flags decide, never its placeholder values. Every
+// probability is HMMER's after its read: a probability, not the file's score,
+// with "*" read as 0, and for a HMMER2 model the HMMER3 model HMMER converts it
+// to.
 struct ProfileHeader {
 	std::string name;                                  // NAME
 	std::optional<std::string> accession;              // ACC
@@ -60,6 +80,23 @@ struct ProfileHeader {
 	std::optional<float> viterbi_lambda;               // STATS LOCAL VITERBI
 	std::optional<float> forward_tau;                  // STATS LOCAL FORWARD
 	std::optional<float> forward_lambda;               // STATS LOCAL FORWARD
+
+	// The model's nodes, 1..M (length). Node 0 holds only insert state 0's
+	// emissions and the begin and I0 transitions, so it has fields of its own.
+	// An emission list holds alphabet_size values per node, in Easel's residue
+	// order (ACDEFGHIKLMNPQRSTVWY, ACGT, ACGU), node after node: node k's are
+	// [(k - 1) * alphabet_size, k * alphabet_size).
+	int64_t alphabet_size = 0;                         // K
+	std::vector<float> match_emissions;                // nodes 1..M
+	std::vector<float> insert_emissions;               // nodes 1..M
+	std::vector<NodeTransitions> transitions;          // nodes 1..M; at M, md and dd are 0, dm 1
+	std::vector<float> node0_insert_emissions;         // insert state 0
+	NodeTransitions node0_transitions;                 // B->M1, B->I0, B->D1, I0->M1, I0->I0; dm 1, dd 0
+	std::optional<std::vector<float>> composition;     // COMPO: alphabet_size values
+	std::optional<std::vector<int32_t>> alignment_map; // MAP: nodes 1..M
+	std::optional<std::string> reference_annotation;   // RF: nodes 1..M
+	std::optional<std::string> model_mask;             // MM: nodes 1..M, each 'm' or '-'
+	std::optional<std::string> consensus_structure;    // CS: nodes 1..M
 };
 
 // A model HMMER could not read. what() is HMMER's message, or this layer's

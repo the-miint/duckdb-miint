@@ -1,22 +1,33 @@
 #ifdef MIINT_HAS_HMMER
 // miint::hmmer, the layer between HMMER and read_hmm: Easel's exception handler,
-// HMMER's one-time setup, and ParseProfile, which reads one model's header.
+// HMMER's one-time setup, and ParseProfile, which reads one model.
 //
 // The models are HMMER's own test files at the pinned fork (ext/hmmer), with
 // trailing whitespace removed: testsuite/M1.hmm, XYPPX.hmm and 3box.hmm, and
 // the two HMMER2 models written out by testsuite/i15-hmmconvert.pl. Expected
 // header values are as written in the files. The HMMER2 statistics, which HMMER
 // computes on read, are those the fork's hmmconvert prints for the same models.
+// A model's probabilities and per-node lines are compared with HMMER's own read
+// of the same text, for these models and for every model read_hmm.test reads.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <iomanip>
+#include <memory>
 #include <new>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#ifndef __EMSCRIPTEN__
+#include <zlib.h>
+#endif
 
 #include "HmmerProfile.hpp"
 
@@ -26,6 +37,7 @@ extern "C" {
 
 using Catch::Matchers::WithinAbs;
 using miint::hmmer::Initialize;
+using miint::hmmer::NodeTransitions;
 using miint::hmmer::ParseProfile;
 using miint::hmmer::ProfileHeader;
 using miint::hmmer::ProfileParseError;
@@ -377,6 +389,184 @@ void CheckNoCutoffs(const ProfileHeader &h) {
 	CHECK_FALSE(h.noise_cutoff_domain.has_value());
 }
 
+struct HmmFileCloser {
+	void operator()(P7_HMMFILE *hfp) const {
+		p7_hmmfile_Close(hfp);
+	}
+};
+struct AlphabetDestroyer {
+	void operator()(ESL_ALPHABET *abc) const {
+		esl_alphabet_Destroy(abc);
+	}
+};
+struct ModelDestroyer {
+	void operator()(P7_HMM *hmm) const {
+		p7_hmm_Destroy(hmm);
+	}
+};
+
+// HMMER's own read of one record, as p7_hmmfile_Read returns it: what the
+// layer's values must equal.
+class HmmerRead {
+public:
+	explicit HmmerRead(const std::string &record) {
+		P7_HMMFILE *opened = nullptr;
+		REQUIRE(p7_hmmfile_OpenBuffer(record.data(), static_cast<int>(record.size()), &opened) == eslOK);
+		hfp.reset(opened);
+		ESL_ALPHABET *abc_read = nullptr;
+		P7_HMM *hmm_read = nullptr;
+		const int status = p7_hmmfile_Read(hfp.get(), &abc_read, &hmm_read);
+		abc.reset(abc_read);
+		hmm.reset(hmm_read);
+		REQUIRE(status == eslOK);
+	}
+	const P7_HMM &Model() const {
+		return *hmm;
+	}
+
+private:
+	std::unique_ptr<P7_HMMFILE, HmmFileCloser> hfp;
+	std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> abc; // the model borrows it: declared first, destroyed last
+	std::unique_ptr<P7_HMM, ModelDestroyer> hmm;
+};
+
+// HMMER's rows <first>..<last> of a [node][residue] array, node after node.
+std::vector<float> Nodes(float *const *rows, int first, int last, int residues) {
+	std::vector<float> values;
+	for (int k = first; k <= last; k++) {
+		values.insert(values.end(), rows[k], rows[k] + residues);
+	}
+	return values;
+}
+
+NodeTransitions TransitionsOf(const float *t) {
+	NodeTransitions n;
+	n.mm = t[p7H_MM];
+	n.mi = t[p7H_MI];
+	n.md = t[p7H_MD];
+	n.im = t[p7H_IM];
+	n.ii = t[p7H_II];
+	n.dm = t[p7H_DM];
+	n.dd = t[p7H_DD];
+	return n;
+}
+
+std::string Describe(float value) {
+	std::ostringstream text;
+	text << std::setprecision(9) << value;
+	return text.str();
+}
+std::string Describe(int32_t value) {
+	return std::to_string(value);
+}
+std::string Describe(const NodeTransitions &n) {
+	return "{" + Describe(n.mm) + ", " + Describe(n.mi) + ", " + Describe(n.md) + ", " + Describe(n.im) + ", " +
+	       Describe(n.ii) + ", " + Describe(n.dm) + ", " + Describe(n.dd) + "}";
+}
+
+// "" when <actual> equals <expected> exactly, value for value; otherwise the
+// first difference, so that a failure names one position instead of printing
+// two lists of thousands of values.
+template <typename T>
+std::string Difference(const std::vector<T> &actual, const std::vector<T> &expected) {
+	if (actual.size() != expected.size()) {
+		return "size " + std::to_string(actual.size()) + ", expected " + std::to_string(expected.size());
+	}
+	for (size_t i = 0; i < actual.size(); i++) {
+		if (actual[i] != expected[i]) {
+			return "at " + std::to_string(i) + ": " + Describe(actual[i]) + ", expected " + Describe(expected[i]);
+		}
+	}
+	return "";
+}
+template <typename T>
+std::string Difference(const std::optional<std::vector<T>> &actual, const std::optional<std::vector<T>> &expected) {
+	if (actual.has_value() != expected.has_value()) {
+		return actual.has_value() ? "present, expected absent" : "absent, expected present";
+	}
+	return actual.has_value() ? Difference(*actual, *expected) : "";
+}
+
+// A per-node line of HMMER's ([0] a blank, [1..M] the nodes), when its flag is set.
+std::optional<std::string> NodeLine(const P7_HMM &hmm, int flag, const char *line) {
+	if (!(hmm.flags & flag)) {
+		return std::nullopt;
+	}
+	return std::string(line + 1);
+}
+
+// Every probability and annotation value ParseProfile returns for <record>
+// equals HMMER's own read of the same text: read_hmm adds nothing, drops
+// nothing, and puts each value at its node.
+void CheckModelValues(const std::string &record) {
+	const HmmerRead hmmer(record);
+	const P7_HMM &e = hmmer.Model();
+	const int M = e.M;
+	const int K = e.abc->K;
+	const ProfileHeader h = ParseProfile(record);
+	INFO("model " << e.name);
+
+	CHECK(h.alphabet_size == K);
+	CHECK(Difference(h.match_emissions, Nodes(e.mat, 1, M, K)) == "");
+	CHECK(Difference(h.insert_emissions, Nodes(e.ins, 1, M, K)) == "");
+	std::vector<NodeTransitions> transitions;
+	for (int k = 1; k <= M; k++) {
+		transitions.push_back(TransitionsOf(e.t[k]));
+	}
+	CHECK(Difference(h.transitions, transitions) == "");
+	CHECK(Difference(h.node0_insert_emissions, Nodes(e.ins, 0, 0, K)) == "");
+	CHECK(Describe(h.node0_transitions) == Describe(TransitionsOf(e.t[0])));
+
+	std::optional<std::vector<float>> composition;
+	if (e.flags & p7H_COMPO) {
+		composition.emplace(e.compo, e.compo + K);
+	}
+	CHECK(Difference(h.composition, composition) == "");
+	std::optional<std::vector<int32_t>> alignment_map;
+	if (e.flags & p7H_MAP) {
+		alignment_map.emplace(e.map + 1, e.map + M + 1);
+	}
+	CHECK(Difference(h.alignment_map, alignment_map) == "");
+	CHECK(h.reference_annotation == NodeLine(e, p7H_RF, e.rf));
+	CHECK(h.model_mask == NodeLine(e, p7H_MMASK, e.mm));
+	CHECK(h.consensus_structure == NodeLine(e, p7H_CS, e.cs));
+}
+
+#ifndef __EMSCRIPTEN__
+// The whole of a file, gzipped or not: zlib reads both.
+std::string ReadFile(const std::string &path) {
+	gzFile in = gzopen(path.c_str(), "rb");
+	REQUIRE(in != nullptr);
+	std::string text;
+	char buffer[1 << 16];
+	int read;
+	while ((read = gzread(in, buffer, sizeof(buffer))) > 0) {
+		text.append(buffer, static_cast<size_t>(read));
+	}
+	gzclose(in);
+	REQUIRE(read == 0);
+	return text;
+}
+
+// A file's models, each through the line that ends it, as read_hmm splits a
+// file.
+std::vector<std::string> Records(const std::string &text) {
+	std::vector<std::string> records;
+	size_t start = 0;
+	size_t at = 0;
+	while (at < text.size()) {
+		size_t end = text.find('\n', at);
+		end = end == std::string::npos ? text.size() : end + 1;
+		if (miint::hmmer::IsModelEnd(miint::hmmer::FirstWord(std::string_view(text).substr(at, end - at)))) {
+			records.push_back(text.substr(start, end - start));
+			start = end;
+		}
+		at = end;
+	}
+	return records;
+}
+#endif
+
 } // namespace
 
 TEST_CASE("HMMER profile - an Easel exception is recorded for the thread, not fatal", "[hmmer]") {
@@ -565,6 +755,45 @@ TEST_CASE("HMMER profile - HMMER2 models: format, header, and calibrated statist
 		CHECK_THAT(*h.forward_lambda, WithinAbs(0.73768, LAMBDA_PRINTED));
 	}
 }
+
+// HMMER3/e and HMMER3/f, amino and DNA, and two HMMER2 models, which HMMER
+// converts as it reads them.
+TEST_CASE("HMMER profile - a model's probabilities and per-node lines are HMMER's", "[hmmer]") {
+	Initialize();
+	for (const char *record : {M1_HMM, XYPPX_HMM, BOX3_HMM, H2_NT_HMM, H2_AA_HMM}) {
+		CheckModelValues(record);
+	}
+}
+
+// No test model has a model mask (MM yes, HMMER3/f only). 3box with one: an 'm'
+// at node 2, where HMMER sets the match scores to 0.
+TEST_CASE("HMMER profile - a model mask is HMMER's", "[hmmer]") {
+	Initialize();
+	const std::string masked = Replace(Replace(BOX3_HMM, "MM    no\n", "MM    yes\n"), " 2 A x - .\n", " 2 A x m .\n");
+	CheckModelValues(masked);
+	CHECK(ParseProfile(masked).model_mask == "-m------------------");
+}
+
+#ifndef __EMSCRIPTEN__
+// Every model of every file read_hmm.test reads. The Emscripten test binary
+// cannot open the source tree's files; the models above run there.
+TEST_CASE("HMMER profile - every fixture model's probabilities and per-node lines are HMMER's", "[hmmer]") {
+	Initialize();
+	const std::vector<std::pair<std::string, size_t>> files = {
+	    {"data/hmmer/globins4.hmm.gz", 1}, {"data/hmmer/fn3.hmm.gz", 1},      {"data/hmmer/Pkinase.hmm.gz", 1},
+	    {"data/hmmer/MADE1.hmm.gz", 1},    {"data/hmmer/example.hmm.gz", 2},  {"data/hmmer/XYPPX.hmm", 1},
+	    {"data/hmmer/XYPPX.hmm.gz", 1},    {"data/hmmer/example.hmm2.gz", 2}, {"data/hmmer/ecori.hmm2", 1},
+	};
+	for (const auto &file : files) {
+		INFO(file.first);
+		const std::vector<std::string> records = Records(ReadFile(file.first));
+		REQUIRE(records.size() == file.second);
+		for (const auto &record : records) {
+			CheckModelValues(record);
+		}
+	}
+}
+#endif
 
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 // read_hmm reads files on several threads at once. A HMMER2 read calibrates,
