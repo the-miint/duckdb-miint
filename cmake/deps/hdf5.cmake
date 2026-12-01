@@ -1,7 +1,7 @@
-# HDF5 backs BIOM table support (read_biom, COPY ... (FORMAT biom)). Off under
-# Emscripten: HDF5 C++ static class members (e.g. LinkCreatPropList::DEFAULT)
-# become unresolvable GOT.mem imports in WASM, causing "bad export type:
-# undefined" at extension load time.
+# HDF5 backs BIOM table support (read_biom, COPY ... (FORMAT biom)). Under
+# Emscripten it is built zlib-only (see vcpkg.json and the wasm32-emscripten
+# triplet) and its archives are linked into the side module through
+# MIINT_WASM_LIBS, like every other static dependency.
 #
 # clang-tidy builds don't have vcpkg wired up, so HDF5 may be absent there; BIOM
 # support is then dropped from the analysis set rather than failing the whole
@@ -27,3 +27,5 @@ list(APPEND MIINT_EXTENSION_SOURCES src/copy_biom.cpp src/BIOMTable.cpp
 list(APPEND MIINT_TEST_SOURCES src/BIOMTable.cpp src/BIOMReader.cpp
      test/cpp/test_BIOMReader.cpp test/cpp/test_BIOMTable.cpp)
 list(APPEND MIINT_LINK_LIBRARIES hdf5::hdf5-static hdf5::hdf5_cpp-static)
+list(APPEND MIINT_WASM_LIBS "$<TARGET_FILE:hdf5::hdf5_cpp-static>"
+     "$<TARGET_FILE:hdf5::hdf5-static>")

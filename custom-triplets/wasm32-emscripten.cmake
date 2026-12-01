@@ -22,3 +22,14 @@ set(VCPKG_CRT_LINKAGE dynamic)
 set(VCPKG_LIBRARY_LINKAGE static)
 set(VCPKG_CMAKE_SYSTEM_NAME Emscripten)
 set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE "${EMSCRIPTEN_ROOT}/cmake/Modules/Platform/Emscripten.cmake")
+
+# HDF5 1.14 uses FE_INVALID unconditionally (HDFGroup/hdf5#4952);
+# Emscripten's fenv.h omits it, so HDF5's float-to-integer conversions do not detect
+# overflow here. Its objects are linked into the extension's side module, which
+# requires PIC, and its C++ library throws into the extension, so it uses the
+# extension's WebAssembly exceptions. VCPKG_C_FLAGS does not reach Emscripten port
+# builds.
+if(PORT STREQUAL "hdf5")
+  set(VCPKG_CMAKE_CONFIGURE_OPTIONS "-DCMAKE_C_FLAGS=-DFE_INVALID=0 -fPIC"
+                                    "-DCMAKE_CXX_FLAGS=-DFE_INVALID=0 -fPIC -fwasm-exceptions")
+endif()

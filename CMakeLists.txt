@@ -46,11 +46,9 @@ option(MIINT_ENABLE_LIBDEFLATE "Build htslib bgzf with libdeflate (Linux only)"
 # why in a few words; the full reason is in that feature's cmake/deps file.
 if(EMSCRIPTEN)
   # curl: no network stack, and unresolved side-module imports trap at call
-  # time. HDF5: its C++ static members become unresolvable GOT.mem imports.
-  # MAFFT: 2-4 MB stack frames overrun duckdb-wasm's 1 MB stack. The rest rely
-  # on POSIX processes, files or threads the browser lacks.
+  # time. MAFFT: 2-4 MB stack frames overrun duckdb-wasm's 1 MB stack. The rest
+  # rely on POSIX processes, files or threads the browser lacks.
   set(MIINT_ENABLE_CURL OFF)
-  set(MIINT_ENABLE_HDF5 OFF)
   set(MIINT_ENABLE_SORTMERNA OFF)
   set(MIINT_ENABLE_SYLPH OFF)
   set(MIINT_ENABLE_GPL_BOUNDARY OFF)
@@ -58,7 +56,7 @@ if(EMSCRIPTEN)
   set(MIINT_ENABLE_MAFFT OFF)
   message(
     STATUS
-      "Emscripten detected: disabling libcurl, HDF5, SortMeRNA, sylph, gpl-boundary, krepp, and MAFFT (WASM-incompatible)"
+      "Emscripten detected: disabling libcurl, SortMeRNA, sylph, gpl-boundary, krepp, and MAFFT (WASM-incompatible)"
   )
 elseif(WIN32)
   # All of these rely on POSIX APIs (mkdtemp, process pipes, shm, autotools);
