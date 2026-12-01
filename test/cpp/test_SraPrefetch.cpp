@@ -273,6 +273,51 @@ TEST_CASE("SraPrefetchingSource fetches again a block whose read-ahead failed", 
 	CHECK(backend->FetchesOf(3000) == 2); // the failed read-ahead, then the reader's own fetch
 }
 
+TEST_CASE("SraPrefetchingSource rethrows a failed fetch's own exception, not a copy of its message", "[sra]") {
+	// read_sra tells a missing run (HTTP 404) from a transient failure (503) by the HTTPException httpfs throws
+	// and the status_code it carries. A pool that re-wrapped a worker's exception (as a new exception holding
+	// only its message) would lose both, so the reader must get the backend's exception itself: its type and
+	// what it carries beyond the message, whether the block was demanded or fetched ahead first.
+	struct StatusError : std::runtime_error {
+		StatusError(const std::string &msg, int status) : std::runtime_error(msg), status(status) {
+		}
+		int status;
+	};
+	class StatusSource : public SraByteSource {
+	public:
+		uint64_t Size() const override {
+			return 10'000;
+		}
+		void ReadAt(uint64_t pos, uint8_t *buf, size_t n) const override {
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			if (pos >= 3000) {
+				throw StatusError("HTTP 503", 503);
+			}
+			std::memset(buf, 1, n);
+		}
+	};
+	SraPrefetchingSource src(std::make_shared<StatusSource>(), SmallBlocks());
+	std::vector<uint8_t> buf(100);
+	auto status_of_read_at = [&](uint64_t pos) {
+		try {
+			src.ReadAt(pos, buf.data(), buf.size());
+		} catch (const StatusError &e) {
+			CHECK(std::string(e.what()) == "HTTP 503");
+			return e.status;
+		}
+		return 0;
+	};
+	SECTION("a block read on demand") {
+		CHECK(status_of_read_at(5400) == 503);
+	}
+	SECTION("a block fetched ahead, then read") {
+		src.ReadAt(0, buf.data(), buf.size()); // queues blocks 1-4; 3 and 4 fail
+		CHECK(status_of_read_at(3400) == 503); // while the read-ahead may still be in flight
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		CHECK(status_of_read_at(4400) == 503); // once its failure is recorded
+	}
+}
+
 TEST_CASE("SraPrefetchingSource can be destroyed with fetches in flight", "[sra]") {
 	// A LIMIT ends a scan while blocks are still being fetched; the source must stop its workers
 	// without waiting for the whole read-ahead queue.
