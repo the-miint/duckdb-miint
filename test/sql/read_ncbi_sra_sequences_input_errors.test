@@ -24,6 +24,21 @@ SELECT * FROM read_ncbi_sra_sequences('  ');
 ----
 read_ncbi_sra_sequences: the accession cannot be empty
 
+statement error
+SELECT * FROM read_ncbi_sra_sequences(E' \t\n\r');
+----
+read_ncbi_sra_sequences: the accession cannot be empty
+
+statement error
+SELECT * FROM read_ncbi_sra_sequences(['SRR4424282', '  ']);
+----
+read_ncbi_sra_sequences: the accession cannot be empty
+
+statement error
+SELECT * FROM read_ncbi_sra_sequences(42);
+----
+read_ncbi_sra_sequences: the accession must be VARCHAR or VARCHAR[]
+
 # Only runs are fetched: a study, experiment, sample or project names many runs, which NCBI's
 # bucket does not resolve. The message says where to find the runs.
 statement error
@@ -46,9 +61,10 @@ SELECT * FROM read_ncbi_sra_sequences('SRR4424282', include_technical := true);
 ----
 read_ncbi_sra_sequences: include_technical requires split => 'spot'
 
-# Binding makes no request: no httpfs is needed to plan the query.
+# Binding makes no request: no httpfs is needed to plan the query. The whitespace around an
+# accession is trimmed before it is checked: untrimmed, ' DRR274142 ' is not a run accession.
 statement ok
-EXPLAIN SELECT * FROM read_ncbi_sra_sequences(['SRR4424282', ' DRR274142 ']);
+EXPLAIN SELECT * FROM read_ncbi_sra_sequences(['SRR4424282', ' DRR274142 ', E'\tERR1074767\r\n']);
 
 # The read_fastx columns, then run_accession where read_ena_sequences puts it.
 query II
