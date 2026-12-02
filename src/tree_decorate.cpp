@@ -505,31 +505,20 @@ unique_ptr<GlobalTableFunctionState> LineagesInit(ClientContext &context, TableF
 	auto tree = ReadTree(context, kLineages, bind.tree, bind.columns, false, "read");
 	CheckTipNames(kLineages, bind.tree, tree);
 
-	// An internal node's label is in the label column when the tree has one, and otherwise in a
-	// VARCHAR tree's names; a typed tree's names are ids, never labels.
-	const bool labels_in_names = !bind.columns.has_label && bind.columns.name_type.id() == LogicalTypeId::VARCHAR;
+	const auto *texts = LabelTexts(bind.columns, tree.rows);
 	const size_t n = tree.rows.names.size();
 	state->labels.resize(n);
-	for (uint32_t v = 0; v < n; v++) {
-		if (tree.index.is_tip(v)) {
-			continue;
-		}
-		const auto *text = bind.columns.has_label ? &tree.rows.labels[v]
-		                   : labels_in_names      ? &tree.rows.names[v]
-		                                          : nullptr;
-		if (!text || !*text || (*text)->empty()) {
+	for (uint32_t v = 0; texts && v < n; v++) {
+		const auto &text = (*texts)[v];
+		if (tree.index.is_tip(v) || !text || text->empty()) {
 			continue;
 		}
 		try {
-			state->labels[v] = miint::ParseNodeLabel(**text);
+			state->labels[v] = miint::ParseNodeLabel(*text);
 		} catch (const std::invalid_argument &e) {
-			std::string why = e.what();
-			const std::string prefix = "ParseNodeLabel: ";
-			if (why.compare(0, prefix.size(), prefix) == 0) {
-				why.erase(0, prefix.size());
-			}
 			throw InvalidInputException("%s: the label of node %d in tree '%s' cannot be read: %s", kLineages,
-			                            tree.rows.node_ids[v], bind.tree, why);
+			                            tree.rows.node_ids[v], bind.tree,
+			                            miint::ErrorReason(e.what(), "ParseNodeLabel"));
 		}
 	}
 	state->lineages = miint::EmitLineages(tree.index, state->labels);

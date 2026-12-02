@@ -283,4 +283,14 @@ std::vector<uint32_t> CheckTipNames(const char *fn, const std::string &tree_name
 	return tips;
 }
 
+std::vector<std::optional<std::string>> *LabelTexts(const TreeColumns &columns, TreeRows &rows) {
+	if (columns.has_label) {
+		return &rows.labels;
+	}
+	if (columns.name_type.id() == LogicalTypeId::VARCHAR) {
+		return &rows.names;
+	}
+	return nullptr;
+}
+
 } // namespace duckdb

@@ -714,6 +714,14 @@ EmittedLineages EmitLineages(const TreeIndex &tree, const std::vector<std::vecto
 	return out;
 }
 
+std::string ErrorReason(std::string_view message, std::string_view who) {
+	const std::string prefix = std::string(who) + ": ";
+	if (message.starts_with(prefix)) {
+		message.remove_prefix(prefix.size());
+	}
+	return std::string(message);
+}
+
 void PromoteToMultifurcation(const TreeIndex &tree, std::vector<std::optional<std::string>> &labels,
                              const std::vector<bool> &is_fragment, const std::vector<int64_t> *node_ids) {
 	const size_t n = tree.size();
@@ -735,14 +743,9 @@ void PromoteToMultifurcation(const TreeIndex &tree, std::vector<std::optional<st
 		try {
 			ParseNodeLabel(*labels[v]);
 		} catch (const std::invalid_argument &e) {
-			std::string why = e.what();
-			const std::string prefix = "ParseNodeLabel: ";
-			if (why.compare(0, prefix.size(), prefix) == 0) {
-				why.erase(0, prefix.size());
-			}
 			throw std::invalid_argument("PromoteToMultifurcation: the label of node " +
 			                            std::to_string(node_ids ? (*node_ids)[v] : static_cast<int64_t>(v)) +
-			                            " cannot be read: " + why);
+			                            " cannot be read: " + ErrorReason(e.what(), "ParseNodeLabel"));
 		}
 	}
 
@@ -758,7 +761,7 @@ void PromoteToMultifurcation(const TreeIndex &tree, std::vector<std::optional<st
 	std::vector<uint64_t> child_sum(n, 0);
 	std::vector<bool> only_fragments(n);
 	for (uint32_t v = 0; v < n; v++) {
-		only_fragments[v] = tree.is_tip(v) ? bool(is_fragment[v]) : true;
+		only_fragments[v] = !tree.is_tip(v) || is_fragment[v];
 	}
 	for (const uint32_t v : postorder) {
 		const uint32_t p = tree.parent(v);

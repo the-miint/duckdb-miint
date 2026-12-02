@@ -141,4 +141,9 @@ IndexedTreeRows ReadTree(ClientContext &context, const char *fn, const std::stri
 // ascending node.
 std::vector<uint32_t> CheckTipNames(const char *fn, const std::string &tree_name, const IndexedTreeRows &tree);
 
+// The texts an internal node's label is read from: the label column when the tree has one, and
+// otherwise a VARCHAR tree's names; nullptr for a typed tree with no label column, whose names are
+// ids, never labels.
+std::vector<std::optional<std::string>> *LabelTexts(const TreeColumns &columns, TreeRows &rows);
+
 } // namespace duckdb

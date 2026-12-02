@@ -111,20 +111,13 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 		    static_cast<int64_t>(missing.size()), bind.tree_table_name, QuoteSome(missing));
 	}
 
-	// An internal node's label is in the label column when the tree has one, and otherwise in a
-	// VARCHAR tree's names; a typed tree's names are ids, never labels.
-	const bool has_label = bind.columns.has_label;
-	if (has_label || bind.columns.name_type.id() == LogicalTypeId::VARCHAR) {
+	// Labels move within the column they are read from; a typed tree without a label column has none.
+	if (auto *labels = LabelTexts(bind.columns, rows)) {
 		try {
-			miint::PromoteToMultifurcation(tree.index, has_label ? rows.labels : rows.names, is_fragment,
-			                               &rows.node_ids);
+			miint::PromoteToMultifurcation(tree.index, *labels, is_fragment, &rows.node_ids);
 		} catch (const std::invalid_argument &e) {
-			std::string why = e.what();
-			const std::string prefix = "PromoteToMultifurcation: ";
-			if (why.compare(0, prefix.size(), prefix) == 0) {
-				why.erase(0, prefix.size());
-			}
-			throw InvalidInputException("%s: the tree '%s' cannot be promoted: %s", kFn, bind.tree_table_name, why);
+			throw InvalidInputException("%s: the tree '%s' cannot be promoted: %s", kFn, bind.tree_table_name,
+			                            miint::ErrorReason(e.what(), "PromoteToMultifurcation"));
 		}
 	}
 
@@ -139,7 +132,7 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 		     parent == miint::TreeIndex::NO_PARENT ? std::nullopt : std::optional<int64_t>(rows.node_ids[parent]),
 		     tree.index.is_tip(v)});
 	}
-	if (has_label) {
+	if (bind.columns.has_label) {
 		state->labels = std::move(rows.labels);
 	}
 	return std::move(state);

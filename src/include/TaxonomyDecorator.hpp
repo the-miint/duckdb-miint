@@ -325,6 +325,11 @@ struct LabelPart {
 // above a named rank is a gap, not a missing rank.
 std::vector<LabelPart> ParseNodeLabel(std::string_view label);
 
+// The reason an error these functions throw gives: `message` ("ParseNodeLabel: label ...") without
+// its leading "<who>: ", for a caller that words the error in its own name. A message without that
+// prefix comes back whole.
+std::string ErrorReason(std::string_view message, std::string_view who);
+
 // A rank that a node's label holds and a label above it on its path already holds; the tips
 // below get the ancestor's name at that rank.
 struct RankRepeat {
