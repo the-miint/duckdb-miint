@@ -1552,7 +1552,7 @@ SELECT parse_gff_attributes('ID=gene1;Name=TEST1;biotype=protein_coding');
 
 ### HMMER profile HMMs
 
-Read the profile HMMs in a HMMER model file, as `hmmbuild` writes it and as Pfam and Dfam distribute it, through the `read_hmm` table function, or by naming a `.hmm` or `.hmm.gz` file in `FROM` ([Reading a file by its name](#reading-a-file-by-its-name)). Each row is one model: its header and its E-value statistics. The model's emission and transition probabilities are not output.
+Read the profile HMMs in a HMMER model file, as `hmmbuild` writes it and as Pfam and Dfam distribute it, through the `read_hmm` table function, or by naming a `.hmm` or `.hmm.gz` file in `FROM` ([Reading a file by its name](#reading-a-file-by-its-name)). Each row is one whole model: its header, its E-value statistics, its emission and transition probabilities, and its per-node annotation lines.
 
 **Basic example:**
 
@@ -1569,9 +1569,9 @@ SELECT hmm_name, hmm_accession, hmm_length FROM read_hmm('models/*.hmm');
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `include_filepath` (BOOLEAN, optional, default false): Add a `filepath` column to the output
 
-**Output schema.** Each column is a line of the model's header, which HMMER's documentation describes under the same tag. A field the model does not have is NULL. So is a negative `MAXL` or `NSEQ`, which HMMER3's parser accepts, and a `HMMER2.0` model's `NSEQ 0`: HMMER holds these as unset and does not write them back out (`hmmconvert` drops the line).
+**Output schema.** Each header column is a line of the model's header, which HMMER's documentation describes under the same tag; the model columns, from `match_emissions` on, are its main model section (see **The model's probabilities and per-node lines**, below). A field the model does not have is NULL. So is a negative `MAXL` or `NSEQ`, which HMMER3's parser accepts, and a `HMMER2.0` model's `NSEQ 0`: HMMER holds these as unset and does not write them back out (`hmmconvert` drops the line).
 
-| Column | Type | HMMER header line |
+| Column | Type | In HMMER's file |
 |---|---|---|
 | `hmm_name` | VARCHAR | `NAME` |
 | `hmm_accession` | VARCHAR | `ACC` |
@@ -1590,9 +1590,29 @@ SELECT hmm_name, hmm_accession, hmm_length FROM read_hmm('models/*.hmm');
 | `msv_mu`, `msv_lambda` | FLOAT | `STATS LOCAL MSV`: the location and slope of the MSV score distribution |
 | `viterbi_mu`, `viterbi_lambda` | FLOAT | `STATS LOCAL VITERBI` |
 | `forward_tau`, `forward_lambda` | FLOAT | `STATS LOCAL FORWARD` |
+| `match_emissions` | FLOAT[][] | Each node's match emission line: a list per node, of one probability per residue |
+| `insert_emissions` | FLOAT[][] | Each node's insert emission line, the same way |
+| `transitions` | STRUCT(mm, mi, md, im, ii, dm, dd FLOAT)[] | Each node's state transition line |
+| `node0_insert_emissions` | FLOAT[] | Node 0's first line: insert state 0's emissions |
+| `node0_transitions` | STRUCT(mm, mi, md, im, ii, dm, dd FLOAT) | Node 0's second line: the begin state's and insert state 0's transitions |
+| `composition` | FLOAT[] | `COMPO`, one probability per residue |
+| `alignment_map` | INTEGER[] | The `MAP` field of each node |
+| `reference_annotation` | VARCHAR | The `RF` field of each node |
+| `model_mask` | VARCHAR | The `MM` field of each node |
+| `consensus_structure` | VARCHAR | The `CS` field of each node |
 | `filepath` | VARCHAR | Only with `include_filepath = true` |
 
-HMMER holds the cutoffs, `EFFN` and the statistics as 32-bit floats; as `FLOAT` they compare and print as written in the file (`7.2`, where a `DOUBLE` of the same value prints `7.199999809265137`).
+HMMER holds the cutoffs, `EFFN`, the statistics and the probabilities as 32-bit floats; as `FLOAT` they compare and print as written in the file (`7.2`, where a `DOUBLE` of the same value prints `7.199999809265137`).
+
+**The model's probabilities and per-node lines:**
+
+- Each value is a probability as HMMER holds it once it has read the model, not the file's score: a HMMER3 file writes a probability as its negative natural log, and a HMMER2 file as an integer log-odds score in thousandths of a bit. `*`, probability 0, reads as 0.0.
+- `match_emissions[k]`, `insert_emissions[k]` and `transitions[k]` are node k, from 1 to `hmm_length`, as the file numbers the nodes. An emission list holds one probability per residue, in Easel's order: `ACDEFGHIKLMNPQRSTVWY` for `amino`, `ACGT` for `DNA`, `ACGU` for `RNA`, `HT` for `coins`, `123456` for `dice`.
+- A node's transitions are named as in the file's `m->m m->i m->d i->m i->i d->m d->d` line: `mm` is M<sub>k</sub> → M<sub>k+1</sub>, `mi` M<sub>k</sub> → I<sub>k</sub>, `md` M<sub>k</sub> → D<sub>k+1</sub>, `im` I<sub>k</sub> → M<sub>k+1</sub>, `ii` I<sub>k</sub> → I<sub>k</sub>, `dm` D<sub>k</sub> → M<sub>k+1</sub>, `dd` D<sub>k</sub> → D<sub>k+1</sub>. After the last node comes the end state and no delete state, so the last node's `md` and `dd` are 0 and its `dm` is 1.
+- Node 0 is the begin node. It has no match state, and so no match emissions; its two lines have columns of their own. `node0_insert_emissions` are insert state 0's emissions. `node0_transitions` are B → M<sub>1</sub> (`mm`), B → I<sub>0</sub> (`mi`), B → D<sub>1</sub> (`md`), I<sub>0</sub> → M<sub>1</sub> (`im`) and I<sub>0</sub> → I<sub>0</sub> (`ii`), then `dm` 1 and `dd` 0, HMMER's convention for the delete state 0 that does not exist.
+- `composition` is the model's average match emission probabilities, which `hmmsearch`'s composition bias filter uses. NULL when the model has no `COMPO` line.
+- `reference_annotation`, `model_mask` and `consensus_structure` hold one character per node, node k at position k, as `consensus` does. `model_mask` is `m` at a masked node and `-` elsewhere; HMMER reads it from `HMMER3/f` on. `alignment_map` is each node's column in the alignment the model was built from. Each is NULL when the header says `no` (`RF no`, and so on).
+- HMMER's binary format, and `hmmbuild`, can also carry a surface accessibility line (`CA`) that no text model file holds; it is not output.
 
 **Behavior:**
 
@@ -1602,15 +1622,19 @@ HMMER holds the cutoffs, `EFFN` and the statistics as 32-bit floats; as `FLOAT` 
 - A `HMMER2.0` model is converted as HMMER 3 reads one, the way `hmmconvert` converts it:
     - its E-value statistics are calibrated by HMMER as the model is read. The random seed is fixed, so a model always gets the same values;
     - it has no `EFFN` or `MAXL`. Its `CKSUM` is HMMER2's own checksum, a different one, which HMMER 3 ignores, so `checksum` is NULL;
-    - a `Nucleic` alphabet is read as `DNA`.
+    - a `Nucleic` alphabet is read as `DNA`;
+    - every insert state emits HMMER's background residue frequencies, whatever the file's insert lines say, so each node's `insert_emissions` equal `node0_insert_emissions`;
+    - insert state 0 is never entered (`node0_transitions`: `mi` 0, `im` 1, `ii` 0), and the last node's transitions are `mm`, `im` and `dm` 1 and the rest 0. HMMER then renormalizes each distribution;
+    - it has no `composition` or `model_mask`.
 - For a HMMER3 model, `checksum` is NULL only when the model has no `CKSUM` line; `CKSUM 0` gives 0.
-- Header lines with no column are not output: `DATE`, `COM`, `RF`, `MM`, `CS`, `MAP`, and HMMER2's null-model and statistics lines.
+- Lines with no column are not output: `DATE`, `COM`, and HMMER2's null-model and statistics lines.
 - Blank lines and lines whose first word starts with `#` are skipped, as HMMER skips them. A file of nothing else returns no rows.
-- HMMER checks few of a model's numbers. It rejects a `LENG` outside 1 to 100000, an `EFFN` that is not positive, an `NSEQ` that reads as 0 (a `HMMER2.0` model's `NSEQ 0` itself is NULL), and from `HMMER3/c` on a `MAXL` that reads as 0. It reads each by its leading number (`LENG 5x` is 5). It reads the cutoffs, the statistics and the model's probabilities without checking them: a value there that is not a number reads as 0 (`GA xx yy;` gives 0.0 and 0.0), in read_hmm as in HMMER's own programs.
+- HMMER checks few of a model's numbers. It rejects a `LENG` outside 1 to 100000, an `EFFN` that is not positive, an `NSEQ` that reads as 0 (a `HMMER2.0` model's `NSEQ 0` itself is NULL), and from `HMMER3/c` on a `MAXL` that reads as 0. It reads each by its leading number (`LENG 5x` is 5). It reads the cutoffs, the statistics and the model's probabilities without checking them: a value there that is not a number reads as 0, in read_hmm as in HMMER's own programs. So `GA xx yy;` gives cutoffs of 0.0 and 0.0, and in a HMMER3 model a probability field written `xx` reads as a score of 0, which is a probability of 1.0.
 - gzip-compressed files (`.gz`) are decompressed transparently, including multi-member (bgzip) files. Remote paths (`s3://`, `https://`) are read through DuckDB's file system.
 - One thread reads each file; several files are read in parallel.
 - An empty file returns no rows.
 - stdin is not supported.
+- Every column of each model is built, whichever columns a query selects: a query of header columns alone still reads and copies every model's probabilities.
 - Available in builds with HMMER (`MIINT_ENABLE_HMMER`), which is every build except Windows.
 
 **A model HMMER rejects fails the scan.** The error names the file, the model's number in the file, the line HMMER stopped at, and HMMER's own message:
@@ -1637,6 +1661,9 @@ read_hmm also rejects a single model of 1 GiB of text or more.
 | A model without a field marks it unset, and holds an unset cutoff or statistic as −99999 | NULL |
 | `hmmconvert` calibrates a `HMMER2.0` model's statistics | The same calibration, as the model is read |
 | A `HMMER3/e` or `HMMER3/f` model saying `CONS no` has no consensus | `consensus` is always filled in: computed when the model has no `CONS` column |
+| The file writes each probability as a score (in HMMER3, its negative natural log), `*` for 0 | Probabilities, as HMMER holds them once it has read the model |
+| HMMER holds node 0 as a node, with match emissions set by convention | Node 0's insert emissions and transitions in columns of their own, and no match emissions |
+| A `HMMER2.0` model is converted to a HMMER3 one as it is read | The converted model's values, not the file's (above) |
 | `DATE` and `COM` | Not output |
 | Every model of a file must share one alphabet | Each model is read on its own; formats and alphabets may mix |
 
@@ -1654,6 +1681,16 @@ GROUP BY ALL;
 
 -- Dfam models with their length and maximum instance length
 SELECT hmm_name, hmm_length, max_instance_length FROM 'Dfam.hmm.gz' WHERE alphabet = 'DNA';
+
+-- The probability of each node's most likely residue, for one Pfam family
+SELECT hmm_name, list_transform(match_emissions, lambda e: list_max(e)) AS top_residue_probability
+FROM read_hmm('Pfam-A.hmm.gz')
+WHERE hmm_name = 'Pkinase';
+
+-- One row per node, with its match-to-match and match-to-delete probabilities
+SELECT hmm_name, node, t.mm, t.md
+FROM read_hmm('globins4.hmm'), UNNEST(transitions) WITH ORDINALITY AS u(t, node)
+ORDER BY node;
 ```
 
 ### Coordinate conventions
