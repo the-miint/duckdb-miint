@@ -4,7 +4,7 @@ Start with [installation](installation.md), or choose a task below. For function
 
 ## Reading & writing
 
-- [Reading files](reading.md) - File formats with read support in MIINT (FASTA/FASTQ, SAM/BAM, PAF, GFA, SFF, SRA, BIOM, mzML/mzXML, GFF, jplace, Newick), and myloasm assembly output.
+- [Reading files](reading.md) - File formats with read support in MIINT (FASTA/FASTQ, SAM/BAM, PAF, GFA, SFF, SRA, BIOM, mzML/mzXML, GFF, jplace, Newick, HMMER profile HMMs), and myloasm assembly output.
 - [Writing files](writing.md) - File formats with write support in MIINT.
 
 ## Public data repositories
