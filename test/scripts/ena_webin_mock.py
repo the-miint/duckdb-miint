@@ -36,7 +36,8 @@ Behavior:
         keep round-tripping without rewriting their attribute MAPs.
 
   - On GET to /portal/api/search with `result=read_run` and a
-    `run_accession` query (read_ena_sequences), answers the read_run row of
+    `run_accession` query, single or `IN (...)` (read_ena_sequences, and
+    read_ena for a list of runs), answers the read_run row of
     each queried run in _READ_RUNS, with fastq_ftp pointing back
     at this mock's /fastq/ and the size and md5 computed from the file. The
     aspera and submitted-file fields are empty, so nothing reaches EBI.
@@ -54,6 +55,12 @@ Behavior:
     {"ranged": n, "full": n, "cuts": n, "errors": n} for that file since the
     reset (cuts counts reset GETs and HEADs, errors the 404s and 412s), so a
     test can show how many requests failed and how.
+  - Every read_run search is counted for each run it names, by its form:
+    "single" for `run_accession="R"`, "batched" for `run_accession IN (...)`.
+    GET /_searches/reset clears the counts and GET /_searches/<run> answers
+    {"single": n, "batched": n} for that run since the reset, so a test can
+    show that read_ena searched a list of runs in batches. /_faults/reset
+    leaves these counts alone.
   - Every request under /unavailable/ answers 503, and so does a GET whose
     path holds UNAVAILABLE: a Portal search, checklist or Reports lookup for
     a name containing it. A test points a client's base URL under
@@ -140,6 +147,9 @@ for _run, _names in _FAULT_RUN_FILES.items():
 _fault_cuts: dict[tuple[str, int], int] = {}
 _fault_stats: dict[str, dict[str, int]] = {}
 _NO_FAULTS = {"ranged": 0, "full": 0, "cuts": 0, "errors": 0}
+# read_run searches naming each run, by form, since the last /_searches/reset.
+_read_run_searches: dict[str, dict[str, int]] = {}
+_NO_SEARCHES = {"single": 0, "batched": 0}
 _RANGE = re.compile(r"bytes=(\d+)-(\d+)")
 
 # A GET whose path holds this answers 503.
@@ -580,6 +590,21 @@ class Handler(BaseHTTPRequestHandler):
         if not head_only:
             self.wfile.write(payload)
 
+    def _send_search_control(self, head_only: bool):
+        if self.path == "/_searches/reset":
+            if not head_only:
+                _read_run_searches.clear()
+            payload = b"ok\n"
+        else:
+            run = self.path[len("/_searches/") :]
+            payload = json.dumps(_read_run_searches.get(run, _NO_SEARCHES)).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(payload)
+
     def _send_text(self, status: int, text: str):
         payload = text.encode("utf-8")
         self.send_response(status)
@@ -641,6 +666,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/_faults/"):
             self._send_fault_control(head_only=True)
             return
+        if self.path.startswith("/_searches/"):
+            self._send_search_control(head_only=True)
+            return
         self.send_response(404)
         self.end_headers()
 
@@ -656,6 +684,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/_faults/"):
             self._send_fault_control(head_only=False)
+            return
+        if self.path.startswith("/_searches/"):
+            self._send_search_control(head_only=False)
             return
         # Checklist XML (Phase 8 Step 8b). Anonymous GET — public reference
         # data on the real EBI browser API.
@@ -779,6 +810,9 @@ class Handler(BaseHTTPRequestHandler):
         requested fields in the requested order. A field this mock does not
         know is answered empty, as ENA does for a field a run lacks."""
         requested = re.findall(r'"([^"]+)"', query)
+        form = "batched" if " IN " in query else "single"
+        for run in requested:
+            _read_run_searches.setdefault(run, dict(_NO_SEARCHES))[form] += 1
         host, port = self.server.server_address[:2]
         names = fields.split(",")
         lines = ["\t".join(names)]

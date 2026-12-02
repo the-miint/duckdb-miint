@@ -82,6 +82,7 @@ SELECT * FROM read_ena('ERR1074767');
 - Accession type is auto-detected from prefix and mapped to the appropriate query parameter
 - Cross-type resolution: e.g., a run accession with `result='study'` first resolves to the study accession, then queries the study
 - Rate-limited to ~3 requests/second with retry on 429/500/502/503/504 (see [Reading](#reading) for an HTTP 200 that is retried too)
+- A list of run accessions with `result='read_run'` is searched up to 50 runs per request, so 11,000 runs take about 220 requests rather than 11,000. Rows come back in list order, the same rows as searching each accession alone; any other accession in the list is searched on its own
 
 **Examples:**
 ```sql
