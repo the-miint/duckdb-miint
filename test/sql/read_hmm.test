@@ -1009,6 +1009,20 @@ p_inf	false	false	true
 p_nan	true	false	false
 p_xx	false	true	false
 
+# A HMMER2 model's scores are read with atoi, so xx, nan and inf there are each a score of 0: node 1's
+# first match emission of ecori.hmm2, in one model per word, against the same model with 0 there.
+statement ok
+COPY (SELECT rtrim(string_agg(replace(replace(content, '     1   -585   -585   1000', '     1   ' || v || '   -585   1000'), 'NAME  ecori', 'NAME  s_' || v), '' ORDER BY v), chr(10))
+      FROM read_text('data/hmmer/ecori.hmm2'), (VALUES ('0'), ('xx'), ('nan'), ('inf')) t(v))
+TO '{TEST_DIR}/h2_score_not_numbers.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query IIT
+SELECT count(*), count(DISTINCT match_emissions),
+       bool_and(match_emissions <> (SELECT match_emissions FROM read_hmm('data/hmmer/ecori.hmm2')))
+FROM read_hmm('{TEST_DIR}/h2_score_not_numbers.hmm');
+----
+4	1	true
+
 # HMMER reads a model's lines, its closing // included, through Easel's NextLine, which skips
 # leading whitespace (a vertical tab or form feed too) before it takes the first word. The fork's
 # hmmstat, on the same files: a model closed by "\v//" and the model after it are two models; a line
