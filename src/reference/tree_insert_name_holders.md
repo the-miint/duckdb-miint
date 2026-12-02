@@ -20,7 +20,7 @@ SELECT * FROM tree_insert_name_holders('backbone');
 
 - `tree_table` (VARCHAR): Name of a table or view containing tree data in [`read_newick`](reading.md#newick) schema (requires `node_index` and `parent_index`; `name`, `branch_length`, `edge_id` optional), with `name` VARCHAR, BIGINT or UUID and an optional `label` (VARCHAR) column (see "Tree tables" under [Newick](reading.md#newick)).
 
-**Output schema:** Same as [`read_newick`](reading.md#newick) (without filepath), reindexed 0-based: `node_index`, `name` (in the tree's type), `branch_length`, `edge_id`, `parent_index`, `is_tip`, and `label` last when the tree has one.
+**Output schema:** Same as [`read_newick`](reading.md#newick) (without filepath), reindexed 0-based: `node_index`, `name` (in the tree's type), `branch_length`, `edge_id`, `parent_index`, `is_tip`, and `label` last when the tree has one. A VARCHAR tree's NULL names and a NaN `branch_length` come back as "Tree tables" under [Newick](reading.md#newick) says.
 
 **Behavior / semantics:**
 
@@ -38,7 +38,7 @@ SELECT * FROM tree_insert_name_holders('backbone');
 4. [Promote to multifurcation](#promote-to-multifurcation), so the fragments placed on a named node's edge take its name.
 5. Read each tip's lineage with `tree_lineages`.
 
-**A tree with name-holders has single-child nodes and NULL edge ids.** [`phylo_independent_contrasts`](#independent-contrasts-pic) and [`phylo_ancestral_states`](#ancestral-states-brownian-motion) refuse a node with one child, and krepp refuses a backbone with single-child nodes or with `{N}` edge numbers on only some nodes. Build the krepp index and place reads on the tree without holders; the placements still address the held tree's edges.
+**A tree with name-holders has single-child nodes and NULL edge ids.** [`phylo_independent_contrasts`](#independent-contrasts-pic) and [`phylo_ancestral_states`](#ancestral-states-brownian-motion) refuse a node with one child, and krepp refuses a backbone with single-child nodes or with `{N}` edge numbers on only some nodes. Build the krepp index and place reads on the tree without holders; the placements still address the tree's edges once it has name-holders.
 
 **Examples:**
 ```sql

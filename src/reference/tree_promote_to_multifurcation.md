@@ -22,7 +22,7 @@ SELECT * FROM tree_promote_to_multifurcation('placed', 'placements');
 - `fragments_table` (VARCHAR): Name of a table or view with a `fragment_id` column (VARCHAR, BIGINT or UUID) naming the tips that are fragments, so the placements relation can be passed as it is. Ids match tip names by their text, whatever the two types: a BIGINT `101` names the VARCHAR tip `'101'`. NULL ids are skipped, and an id on several rows counts once.
 - `ignore_missing` (BOOLEAN, default `false`): Skip fragment ids that are no tip's name instead of failing.
 
-**Output schema:** Every row of the tree, with its own `node_index`: `node_index`, `name` (in the tree's type), `branch_length`, `edge_id`, `parent_index`, `is_tip`, and `label` last when the tree has one. Only labels move; a VARCHAR tree's NULL names come back as `''`, and a NaN `branch_length` as NULL, as from `shear_tree` and the `tree_resolve_*` functions.
+**Output schema:** Every row of the tree, with its own `node_index`: `node_index`, `name` (in the tree's type), `branch_length`, `edge_id`, `parent_index`, `is_tip`, and `label` last when the tree has one. Only labels move; a VARCHAR tree's NULL names and a NaN `branch_length` come back as "Tree tables" under [Newick](reading.md#newick) says.
 
 **Behavior / semantics:**
 

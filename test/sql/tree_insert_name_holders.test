@@ -7,9 +7,10 @@ require miint
 # tax2tree never labels a tip, its name being its id, so a taxon held by one tip (a strain, or a
 # species of one genome) can only be named on a node whose clade is that tip: a name-holder. The
 # holder takes the tip's place under its parent, so sibling order, which decides tree_decorate's
-# tie-breaks and the Newick child order, is unchanged (tax2tree's holders reorder it). The tip keeps its length and edge_id, so a placement on its edge, made on
-# the backbone before holders were added, lands below the holder. The C++ operation has tests of
-# its own, on random trees too; these hold the SQL function to it.
+# tie-breaks and the Newick child order, is unchanged (tax2tree's holders reorder it). The tip
+# keeps its length and edge_id, so a placement on its edge, made on the backbone before holders
+# were added, lands below the holder. The C++ operation has tests of its own, on random trees too;
+# these hold the SQL function to it.
 
 # =============================================================================
 # A holder above every tip, numbered right after it. read_newick numbers in postorder:

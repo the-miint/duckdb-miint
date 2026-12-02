@@ -82,7 +82,7 @@ TEST_CASE("insert_name_holders puts a holder right after every tip", "[NewickTre
 	CHECK(out.root() == 7);
 	CHECK(source == std::vector<uint32_t> {0, kCreated, 1, kCreated, 2, 3, kCreated, 4});
 	// The input is not changed.
-	CHECK(tree.num_nodes() == 5);
+	REQUIRE(tree.num_nodes() == 5);
 	CHECK(tree.children(2) == std::vector<uint32_t> {0, 1});
 }
 

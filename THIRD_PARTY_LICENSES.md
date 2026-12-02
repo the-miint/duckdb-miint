@@ -1574,8 +1574,11 @@ promotion, lineage emission, and `promote_to_multifurcation`);
 
 #### Citation
 
-The method's paper, as tax2tree's README cites it: McDonald et al. 2011,
-PubMed 22134646 (https://www.ncbi.nlm.nih.gov/pubmed/22134646).
+McDonald, D.; Price, M. N.; Goodrich, J.; Nawrocki, E. P.; DeSantis, T. Z.;
+Probst, A.; Andersen, G. L.; Knight, R.; and Hugenholtz, P. (2012) "An improved
+Greengenes taxonomy with explicit ranks for ecological and evolutionary analyses
+of bacteria and archaea", The ISME Journal, 6(3), 610-618.
+doi: 10.1038/ismej.2011.139
 
 ### species_abund_sim / ord_survey (Kuczynski et al. 2010 reference code)
 

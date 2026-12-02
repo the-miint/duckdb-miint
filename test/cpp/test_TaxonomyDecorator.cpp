@@ -1890,9 +1890,9 @@ TEST_CASE("Decorate's labels keep every path in rank order unless a backfill was
 
 // =============================================================================
 // PromoteToMultifurcation: tax2tree's promote_to_multifurcation (t2t/nlevel.py:1332-1385 at
-// b737947). After
-// placements are resolved into a decorated backbone, the fragments placed on the edge above a
-// labeled node sit beside it, below its label; moving the label up past them gives them its name.
+// b737947). After placements are resolved into a decorated backbone, the fragments placed on the
+// edge above a labeled node sit beside it, below its label; moving the label up past them gives
+// them its name.
 // It moves only past fragments, so a backbone tip never gains a name it was not decorated with.
 // =============================================================================
 

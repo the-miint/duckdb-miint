@@ -1327,6 +1327,8 @@ SQL or persisted (in Parquet, say) as well as read from Newick.
   [`tree_promote_to_multifurcation`](phylogeny.md#promote-to-multifurcation) moves them between nodes (in a VARCHAR
   tree without `label`, within the internal names it reads them from).
 - An unnamed node's `name` is `''` in a VARCHAR tree, as `read_newick` writes it, and NULL in a BIGINT or UUID tree.
+- The functions that take a tree and return one hold an unspecified length as NaN, so a NaN `branch_length` comes
+  back NULL, and a VARCHAR tree's NULL `name` comes back `''`. `tree_decorate` returns each length as it was read.
 - Newick holds one label per node, so `read_newick` puts every node's text in `name` and returns no `label`.
   [`COPY ... (FORMAT NEWICK)`](writing.md#newick) writes a node's `label` where its `name` is NULL or `''`, so a
   tree written out and read back has its labels in `name`.
