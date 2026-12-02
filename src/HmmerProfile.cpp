@@ -329,7 +329,7 @@ void ThrowIfReadFailed(int status, bool have_model, const char *errbuf, int64_t 
 	}
 	// The parser's own message says where in the model it stopped; an
 	// exception's comes from a function the parser called.
-	if (errbuf && *errbuf) {
+	if (*errbuf) {
 		throw ProfileParseError(WithoutTrailingWhitespace(errbuf), line);
 	}
 	// The record ended before the header did. HMMER takes that as the end of

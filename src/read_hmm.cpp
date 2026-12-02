@@ -59,11 +59,22 @@ struct ColumnSpec {
 	LogicalType type;
 };
 
-// One node's transitions: a field per HMMER transition, in HMMER's order.
+// One node's transitions: a field per HMMER transition, in HMMER's order. The
+// column's type and its writer both take the fields from here.
+struct TransitionField {
+	const char *name;
+	float hmmer::NodeTransitions::*value;
+};
+constexpr TransitionField TRANSITION_FIELDS[] = {
+    {"mm", &hmmer::NodeTransitions::mm}, {"mi", &hmmer::NodeTransitions::mi}, {"md", &hmmer::NodeTransitions::md},
+    {"im", &hmmer::NodeTransitions::im}, {"ii", &hmmer::NodeTransitions::ii}, {"dm", &hmmer::NodeTransitions::dm},
+    {"dd", &hmmer::NodeTransitions::dd},
+};
+
 LogicalType TransitionsType() {
 	child_list_t<LogicalType> fields;
-	for (const char *name : {"mm", "mi", "md", "im", "ii", "dm", "dd"}) {
-		fields.emplace_back(name, LogicalType::FLOAT);
+	for (const auto &field : TRANSITION_FIELDS) {
+		fields.emplace_back(field.name, LogicalType::FLOAT);
 	}
 	return LogicalType::STRUCT(std::move(fields));
 }
@@ -149,10 +160,10 @@ void SetOptionalList(Vector &vec, idx_t row, const std::optional<std::vector<T>>
 	SetList(vec, row, *values);
 }
 
-// Row <row> of a list-of-lists column: one inner list of <width> values per
-// node, from <values>, which holds the nodes' values one node after another.
-void SetNodeLists(Vector &vec, idx_t row, const std::vector<float> &values, idx_t width) {
-	const idx_t nodes = width == 0 ? 0 : values.size() / width;
+// Row <row> of a list-of-lists column: <nodes> inner lists of <width> values,
+// from <values>, which holds the nodes' values one node after another.
+void SetNodeLists(Vector &vec, idx_t row, const std::vector<float> &values, idx_t nodes, idx_t width) {
+	D_ASSERT(values.size() == nodes * width);
 	const idx_t offset = AppendList(vec, row, nodes);
 	auto &node_lists = ListVector::GetChildMutable(vec);
 	for (idx_t k = 0; k < nodes; k++) {
@@ -163,9 +174,9 @@ void SetNodeLists(Vector &vec, idx_t row, const std::vector<float> &values, idx_
 // Entry <at> of a transitions STRUCT vector.
 void SetTransitions(Vector &vec, idx_t at, const hmmer::NodeTransitions &t) {
 	auto &fields = StructVector::GetEntries(vec);
-	const float values[] = {t.mm, t.mi, t.md, t.im, t.ii, t.dm, t.dd};
+	D_ASSERT(fields.size() == std::size(TRANSITION_FIELDS));
 	for (idx_t field = 0; field < fields.size(); field++) {
-		FlatVector::GetDataMutable<float>(fields[field])[at] = values[field];
+		FlatVector::GetDataMutable<float>(fields[field])[at] = t.*TRANSITION_FIELDS[field].value;
 	}
 }
 
@@ -202,9 +213,10 @@ void WriteRow(DataChunk &output, idx_t row, const hmmer::ProfileHmm &h) {
 	SetNumber(out[VITERBI_LAMBDA], row, h.viterbi_lambda);
 	SetNumber(out[FORWARD_TAU], row, h.forward_tau);
 	SetNumber(out[FORWARD_LAMBDA], row, h.forward_lambda);
+	const auto nodes = static_cast<idx_t>(h.length);
 	const auto width = static_cast<idx_t>(h.alphabet_size);
-	SetNodeLists(out[MATCH_EMISSIONS], row, h.match_emissions, width);
-	SetNodeLists(out[INSERT_EMISSIONS], row, h.insert_emissions, width);
+	SetNodeLists(out[MATCH_EMISSIONS], row, h.match_emissions, nodes, width);
+	SetNodeLists(out[INSERT_EMISSIONS], row, h.insert_emissions, nodes, width);
 	SetTransitionsList(out[TRANSITIONS], row, h.transitions);
 	SetList(out[NODE0_INSERT_EMISSIONS], row, h.node0_insert_emissions);
 	SetTransitions(out[NODE0_TRANSITIONS], row, h.node0_transitions);
