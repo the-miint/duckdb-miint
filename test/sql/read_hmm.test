@@ -616,6 +616,26 @@ SELECT (SELECT composition IS NULL FROM read_hmm('{TEST_DIR}/no_compo.hmm')),
 ----
 true	0
 
+# A model with neither a composition nor a map between two that have both, in one output vector:
+# the row between takes no list entry, and the next row's lists start where the first row's end.
+statement ok
+COPY (SELECT rtrim(replace(content, 'NAME  XYPPX', 'NAME  a')
+                   || replace(replace(regexp_replace(content, '\n  COMPO [^\n]*', ''), 'MAP   yes', 'MAP   no'), 'NAME  XYPPX', 'NAME  b')
+                   || replace(content, 'NAME  XYPPX', 'NAME  c'), chr(10))
+      FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/null_between.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query TTTTTT
+SELECT m.hmm_name, m.composition IS NULL, m.alignment_map IS NULL,
+       m.composition IS NOT DISTINCT FROM x.composition, m.alignment_map IS NOT DISTINCT FROM x.alignment_map,
+       (m.match_emissions, m.insert_emissions, m.transitions, m.node0_insert_emissions, m.node0_transitions) IS NOT DISTINCT FROM (x.match_emissions, x.insert_emissions, x.transitions, x.node0_insert_emissions, x.node0_transitions)
+FROM read_hmm('{TEST_DIR}/null_between.hmm') m, read_hmm('data/hmmer/XYPPX.hmm') x
+ORDER BY m.hmm_name;
+----
+a	false	false	true	true	true
+b	true	true	false	false	true
+c	false	false	true	true	true
+
 # --- Inputs ---
 
 # gzip is read transparently and changes nothing.
@@ -962,6 +982,33 @@ SELECT gathering_threshold_sequence, gathering_threshold_domain, trusted_cutoff_
 ----
 0.0	0.0	14.4
 
+# atof reads nan and inf as numbers, so a cutoff written that way is NaN or infinity.
+statement ok
+COPY (SELECT rtrim(replace(content, 'GA    14.30 0.70' || chr(10), 'GA    nan inf;' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/ga_nan_inf.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query TT
+SELECT isnan(gathering_threshold_sequence), isinf(gathering_threshold_domain) FROM read_hmm('{TEST_DIR}/ga_nan_inf.hmm');
+----
+true	true
+
+# A HMMER3 probability is exp(-score), its score read the same way: a field written xx is a score
+# of 0, so a probability of 1; nan stays NaN; inf is a probability of 0. Node 1's first match
+# emission, in one model per word.
+statement ok
+COPY (SELECT rtrim(string_agg(replace(replace(content, ' 0.91707 ', ' ' || v || ' '), 'NAME  XYPPX', 'NAME  p_' || v), '' ORDER BY v), chr(10))
+      FROM read_text('data/hmmer/XYPPX.hmm'), (VALUES ('xx'), ('nan'), ('inf')) t(v))
+TO '{TEST_DIR}/probability_not_numbers.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query TTTT
+SELECT hmm_name, isnan(p), p = 1, p = 0
+FROM (SELECT hmm_name, match_emissions[1][1] AS p FROM read_hmm('{TEST_DIR}/probability_not_numbers.hmm'))
+ORDER BY hmm_name;
+----
+p_inf	false	false	true
+p_nan	true	false	false
+p_xx	false	true	false
+
 # HMMER reads a model's lines, its closing // included, through Easel's NextLine, which skips
 # leading whitespace (a vertical tab or form feed too) before it takes the first word. The fork's
 # hmmstat, on the same files: a model closed by "\v//" and the model after it are two models; a line
@@ -1028,6 +1075,15 @@ query III
 SELECT count(*), count(DISTINCT hmm_name), sum(hmm_length) FROM read_hmm('{TEST_DIR}/many.hmm');
 ----
 2100	1	10500
+
+# Every model holds XYPPX's lists, past the first vector too, where each vector's lists start
+# again at 0.
+query I
+SELECT count(*) FROM read_hmm('{TEST_DIR}/many.hmm') m, read_hmm('data/hmmer/XYPPX.hmm') x
+WHERE (m.match_emissions, m.insert_emissions, m.transitions, m.node0_insert_emissions, m.node0_transitions, m.composition, m.alignment_map)
+      IS NOT DISTINCT FROM (x.match_emissions, x.insert_emissions, x.transitions, x.node0_insert_emissions, x.node0_transitions, x.composition, x.alignment_map);
+----
+2100
 
 statement ok
 COPY (SELECT rtrim(string_agg(CASE WHEN i = 2049 THEN replace(content, 'ALPH  amino', 'ALPH  custom') ELSE content END, '' ORDER BY i), chr(10))

@@ -533,7 +533,8 @@ void CheckModelValues(const std::string &record) {
 }
 
 #ifndef __EMSCRIPTEN__
-// The whole of a file, gzipped or not: zlib reads both.
+// The whole of a file, gzipped or not: zlib reads both. zlib reports a file cut
+// short only when it is closed, so the close is checked too.
 std::string ReadFile(const std::string &path) {
 	gzFile in = gzopen(path.c_str(), "rb");
 	REQUIRE(in != nullptr);
@@ -543,8 +544,9 @@ std::string ReadFile(const std::string &path) {
 	while ((read = gzread(in, buffer, sizeof(buffer))) > 0) {
 		text.append(buffer, static_cast<size_t>(read));
 	}
-	gzclose(in);
+	const int closed = gzclose(in);
 	REQUIRE(read == 0);
+	REQUIRE(closed == Z_OK);
 	return text;
 }
 
@@ -772,6 +774,15 @@ TEST_CASE("HMMER profile - a model mask is HMMER's", "[hmmer]") {
 	const std::string masked = Replace(Replace(BOX3_HMM, "MM    no\n", "MM    yes\n"), " 2 A x - .\n", " 2 A x m .\n");
 	CheckModelValues(masked);
 	CHECK(ParseProfile(masked).model_mask == "-m------------------");
+}
+
+// No test model says MAP no. M1 saying so: HMMER still reads each node's map
+// field, and keeps none of them.
+TEST_CASE("HMMER profile - a model without a map is HMMER's", "[hmmer]") {
+	Initialize();
+	const std::string unmapped = Replace(M1_HMM, "MAP   yes\n", "MAP   no\n");
+	CheckModelValues(unmapped);
+	CHECK_FALSE(ParseProfile(unmapped).alignment_map.has_value());
 }
 
 #ifndef __EMSCRIPTEN__
