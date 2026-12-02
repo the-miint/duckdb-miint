@@ -42,5 +42,27 @@ inline duckdb::FunctionDescription read_fastx() {
 	return doc;
 }
 
+inline duckdb::FunctionDescription tree_insert_name_holders() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Put an unnamed, zero-length node above every tip of a tree, so a taxon that one tip holds has a node to be named on. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/phylogeny/#name-holders";
+	doc.examples = {
+	    "CREATE TABLE backbone AS SELECT * FROM read_newick('backbone.nwk');\nSELECT * FROM tree_insert_name_holders('backbone');"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription tree_promote_to_multifurcation() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Move a node's taxonomy label up past the fragments placed on its edge, so they take its name (tax2tree's promote_to_multifurcation). Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/phylogeny/#promote-to-multifurcation";
+	doc.examples = {
+	    "CREATE TABLE placed AS SELECT * FROM tree_resolve_placement('decorated', 'placements');\nSELECT * FROM tree_promote_to_multifurcation('placed', 'placements');"
+	};
+	return doc;
+}
+
 // clang-format on
 } // namespace miint::reference

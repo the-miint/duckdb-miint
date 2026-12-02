@@ -1,10 +1,12 @@
 #include "tree_insert_name_holders.hpp"
 
 #include "catalog_utils.hpp"
+#include "miint_function_reference.hpp"
 #include "tree_table_reader.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 namespace duckdb {
 
@@ -40,7 +42,10 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 } // namespace
 
 void TreeInsertNameHoldersTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(TableFunction(kFn, {LogicalType::VARCHAR}, TreeOutputExecute, Bind, InitGlobal));
+	CreateTableFunctionInfo info(TableFunction(kFn, {LogicalType::VARCHAR}, TreeOutputExecute, Bind, InitGlobal));
+	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	info.descriptions.push_back(::miint::reference::tree_insert_name_holders());
+	loader.RegisterFunction(std::move(info));
 }
 
 } // namespace duckdb
