@@ -1621,7 +1621,7 @@ SELECT hmm_name, hmm_accession, hmm_length FROM read_hmm('models/*.hmm');
 | `consensus_structure` | VARCHAR | The `CS` field of each node |
 | `filepath` | VARCHAR | Only with `include_filepath = true` |
 
-HMMER holds the cutoffs, `EFFN`, the statistics and the probabilities as 32-bit floats, and read_hmm returns them as `FLOAT`. The cutoffs, `EFFN` and a HMMER3 model's statistics compare and print as written in the file (`7.2`, where a `DOUBLE` of the same value prints `7.199999809265137`); the probabilities are computed from the file's scores (below).
+HMMER holds the cutoffs, `EFFN`, the statistics and the probabilities as 32-bit floats, and read_hmm returns them as `FLOAT`. The cutoffs, `EFFN` and a HMMER3 model's statistics compare and print as written in the file (`7.2`, where a `DOUBLE` of the same value prints `7.199999809265137`); the probabilities are computed from the file's scores (below). HMMER computes a HMMER3 model's probabilities with the platform's `expf`, so the last bit of one can differ between platforms (Apple's and glibc's math libraries differ for some values).
 
 **The model's probabilities and per-node lines:**
 

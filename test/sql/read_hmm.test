@@ -397,13 +397,30 @@ ecori	6	6	4	4	6	4	4	6	4	NULL	6
 fn3	86	86	20	20	86	20	20	86	20	20	86
 globins4	149	149	20	20	149	20	20	149	20	20	149
 
+# Two FLOAT lists of the same length whose values each differ by at most 4 units in the last
+# place (|a - e| <= 5e-7 * |e|; a 0 must be exactly 0), and the largest relative difference.
+statement ok
+CREATE MACRO within_float_ulps(actual, expected) AS
+    actual IS NOT NULL AND len(actual) = len(expected)
+    AND list_bool_and(list_transform(generate_series(1, len(expected)),
+                                     lambda i: abs(actual[i] - expected[i]) <= 5e-7 * abs(expected[i])));
+
+statement ok
+CREATE MACRO max_relative_difference(actual, expected) AS
+    list_max(list_transform(generate_series(1, len(expected)),
+                            lambda i: CASE WHEN expected[i] = 0 THEN abs(actual[i])
+                                           ELSE abs(actual[i] - expected[i]) / abs(expected[i]) END));
+
 # The values at node 0, node 1 and the last node, and the composition, of each model: each is a
 # probability as HMMER holds it once it has read the file, not the file's score. The expected
-# values are HMMER's own, printed to 9 significant digits, which read back as the same FLOAT, and
-# are compared exactly. HMMER reads "*" as 0; at node 0 and the last node, d->m is 1 and d->d 0 by
-# its convention. test/cpp/test_HmmerProfile.cpp compares every value of every model with HMMER's
-# own read. A row here is a value that differs, or is missing.
-query TTI
+# values are HMMER's own on Linux (glibc), printed to 9 significant digits, which read back as the
+# same FLOAT. They are compared within 4 units in the last place: HMMER computes a HMMER3
+# probability as expf(-score), and platforms' expf can round the last bit differently (Apple's and
+# glibc's do, for some of these values). HMMER reads "*" as 0; at node 0 and the last node, d->m is
+# 1 and d->d 0 by its convention. test/cpp/test_HmmerProfile.cpp compares every value of every
+# model with HMMER's own read, on the same platform, exactly. A row here is a value that differs by
+# more, or is missing, with its largest relative difference.
+query TTIR
 WITH actual AS (
     SELECT m.hmm_name, a.part, a.node, a.v
     FROM hmm_fixtures m,
@@ -416,7 +433,7 @@ WITH actual AS (
                     ('transitions', 1, transition_list(m.transitions[1])),
                     ('transitions', m.hmm_length, transition_list(m.transitions[m.hmm_length])),
                     ('composition', NULL, m.composition)) a(part, node, v))
-SELECT e.hmm_name, e.part, e.node
+SELECT e.hmm_name, e.part, e.node, max_relative_difference(a.v, e.v::FLOAT[])
 FROM (VALUES
     ('globins4', 'match', 1, '[0.182614118, 0.015339409, 0.0232455842, 0.0344977938, 0.0241659656, 0.0370372906, 0.0139023121, 0.0902817473, 0.0371682644, 0.078611277, 0.0263051651, 0.0286962129, 0.0196077581, 0.0268894844, 0.0282743592, 0.0659426376, 0.0583649427, 0.187630624, 0.00485765282, 0.0165675413]'),
     ('globins4', 'match', 149, '[0.0538270101, 0.00600153627, 0.0376098268, 0.0703065693, 0.01135315, 0.0273984186, 0.081152916, 0.020573942, 0.206815124, 0.0350125022, 0.0151071036, 0.0449690893, 0.018953057, 0.0656130984, 0.157850012, 0.0542734638, 0.0448859669, 0.0287056901, 0.00442064274, 0.0151712941]'),
@@ -507,7 +524,7 @@ FROM (VALUES
     ('ecori', 'transitions', 6, '[1, 0, 0, 1, 0, 1, 0]')
 ) e(hmm_name, part, node, v)
 LEFT JOIN actual a ON a.hmm_name = e.hmm_name AND a.part = e.part AND a.node IS NOT DISTINCT FROM e.node
-WHERE a.v IS DISTINCT FROM e.v::FLOAT[]
+WHERE NOT within_float_ulps(a.v, e.v::FLOAT[])
 ORDER BY ALL;
 ----
 
