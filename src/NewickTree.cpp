@@ -1281,6 +1281,11 @@ NewickTree NewickTree::insert_name_holders(std::vector<uint32_t> *source) const 
 	return result;
 }
 
+NewickTree NewickTree::reroot(const std::unordered_set<std::string> &, bool, bool, std::vector<uint32_t> *) const {
+	// Phase 6 stub (tax2tree M4): declared and tested, not yet implemented.
+	throw std::runtime_error("reroot: not implemented");
+}
+
 namespace {
 
 // Trait-independent scaffold for Felsenstein independent contrasts: the validated

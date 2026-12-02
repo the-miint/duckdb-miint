@@ -30,6 +30,7 @@
 #include <tree_nearest_tip.hpp>
 #include <tree_node_depths.hpp>
 #include <tree_insert_name_holders.hpp>
+#include <tree_reroot.hpp>
 #include <tree_resolve_multifurcations.hpp>
 #include <tree_resolve_placement.hpp>
 #include <kseq++/seqio.hpp>
@@ -425,6 +426,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	TreeAncestorsTableFunction::Register(loader);
 	TreeResolveMultifurcationsTableFunction::Register(loader);
 	TreeInsertNameHoldersTableFunction::Register(loader);
+	TreeRerootTableFunction::Register(loader);
 	PhyloIndependentContrastsTableFunction::Register(loader);
 	PhyloAncestralStatesTableFunction::Register(loader);
 	PhyloAncestralParsimonyTableFunction::Register(loader);
