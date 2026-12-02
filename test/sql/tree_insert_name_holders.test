@@ -291,6 +291,36 @@ T2	G s	G s st2
 q	G s	G s st1
 
 # =============================================================================
+# Why: a holder is a node with one child, and a function that refuses one must refuse a tree
+# with holders by an error, not a crash or a wrong answer. Independent contrasts and Brownian-
+# motion ancestral states are two such. Both run on the tree without holders, so the error is
+# the holders'.
+# =============================================================================
+
+statement ok
+CREATE TABLE hn_held AS SELECT * FROM tree_insert_name_holders('hn');
+
+statement ok
+CREATE TABLE hn_traits AS SELECT * FROM (VALUES ('a', 'x', 1.0), ('b', 'x', 2.0), ('d', 'x', 3.5))
+    AS t(name, trait, value);
+
+statement ok
+SELECT * FROM phylo_independent_contrasts('hn', 'hn_traits');
+
+statement ok
+SELECT * FROM phylo_ancestral_states('hn', 'hn_traits');
+
+statement error
+SELECT * FROM phylo_independent_contrasts('hn_held', 'hn_traits');
+----
+has 1 child; requires a strictly bifurcating tree
+
+statement error
+SELECT * FROM phylo_ancestral_states('hn_held', 'hn_traits');
+----
+has 1 child; continuous ASR does not reconstruct unifurcations
+
+# =============================================================================
 # The tree is read exactly once, at execution. The volatility sits in a column the read must
 # evaluate (docs/internals/reading-tables-views.md), and it is inert.
 # =============================================================================

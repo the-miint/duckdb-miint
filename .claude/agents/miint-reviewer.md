@@ -152,6 +152,7 @@ Only rules whose trigger appears in the diff can fire.
 | An `Execute` that claims units of many chunks or remote reads | R2 |
 | A test described as running in parallel; a window over the scan under test | R4 |
 | A doc or comment claiming errors are detected, or claiming coverage of real data | R7 |
+| A doc saying how other functions treat this function's output (which refuse a shape it produces, which accept it), or that an input is checked before an embedded tool sees it | R7, R4 |
 | A download pinned by a checksum in `run_tests.sh`; a checksum list or manifest under `data/**` | R4, R1 |
 | Code ported from or written against another project's source; `THIRD_PARTY_LICENSES.md` | R5 |
 | Any new or changed doc, docstring or comment; a test header comment; a `data/**/README*` | R7 |
@@ -299,6 +300,7 @@ Flag:
 - **A comment, docstring or doc that enumerates the current members of a set that will grow** ("the three metrics"; a header comment listing the functions it registers; a cross-reference that lists the functions another page documents; not a pointer to one function) where a rule or a link would stay true: state the rule, or link to the page that owns the list.
 - **A comment that contradicts the code beside it**, or the PR's own measurements; and the module comment a PR's change falsifies. Read the comments of every changed file, not only the hunks.
 - **A doc asserting a capability, URL, option or error timing that does not exist**, or denying one that does. Verify against the code.
+- **A doc saying what other functions do with this function's output**, such as which refuse a shape it produces. Name them as examples ("such as"), not as the full set, and check each one against its own code and page: the refusal is an error, not a process exit or a wrong answer, and a test holds it there. The same for a claim that an input is checked before an embedded tool sees it: verify that every check the claim covers runs first.
 - **An integrity or coverage claim that outruns what was checked or measured.** "A damaged file raises an error" holds only where every byte is covered by a checksum or a structural check; "nearly all runs" gives the measured share or is softened.
 - **A determinism claim states its precondition.** Output that is the same at any thread count under an `ORDER BY` holds only for a total order, since a parallel sort puts ties in any order. A claim that holds under a condition names the condition.
 - **User-facing docs carrying internal notes.** Design rationale, benchmarks and implementation history go in `docs/internals/`; task pages say what a function does, its parameters, its output and its caveats, with the caveats beside the function they qualify.

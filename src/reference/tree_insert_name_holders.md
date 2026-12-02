@@ -38,7 +38,7 @@ SELECT * FROM tree_insert_name_holders('backbone');
 4. [Promote to multifurcation](#promote-to-multifurcation), so the fragments placed on a named node's edge take its name.
 5. Read each tip's lineage with `tree_lineages`.
 
-**A tree with name-holders has single-child nodes and NULL edge ids.** [`phylo_independent_contrasts`](#independent-contrasts-pic) and [`phylo_ancestral_states`](#ancestral-states-brownian-motion) refuse a node with one child, and krepp refuses a backbone with single-child nodes or with `{N}` edge numbers on only some nodes. Build the krepp index and place reads on the tree without holders; the placements still address the tree's edges once it has name-holders.
+**A tree with name-holders has single-child nodes and NULL edge ids.** Some functions refuse a node with one child, such as [`phylo_independent_contrasts`](#independent-contrasts-pic), [`phylo_ancestral_states`](#ancestral-states-brownian-motion) and krepp's index build and placement, and each says so in its error. krepp also refuses `{N}` edge numbers on only some nodes. Build the krepp index and place reads on the tree without holders; the placements still address the tree's edges once it has name-holders.
 
 **Examples:**
 ```sql
