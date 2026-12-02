@@ -1887,3 +1887,187 @@ TEST_CASE("Decorate's labels keep every path in rank order unless a backfill was
 	CHECK(without_inversion > 0);
 	CHECK(promoted > 0);
 }
+
+// =============================================================================
+// PromoteToMultifurcation: tax2tree's promote_to_multifurcation (t2t/nlevel.py:1332-1385 at
+// b737947). After placements are resolved into a decorated backbone, the fragments placed on the
+// edge above a labeled node sit beside it, below its label; moving the label up past them gives
+// them its name.
+// It moves only past fragments, so a backbone tip never gains a name it was not decorated with.
+// =============================================================================
+
+namespace {
+using TextLabels = std::vector<std::optional<std::string>>;
+
+// `n` labels, none but those given.
+TextLabels TextLabelsOf(size_t n, std::initializer_list<std::pair<uint32_t, std::string>> given) {
+	TextLabels labels(n);
+	for (const auto &[node, text] : given) {
+		labels[node] = text;
+	}
+	return labels;
+}
+
+// `n` flags, set at `nodes`.
+std::vector<bool> FragmentsAt(size_t n, std::initializer_list<uint32_t> nodes) {
+	std::vector<bool> out(n, false);
+	for (const uint32_t v : nodes) {
+		out[v] = true;
+	}
+	return out;
+}
+} // namespace
+
+TEST_CASE("PromoteToMultifurcation moves a label up past a fragment", "[taxonomy_decorator][promote]") {
+	// root(0) +-- p(1) +-- a(2) [f__F;g__A] +-- t4, t5
+	//         |        +-- f6 (fragment, placed on a's edge)
+	//         +-- t3
+	const auto tree = TreeOf({kNoParent, 0, 1, 0, 2, 2, 1});
+	auto labels = TextLabelsOf(7, {{2, "f__F;g__A"}});
+	PromoteToMultifurcation(tree, labels, FragmentsAt(7, {6}));
+	// The label moves as it was written. p's sibling t3 is a backbone tip, so it stops at p.
+	CHECK(labels == TextLabelsOf(7, {{1, "f__F;g__A"}}));
+}
+
+// tree_resolve_placement puts several placements on one edge in a chain of new nodes, each with a
+// fragment beside it, so the postorder lifts the label one node at a time, to the top of the
+// chain: every fragment on the edge takes the name.
+TEST_CASE("PromoteToMultifurcation lifts a label to the top of a placement chain", "[taxonomy_decorator][promote]") {
+	// root(0) +-- t1
+	//         +-- i2 +-- f3
+	//                +-- i4 +-- f5
+	//                       +-- i6 +-- f7
+	//                              +-- a8 [g__A] +-- t9, t10
+	const auto tree = TreeOf({kNoParent, 0, 0, 2, 2, 4, 4, 6, 6, 8, 8});
+	auto labels = TextLabelsOf(11, {{8, "g__A"}});
+	PromoteToMultifurcation(tree, labels, FragmentsAt(11, {3, 5, 7}));
+	CHECK(labels == TextLabelsOf(11, {{2, "g__A"}}));
+}
+
+TEST_CASE("PromoteToMultifurcation stops at a labeled parent", "[taxonomy_decorator][promote]") {
+	// root(0) +-- p(1) [o__O] +-- a(2) [f__F] +-- t4, t5
+	//         |               +-- f6
+	//         +-- t3
+	const auto tree = TreeOf({kNoParent, 0, 1, 0, 2, 2, 1});
+	const auto given = TextLabelsOf(7, {{1, "o__O"}, {2, "f__F"}});
+	auto labels = given;
+	PromoteToMultifurcation(tree, labels, FragmentsAt(7, {6}));
+	CHECK(labels == given);
+}
+
+// tax2tree requires exactly one sibling, even when every sibling is a fragment.
+TEST_CASE("PromoteToMultifurcation stops at a parent with three children", "[taxonomy_decorator][promote]") {
+	// root(0) +-- p(1) +-- a(2) [f__F] +-- t5, t6
+	//         |        +-- f3
+	//         |        +-- f4
+	//         +-- t7
+	const auto tree = TreeOf({kNoParent, 0, 1, 1, 1, 2, 2, 0});
+	const auto given = TextLabelsOf(8, {{2, "f__F"}});
+	auto labels = given;
+	PromoteToMultifurcation(tree, labels, FragmentsAt(8, {3, 4}));
+	CHECK(labels == given);
+}
+
+// The sibling must hold fragments only: one backbone tip below it would take a name it was not
+// decorated with.
+TEST_CASE("PromoteToMultifurcation stops at a sibling holding a backbone tip", "[taxonomy_decorator][promote]") {
+	// root(0) +-- a(1) [g__A] +-- t3, t4
+	//         +-- s(2)        +-- f5
+	//                         +-- t6
+	const auto tree = TreeOf({kNoParent, 0, 0, 1, 1, 2, 2});
+	const auto given = TextLabelsOf(7, {{1, "g__A"}});
+	auto labels = given;
+	PromoteToMultifurcation(tree, labels, FragmentsAt(7, {5}));
+	CHECK(labels == given);
+	// With t6 a fragment too, s holds only fragments, and the label moves onto the root.
+	PromoteToMultifurcation(tree, labels, FragmentsAt(7, {5, 6}));
+	CHECK(labels == TextLabelsOf(7, {{0, "g__A"}}));
+}
+
+// The pass moves labels as it goes, so a label moved into a parent blocks its other child's:
+// order-dependent by construction, and reproduced as tax2tree has it rather than made a fixpoint.
+// Siblings are visited by ascending index.
+TEST_CASE("PromoteToMultifurcation moves the first of two labeled siblings", "[taxonomy_decorator][promote]") {
+	// root(0) +-- p(1) +-- a(2) [g__A] +-- f4, f5
+	//         |        +-- b(3) [g__B] +-- f6, f7
+	//         +-- t8
+	const auto tree = TreeOf({kNoParent, 0, 1, 1, 2, 2, 3, 3, 0});
+	auto labels = TextLabelsOf(9, {{2, "g__A"}, {3, "g__B"}});
+	PromoteToMultifurcation(tree, labels, FragmentsAt(9, {4, 5, 6, 7}));
+	CHECK(labels == TextLabelsOf(9, {{1, "g__A"}, {3, "g__B"}}));
+}
+
+TEST_CASE("PromoteToMultifurcation leaves the root's label", "[taxonomy_decorator][promote]") {
+	// root(0) [d__D] +-- a(1) [p__P] +-- t3, t4
+	//                +-- f2
+	const auto tree = TreeOf({kNoParent, 0, 0, 1, 1});
+	const auto given = TextLabelsOf(5, {{0, "d__D"}, {1, "p__P"}});
+	auto labels = given;
+	PromoteToMultifurcation(tree, labels, FragmentsAt(5, {2}));
+	CHECK(labels == given);
+	// A one-node tree: its root is a tip, a fragment.
+	TextLabels one {std::string("d__D")};
+	PromoteToMultifurcation(TreeOf({kNoParent}), one, FragmentsAt(1, {0}));
+	CHECK(one == TextLabels {std::string("d__D")});
+}
+
+// A tip's name is its id, so in a tree whose labels are its internal names, a tip's "label" is an
+// id: never moved, and never read as a label.
+TEST_CASE("PromoteToMultifurcation ignores a tip's label", "[taxonomy_decorator][promote]") {
+	// root(0) +-- p(1) +-- t2 [g__X]
+	//         |        +-- f3
+	//         +-- t4 [not a label]
+	const auto tree = TreeOf({kNoParent, 0, 1, 1, 0});
+	const auto given = TextLabelsOf(5, {{2, "g__X"}, {4, "not a label"}});
+	auto labels = given;
+	PromoteToMultifurcation(tree, labels, FragmentsAt(5, {3}));
+	CHECK(labels == given);
+}
+
+// read_newick names an unlabeled internal node '', so an empty label is no label.
+TEST_CASE("PromoteToMultifurcation reads an empty label as none", "[taxonomy_decorator][promote]") {
+	// root(0) +-- p(1) [""] +-- a(2) [g__A] +-- t4, t5
+	//         |             +-- f6
+	//         +-- q(3) [""] +-- b(7) [""] +-- t9, t10
+	//                       +-- f8
+	const auto tree = TreeOf({kNoParent, 0, 1, 0, 2, 2, 1, 3, 3, 7, 7});
+	auto labels = TextLabelsOf(11, {{1, ""}, {2, "g__A"}, {3, ""}, {7, ""}});
+	PromoteToMultifurcation(tree, labels, FragmentsAt(11, {6, 8}));
+	CHECK(labels == TextLabelsOf(11, {{1, "g__A"}, {3, ""}, {7, ""}}));
+}
+
+// tax2tree skips a label whose first letter is no rank letter (a support value, say) and moves
+// "gamma" as if it were a genus. Every internal label is read strictly instead, as tree_lineages
+// reads it, whether or not it would move, and before any label moves.
+TEST_CASE("PromoteToMultifurcation rejects a label it cannot read, naming the node", "[taxonomy_decorator][promote]") {
+	// root(0) +-- p(1) [95] +-- a(2) [g__A] +-- t4, t5
+	//         |             +-- f6
+	//         +-- t3
+	const auto tree = TreeOf({kNoParent, 0, 1, 0, 2, 2, 1});
+	const auto given = TextLabelsOf(7, {{1, "95"}, {2, "g__A"}});
+	auto labels = given;
+	CHECK_THROWS_AS(PromoteToMultifurcation(tree, labels, FragmentsAt(7, {6})), std::invalid_argument);
+	CHECK_THROWS_WITH(PromoteToMultifurcation(tree, labels, FragmentsAt(7, {6})),
+	                  ContainsSubstring("the label of node 1 cannot be read") && ContainsSubstring("\"95\""));
+	// Named by the caller's ids when given.
+	const std::vector<int64_t> ids {100, 101, 102, 103, 104, 105, 106};
+	CHECK_THROWS_WITH(PromoteToMultifurcation(tree, labels, FragmentsAt(7, {6}), &ids),
+	                  ContainsSubstring("the label of node 101 cannot be read"));
+	// A label that would never move is read too, the root's, and before a's moves to p: the
+	// labels are left as they were.
+	const auto root_bad = TextLabelsOf(7, {{0, "gamma"}, {2, "g__A"}});
+	labels = root_bad;
+	CHECK_THROWS_WITH(PromoteToMultifurcation(tree, labels, FragmentsAt(7, {6})),
+	                  ContainsSubstring("the label of node 0 cannot be read") && ContainsSubstring("\"gamma\""));
+	CHECK(labels == root_bad);
+}
+
+TEST_CASE("PromoteToMultifurcation rejects inputs of the wrong size", "[taxonomy_decorator][promote]") {
+	const auto tree = TreeOf({kNoParent, 0, 0});
+	auto labels = TextLabelsOf(3, {});
+	auto short_labels = TextLabelsOf(2, {});
+	const std::vector<int64_t> ids {1, 2};
+	CHECK_THROWS_AS(PromoteToMultifurcation(tree, short_labels, FragmentsAt(3, {})), std::invalid_argument);
+	CHECK_THROWS_AS(PromoteToMultifurcation(tree, labels, FragmentsAt(2, {})), std::invalid_argument);
+	CHECK_THROWS_AS(PromoteToMultifurcation(tree, labels, FragmentsAt(3, {}), &ids), std::invalid_argument);
+}

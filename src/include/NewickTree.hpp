@@ -112,6 +112,9 @@ public:
 	// Constants
 	static constexpr uint32_t NO_PARENT = UINT32_MAX;
 	static constexpr uint32_t MAX_NODES = UINT32_MAX - 1;
+	// A `source` entry, in the map an operation that returns a new tree fills, for a node the
+	// operation created rather than kept.
+	static constexpr uint32_t CREATED_NODE = UINT32_MAX;
 
 	// Parse a Newick string into a tree
 	// Throws on parse errors (strict mode)
@@ -299,6 +302,20 @@ public:
 	// 0-based (original nodes keep their index; new nodes follow), so data a
 	// caller holds per node index stays with its node.
 	NewickTree resolve_multifurcations() const;
+
+	// ========================================================================
+	// Name-holders
+	// ========================================================================
+
+	// Return a new tree with a name-holder above every tip (tax2tree's _add_nameholders): an
+	// unnamed node with branch length 0 and no edge id, whose one child is the tip, in the tip's
+	// place under its parent. The tip keeps its name, branch length and edge id, so a placement on
+	// its edge lands below the holder. Every node keeps its children's order and its place in the
+	// numbering, and each holder is numbered right after its tip, so a tree numbered in postorder
+	// stays numbered in postorder. A one-node tree gets a holder as its root. When `source` is
+	// given, it receives, for each node of the returned tree, the index in this tree of the node it
+	// came from, or CREATED_NODE for a holder.
+	NewickTree insert_name_holders(std::vector<uint32_t> *source = nullptr) const;
 
 	// ========================================================================
 	// Comparative methods

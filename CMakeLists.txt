@@ -426,9 +426,11 @@ list(
   src/tree_ancestors.cpp
   src/tree_decorate.cpp
   src/tree_function_utils.cpp
+  src/tree_insert_name_holders.cpp
   src/tree_lca.cpp
   src/tree_nearest_tip.cpp
   src/tree_node_depths.cpp
+  src/tree_promote_to_multifurcation.cpp
   src/tree_resolve_multifurcations.cpp
   src/tree_resolve_placement.cpp
   src/tree_table_reader.cpp
@@ -596,6 +598,7 @@ list(
   test/cpp/test_MsBinaryDecoder.cpp
   test/cpp/test_MzMLReader.cpp
   test/cpp/test_MzXMLReader.cpp
+  test/cpp/test_NameHolders.cpp
   test/cpp/test_ncbi_client.cpp
   test/cpp/test_NearestTip.cpp
   test/cpp/test_NewickParser.cpp

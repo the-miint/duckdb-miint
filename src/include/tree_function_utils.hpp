@@ -93,4 +93,59 @@ inline void SetDistance(double *data, ValidityMask &validity, idx_t row, const s
 	}
 }
 
+// =============================================================================
+// A tree read whole, every row kept as it was read, for a function that returns the rows or
+// reads their labels.
+// =============================================================================
+
+// A tree table's columns, as bound.
+struct TreeColumns {
+	// VARCHAR, BIGINT or UUID: the type tip names are matched and emitted in.
+	LogicalType name_type;
+	bool has_label = false;
+	bool has_branch_length = false;
+	bool has_edge_id = false;
+};
+
+// BindTreeOutput's checks, but `name` is required (a tip's name is its id), and branch_length and
+// edge_id are noted, for a function that returns every row with its node_index and those columns
+// as they were, where the functions BindTreeOutput serves build a NewickTree and number its nodes
+// anew.
+TreeColumns BindTree(ClientContext &context, const char *fn, const std::string &tree);
+
+// A tree's rows, by dense index (ascending node_index).
+struct TreeRows {
+	std::vector<int64_t> node_ids;
+	// Each node's name as text (as ExtractIdColumnAsStrings writes it); nullopt for NULL.
+	std::vector<std::optional<std::string>> names;
+	// Each node's label; empty when the tree has no label column.
+	std::vector<std::optional<std::string>> labels;
+	// branch_length and edge_id as read, for a function that returns the rows; empty otherwise.
+	std::vector<std::optional<double>> branch_lengths;
+	std::vector<std::optional<int64_t>> edge_ids;
+};
+
+// A tree's index and its rows, apart, since decoration takes the index over (CladeCountIndex).
+struct IndexedTreeRows {
+	miint::TreeIndex index;
+	TreeRows rows;
+};
+
+// Read a tree once, each column checked against its bound type (ReadRelation), number its rows
+// by node_index (DenseTree) and index it; with `row_values`, keep branch_length and edge_id too.
+// A tree that cannot be numbered or indexed is "<fn>: the tree '<tree>' cannot be <use>: <why>".
+// The index is built without lengths (each is 0), so its distances mean nothing: a length is read
+// from `rows.branch_lengths`.
+IndexedTreeRows ReadTree(ClientContext &context, const char *fn, const std::string &tree, const TreeColumns &columns,
+                         bool row_values, const char *use);
+
+// A tip's name is its id, so it is never NULL or empty and is on one tip only. Returns the tips by
+// ascending node.
+std::vector<uint32_t> CheckTipNames(const char *fn, const std::string &tree_name, const IndexedTreeRows &tree);
+
+// The texts an internal node's label is read from: the label column when the tree has one, and
+// otherwise a VARCHAR tree's names; nullptr for a typed tree with no label column, whose names are
+// ids, never labels.
+std::vector<std::optional<std::string>> *LabelTexts(const TreeColumns &columns, TreeRows &rows);
+
 } // namespace duckdb
