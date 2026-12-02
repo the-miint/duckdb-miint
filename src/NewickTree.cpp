@@ -1305,24 +1305,33 @@ NewickTree NewickTree::insert_name_holders(std::vector<uint32_t> *source) const 
 	return result;
 }
 
-NewickTree NewickTree::reroot(const std::unordered_set<std::string> &target_names, bool allow_nonmonophyletic,
-                              bool ignore_missing, std::vector<uint32_t> *source) const {
-	if (source) {
-		source->clear();
-	}
-	const uint32_t n = static_cast<uint32_t>(nodes_.size());
+namespace {
+
+// Where reroot puts the new root: on the edge above `edge`. `root` is the LCA of every tip, the root
+// reroot works from.
+struct RerootEdge {
+	uint32_t root;
+	uint32_t edge;
+};
+
+// NewickTree::reroot's choice of edge for the tips named in `target_names`, by its rules: throws on
+// a name no tip has (unless ignore_missing), a name on two tips, no edge to root on, or targets that
+// would be no clade (unless allow_nonmonophyletic).
+RerootEdge ChooseRerootEdge(const NewickTree &tree, const std::unordered_set<std::string> &target_names,
+                            bool allow_nonmonophyletic, bool ignore_missing) {
+	const uint32_t n = static_cast<uint32_t>(tree.num_nodes());
 
 	// Tips by name. Targets are matched by name, so a name on two tips would make them ambiguous.
 	std::unordered_map<std::string_view, uint32_t> tip_by_name;
 	std::map<std::string_view, uint32_t> repeated; // a name on two or more tips -> how many
 	uint32_t num_tips = 0;
 	for (uint32_t v = 0; v < n; ++v) {
-		if (!nodes_[v].children.empty()) {
+		if (!tree.is_tip(v)) {
 			continue;
 		}
 		++num_tips;
-		if (!tip_by_name.emplace(nodes_[v].name, v).second) {
-			++repeated.emplace(nodes_[v].name, 1).first->second;
+		if (!tip_by_name.emplace(tree.name(v), v).second) {
+			++repeated.emplace(tree.name(v), 1).first->second;
 		}
 	}
 	if (!repeated.empty()) {
@@ -1357,13 +1366,13 @@ NewickTree NewickTree::reroot(const std::unordered_set<std::string> &target_name
 	// Tips and targets below each node, by one postorder pass.
 	std::vector<uint32_t> tips_below(n, 0);
 	std::vector<uint32_t> targets_below(n, 0);
-	for (const uint32_t v : postorder()) {
-		if (nodes_[v].children.empty()) {
+	for (const uint32_t v : tree.postorder()) {
+		if (tree.is_tip(v)) {
 			tips_below[v] = 1;
 			targets_below[v] = is_target[v] ? 1 : 0;
 		}
-		const uint32_t p = nodes_[v].parent;
-		if (p != NO_PARENT) {
+		const uint32_t p = tree.parent(v);
+		if (p != NewickTree::NO_PARENT) {
 			tips_below[p] += tips_below[v];
 			targets_below[p] += targets_below[v];
 		}
@@ -1371,10 +1380,10 @@ NewickTree NewickTree::reroot(const std::unordered_set<std::string> &target_name
 	// The lowest node with all `want` of the counted tips below it: down from the root, into the
 	// one child holding them all, while there is one.
 	const auto lowest_holding = [&](const auto &below, uint32_t want) {
-		uint32_t v = root_;
+		uint32_t v = tree.root();
 		for (bool deeper = true; deeper;) {
 			deeper = false;
-			for (const uint32_t c : nodes_[v].children) {
+			for (const uint32_t c : tree.children(v)) {
 				if (below(c) == want) {
 					v = c;
 					deeper = true;
@@ -1408,10 +1417,10 @@ NewickTree NewickTree::reroot(const std::unordered_set<std::string> &target_name
 		while (!stack.empty()) {
 			const uint32_t v = stack.back();
 			stack.pop_back();
-			if (nodes_[v].children.empty() && is_target[v] != below_targets) {
-				wrong.push_back(nodes_[v].name);
+			if (tree.is_tip(v) && is_target[v] != below_targets) {
+				wrong.push_back(tree.name(v));
 			}
-			stack.insert(stack.end(), nodes_[v].children.begin(), nodes_[v].children.end());
+			stack.insert(stack.end(), tree.children(v).begin(), tree.children(v).end());
 		}
 		const std::string names = QuoteNames(std::move(wrong));
 		throw std::runtime_error("reroot: the targets are not monophyletic: " + std::to_string(foreign) +
@@ -1420,6 +1429,21 @@ NewickTree NewickTree::reroot(const std::unordered_set<std::string> &target_name
 		                         " stray tip(s) (targets on the other side)" + (stray ? ": " + names : std::string()) +
 		                         "; allow_nonmonophyletic roots on the edge anyway");
 	}
+
+	return {root, edge};
+}
+
+} // namespace
+
+NewickTree NewickTree::reroot(const std::unordered_set<std::string> &target_names, bool allow_nonmonophyletic,
+                              bool ignore_missing, std::vector<uint32_t> *source) const {
+	if (source) {
+		source->clear();
+	}
+	const RerootEdge chosen = ChooseRerootEdge(*this, target_names, allow_nonmonophyletic, ignore_missing);
+	const uint32_t root = chosen.root;
+	const uint32_t edge = chosen.edge;
+	const uint32_t n = static_cast<uint32_t>(nodes_.size());
 
 	// New edge ids, only when every node has one.
 	bool fully_numbered = true;

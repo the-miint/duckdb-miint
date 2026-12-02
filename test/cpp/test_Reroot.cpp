@@ -29,37 +29,15 @@
 using Catch::Matchers::ContainsSubstring;
 using miint::NewickTree;
 using miint::NodeInput;
+using miint::test::CheckNodes;
+using miint::test::Expected;
+using miint::test::SameLength;
 
 namespace {
 
 constexpr uint32_t kCreated = NewickTree::CREATED_NODE;
 constexpr uint32_t kRoot = NewickTree::NO_PARENT;
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-
-bool SameLength(double a, double b) {
-	return (std::isnan(a) && std::isnan(b)) || a == b;
-}
-
-// One node of an expected tree.
-struct Expected {
-	std::string name;
-	double length;
-	std::optional<int64_t> edge_id;
-	uint32_t parent;
-	std::vector<uint32_t> children;
-};
-
-void CheckNodes(const NewickTree &tree, const std::vector<Expected> &expected) {
-	REQUIRE(tree.num_nodes() == expected.size());
-	for (uint32_t v = 0; v < expected.size(); v++) {
-		INFO("node " << v);
-		CHECK(tree.name(v) == expected[v].name);
-		CHECK(SameLength(tree.branch_length(v), expected[v].length));
-		CHECK(tree.edge_id(v) == expected[v].edge_id);
-		CHECK(tree.parent(v) == expected[v].parent);
-		CHECK(tree.children(v) == expected[v].children);
-	}
-}
 
 std::unordered_set<std::string> Names(std::initializer_list<const char *> names) {
 	std::unordered_set<std::string> out;

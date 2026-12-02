@@ -56,30 +56,12 @@ unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &in
 	                                 allow_nonmonophyletic, ignore_missing);
 }
 
-// The tip names as text, NULLs skipped.
-std::unordered_set<std::string> ReadTargets(ClientContext &context, const RerootBindData &bind) {
-	std::unordered_set<std::string> targets;
-	std::vector<std::string> text;
-	std::vector<bool> is_null;
-	ReadRelation(
-	    context, kFn, bind.tips, {{"name", bind.tips_type}},
-	    [&](DataChunk &chunk) {
-		    ExtractIdColumnAsStrings(chunk, 0, bind.tips_type, text, is_null);
-		    for (idx_t i = 0; i < chunk.size(); i++) {
-			    if (!is_null[i]) {
-				    targets.insert(std::move(text[i]));
-			    }
-		    }
-	    },
-	    "tips table");
-	return targets;
-}
-
 unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<RerootBindData>();
 	auto state = make_uniq<TreeOutputState>();
 	auto tree = BuildTree(context, kFn, bind.tree_table_name, bind.tree_columns, state->labels);
-	const auto targets = ReadTargets(context, bind);
+	const auto names = ReadIdTexts(context, kFn, bind.tips, "name", bind.tips_type, "tips table");
+	const std::unordered_set<std::string> targets(names.begin(), names.end());
 
 	miint::NewickTree rerooted;
 	std::vector<uint32_t> source;

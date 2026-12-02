@@ -14,7 +14,6 @@
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 #include <limits>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -64,25 +63,6 @@ unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &in
 	                                  std::move(fragment_type), ignore_missing);
 }
 
-// The fragment ids as text, NULLs skipped.
-std::set<std::string> ReadFragmentIds(ClientContext &context, const PromoteBindData &bind) {
-	std::set<std::string> ids;
-	std::vector<std::string> text;
-	std::vector<bool> is_null;
-	ReadRelation(
-	    context, kFn, bind.fragments, {{"fragment_id", bind.fragment_type}},
-	    [&](DataChunk &chunk) {
-		    ExtractIdColumnAsStrings(chunk, 0, bind.fragment_type, text, is_null);
-		    for (idx_t i = 0; i < chunk.size(); i++) {
-			    if (!is_null[i]) {
-				    ids.insert(std::move(text[i]));
-			    }
-		    }
-	    },
-	    "fragments table");
-	return ids;
-}
-
 unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind = input.bind_data->Cast<PromoteBindData>();
 	auto state = make_uniq<TreeOutputState>();
@@ -99,7 +79,8 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 	}
 	std::vector<bool> is_fragment(n, false);
 	std::vector<std::string> missing;
-	for (const auto &id : ReadFragmentIds(context, bind)) {
+	for (const auto &id :
+	     ReadIdTexts(context, kFn, bind.fragments, "fragment_id", bind.fragment_type, "fragments table")) {
 		const auto found = tip_of.find(id);
 		if (found == tip_of.end()) {
 			missing.push_back(id);

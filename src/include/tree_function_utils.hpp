@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -46,6 +47,11 @@ void RejectTreeAs(const char *fn, const std::string &tree_table, const std::stri
 void ReadRelation(ClientContext &context, const char *fn, const std::string &relation,
                   const std::vector<std::pair<std::string, LogicalType>> &columns,
                   const std::function<void(DataChunk &)> &consume, const char *kind = nullptr);
+
+// The distinct non-NULL values of an id column (`column`, bound as `type`, an id type) of a
+// relation, as text (ExtractIdColumnAsStrings), read once through ReadRelation, whose `kind` this is.
+std::set<std::string> ReadIdTexts(ClientContext &context, const char *fn, const std::string &relation,
+                                  const std::string &column, const LogicalType &type, const char *kind);
 
 // "'a', 'b', ... (n more)": the first ten names, quoted.
 std::string QuoteSome(const std::vector<std::string> &names);

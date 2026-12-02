@@ -78,6 +78,25 @@ void ReadRelation(ClientContext &context, const char *fn, const std::string &rel
 	}
 }
 
+std::set<std::string> ReadIdTexts(ClientContext &context, const char *fn, const std::string &relation,
+                                  const std::string &column, const LogicalType &type, const char *kind) {
+	std::set<std::string> ids;
+	std::vector<std::string> text;
+	std::vector<bool> is_null;
+	ReadRelation(
+	    context, fn, relation, {{column, type}},
+	    [&](DataChunk &chunk) {
+		    ExtractIdColumnAsStrings(chunk, 0, type, text, is_null);
+		    for (idx_t i = 0; i < chunk.size(); i++) {
+			    if (!is_null[i]) {
+				    ids.insert(std::move(text[i]));
+			    }
+		    }
+	    },
+	    kind);
+	return ids;
+}
+
 std::string QuoteSome(const std::vector<std::string> &names) {
 	constexpr size_t cap = 10;
 	std::string out;
