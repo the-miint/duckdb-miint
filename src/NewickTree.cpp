@@ -1026,6 +1026,51 @@ void NewickTree::insert_fully_resolved(const std::vector<Placement> &placements)
 // Modification
 // ============================================================================
 
+namespace {
+
+// Branch lengths summed onto one edge when the nodes along it are removed. An unknown (NaN) length
+// counts as 0, but a run of unknowns stays unknown, so a topology-only tree is not given lengths.
+class MergedLength {
+public:
+	void add(double length) {
+		if (!std::isnan(length)) {
+			sum_ += length;
+			known_ = true;
+		}
+	}
+	double value() const {
+		return known_ ? sum_ : std::numeric_limits<double>::quiet_NaN();
+	}
+
+private:
+	double sum_ = 0.0;
+	bool known_ = false;
+};
+
+// Up to ten names, sorted and quoted: "'a', 'b', ... (3 more)".
+std::string QuoteNames(std::vector<std::string> names) {
+	std::sort(names.begin(), names.end());
+	constexpr size_t cap = 10;
+	std::string out;
+	for (size_t i = 0; i < names.size() && i < cap; ++i) {
+		out += (i ? ", '" : "'") + names[i] + "'";
+	}
+	if (names.size() > cap) {
+		out += ", ... (" + std::to_string(names.size() - cap) + " more)";
+	}
+	return out;
+}
+
+// The error for requested tip names that no tip has.
+std::runtime_error MissingTips(const char *who, std::vector<std::string> missing) {
+	const size_t count = missing.size();
+	return std::runtime_error(
+	    std::string(who) + ": " + std::to_string(count) +
+	    " requested tip name(s) not found as tips in the tree: " + QuoteNames(std::move(missing)));
+}
+
+} // namespace
+
 NewickTree NewickTree::shear(const std::unordered_set<std::string> &keep_names, bool collapse, bool ignore_missing,
                              std::vector<uint32_t> *source) const {
 	const uint32_t n = static_cast<uint32_t>(nodes_.size());
@@ -1061,20 +1106,7 @@ NewickTree NewickTree::shear(const std::unordered_set<std::string> &keep_names, 
 	}
 
 	if (!missing.empty() && !ignore_missing) {
-		std::sort(missing.begin(), missing.end());
-		std::string msg =
-		    "shear: " + std::to_string(missing.size()) + " requested tip name(s) not found as tips in the tree: ";
-		constexpr size_t cap = 10;
-		for (size_t i = 0; i < missing.size() && i < cap; ++i) {
-			if (i > 0) {
-				msg += ", ";
-			}
-			msg += "'" + missing[i] + "'";
-		}
-		if (missing.size() > cap) {
-			msg += ", ... (" + std::to_string(missing.size() - cap) + " more)";
-		}
-		throw std::runtime_error(msg);
+		throw MissingTips("shear", std::move(missing));
 	}
 
 	if (kept_tip_count == 0) {
@@ -1140,26 +1172,18 @@ NewickTree NewickTree::shear(const std::unordered_set<std::string> &keep_names, 
 
 			// Walk up through the collapsed (single-child) intermediates to the
 			// nearest retained ancestor, summing branch lengths onto the
-			// surviving edge. NaN (unspecified) contributes 0, but an all-NaN
-			// chain stays NaN so topology-only trees are preserved.
-			double acc = 0.0;
-			bool any_finite = false;
-			auto add_bl = [&](double v) {
-				if (!std::isnan(v)) {
-					acc += v;
-					any_finite = true;
-				}
-			};
-			add_bl(nodes_[i].branch_length); // edge i -> parent(i)
+			// surviving edge.
+			MergedLength merged;
+			merged.add(nodes_[i].branch_length); // edge i -> parent(i)
 			uint32_t cur = nodes_[i].parent;
 			while (cur != NO_PARENT && !retained(cur)) {
-				add_bl(nodes_[cur].branch_length);
+				merged.add(nodes_[cur].branch_length);
 				cur = nodes_[cur].parent;
 			}
 
 			// cur == NO_PARENT -> i is the LCA of the kept tips, i.e. the new
 			// root; it has no incoming edge, so its branch length is dropped.
-			double branch_length = (cur == NO_PARENT || !any_finite) ? std::numeric_limits<double>::quiet_NaN() : acc;
+			double branch_length = cur == NO_PARENT ? std::numeric_limits<double>::quiet_NaN() : merged.value();
 			emit(i, branch_length, cur);
 		}
 	}
@@ -1281,9 +1305,227 @@ NewickTree NewickTree::insert_name_holders(std::vector<uint32_t> *source) const 
 	return result;
 }
 
-NewickTree NewickTree::reroot(const std::unordered_set<std::string> &, bool, bool, std::vector<uint32_t> *) const {
-	// Phase 6 stub (tax2tree M4): declared and tested, not yet implemented.
-	throw std::runtime_error("reroot: not implemented");
+NewickTree NewickTree::reroot(const std::unordered_set<std::string> &target_names, bool allow_nonmonophyletic,
+                              bool ignore_missing, std::vector<uint32_t> *source) const {
+	if (source) {
+		source->clear();
+	}
+	const uint32_t n = static_cast<uint32_t>(nodes_.size());
+
+	// Tips by name. Targets are matched by name, so a name on two tips would make them ambiguous.
+	std::unordered_map<std::string_view, uint32_t> tip_by_name;
+	std::map<std::string_view, uint32_t> repeated; // a name on two or more tips -> how many
+	uint32_t num_tips = 0;
+	for (uint32_t v = 0; v < n; ++v) {
+		if (!nodes_[v].children.empty()) {
+			continue;
+		}
+		++num_tips;
+		if (!tip_by_name.emplace(nodes_[v].name, v).second) {
+			++repeated.emplace(nodes_[v].name, 1).first->second;
+		}
+	}
+	if (!repeated.empty()) {
+		const auto &first = *repeated.begin();
+		throw std::runtime_error("reroot: the tip name '" + std::string(first.first) + "' is on " +
+		                         std::to_string(first.second) +
+		                         " tips; targets are matched by name, so a name must be on one tip");
+	}
+
+	std::vector<bool> is_target(n, false);
+	std::vector<std::string> missing;
+	uint32_t num_targets = 0;
+	for (const auto &want : target_names) {
+		const auto it = tip_by_name.find(want);
+		if (it == tip_by_name.end()) {
+			missing.push_back(want);
+			continue;
+		}
+		is_target[it->second] = true;
+		++num_targets;
+	}
+	if (!missing.empty() && !ignore_missing) {
+		throw MissingTips("reroot", std::move(missing));
+	}
+	if (num_targets == 0) {
+		throw std::runtime_error("reroot: no tips from the requested set matched a tip in the tree");
+	}
+	if (num_targets == num_tips) {
+		throw std::runtime_error("reroot: every tip is a target; there is no edge to root on");
+	}
+
+	// Tips and targets below each node, by one postorder pass.
+	std::vector<uint32_t> tips_below(n, 0);
+	std::vector<uint32_t> targets_below(n, 0);
+	for (const uint32_t v : postorder()) {
+		if (nodes_[v].children.empty()) {
+			tips_below[v] = 1;
+			targets_below[v] = is_target[v] ? 1 : 0;
+		}
+		const uint32_t p = nodes_[v].parent;
+		if (p != NO_PARENT) {
+			tips_below[p] += tips_below[v];
+			targets_below[p] += targets_below[v];
+		}
+	}
+	// The lowest node with all `want` of the counted tips below it: down from the root, into the
+	// one child holding them all, while there is one.
+	const auto lowest_holding = [&](const auto &below, uint32_t want) {
+		uint32_t v = root_;
+		for (bool deeper = true; deeper;) {
+			deeper = false;
+			for (const uint32_t c : nodes_[v].children) {
+				if (below(c) == want) {
+					v = c;
+					deeper = true;
+					break;
+				}
+			}
+		}
+		return v;
+	};
+
+	// The root is the LCA of every tip; single-child nodes above it are dropped. The edge is the one
+	// above the targets' LCA, or, when that is the root, above the other tips' LCA.
+	const uint32_t root = lowest_holding([&](uint32_t v) { return tips_below[v]; }, num_tips);
+	uint32_t edge = lowest_holding([&](uint32_t v) { return targets_below[v]; }, num_targets);
+	const bool below_targets = edge != root;
+	if (!below_targets) {
+		edge = lowest_holding([&](uint32_t v) { return tips_below[v] - targets_below[v]; }, num_tips - num_targets);
+		if (edge == root) {
+			throw std::runtime_error("reroot: the targets' LCA and the other tips' LCA are both the root; no edge "
+			                         "divides the targets from the other tips");
+		}
+	}
+
+	// Monophyly. The targets' side is below the edge when their LCA chose it, and above it otherwise:
+	// non-targets below the edge are then foreign, or targets below it stray.
+	const uint32_t foreign = below_targets ? tips_below[edge] - targets_below[edge] : 0;
+	const uint32_t stray = below_targets ? 0 : targets_below[edge];
+	if ((foreign || stray) && !allow_nonmonophyletic) {
+		std::vector<std::string> wrong;
+		std::vector<uint32_t> stack = {edge};
+		while (!stack.empty()) {
+			const uint32_t v = stack.back();
+			stack.pop_back();
+			if (nodes_[v].children.empty() && is_target[v] != below_targets) {
+				wrong.push_back(nodes_[v].name);
+			}
+			stack.insert(stack.end(), nodes_[v].children.begin(), nodes_[v].children.end());
+		}
+		const std::string names = QuoteNames(std::move(wrong));
+		throw std::runtime_error("reroot: the targets are not monophyletic: " + std::to_string(foreign) +
+		                         " foreign tip(s) (non-targets on the targets' side)" +
+		                         (foreign ? ": " + names : std::string()) + "; " + std::to_string(stray) +
+		                         " stray tip(s) (targets on the other side)" + (stray ? ": " + names : std::string()) +
+		                         "; allow_nonmonophyletic roots on the edge anyway");
+	}
+
+	// New edge ids, only when every node has one.
+	bool fully_numbered = true;
+	int64_t largest = std::numeric_limits<int64_t>::min();
+	for (const auto &node : nodes_) {
+		if (!node.edge_id) {
+			fully_numbered = false;
+			break;
+		}
+		largest = std::max(largest, *node.edge_id);
+	}
+	if (fully_numbered && largest > std::numeric_limits<int64_t>::max() - 2) {
+		throw std::runtime_error("reroot: the largest edge id, " + std::to_string(largest) +
+		                         ", leaves no room for the new edge's and the new root's ids");
+	}
+	const auto new_edge_id = [&](int64_t k) -> std::optional<int64_t> {
+		if (!fully_numbered) {
+			return std::nullopt;
+		}
+		return largest + k;
+	};
+
+	// The path from the edge's upper node up to the root, and the nodes removed: those above the root,
+	// and the root itself when, giving up the path, it is left with one child.
+	std::vector<uint32_t> path;
+	for (uint32_t v = nodes_[edge].parent;; v = nodes_[v].parent) {
+		path.push_back(v);
+		if (v == root) {
+			break;
+		}
+	}
+	std::vector<bool> removed(n, false);
+	for (uint32_t v = nodes_[root].parent; v != NO_PARENT; v = nodes_[v].parent) {
+		removed[v] = true;
+	}
+	const bool splice = nodes_[root].children.size() == 2;
+	uint32_t spliced_child = NO_PARENT;
+	if (splice) {
+		removed[root] = true;
+		const uint32_t gone = path.size() == 1 ? edge : path[path.size() - 2];
+		const auto &children = nodes_[root].children;
+		spliced_child = children[0] == gone ? children[1] : children[0];
+	}
+
+	// Each node's parent, length and edge id in the new tree, in this tree's numbering, the new root
+	// numbered n.
+	const uint32_t new_root = n;
+	std::vector<uint32_t> parent(n);
+	std::vector<double> length(n);
+	std::vector<std::optional<int64_t>> edge_id(n);
+	std::vector<bool> cleared(n, false);
+	for (uint32_t v = 0; v < n; ++v) {
+		parent[v] = nodes_[v].parent;
+		length[v] = nodes_[v].branch_length;
+		edge_id[v] = nodes_[v].edge_id;
+	}
+	// The split edge: its lower node keeps its id and half its length; its upper node takes the
+	// other half and a new id.
+	const double half = nodes_[edge].branch_length / 2.0;
+	parent[edge] = new_root;
+	length[edge] = half;
+	parent[path[0]] = new_root;
+	length[path[0]] = half;
+	edge_id[path[0]] = new_edge_id(1);
+	cleared[path[0]] = true;
+	// The rest of the path, reversed: each edge's length and id move to the node at its new child end.
+	for (size_t i = 1; i < path.size(); ++i) {
+		const uint32_t below = path[i - 1];
+		parent[path[i]] = below;
+		length[path[i]] = nodes_[below].branch_length;
+		edge_id[path[i]] = nodes_[below].edge_id;
+		cleared[path[i]] = true;
+	}
+	// A spliced root's one child takes its place, keeping its own id, the two lengths summed.
+	if (splice) {
+		MergedLength merged;
+		merged.add(nodes_[spliced_child].branch_length);
+		merged.add(length[root]);
+		parent[spliced_child] = parent[root];
+		length[spliced_child] = merged.value();
+	}
+
+	// This tree's nodes in their order, less those removed, then the new root. Parents are set in
+	// the children's order, so every child list is in ascending index.
+	NewickTree result;
+	std::vector<uint32_t> out_of(n + 1, NO_PARENT);
+	for (uint32_t v = 0; v < n; ++v) {
+		if (removed[v]) {
+			continue;
+		}
+		out_of[v] = result.add_node(cleared[v] ? std::string() : nodes_[v].name, length[v], edge_id[v]);
+		if (source) {
+			source->push_back(cleared[v] ? CREATED_NODE : v);
+		}
+	}
+	out_of[new_root] = result.add_node(std::string(), std::numeric_limits<double>::quiet_NaN(), new_edge_id(2));
+	if (source) {
+		source->push_back(CREATED_NODE);
+	}
+	for (uint32_t v = 0; v < n; ++v) {
+		if (!removed[v]) {
+			result.set_parent(out_of[v], out_of[parent[v]]);
+		}
+	}
+	result.root_ = out_of[new_root];
+	return result;
 }
 
 namespace {

@@ -248,6 +248,20 @@ TEST_CASE("reroot numbers new edges only on a fully numbered tree", "[NewickTree
 	CheckNodes(tree.reroot(Names({"a", "b"}), false, false), expected);
 }
 
+TEST_CASE("reroot refuses new edge ids past the largest an edge id can be", "[NewickTree][reroot]") {
+	// (a, b) with a fully numbered root at the top of int64: largest + 2 would wrap, giving the new
+	// root an id below every other, or one already in use. Two below the top still fits.
+	const auto tree_at = [](int64_t top) {
+		return NewickTree::build({{0, std::nullopt, "", kNaN, top}, {1, 0, "a", 1.0, 0}, {2, 0, "b", 2.0, 1}});
+	};
+	constexpr int64_t kTop = std::numeric_limits<int64_t>::max();
+	CHECK_THROWS_WITH(tree_at(kTop).reroot(Names({"a"}), false, false), ContainsSubstring("no room"));
+	CHECK_THROWS_WITH(tree_at(kTop - 1).reroot(Names({"a"}), false, false), ContainsSubstring("no room"));
+	const auto out = tree_at(kTop - 2).reroot(Names({"a"}), false, false);
+	REQUIRE(out.num_nodes() == 3);
+	CHECK(out.edge_id(out.root()) == kTop);
+}
+
 TEST_CASE("reroot keeps name-holders, and clears the names on the reversed path", "[NewickTree][reroot]") {
 	// Holders: a=0, holder 1, b=2, holder 3, c=4, d=5, holder 6, e=7. Rooting on a's edge reverses
 	// a's holder, c and e; e, left with d's holder, is spliced out. Every holder stays, each with one
