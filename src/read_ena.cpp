@@ -152,21 +152,25 @@ ReadENATableFunction::Data::Data(std::vector<std::string> accessions, const std:
 ReadENATableFunction::GlobalState::GlobalState(ClientContext &context, const std::vector<std::string> &accessions,
                                                const std::string &result_type, const std::string &fields,
                                                const std::vector<std::string> &schema_names)
-    : client(make_uniq<miint::ENAClient>(context)), next_accession_idx(0), row_offset(0), accessions(accessions),
-      result_type(result_type), fields(fields), schema_names(schema_names) {
+    : client(make_uniq<miint::ENAClient>(context)), row_offset(0), schema_names(schema_names) {
+	auto *client_ptr = client.get();
+	miint::ENAFetcher fetcher = [client_ptr](const std::string &url) {
+		return client_ptr->FetchURL(url);
+	};
+	miint::ENAPortalRowStream::PerAccessionSearch per_accession = [client_ptr, result_type,
+	                                                               fields](const std::string &accession) {
+		auto resolved = ResolveAccession(*client_ptr, accession, result_type);
+		return miint::ENAParser::ParseTSV(client_ptr->Search(resolved, result_type, fields));
+	};
+	stream = make_uniq<miint::ENAPortalRowStream>(std::move(fetcher), std::move(per_accession), accessions, result_type,
+	                                              fields);
 }
 
 bool ReadENATableFunction::GlobalState::FetchNextAccession() {
-	if (next_accession_idx >= accessions.size()) {
+	miint::ENATSVResult parsed;
+	if (!stream->Next(parsed)) {
 		return false;
 	}
-
-	const auto &accession = accessions[next_accession_idx];
-	next_accession_idx++;
-
-	auto resolved = ResolveAccession(*client, accession, result_type);
-	auto tsv_body = client->Search(resolved, result_type, fields);
-	auto parsed = miint::ENAParser::ParseTSV(tsv_body);
 
 	// Clear previously consumed rows to avoid unbounded memory growth
 	rows.clear();
