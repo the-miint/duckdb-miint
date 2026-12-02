@@ -20,18 +20,20 @@ unique_ptr<FunctionData> ReadAlignmentsTableFunction::Bind(ClientContext &contex
 	FileSystem &fs = FileSystem::GetFileSystem(context);
 
 	std::vector<std::string> sam_paths;
+	// The name the query called, read_alignments or read_sam, for the errors below.
+	const std::string function_name = input.table_function.GetName().GetIdentifierName();
 
 	if (input.inputs[0].IsNull()) {
-		throw InvalidInputException("read_alignments: first argument cannot be NULL");
+		throw InvalidInputException(function_name + ": first argument cannot be NULL");
 	}
 	// Handle VARCHAR (single path, potentially a glob) or VARCHAR[] (array of literal paths)
 	if (input.inputs[0].type().id() == LogicalTypeId::VARCHAR) {
 		// Single string - could be a glob pattern
 		sam_paths = ExpandGlobPattern(fs, context, input.inputs[0].ToString());
 	} else if (input.inputs[0].type().id() == LogicalTypeId::LIST) {
-		sam_paths = ExpandPathList(fs, input.inputs[0], "read_alignments");
+		sam_paths = ExpandPathList(fs, input.inputs[0], function_name);
 	} else {
-		throw InvalidInputException("read_alignments: first argument must be VARCHAR or VARCHAR[]");
+		throw InvalidInputException(function_name + ": first argument must be VARCHAR or VARCHAR[]");
 	}
 
 	// Check if any path is stdin

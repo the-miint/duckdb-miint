@@ -281,18 +281,26 @@ const bam1_t *SAMReader::read_raw() {
 }
 
 // The bytes read(n, max_bytes) counts for a record, by the rule in SAMReader.hpp, known before parse_record_to_batch
-// copies the record out. The layout of the name, CIGAR and tags is htslib's, through its accessors.
+// copies the record out. read_sequences_sam returns only a record's name, bases and qualities, and counts those.
+// read_alignments also returns its CIGAR and tags, whose size as columns is known only once they are parsed, so the
+// name, CIGAR and tags count as htslib lays them out, through its accessors. The bases and qualities count as
+// read_sequences_sam counts them: a QUAL of '*' comes out as an empty qual, and counts nothing.
 static uint64_t RecordBytes(const bam1_t *aln, bool include_seq_qual) {
 	const uint64_t name_and_cigar = bam_get_seq(aln) - aln->data;
-	const uint64_t l_qseq = aln->core.l_qseq;
-	return name_and_cigar + bam_get_l_aux(aln) + (include_seq_qual ? 2 * l_qseq : 0);
+	uint64_t bytes = name_and_cigar + bam_get_l_aux(aln);
+	if (include_seq_qual) {
+		const uint64_t l_qseq = aln->core.l_qseq;
+		const bool has_qual = l_qseq > 0 && bam_get_qual(aln)[0] != 0xFF;
+		bytes += l_qseq * (has_qual ? 2 : 1);
+	}
+	return bytes;
 }
 
 SAMRecordBatch SAMReader::read(const int n, const uint64_t max_bytes) {
 	SAMRecordBatch batch;
 	batch.reserve(n);
 
-	// Read up to n records from the SAM file, the one held back last time first (read_raw returns it)
+	// Read up to n records from the SAM file
 	int count = 0;
 	uint64_t bytes = 0;
 	while (count < n && bytes < max_bytes) {
@@ -302,7 +310,7 @@ SAMRecordBatch SAMReader::read(const int n, const uint64_t max_bytes) {
 		}
 		const uint64_t record_bytes = RecordBytes(record, include_seq_qual);
 		if (count > 0 && bytes + record_bytes > max_bytes) {
-			held = true;
+			hold_back();
 			break;
 		}
 		// Note: We cannot validate that references in headerless files match the expected set

@@ -749,3 +749,47 @@ TEST_CASE("read with max_bytes counts every tag, returned as a column or not", "
 	REQUIRE((reader.read(2048, 2000).size() == 1));
 	REQUIRE((reader.read(2048, 2000).size() == 0));
 }
+
+// Two records of 1,000 bases with no qualities (QUAL '*'), which read_alignments returns with an empty qual. Each
+// counts 1,008 bytes: 4 for its name, 4 for its CIGAR operation and a byte a base, and nothing for the qualities it
+// does not have. Under 2,100 bytes both fit one chunk, where counting a byte a base for the missing qualities (2,008
+// each) would give chunks of one; under 1,500 each is a chunk of its own, where counting no bytes for the bases would
+// put both in one.
+TEST_CASE("read with max_bytes counts the bases of a record without qualities, and no qualities",
+          "[SAMReader][max_bytes]") {
+	const std::string bases(1000, 'A');
+	TempFileFixture fixture;
+	auto path = "test_max_bytes_no_qual.sam";
+	fixture.write_temp_sam(path, {header_reference_line("g1", "100000"),
+	                              "q0\t0\tg1\t1\t60\t1000M\t*\t0\t0\t" + bases + "\t*\n",
+	                              "q1\t0\tg1\t1\t60\t1000M\t*\t0\t0\t" + bases + "\t*\n"});
+
+	miint::SAMReader both(path, /*include_seq_qual=*/true);
+	REQUIRE((both.read(2048, 2100).size() == 2));
+
+	miint::SAMReader one_each(path, /*include_seq_qual=*/true);
+	REQUIRE((one_each.read(2048, 1500).size() == 1));
+	REQUIRE((one_each.read(2048, 1500).size() == 1));
+	REQUIRE((one_each.read(2048, 1500).size() == 0));
+}
+
+// A caller of read_raw() that stops before a record it read, as read_sequences_sam does at its own byte limit, hands
+// the record back so that the reader returns it next, from read_raw() or read(), and every record is read once.
+TEST_CASE("hold_back hands the record read_raw returned to the next read_raw or read", "[SAMReader][max_bytes]") {
+	TempFileFixture fixture;
+	auto path = "test_hold_back.sam";
+	fixture.write_temp_sam(path, sized_records(SIZED_LENGTHS));
+
+	miint::SAMReader reader(path, /*include_seq_qual=*/true);
+	REQUIRE((std::string(bam_get_qname(reader.read_raw())) == "q0"));
+	reader.hold_back();
+	REQUIRE((std::string(bam_get_qname(reader.read_raw())) == "q0"));
+	REQUIRE((std::string(bam_get_qname(reader.read_raw())) == "q1"));
+	reader.hold_back();
+
+	auto rest = reader.read(2048);
+	REQUIRE((rest.read_ids == std::vector<std::string> {"q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9"}));
+	REQUIRE((rest.sequences.size() == 9));
+	REQUIRE((rest.sequences[0] == std::string(SIZED_LENGTHS[1], 'A')));
+	REQUIRE((reader.read_raw() == nullptr));
+}

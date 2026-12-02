@@ -26,8 +26,9 @@ using namespace duckdb;
 
 const idx_t RECORDS_PER_FILE = 300;
 
-// `count` BAM files of 300 mapped records r0 to r299, of 100 to 397 bases with qualities and with two tags, MD of
-// varying length: records differ in size, so chunks close at different places.
+// `count` BAM files of 300 mapped records, of 100 to 397 bases with qualities and with two tags, MD of varying length:
+// records differ in size, so chunks close at different places. File N's records are named fNr0 to fNr299, so a row
+// shows which file it was read from.
 struct BamFiles {
 	std::filesystem::path dir;
 	std::vector<std::string> paths;
@@ -38,8 +39,9 @@ struct BamFiles {
 		       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
 		std::filesystem::create_directories(dir);
 		Run(con, "CREATE TABLE ref_lens AS SELECT 'chr1' AS name, 100000::BIGINT AS length");
-		Run(con, "CREATE TABLE recs AS SELECT i, 'r' || i AS read_id, 100 + (i * 37) % 298 AS n FROM range(" +
-		             std::to_string(RECORDS_PER_FILE) + ") t(i)");
+		Run(con,
+		    "CREATE TABLE recs AS SELECT f, i, 'f' || f || 'r' || i AS read_id, 100 + (i * 37) % 298 AS n FROM range(" +
+		        std::to_string(count) + ") t(f), range(" + std::to_string(RECORDS_PER_FILE) + ") u(i)");
 		Run(con, "CREATE VIEW seqs AS SELECT read_id, left(repeat('ACGT', 100), n) AS sequence1, "
 		         "list_transform(range(n), lambda j: 30::UTINYINT) AS qual1 FROM recs");
 		for (int file = 0; file < count; file++) {
@@ -47,8 +49,9 @@ struct BamFiles {
 			Run(con, "COPY (SELECT read_id, 0::USMALLINT AS flags, 'chr1' AS reference, (1 + i * 10)::BIGINT AS "
 			         "position, 60::UTINYINT AS mapq, n || 'M' AS cigar, '*' AS mate_reference, 0::BIGINT AS "
 			         "mate_position, 0::BIGINT AS template_length, (i % 50)::BIGINT AS tag_as, "
-			         "repeat('10A', 1 + i % 7) || '5' AS tag_md FROM recs ORDER BY i) TO '" +
-			             path + "' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens', SEQUENCE_DATA 'seqs')");
+			         "repeat('10A', 1 + i % 7) || '5' AS tag_md FROM recs WHERE f = " +
+			             std::to_string(file) + " ORDER BY i) TO '" + path +
+			             "' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens', SEQUENCE_DATA 'seqs')");
 			paths.push_back(path);
 		}
 	}
@@ -77,7 +80,8 @@ std::vector<idx_t> RecordBytes(const std::string &path, bool include_seq_qual) {
 		const idx_t l_qseq = aln->core.l_qseq;
 		idx_t record_bytes = aln->l_data - (l_qseq + 1) / 2 - l_qseq;
 		if (include_seq_qual) {
-			record_bytes += 2 * l_qseq;
+			const bool has_qual = l_qseq > 0 && bam_get_qual(aln)[0] != 0xFF;
+			record_bytes += l_qseq * (has_qual ? 2 : 1);
 		}
 		bytes.push_back(record_bytes);
 	}
@@ -141,7 +145,7 @@ void CheckChunks(ClientContext &context, const BamFiles &files, bool include_seq
 			REQUIRE(file_chunks[c].batch_index == file * stride + c);
 			idx_t chunk_bytes = 0;
 			for (const auto &read_id : file_chunks[c].read_ids) {
-				REQUIRE(read_id == "r" + std::to_string(record));
+				REQUIRE(read_id == "f" + std::to_string(file) + "r" + std::to_string(record));
 				chunk_bytes += bytes[record++];
 			}
 			// Records are far smaller than the limit, so every chunk holds several and stays within it.

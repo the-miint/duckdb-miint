@@ -77,17 +77,23 @@ public:
 	// Read up to n records into a batch of at most max_bytes, unless it holds one record; n and max_bytes are positive.
 	// A record counts the variable-length part of its BAM record as htslib holds it, without its bases and qualities:
 	// its name with its terminating NUL, padded to a multiple of 4 bytes, 4 bytes a CIGAR operation, and every tag in
-	// BAM's binary encoding. With include_seq_qual it also counts a byte a base for its bases and one for its qualities
-	// (missing qualities included). The record that would take the batch past max_bytes is held back and starts the
-	// next batch, or is the next read_raw(). The default max_bytes reads by rows alone.
+	// BAM's binary encoding. With include_seq_qual it also counts a byte a base for its bases, and one for its
+	// qualities when it has them (none for a QUAL of '*'). The record that would take the batch past max_bytes is held
+	// back, as hold_back() does. The default max_bytes reads by rows alone.
 	SAMRecordBatch read(const int n, const uint64_t max_bytes = UINT64_MAX);
 
 	// Read the next raw record into the reader's internal buffer. Returns a pointer to it
 	// (valid only until the next read_raw()/read() call) or nullptr at end of file. For
 	// consumers that decode fields directly into their own output instead of via the
 	// SAMRecordBatch SOA. Reuses the record buffer, which htslib grows for a longer record.
-	// Shares the same fp/aln as read(); a record read() held back is returned first.
+	// Shares the same fp/aln as read(); a held-back record is returned first.
 	const bam1_t *read_raw();
+
+	// Hold back the record the last read_raw() returned, for a caller that stops before it: the next read_raw() or
+	// read() returns it first. Valid only while that record is the last one read.
+	void hold_back() {
+		held = true;
+	}
 
 	// Enable multi-threaded BGZF block decompression for this reader (n worker threads).
 	// Must be called before the first read(). No-op if n <= 1 or on uncompressed input.
@@ -115,7 +121,7 @@ private:
 	SAMHeaderPtr hdr;
 	BAMRecordPtr aln;
 	bool include_seq_qual;
-	// aln holds a record the last read() held back, which the next read() or read_raw() returns first.
+	// aln holds a held-back record (hold_back()), which the next read() or read_raw() returns first.
 	bool held = false;
 };
 }; // namespace miint
