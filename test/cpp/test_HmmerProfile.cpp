@@ -535,8 +535,8 @@ void CheckModelValues(const std::string &record) {
 }
 
 #ifndef __EMSCRIPTEN__
-// The whole of a file, gzipped or not: zlib reads both. zlib reports a file cut
-// short only when it is closed, so the close is checked too.
+// The whole of a file, gzipped or not: zlib reads both. gzread returns what it
+// could of a file cut short, and gzclose then fails, so its result is checked.
 std::string ReadFile(const std::string &path) {
 	gzFile in = gzopen(path.c_str(), "rb");
 	REQUIRE(in != nullptr);
