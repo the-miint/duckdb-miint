@@ -278,6 +278,25 @@ edge_id	BIGINT
 parent_index	BIGINT
 is_tip	BOOLEAN
 
+# A typed tree's names are ids on internal nodes too: without a label column none is read as a
+# label, so an id that is no label raises nothing, and nothing moves.
+statement ok
+CREATE TABLE pmb_named AS SELECT * EXCLUDE (label) REPLACE (CASE WHEN is_tip THEN name ELSE 900 + node_index END AS name)
+FROM pmb_placed;
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM pmb_named EXCEPT SELECT * FROM tree_promote_to_multifurcation('pmb_named', 'pmb_place'));
+----
+0
+
+query II
+SELECT node_index, name FROM tree_promote_to_multifurcation('pmb_named', 'pmb_place') WHERE node_index IN (2, 5)
+ORDER BY node_index;
+----
+2	902
+5	905
+
 # UUID fragment ids placed into a VARCHAR tree name its tips by their text, and match them so.
 statement ok
 CREATE TABLE pm_place_uuid AS SELECT ('00000000-0000-0000-0000-00000000010' || right(fragment_id, 1))::UUID AS fragment_id,

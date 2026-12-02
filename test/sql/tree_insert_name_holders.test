@@ -198,6 +198,25 @@ parent_index	BIGINT
 is_tip	BOOLEAN
 label	VARCHAR
 
+# A tip's label stays on the tip, and its holder has none: tree_lineages reads an internal node's
+# label and ignores a tip's, so a tip's label copied onto its holder would become a lineage label.
+statement ok
+CREATE TABLE hn_tip_label AS SELECT node_index, name, branch_length, edge_id, parent_index,
+    CASE WHEN is_tip THEN 't' || name ELSE 'n' || node_index END AS label
+FROM hn;
+
+query ITT
+SELECT node_index, name, label FROM tree_insert_name_holders('hn_tip_label') ORDER BY node_index;
+----
+0	a	ta
+1	(empty)	NULL
+2	b	tb
+3	(empty)	NULL
+4	c	n2
+5	d	td
+6	(empty)	NULL
+7	e	n4
+
 # A one-node tree gets a holder as its root.
 statement ok
 CREATE TABLE hn_one AS SELECT * FROM (VALUES (0::BIGINT, 'solo', NULL::DOUBLE, NULL::BIGINT, NULL::BIGINT))
