@@ -714,10 +714,72 @@ EmittedLineages EmitLineages(const TreeIndex &tree, const std::vector<std::vecto
 	return out;
 }
 
-void PromoteToMultifurcation(const TreeIndex &, std::vector<std::optional<std::string>> &, const std::vector<bool> &,
-                             const std::vector<int64_t> *) {
-	// Phase 1 stub (tax2tree M4): declared and tested, not yet implemented.
-	throw std::runtime_error("PromoteToMultifurcation: not implemented");
+void PromoteToMultifurcation(const TreeIndex &tree, std::vector<std::optional<std::string>> &labels,
+                             const std::vector<bool> &is_fragment, const std::vector<int64_t> *node_ids) {
+	const size_t n = tree.size();
+	if (labels.size() != n || is_fragment.size() != n || (node_ids && node_ids->size() != n)) {
+		throw std::invalid_argument("PromoteToMultifurcation: " + std::to_string(labels.size()) + " labels, " +
+		                            std::to_string(is_fragment.size()) + " fragment flags and " +
+		                            (node_ids ? std::to_string(node_ids->size()) : std::string("no")) +
+		                            " node ids for a tree of " + std::to_string(n) + " nodes");
+	}
+	const auto labeled = [&](uint32_t v) {
+		return labels[v] && !labels[v]->empty();
+	};
+
+	// Every label is read before any moves, so a bad one leaves `labels` as it was.
+	for (uint32_t v = 0; v < n; v++) {
+		if (tree.is_tip(v) || !labeled(v)) {
+			continue;
+		}
+		try {
+			ParseNodeLabel(*labels[v]);
+		} catch (const std::invalid_argument &e) {
+			std::string why = e.what();
+			const std::string prefix = "ParseNodeLabel: ";
+			if (why.compare(0, prefix.size(), prefix) == 0) {
+				why.erase(0, prefix.size());
+			}
+			throw std::invalid_argument("PromoteToMultifurcation: the label of node " +
+			                            std::to_string(node_ids ? (*node_ids)[v] : static_cast<int64_t>(v)) +
+			                            " cannot be read: " + why);
+		}
+	}
+
+	// The nodes in postorder, children by ascending index: v's position is last(v) - depth(v) (see
+	// AssignNames).
+	std::vector<uint32_t> postorder(n);
+	for (uint32_t v = 0; v < n; v++) {
+		postorder[tree.last(v) - tree.depth(v)] = v;
+	}
+	// Each node's child count, and the sum of its children, which gives a two-child node's other
+	// child; and whether every tip below a node is a fragment.
+	std::vector<uint32_t> child_count(n, 0);
+	std::vector<uint64_t> child_sum(n, 0);
+	std::vector<bool> only_fragments(n);
+	for (uint32_t v = 0; v < n; v++) {
+		only_fragments[v] = tree.is_tip(v) ? bool(is_fragment[v]) : true;
+	}
+	for (const uint32_t v : postorder) {
+		const uint32_t p = tree.parent(v);
+		if (p != TreeIndex::NO_PARENT) {
+			child_count[p]++;
+			child_sum[p] += v;
+			only_fragments[p] = only_fragments[p] && only_fragments[v];
+		}
+	}
+
+	for (const uint32_t v : postorder) {
+		const uint32_t p = tree.parent(v);
+		if (p == TreeIndex::NO_PARENT || tree.is_tip(v) || !labeled(v) || labeled(p) || child_count[p] != 2) {
+			continue;
+		}
+		const auto sibling = static_cast<uint32_t>(child_sum[p] - v);
+		if (only_fragments[sibling]) {
+			labels[p] = std::move(labels[v]);
+			labels[v].reset();
+		}
+	}
 }
 
 } // namespace miint

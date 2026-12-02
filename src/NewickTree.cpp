@@ -1231,9 +1231,54 @@ NewickTree NewickTree::resolve_multifurcations() const {
 	return result;
 }
 
-NewickTree NewickTree::insert_name_holders(std::vector<uint32_t> *) const {
-	// Phase 1 stub (tax2tree M4): declared and tested, not yet implemented.
-	throw std::runtime_error("insert_name_holders: not implemented");
+NewickTree NewickTree::insert_name_holders(std::vector<uint32_t> *source) const {
+	if (source) {
+		source->clear();
+	}
+	NewickTree result;
+	if (nodes_.empty()) {
+		return result;
+	}
+	const size_t tips = num_tips();
+	if (nodes_.size() + tips > MAX_NODES) {
+		throw std::runtime_error("insert_name_holders: " + std::to_string(tips) + " holders would take the tree of " +
+		                         std::to_string(nodes_.size()) + " nodes past the maximum of " +
+		                         std::to_string(MAX_NODES) + " nodes");
+	}
+	result.nodes_.reserve(nodes_.size() + tips);
+	if (source) {
+		source->reserve(nodes_.size() + tips);
+	}
+
+	// Each node in its order, and right after a tip, its holder.
+	std::vector<uint32_t> out_of(nodes_.size());
+	for (uint32_t v = 0; v < nodes_.size(); ++v) {
+		const auto &node = nodes_[v];
+		out_of[v] = result.add_node(node.name, node.branch_length, node.edge_id);
+		if (source) {
+			source->push_back(v);
+		}
+		if (node.children.empty()) {
+			const uint32_t holder = result.add_node("", 0.0, std::nullopt);
+			result.set_parent(out_of[v], holder);
+			if (source) {
+				source->push_back(CREATED_NODE);
+			}
+		}
+	}
+
+	// The node that takes v's place under its parent: its holder, for a tip.
+	auto above = [&](uint32_t v) {
+		return nodes_[v].children.empty() ? out_of[v] + 1 : out_of[v];
+	};
+	// set_parent appends, so each child list is built in its old order.
+	for (uint32_t v = 0; v < nodes_.size(); ++v) {
+		for (const uint32_t child : nodes_[v].children) {
+			result.set_parent(above(child), out_of[v]);
+		}
+	}
+	result.root_ = above(root_);
+	return result;
 }
 
 namespace {

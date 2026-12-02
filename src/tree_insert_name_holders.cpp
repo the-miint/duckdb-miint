@@ -1,5 +1,8 @@
 #include "tree_insert_name_holders.hpp"
 
+#include "catalog_utils.hpp"
+#include "tree_table_reader.hpp"
+
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table_function.hpp"
 
@@ -9,20 +12,35 @@ namespace {
 
 constexpr const char *kFn = "tree_insert_name_holders";
 
-// Phase 1 stub (tax2tree M4): registered with its signature, not yet implemented.
-unique_ptr<FunctionData> NotImplementedBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &,
-                                            vector<Identifier> &) {
-	throw NotImplementedException("%s: not implemented", kFn);
+unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
+                              vector<Identifier> &names) {
+	auto tree = RelationNameArgument(input, 0, kFn, "tree");
+	// Schemas only: no rows are read until InitGlobal (docs/internals/architecture.md).
+	auto columns = BindTreeOutput(context, kFn, tree, return_types, names);
+	return make_uniq<TreeOutputData>(std::move(tree), std::move(columns));
 }
 
-void NoRows(ClientContext &, TableFunctionInput &, DataChunk &output) {
-	output.SetChildCardinality(0);
+unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind = input.bind_data->Cast<TreeOutputData>();
+	auto state = make_uniq<TreeOutputState>();
+	auto tree = BuildTree(context, kFn, bind.tree_table_name, bind.tree_columns, state->labels);
+
+	miint::NewickTree held;
+	std::vector<uint32_t> source;
+	try {
+		held = tree.insert_name_holders(&source);
+	} catch (const std::exception &e) {
+		throw InvalidInputException("%s failed: %s", kFn, e.what());
+	}
+	// Each input node keeps its label; a holder has none.
+	state->SetRows(held, &source);
+	return std::move(state);
 }
 
 } // namespace
 
 void TreeInsertNameHoldersTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(TableFunction(kFn, {LogicalType::VARCHAR}, NoRows, NotImplementedBind));
+	loader.RegisterFunction(TableFunction(kFn, {LogicalType::VARCHAR}, TreeOutputExecute, Bind, InitGlobal));
 }
 
 } // namespace duckdb

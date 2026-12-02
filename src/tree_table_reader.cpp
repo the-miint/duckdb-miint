@@ -246,7 +246,11 @@ void TreeOutputState::SetRows(const miint::NewickTree &tree, const std::vector<u
 		std::vector<std::optional<std::string>> carried;
 		carried.reserve(source->size());
 		for (auto orig : *source) {
-			carried.push_back(std::move(labels[orig]));
+			if (orig == miint::NewickTree::CREATED_NODE) {
+				carried.emplace_back(std::nullopt);
+			} else {
+				carried.push_back(std::move(labels[orig]));
+			}
 		}
 		labels = std::move(carried);
 	} else {
