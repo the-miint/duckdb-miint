@@ -166,7 +166,7 @@ std::string TakeExceptionMessage() {
 	return message;
 }
 
-ProfileHeader ParseProfile(std::string_view record) {
+ProfileHmm ParseProfile(std::string_view record) {
 	// Anything an earlier call on this thread left must not be taken as this
 	// read's.
 	TakeExceptionMessage();
@@ -223,7 +223,7 @@ ProfileHeader ParseProfile(std::string_view record) {
 		throw std::bad_alloc(); // its only failure
 	}
 
-	ProfileHeader h;
+	ProfileHmm h;
 	h.name = hmm->name; // HMMER rejects a model without one
 	if (hmm->flags & p7H_ACC) {
 		h.accession = hmm->acc;

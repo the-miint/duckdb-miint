@@ -56,7 +56,7 @@ struct NodeTransitions {
 // probability is HMMER's after its read: a probability, not the file's score,
 // with "*" read as 0, and for a HMMER2 model the HMMER3 model HMMER converts it
 // to.
-struct ProfileHeader {
+struct ProfileHmm {
 	std::string name;                                  // NAME
 	std::optional<std::string> accession;              // ACC
 	std::optional<std::string> description;            // DESC
@@ -144,7 +144,7 @@ constexpr size_t MAX_RECORD_BYTES = static_cast<size_t>(std::numeric_limits<int>
 //
 // Throws ProfileParseError when HMMER rejects the model, and std::bad_alloc
 // when HMMER runs out of memory. Initialize() must have run.
-ProfileHeader ParseProfile(std::string_view record);
+ProfileHmm ParseProfile(std::string_view record);
 
 namespace detail {
 // What ParseProfile makes of p7_hmmfile_Read's result: returns when the read

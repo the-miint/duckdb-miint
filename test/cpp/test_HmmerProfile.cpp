@@ -39,7 +39,7 @@ using Catch::Matchers::WithinAbs;
 using miint::hmmer::Initialize;
 using miint::hmmer::NodeTransitions;
 using miint::hmmer::ParseProfile;
-using miint::hmmer::ProfileHeader;
+using miint::hmmer::ProfileHmm;
 using miint::hmmer::ProfileParseError;
 using miint::hmmer::TakeExceptionMessage;
 using miint::hmmer::detail::ThrowIfReadFailed;
@@ -380,7 +380,7 @@ void ExpectRecordError(const std::string &record, const std::string &message, in
 	ExpectParseError([&] { ParseProfile(record); }, message, line);
 }
 
-void CheckNoCutoffs(const ProfileHeader &h) {
+void CheckNoCutoffs(const ProfileHmm &h) {
 	CHECK_FALSE(h.gathering_threshold_sequence.has_value());
 	CHECK_FALSE(h.gathering_threshold_domain.has_value());
 	CHECK_FALSE(h.trusted_cutoff_sequence.has_value());
@@ -503,7 +503,7 @@ void CheckModelValues(const std::string &record) {
 	const P7_HMM &e = hmmer.Model();
 	const int M = e.M;
 	const int K = e.abc->K;
-	const ProfileHeader h = ParseProfile(record);
+	const ProfileHmm h = ParseProfile(record);
 	INFO("model " << e.name);
 
 	CHECK(h.alphabet_size == K);
@@ -608,7 +608,7 @@ TEST_CASE("HMMER profile - Initialize fills HMMER's logsum table", "[hmmer]") {
 
 TEST_CASE("HMMER profile - M1: the header, and the fields it does not have", "[hmmer]") {
 	Initialize();
-	ProfileHeader h = ParseProfile(M1_HMM);
+	ProfileHmm h = ParseProfile(M1_HMM);
 	CHECK(h.name == "M1");
 	CHECK(h.length == 1);
 	CHECK(h.alphabet == "amino");
@@ -633,7 +633,7 @@ TEST_CASE("HMMER profile - M1: the header, and the fields it does not have", "[h
 
 TEST_CASE("HMMER profile - XYPPX: accession, description and cutoffs", "[hmmer]") {
 	Initialize();
-	ProfileHeader h = ParseProfile(XYPPX_HMM);
+	ProfileHmm h = ParseProfile(XYPPX_HMM);
 	CHECK(h.name == "XYPPX");
 	CHECK(h.accession == "PF02162.8");
 	CHECK(h.description == "XYPPX repeat");
@@ -661,7 +661,7 @@ TEST_CASE("HMMER profile - XYPPX: accession, description and cutoffs", "[hmmer]"
 
 TEST_CASE("HMMER profile - 3box: a HMMER3/f DNA model with MAXL", "[hmmer]") {
 	Initialize();
-	ProfileHeader h = ParseProfile(BOX3_HMM);
+	ProfileHmm h = ParseProfile(BOX3_HMM);
 	CHECK(h.name == "3box");
 	CHECK_FALSE(h.accession.has_value());
 	CHECK_FALSE(h.description.has_value());
@@ -713,7 +713,7 @@ TEST_CASE("HMMER profile - HMMER2 models: format, header, and calibrated statist
 	Initialize();
 
 	SECTION("nucleic") {
-		ProfileHeader h = ParseProfile(H2_NT_HMM);
+		ProfileHmm h = ParseProfile(H2_NT_HMM);
 		CHECK(h.name == "ecori");
 		CHECK(h.length == 6);
 		CHECK(h.alphabet == "DNA");
@@ -738,7 +738,7 @@ TEST_CASE("HMMER profile - HMMER2 models: format, header, and calibrated statist
 	}
 
 	SECTION("amino") {
-		ProfileHeader h = ParseProfile(H2_AA_HMM);
+		ProfileHmm h = ParseProfile(H2_AA_HMM);
 		CHECK(h.name == "test");
 		CHECK(h.length == 20);
 		CHECK(h.alphabet == "amino");
@@ -802,7 +802,7 @@ TEST_CASE("HMMER profile - every fixture model's probabilities and per-node line
 TEST_CASE("HMMER profile - reads on several threads at once agree", "[hmmer]") {
 	Initialize();
 	constexpr int THREADS = 4;
-	std::vector<ProfileHeader> results(THREADS);
+	std::vector<ProfileHmm> results(THREADS);
 	std::vector<std::string> errors(THREADS);
 	std::vector<std::thread> threads;
 	for (int i = 0; i < THREADS; i++) {
@@ -818,7 +818,7 @@ TEST_CASE("HMMER profile - reads on several threads at once agree", "[hmmer]") {
 		t.join();
 	}
 
-	ProfileHeader alone = ParseProfile(H2_AA_HMM);
+	ProfileHmm alone = ParseProfile(H2_AA_HMM);
 	REQUIRE(alone.msv_mu.has_value());
 	for (int i = 0; i < THREADS; i++) {
 		INFO("thread " << i);

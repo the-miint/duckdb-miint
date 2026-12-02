@@ -109,14 +109,6 @@ const ColumnSpec *Columns() {
 	return columns;
 }
 
-void SetOptionalString(Vector &vec, idx_t row, const std::optional<std::string> &value) {
-	if (!value) {
-		FlatVector::ValidityMutable(vec).SetInvalid(row);
-		return;
-	}
-	SetString(vec, row, *value);
-}
-
 template <class T>
 void SetNumber(Vector &vec, idx_t row, const std::optional<T> &value) {
 	if (!value) {
@@ -126,15 +118,26 @@ void SetNumber(Vector &vec, idx_t row, const std::optional<T> &value) {
 	FlatVector::GetDataMutable<T>(vec)[row] = *value;
 }
 
-// Row <row> of a list column: <values>, appended to the list's child.
+// Makes entry <at> of a list vector a list of <count> elements, appended to the
+// list's child, and returns where in the child they start.
+idx_t AppendList(Vector &vec, idx_t at, idx_t count) {
+	const idx_t offset = ListVector::GetListSize(vec);
+	ListVector::Reserve(vec, offset + count);
+	ListVector::SetListSize(vec, offset + count);
+	FlatVector::GetDataMutable<list_entry_t>(vec)[at] = list_entry_t(offset, count);
+	return offset;
+}
+
+// Entry <at> of a list vector: <count> values from <values>.
+template <class T>
+void SetList(Vector &vec, idx_t at, const T *values, idx_t count) {
+	const idx_t offset = AppendList(vec, at, count);
+	std::copy(values, values + count, FlatVector::GetDataMutable<T>(ListVector::GetChildMutable(vec)) + offset);
+}
+
 template <class T>
 void SetList(Vector &vec, idx_t row, const std::vector<T> &values) {
-	const idx_t offset = ListVector::GetListSize(vec);
-	ListVector::Reserve(vec, offset + values.size());
-	auto data = FlatVector::GetDataMutable<T>(ListVector::GetChildMutable(vec));
-	std::copy(values.begin(), values.end(), data + offset);
-	ListVector::SetListSize(vec, offset + values.size());
-	FlatVector::GetDataMutable<list_entry_t>(vec)[row] = list_entry_t(offset, values.size());
+	SetList(vec, row, values.data(), values.size());
 }
 
 template <class T>
@@ -150,21 +153,11 @@ void SetOptionalList(Vector &vec, idx_t row, const std::optional<std::vector<T>>
 // node, from <values>, which holds the nodes' values one node after another.
 void SetNodeLists(Vector &vec, idx_t row, const std::vector<float> &values, idx_t width) {
 	const idx_t nodes = width == 0 ? 0 : values.size() / width;
-	const idx_t node_offset = ListVector::GetListSize(vec);
-	ListVector::Reserve(vec, node_offset + nodes);
+	const idx_t offset = AppendList(vec, row, nodes);
 	auto &node_lists = ListVector::GetChildMutable(vec);
-	const idx_t value_offset = ListVector::GetListSize(node_lists);
-	ListVector::Reserve(node_lists, value_offset + values.size());
-
-	auto entries = FlatVector::GetDataMutable<list_entry_t>(node_lists);
-	auto data = FlatVector::GetDataMutable<float>(ListVector::GetChildMutable(node_lists));
-	std::copy(values.begin(), values.end(), data + value_offset);
 	for (idx_t k = 0; k < nodes; k++) {
-		entries[node_offset + k] = list_entry_t(value_offset + k * width, width);
+		SetList(node_lists, offset + k, values.data() + k * width, width);
 	}
-	ListVector::SetListSize(node_lists, value_offset + values.size());
-	ListVector::SetListSize(vec, node_offset + nodes);
-	FlatVector::GetDataMutable<list_entry_t>(vec)[row] = list_entry_t(node_offset, nodes);
 }
 
 // Entry <at> of a transitions STRUCT vector.
@@ -177,21 +170,18 @@ void SetTransitions(Vector &vec, idx_t at, const hmmer::NodeTransitions &t) {
 }
 
 void SetTransitionsList(Vector &vec, idx_t row, const std::vector<hmmer::NodeTransitions> &transitions) {
-	const idx_t offset = ListVector::GetListSize(vec);
-	ListVector::Reserve(vec, offset + transitions.size());
+	const idx_t offset = AppendList(vec, row, transitions.size());
 	auto &nodes = ListVector::GetChildMutable(vec);
 	for (idx_t k = 0; k < transitions.size(); k++) {
 		SetTransitions(nodes, offset + k, transitions[k]);
 	}
-	ListVector::SetListSize(vec, offset + transitions.size());
-	FlatVector::GetDataMutable<list_entry_t>(vec)[row] = list_entry_t(offset, transitions.size());
 }
 
-void WriteRow(DataChunk &output, idx_t row, const hmmer::ProfileHeader &h) {
+void WriteRow(DataChunk &output, idx_t row, const hmmer::ProfileHmm &h) {
 	auto &out = output.data;
 	SetString(out[NAME], row, h.name);
-	SetOptionalString(out[ACCESSION], row, h.accession);
-	SetOptionalString(out[DESCRIPTION], row, h.description);
+	SetResultTextCell(out[ACCESSION], row, h.accession);
+	SetResultTextCell(out[DESCRIPTION], row, h.description);
 	FlatVector::GetDataMutable<int64_t>(out[LENGTH])[row] = h.length;
 	SetString(out[ALPHABET], row, h.alphabet);
 	SetString(out[FORMAT], row, h.format);
@@ -220,9 +210,9 @@ void WriteRow(DataChunk &output, idx_t row, const hmmer::ProfileHeader &h) {
 	SetTransitions(out[NODE0_TRANSITIONS], row, h.node0_transitions);
 	SetOptionalList(out[COMPOSITION], row, h.composition);
 	SetOptionalList(out[ALIGNMENT_MAP], row, h.alignment_map);
-	SetOptionalString(out[REFERENCE_ANNOTATION], row, h.reference_annotation);
-	SetOptionalString(out[MODEL_MASK], row, h.model_mask);
-	SetOptionalString(out[CONSENSUS_STRUCTURE], row, h.consensus_structure);
+	SetResultTextCell(out[REFERENCE_ANNOTATION], row, h.reference_annotation);
+	SetResultTextCell(out[MODEL_MASK], row, h.model_mask);
+	SetResultTextCell(out[CONSENSUS_STRUCTURE], row, h.consensus_structure);
 }
 
 // The smallest models HMMER ships, of one to six match states (testsuite/M1.hmm, and the
@@ -275,16 +265,16 @@ void ReadHmmTableFunction::Execute(ClientContext &context, TableFunctionInput &d
 
 	auto read_model = [&]() {
 		local.models_read++;
-		hmmer::ProfileHeader header;
+		hmmer::ProfileHmm model;
 		try {
-			header = hmmer::ParseProfile(local.record);
+			model = hmmer::ParseProfile(local.record);
 		} catch (const hmmer::ProfileParseError &e) {
 			const uint64_t line = local.record_start + static_cast<uint64_t>(e.Line()) - 1;
 			throw InvalidInputException(data.function_name + ": " + local.file->path + ": model " +
 			                            std::to_string(local.models_read) + " (line " + std::to_string(line) +
 			                            "): " + e.what());
 		}
-		WriteRow(output, row, header);
+		WriteRow(output, row, model);
 		row++;
 		chunk_bytes += local.record.size();
 		local.record.clear();
