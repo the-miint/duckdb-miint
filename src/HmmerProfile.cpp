@@ -184,8 +184,9 @@ ProfileHmm ParseProfile(std::string_view record) {
 	}
 	// HMMER reads from the tag on. p7_hmmfile_OpenBuffer reads the tag with
 	// Easel's GetToken, which skips blank and comment lines but not a vertical
-	// tab or form feed before the tag, as HMMER's programs do. Its line numbers
-	// then miss the lines before the tag's.
+	// tab or form feed before the tag. HMMER's programs, which open a file, skip
+	// those too, so the text given to HMMER starts at the tag. OpenBuffer's line
+	// numbers then miss the lines before the tag's.
 	const std::string_view text = record.substr(tag);
 	const int64_t lines_before = tag_line - 1;
 

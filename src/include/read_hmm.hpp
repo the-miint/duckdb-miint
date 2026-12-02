@@ -9,7 +9,8 @@
 namespace duckdb {
 
 // read_hmm(path): one row per profile HMM in a HMMER text file (HMMER3/a to HMMER3/f, or
-// HMMER2.0), its header and E-value statistics as typed columns.
+// HMMER2.0): the whole model, its header, E-value statistics, probabilities and per-node
+// lines, as typed columns.
 class ReadHmmTableFunction {
 public:
 	struct LocalState : public LineScanLocalState {

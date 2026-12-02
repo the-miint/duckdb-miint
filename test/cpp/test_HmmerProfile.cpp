@@ -8,7 +8,7 @@
 // header values are as written in the files. The HMMER2 statistics, which HMMER
 // computes on read, are those the fork's hmmconvert prints for the same models.
 // A model's probabilities and per-node lines are compared with HMMER's own read
-// of the same text, for these models and for every model read_hmm.test reads.
+// of the same text, for these models and for every model file in data/hmmer/.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -389,6 +389,8 @@ void CheckNoCutoffs(const ProfileHmm &h) {
 	CHECK_FALSE(h.noise_cutoff_domain.has_value());
 }
 
+// HmmerProfile.hpp exposes no HMMER type, so src/HmmerProfile.cpp's deleters
+// can't be shared through it; these are copies.
 struct HmmFileCloser {
 	void operator()(P7_HMMFILE *hfp) const {
 		p7_hmmfile_Close(hfp);
@@ -496,7 +498,7 @@ std::optional<std::string> NodeLine(const P7_HMM &hmm, int flag, const char *lin
 }
 
 // Every probability and annotation value ParseProfile returns for <record>
-// equals HMMER's own read of the same text: read_hmm adds nothing, drops
+// equals HMMER's own read of the same text: ParseProfile adds nothing, drops
 // nothing, and puts each value at its node.
 void CheckModelValues(const std::string &record) {
 	const HmmerRead hmmer(record);
@@ -550,8 +552,8 @@ std::string ReadFile(const std::string &path) {
 	return text;
 }
 
-// A file's models, each through the line that ends it, as read_hmm splits a
-// file.
+// A file split at its // lines: each model with the lines before it, through
+// its //. Text after the last // is dropped.
 std::vector<std::string> Records(const std::string &text) {
 	std::vector<std::string> records;
 	size_t start = 0;
@@ -786,7 +788,7 @@ TEST_CASE("HMMER profile - a model without a map is HMMER's", "[hmmer]") {
 }
 
 #ifndef __EMSCRIPTEN__
-// Every model of every file read_hmm.test reads. The Emscripten test binary
+// Every model of every model file in data/hmmer/. The Emscripten test binary
 // cannot open the source tree's files; the models above run there.
 TEST_CASE("HMMER profile - every fixture model's probabilities and per-node lines are HMMER's", "[hmmer]") {
 	Initialize();

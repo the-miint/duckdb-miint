@@ -579,8 +579,8 @@ Orn_DAP_Arg_deC	0	0.0	1.0	0.0	1.0	0.0	[1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0]	true	t
 ecori	0	0.0	1.0	0.0	1.0	0.0	[1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0]	true	true
 
 # A model mask (MM yes) is read from HMMER3/f on, and no fixture has one: XYPPX as HMMER3/f, with
-# nodes 2 and 4 masked. HMMER masks a node's match scores when it searches, not its probabilities,
-# so nothing else changes.
+# nodes 2 and 4 masked. Reading the mask changes no probability: HMMER applies a mask when it builds
+# a model (hmmbuild) and when it scores one, not when it reads one.
 statement ok
 COPY (SELECT rtrim(replace(replace(replace(replace(
           regexp_replace(content, '( [A-Za-z] -) -\n', '\1 - -' || chr(10), 'g'),

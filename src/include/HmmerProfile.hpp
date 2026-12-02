@@ -89,13 +89,13 @@ struct ProfileHmm {
 	int64_t alphabet_size = 0;                         // K
 	std::vector<float> match_emissions;                // nodes 1..M
 	std::vector<float> insert_emissions;               // nodes 1..M
-	std::vector<NodeTransitions> transitions;          // nodes 1..M; at M, md and dd are 0, dm 1
+	std::vector<NodeTransitions> transitions;          // nodes 1..M; at M, as HMMER writes it, md and dd 0, dm 1
 	std::vector<float> node0_insert_emissions;         // insert state 0
-	NodeTransitions node0_transitions;                 // B->M1, B->I0, B->D1, I0->M1, I0->I0; dm 1, dd 0
+	NodeTransitions node0_transitions;                 // B->M1, B->I0, B->D1, I0->M1, I0->I0; dm 1, dd 0 as written
 	std::optional<std::vector<float>> composition;     // COMPO: alphabet_size values
 	std::optional<std::vector<int32_t>> alignment_map; // MAP: nodes 1..M
 	std::optional<std::string> reference_annotation;   // RF: nodes 1..M
-	std::optional<std::string> model_mask;             // MM: nodes 1..M, each 'm' or '-'
+	std::optional<std::string> model_mask;             // MM: nodes 1..M, as written; 'm' masks a node
 	std::optional<std::string> consensus_structure;    // CS: nodes 1..M
 };
 
