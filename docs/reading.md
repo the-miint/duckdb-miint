@@ -1309,7 +1309,8 @@ SELECT * FROM 'tree.nwk';
 - with several files, each tree is numbered from 0 on its own.
 
 For `((A,B)C,(D,E)F)G;` the indices are A 0, B 1, C 2, D 3, E 4, F 5, G 6. [`shear_tree`](phylogeny.md#shear-subset-to-tips)
-keeps this order; `tree_resolve_multifurcations` and `tree_resolve_placement` append the nodes they create, so their
+keeps this order, and so does [`tree_insert_name_holders`](phylogeny.md#name-holders), which numbers each holder
+right after its tip; `tree_resolve_multifurcations` and `tree_resolve_placement` append the nodes they create, so their
 output is not postorder.
 
 **Tree tables:** the functions that take a tree read it from a table or view in this schema, so a tree can be built in
@@ -1321,7 +1322,10 @@ SQL or persisted (in Parquet, say) as well as read from Newick.
   type, and refuse a `name` of another type (cast it).
 - Text labels, such as taxonomy names on internal nodes, go in an optional `label` column (VARCHAR), so that a tree
   with BIGINT or UUID tip ids can still carry them. The functions that take a tree and return one return `label`
-  when the input has it: each node keeps its label, and the nodes a function creates have none (NULL).
+  when the input has it: each node keeps its label, and the nodes a function creates have none (NULL). The exceptions
+  are the functions whose work is labels: `tree_decorate` replaces them, and
+  [`tree_promote_to_multifurcation`](phylogeny.md#promote-to-multifurcation) moves them between nodes (in a VARCHAR
+  tree without `label`, within the internal names it reads them from).
 - An unnamed node's `name` is `''` in a VARCHAR tree, as `read_newick` writes it, and NULL in a BIGINT or UUID tree.
 - Newick holds one label per node, so `read_newick` puts every node's text in `name` and returns no `label`.
   [`COPY ... (FORMAT NEWICK)`](writing.md#newick) writes a node's `label` where its `name` is NULL or `''`, so a

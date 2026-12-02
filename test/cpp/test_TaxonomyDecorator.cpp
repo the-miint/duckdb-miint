@@ -1889,7 +1889,8 @@ TEST_CASE("Decorate's labels keep every path in rank order unless a backfill was
 }
 
 // =============================================================================
-// PromoteToMultifurcation: tax2tree's promote_to_multifurcation (nlevel.py:1332-1385). After
+// PromoteToMultifurcation: tax2tree's promote_to_multifurcation (t2t/nlevel.py:1332-1385 at
+// b737947). After
 // placements are resolved into a decorated backbone, the fragments placed on the edge above a
 // labeled node sit beside it, below its label; moving the label up past them gives them its name.
 // It moves only past fragments, so a backbone tip never gains a name it was not decorated with.
@@ -1984,7 +1985,7 @@ TEST_CASE("PromoteToMultifurcation stops at a sibling holding a backbone tip", "
 }
 
 // The pass moves labels as it goes, so a label moved into a parent blocks its other child's:
-// order-dependent by construction, and reproduced rather than made a fixpoint (DESIGN §6.10.2).
+// order-dependent by construction, and reproduced as tax2tree has it rather than made a fixpoint.
 // Siblings are visited by ascending index.
 TEST_CASE("PromoteToMultifurcation moves the first of two labeled siblings", "[taxonomy_decorator][promote]") {
 	// root(0) +-- p(1) +-- a(2) [g__A] +-- f4, f5

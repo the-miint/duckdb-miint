@@ -1314,7 +1314,7 @@ code was developed with reference to them, or because they generated committed
 golden data used by the parity tests. This mirrors the Biopython entry above,
 where a reference-only consultation is likewise recorded.
 
-All eight Python projects are distributed under the 3-clause BSD license; the
+All nine Python projects are distributed under the 3-clause BSD license; the
 shared license text appears once at the end of this section with each project's
 copyright notice listed alongside it.
 
@@ -1555,6 +1555,28 @@ Collman, R. G.; Bushman, F. D.; Knight, R.; and Kelley, S. T. (2011) "Bayesian
 community-wide culture-independent microbial source tracking", Nature Methods,
 8(9), 761-763. doi: 10.1038/nmeth.1650
 
+### tax2tree (biocore/tax2tree)
+
+The reference for miint's taxonomy decoration. `src/TaxonomyDecorator.cpp`
+reimplements its algorithms from `t2t/nlevel.py` (name placement, backfill,
+promotion, lineage emission, and `promote_to_multifurcation`);
+`NewickTree::insert_name_holders` (`src/NewickTree.cpp`) follows its
+`_add_nameholders` (`scripts/t2t`); and the default bad-name tokens in
+`src/TaxonomyStore.cpp` are its `BAD_NAMES` list, in its order. Executed at
+`b737947` to generate the committed goldens under `data/tax2tree/` that
+`test/cpp/test_TaxonomyDecoratorParity.cpp` reads; each folder's
+`provenance.txt` records the command. No code is vendored or linked.
+
+- Repository: https://github.com/biocore/tax2tree
+- Version referenced: `b737947a53c5badc097850b38b0329026f89ee07`
+- License: `BSD-3-Clause` — Copyright (c) 2014 (the notice in its `LICENSE`
+  names no holder)
+
+#### Citation
+
+The method's paper, as tax2tree's README cites it: McDonald et al. 2011,
+PubMed 22134646 (https://www.ncbi.nlm.nih.gov/pubmed/22134646).
+
 ### species_abund_sim / ord_survey (Kuczynski et al. 2010 reference code)
 
 `simulate_gradient_otus` and `simulate_cluster_otus`
@@ -1664,8 +1686,8 @@ Collaboration. The Sequence Read Archive. Nucleic Acids Res.
 
 ### BSD 3-Clause License
 
-Applies to cogent3, NumPy, SciPy, pysyndna, scikit-learn, scikit-bio, mmvec, and
-SourceTracker2, each with its own copyright notice as listed above.
+Applies to cogent3, NumPy, SciPy, pysyndna, scikit-learn, scikit-bio, mmvec,
+SourceTracker2, and tax2tree, each with its own copyright notice as listed above.
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:

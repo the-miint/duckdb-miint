@@ -5,10 +5,9 @@
 require miint
 
 # tax2tree never labels a tip, its name being its id, so a taxon held by one tip (a strain, or a
-# species of one genome) can only be named on a node whose clade is that tip: a name-holder
-# (DESIGN-tax2tree §6.10.1). The holder takes the tip's place under its parent, so sibling order,
-# which decides tree_decorate's tie-breaks and the Newick child order, is unchanged (tax2tree's
-# holders reorder it). The tip keeps its length and edge_id, so a placement on its edge, made on
+# species of one genome) can only be named on a node whose clade is that tip: a name-holder. The
+# holder takes the tip's place under its parent, so sibling order, which decides tree_decorate's
+# tie-breaks and the Newick child order, is unchanged (tax2tree's holders reorder it). The tip keeps its length and edge_id, so a placement on its edge, made on
 # the backbone before holders were added, lands below the holder. The C++ operation has tests of
 # its own, on random trees too; these hold the SQL function to it.
 
@@ -230,7 +229,7 @@ FROM tree_insert_name_holders('hn_one') ORDER BY node_index;
 1	(empty)	0.0	NULL	NULL	false
 
 # =============================================================================
-# Why: a strain is one genome, so with no holder there is no node to name it on (DESIGN §6.2).
+# Why: a strain is one genome, so with no holder there is no node to name it on.
 # Decorating the held tree puts each strain on its tip's holder.
 # =============================================================================
 
@@ -261,6 +260,74 @@ WHERE t.is_tip ORDER BY t.name;
 ----
 T1	t__G s st1
 T2	t__G s st2
+
+# A placement made on the tree before holders were added, on a tip's edge, still finds the edge by
+# its edge_id, which the tip kept, and lands below the holder: the fragment takes the tip's strain.
+statement ok
+COPY (SELECT '(T1:1{0},T2:1{1}):0{2};') TO '{TEST_DIR}/hn_place.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE hdp AS SELECT * FROM read_newick('{TEST_DIR}/hn_place.nwk');
+
+statement ok
+CREATE TABLE hdp_held AS SELECT * FROM tree_insert_name_holders('hdp');
+
+statement ok
+CREATE TABLE hdp_dec AS SELECT * FROM tree_decorate('hdp_held', 'hd_tax');
+
+statement ok
+CREATE TABLE hdp_place AS SELECT * FROM (VALUES ('q', 0::BIGINT, 1.0::DOUBLE, 0.5::DOUBLE, 0.1::DOUBLE))
+    AS t(fragment_id, edge_id, like_weight_ratio, distal_length, pendant_length);
+
+statement ok
+CREATE TABLE hdp_placed AS SELECT * FROM tree_resolve_placement('hdp_dec', 'hdp_place');
+
+query TTT
+SELECT feature_id, species, strain FROM tree_lineages('hdp_placed') ORDER BY feature_id;
+----
+T1	G s	G s st1
+T2	G s	G s st2
+q	G s	G s st1
+
+# =============================================================================
+# The tree is read exactly once, at execution. The volatility sits in a column the read must
+# evaluate (docs/internals/reading-tables-views.md), and it is inert.
+# =============================================================================
+
+statement ok
+CREATE SEQUENCE hn_seq START 1;
+
+statement ok
+CREATE VIEW hn_volatile AS SELECT node_index + 0 * nextval('hn_seq') AS node_index, name, branch_length, edge_id,
+    parent_index
+FROM hn;
+
+statement ok
+EXPLAIN SELECT * FROM tree_insert_name_holders('hn_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_insert_name_holders('hn_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_insert_name_holders('hn'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+query I
+SELECT currval('hn_seq');
+----
+5
+
+# Planning reads no rows.
+statement ok
+CREATE VIEW hn_boom AS SELECT CAST(error('read at planning') AS BIGINT) AS node_index, name, parent_index FROM hn;
+
+statement ok
+EXPLAIN SELECT * FROM tree_insert_name_holders('hn_boom');
+
+statement error
+SELECT * FROM tree_insert_name_holders('hn_boom');
+----
+read at planning
 
 # =============================================================================
 # Errors: the tree is checked as every function that returns a tree checks it.

@@ -361,7 +361,7 @@ struct EmittedLineages {
 // holds a rank twice or a rank past the last.
 EmittedLineages EmitLineages(const TreeIndex &tree, const std::vector<std::vector<LabelPart>> &labels);
 
-// tax2tree's promote_to_multifurcation (nlevel.py:1332-1385), for a tree with placements resolved
+// tax2tree's promote_to_multifurcation (t2t/nlevel.py:1332-1385 at b737947), for a tree with placements resolved
 // into it: an internal node's label moves to its parent when the parent has no label and two
 // children, and the other child holds only fragments, so the fragments placed on the edge above a
 // labeled node take its name. Nodes are visited in postorder, children by ascending index, so a

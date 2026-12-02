@@ -192,7 +192,7 @@ SELECT * FROM tree_insert_name_holders('backbone');
 4. [Promote to multifurcation](#promote-to-multifurcation), so the fragments placed on a named node's edge take its name.
 5. Read each tip's lineage with `tree_lineages`.
 
-**A held tree has single-child nodes and NULL edge ids.** [`phylo_independent_contrasts`](#independent-contrasts-pic) and [`phylo_ancestral_states`](#ancestral-states-brownian-motion) refuse a node with one child, and krepp refuses a backbone with single-child nodes or with `{N}` edge numbers on only some nodes. Build the krepp index and place reads on the tree without holders; the placements still address the held tree's edges.
+**A tree with name-holders has single-child nodes and NULL edge ids.** [`phylo_independent_contrasts`](#independent-contrasts-pic) and [`phylo_ancestral_states`](#ancestral-states-brownian-motion) refuse a node with one child, and krepp refuses a backbone with single-child nodes or with `{N}` edge numbers on only some nodes. Build the krepp index and place reads on the tree without holders; the placements still address the held tree's edges.
 
 **Examples:**
 ```sql
@@ -200,7 +200,7 @@ SELECT * FROM tree_insert_name_holders('backbone');
 CREATE TABLE held AS SELECT * FROM tree_insert_name_holders('backbone');
 SELECT * FROM tree_decorate('held', 'taxonomy');
 
--- Write the held tree out.
+-- Write the tree with name-holders out.
 COPY (SELECT * FROM tree_insert_name_holders('backbone')) TO 'held.nwk' (FORMAT NEWICK);
 ```
 
@@ -840,7 +840,7 @@ SELECT * FROM tree_promote_to_multifurcation('placed', 'placements');
 - `fragments_table` (VARCHAR): Name of a table or view with a `fragment_id` column (VARCHAR, BIGINT or UUID) naming the tips that are fragments, so the placements relation can be passed as it is. Ids match tip names by their text, whatever the two types: a BIGINT `101` names the VARCHAR tip `'101'`. NULL ids are skipped, and an id on several rows counts once.
 - `ignore_missing` (BOOLEAN, default `false`): Skip fragment ids that are no tip's name instead of failing.
 
-**Output schema:** Every row of the tree, with its own `node_index`: `node_index`, `name` (in the tree's type), `branch_length`, `edge_id`, `parent_index`, `is_tip`, and `label` last when the tree has one. Only labels move; a VARCHAR tree's NULL names come back as `''`, as from every function that returns a tree.
+**Output schema:** Every row of the tree, with its own `node_index`: `node_index`, `name` (in the tree's type), `branch_length`, `edge_id`, `parent_index`, `is_tip`, and `label` last when the tree has one. Only labels move; a VARCHAR tree's NULL names come back as `''`, and a NaN `branch_length` as NULL, as from `shear_tree` and the `tree_resolve_*` functions.
 
 **Behavior / semantics:**
 

@@ -38,7 +38,7 @@ SELECT * FROM tree_insert_name_holders('backbone');
 4. [Promote to multifurcation](#promote-to-multifurcation), so the fragments placed on a named node's edge take its name.
 5. Read each tip's lineage with `tree_lineages`.
 
-**A held tree has single-child nodes and NULL edge ids.** [`phylo_independent_contrasts`](#independent-contrasts-pic) and [`phylo_ancestral_states`](#ancestral-states-brownian-motion) refuse a node with one child, and krepp refuses a backbone with single-child nodes or with `{N}` edge numbers on only some nodes. Build the krepp index and place reads on the tree without holders; the placements still address the held tree's edges.
+**A tree with name-holders has single-child nodes and NULL edge ids.** [`phylo_independent_contrasts`](#independent-contrasts-pic) and [`phylo_ancestral_states`](#ancestral-states-brownian-motion) refuse a node with one child, and krepp refuses a backbone with single-child nodes or with `{N}` edge numbers on only some nodes. Build the krepp index and place reads on the tree without holders; the placements still address the held tree's edges.
 
 **Examples:**
 ```sql
@@ -46,7 +46,7 @@ SELECT * FROM tree_insert_name_holders('backbone');
 CREATE TABLE held AS SELECT * FROM tree_insert_name_holders('backbone');
 SELECT * FROM tree_decorate('held', 'taxonomy');
 
--- Write the held tree out.
+-- Write the tree with name-holders out.
 COPY (SELECT * FROM tree_insert_name_holders('backbone')) TO 'held.nwk' (FORMAT NEWICK);
 ```
 

@@ -94,8 +94,8 @@ inline void SetDistance(double *data, ValidityMask &validity, idx_t row, const s
 }
 
 // =============================================================================
-// A tree read whole, with its rows as they were: tree_decorate's functions and
-// tree_promote_to_multifurcation.
+// A tree read whole, every row kept as it was read, for a function that returns the rows or
+// reads their labels.
 // =============================================================================
 
 // A tree table's columns, as bound.
@@ -108,9 +108,9 @@ struct TreeColumns {
 };
 
 // BindTreeOutput's checks, but `name` is required (a tip's name is its id), and branch_length and
-// edge_id are noted: tree_decorate and tree_promote_to_multifurcation return every row with its
-// node_index and those columns as they were, where the functions BindTreeOutput serves build a
-// NewickTree and number its nodes anew.
+// edge_id are noted, for a function that returns every row with its node_index and those columns
+// as they were, where the functions BindTreeOutput serves build a NewickTree and number its nodes
+// anew.
 TreeColumns BindTree(ClientContext &context, const char *fn, const std::string &tree);
 
 // A tree's rows, by dense index (ascending node_index).
@@ -134,6 +134,8 @@ struct IndexedTreeRows {
 // Read a tree once, each column checked against its bound type (ReadRelation), number its rows
 // by node_index (DenseTree) and index it; with `row_values`, keep branch_length and edge_id too.
 // A tree that cannot be numbered or indexed is "<fn>: the tree '<tree>' cannot be <use>: <why>".
+// The index is built without lengths (each is 0), so its distances mean nothing: a length is read
+// from `rows.branch_lengths`.
 IndexedTreeRows ReadTree(ClientContext &context, const char *fn, const std::string &tree, const TreeColumns &columns,
                          bool row_values, const char *use);
 

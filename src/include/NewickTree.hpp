@@ -112,6 +112,9 @@ public:
 	// Constants
 	static constexpr uint32_t NO_PARENT = UINT32_MAX;
 	static constexpr uint32_t MAX_NODES = UINT32_MAX - 1;
+	// A `source` entry, in the map an operation that returns a new tree fills, for a node the
+	// operation created rather than kept.
+	static constexpr uint32_t CREATED_NODE = UINT32_MAX;
 
 	// Parse a Newick string into a tree
 	// Throws on parse errors (strict mode)
@@ -303,9 +306,6 @@ public:
 	// ========================================================================
 	// Name-holders
 	// ========================================================================
-
-	// A `source` entry for a node an operation created rather than kept.
-	static constexpr uint32_t CREATED_NODE = UINT32_MAX;
 
 	// Return a new tree with a name-holder above every tip (tax2tree's _add_nameholders): an
 	// unnamed node with branch length 0 and no edge id, whose one child is the tip, in the tip's

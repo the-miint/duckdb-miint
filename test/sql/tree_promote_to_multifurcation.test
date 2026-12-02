@@ -4,9 +4,9 @@
 
 require miint
 
-# Placements are resolved into a decorated backbone after decoration (DESIGN-tax2tree §6.11), so
-# the fragments placed on the edge above a labeled node sit beside it, under unlabeled nodes
-# tree_resolve_placement made, and their lineages miss its name. tax2tree's
+# Placements are resolved into a backbone after it is decorated, since decoration needs only the
+# backbone, so the fragments placed on the edge above a labeled node sit beside it, under
+# unlabeled nodes tree_resolve_placement made, and their lineages miss its name. tax2tree's
 # promote_to_multifurcation moves the label up past them: to an unlabeled parent with two
 # children whose other child holds only fragments, in postorder, so up a whole chain of
 # placements on one edge. It never moves past a backbone tip, which would give that tip a name it
@@ -297,6 +297,58 @@ ORDER BY node_index;
 2	902
 5	905
 
+# A UUID tree, with UUID fragment ids, and with the same ids as text.
+statement ok
+CREATE TABLE pmu AS SELECT node_index,
+    CASE WHEN name IS NOT NULL THEN ('00000000-0000-0000-0000-00000000000' || name)::UUID END AS name,
+    branch_length, edge_id, parent_index, label
+FROM pmb;
+
+statement ok
+CREATE TABLE pmu_place AS SELECT ('00000000-0000-0000-0000-000000000' || fragment_id)::UUID AS fragment_id, edge_id,
+    like_weight_ratio, distal_length, pendant_length
+FROM pmb_place;
+
+statement ok
+CREATE TABLE pmu_placed AS SELECT * FROM tree_resolve_placement('pmu', 'pmu_place');
+
+query ITT
+SELECT node_index, name, label FROM tree_promote_to_multifurcation('pmu_placed', 'pmu_place')
+WHERE node_index IN (2, 5, 6) ORDER BY node_index;
+----
+2	NULL	NULL
+5	NULL	g__G
+6	00000000-0000-0000-0000-000000000101	NULL
+
+query T
+SELECT DISTINCT typeof(name) FROM tree_promote_to_multifurcation('pmu_placed', 'pmu_place');
+----
+UUID
+
+statement ok
+CREATE TABLE pmu_frag_text AS SELECT fragment_id::VARCHAR AS fragment_id FROM pmu_place;
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM tree_promote_to_multifurcation('pmu_placed', 'pmu_place')
+    EXCEPT
+    SELECT * FROM tree_promote_to_multifurcation('pmu_placed', 'pmu_frag_text'));
+----
+0
+
+# BIGINT fragment ids placed into a VARCHAR tree name its tips '101' to '104', and the same BIGINT
+# ids name them.
+statement ok
+CREATE TABLE pm_placed_big AS SELECT * FROM tree_resolve_placement('pm', 'pmb_place');
+
+query IT
+SELECT node_index, name FROM tree_promote_to_multifurcation('pm_placed_big', 'pmb_place')
+WHERE node_index IN (2, 5, 6) ORDER BY node_index;
+----
+2	(empty)
+5	g__G
+6	101
+
 # UUID fragment ids placed into a VARCHAR tree name its tips by their text, and match them so.
 statement ok
 CREATE TABLE pm_place_uuid AS SELECT ('00000000-0000-0000-0000-00000000010' || right(fragment_id, 1))::UUID AS fragment_id,
@@ -346,6 +398,119 @@ SELECT node_index, name FROM tree_promote_to_multifurcation('pm_placed', 'pm_fra
 WHERE NOT is_tip AND name <> '' ORDER BY node_index;
 ----
 2	g__G
+
+# =============================================================================
+# Each relation is read exactly once, at execution. The volatility sits in a column each read must
+# evaluate (docs/internals/reading-tables-views.md), and it is inert.
+# =============================================================================
+
+statement ok
+CREATE SEQUENCE pm_tree_seq START 1;
+
+statement ok
+CREATE SEQUENCE pm_frag_seq START 1;
+
+statement ok
+CREATE VIEW pm_tree_volatile AS SELECT node_index + 0 * nextval('pm_tree_seq') AS node_index, name, branch_length,
+    edge_id, parent_index
+FROM pm_placed;
+
+statement ok
+CREATE VIEW pm_frag_volatile AS SELECT fragment_id || left('', 0 * nextval('pm_frag_seq')) AS fragment_id
+FROM pm_place;
+
+statement ok
+EXPLAIN SELECT * FROM tree_promote_to_multifurcation('pm_tree_volatile', 'pm_frag_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_promote_to_multifurcation('pm_tree_volatile', 'pm_frag_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_place'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+# The tree's 13 rows and the placements' 5, each once.
+query II
+SELECT currval('pm_tree_seq'), currval('pm_frag_seq');
+----
+13	5
+
+# Planning reads no rows of either relation.
+statement ok
+CREATE VIEW pm_tree_boom AS SELECT CAST(error('tree read at planning') AS BIGINT) AS node_index, name, parent_index
+FROM pm_placed;
+
+statement ok
+CREATE VIEW pm_frag_boom AS SELECT CAST(error('fragments read at planning') AS VARCHAR) AS fragment_id FROM pm_place;
+
+statement ok
+EXPLAIN SELECT * FROM tree_promote_to_multifurcation('pm_tree_boom', 'pm_place');
+
+statement ok
+EXPLAIN SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_boom');
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_tree_boom', 'pm_place');
+----
+tree read at planning
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_boom');
+----
+fragments read at planning
+
+# =============================================================================
+# Output types are fixed at bind. A view can change type without a catalog change (one over a file
+# that is rewritten, under a prepared statement), so each read checks its types against the bound
+# ones: a tree's names read in another type would be emitted under the wrong one, and fragment ids
+# read as text they no longer hold would match the wrong tips.
+# =============================================================================
+
+statement ok
+COPY (SELECT * FROM pmb_placed) TO '{TEST_DIR}/pm_prep_tree.csv';
+
+statement ok
+CREATE VIEW prep_pm AS SELECT * FROM read_csv('{TEST_DIR}/pm_prep_tree.csv');
+
+statement ok
+PREPARE prep_pm_tree AS SELECT node_index, label FROM tree_promote_to_multifurcation('prep_pm', 'pmb_place')
+WHERE label IS NOT NULL;
+
+query IT
+EXECUTE prep_pm_tree;
+----
+5	g__G
+
+statement ok
+COPY (SELECT * REPLACE ('x' || name AS name) FROM pmb_placed) TO '{TEST_DIR}/pm_prep_tree.csv';
+
+statement error
+EXECUTE prep_pm_tree;
+----
+<REGEX>:.*tree_promote_to_multifurcation: column 'name' of tree table 'prep_pm' is VARCHAR now but was BIGINT when the statement was bound.*
+
+statement ok
+COPY (SELECT fragment_id FROM pmb_place) TO '{TEST_DIR}/pm_prep_frag.csv';
+
+statement ok
+CREATE VIEW prep_pm_frag AS SELECT * FROM read_csv('{TEST_DIR}/pm_prep_frag.csv');
+
+statement ok
+PREPARE prep_pm_fragments AS SELECT node_index, label FROM tree_promote_to_multifurcation('pmb_placed', 'prep_pm_frag')
+WHERE label IS NOT NULL;
+
+query IT
+EXECUTE prep_pm_fragments;
+----
+5	g__G
+
+statement ok
+COPY (SELECT 'x' || fragment_id AS fragment_id FROM pmb_place) TO '{TEST_DIR}/pm_prep_frag.csv';
+
+statement error
+EXECUTE prep_pm_fragments;
+----
+<REGEX>:.*tree_promote_to_multifurcation: column 'fragment_id' of fragments table 'prep_pm_frag' is VARCHAR now but was BIGINT when the statement was bound.*
 
 # =============================================================================
 # Errors in the tree.

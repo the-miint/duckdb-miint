@@ -13,7 +13,7 @@
 
 // tax2tree never labels a tip, so a taxon held by one tip (a strain, or a species of one genome)
 // needs an internal node of its own to be named on: a name-holder, a zero-length unnamed node
-// spliced above the tip (tax2tree's _add_nameholders, DESIGN-tax2tree §6.10.1). tax2tree appends
+// spliced above the tip (tax2tree's _add_nameholders, in scripts/t2t). tax2tree appends
 // the holder to the parent's children, which reorders them; ours takes the tip's place, so sibling
 // order, which decides decoration's tie-breaks and the Newick child order, is unchanged. The tip
 // keeps its length and edge_id, so a placement on its edge lands below the holder and inherits the
@@ -156,6 +156,7 @@ TEST_CASE("insert_name_holders keeps a child order that is not by index", "[Newi
 	const auto out = tree.insert_name_holders(&source);
 	// A=0, A's holder=1, B=2, B's holder=3, root=4, I=5, F=6, F's holder=7
 	CHECK(source == std::vector<uint32_t> {0, kCreated, 1, kCreated, 2, 3, 4, kCreated});
+	REQUIRE(out.num_nodes() == 8);
 	CHECK(out.children(4) == std::vector<uint32_t> {3, 5});
 	CHECK(out.children(5) == std::vector<uint32_t> {7, 1});
 	CHECK(out.root() == 4);
@@ -194,6 +195,7 @@ TEST_CASE("insert_name_holders on random trees", "[NewickTree][holders]") {
 			std::vector<uint32_t> kept;
 			std::vector<uint32_t> out_of(n, kCreated);
 			for (uint32_t j = 0; j < source.size(); j++) {
+				REQUIRE((source[j] == kCreated || source[j] < n));
 				if (source[j] == kCreated) {
 					REQUIRE(j > 0);
 					REQUIRE(source[j - 1] != kCreated);

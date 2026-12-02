@@ -222,8 +222,7 @@ IndexedTreeRows ReadTree(ClientContext &context, const char *fn, const std::stri
 	IndexedTreeRows out;
 	miint::DenseTree dense;
 	try {
-		// No caller reads a length from the index (decoration, emission, promotion), so it gets none:
-		// a length it would refuse cannot stop them.
+		// The index gets no lengths (see the header), so a length it would refuse stops nothing.
 		std::vector<double> lengths(ids.size(), 0.0);
 		dense = miint::DenseTree::FromRows(ids, std::move(parent_ids), std::move(has_parent), std::move(lengths));
 		out.index = miint::TreeIndex::Build(dense.parent, dense.branch_length, &dense.node_ids,

@@ -123,8 +123,8 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 		}
 	}
 
-	// Every row as it was read, with its node_index; a name a label left is '' (NULL in a typed
-	// tree), as read_newick names an unlabeled node.
+	// Every row as it was read, with its node_index; a name a label left is '', as read_newick
+	// names an unlabeled node.
 	state->rows.reserve(n);
 	for (uint32_t v = 0; v < n; v++) {
 		const uint32_t parent = tree.index.parent(v);
