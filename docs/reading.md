@@ -148,7 +148,7 @@ A malformed record, a file that ends inside a FASTQ record, a truncated or corru
 
 #### Memory and parallel reads
 
-The reader streams records from each file rather than loading it whole. Rows come out in groups of up to 2,048 records. `max_batch_bytes` is a positive formatted byte size such as `'256MiB'` or `'2GB'`. A group closes early once the uncompressed bytes of its read IDs, comments, sequences and qualities reach it. This bounds memory for large records such as assembled genomes. With short reads, a group reaches 2,048 records long before the cap.
+The reader streams records from each file rather than loading it whole. Rows come out in groups of up to 2,048 records. `max_batch_bytes`, a positive formatted byte size such as `'256MiB'` or `'2GB'`, also closes a group early: a record that would take the group's bytes past it waits for the next group, so only a group of one record passes the limit. `NULL` takes the default, 64 MiB. Here a record counts the uncompressed bytes of its read IDs, comments, sequences and qualities. Other readers that take `max_batch_bytes` group their rows the same way, and their sections say what a record counts. This bounds memory for large records such as assembled genomes. With short reads, a group reaches 2,048 records long before the cap.
 
 The reader uses one thread per file or file pair, up to DuckDB's `threads` setting. It reads stdin on one thread.
 
@@ -237,7 +237,7 @@ SELECT * FROM 'alignments.bam';
 - `reference_lengths` (VARCHAR, optional): Table or view name containing reference sequences for headerless SAM files. Must have at least 2 columns: first column = reference name (VARCHAR, BIGINT or UUID, matched as its text (BIGINT in decimal, UUID in the lowercase hyphenated form)), second column = reference length (INTEGER/BIGINT). Column names don't matter. Views are fully supported and can include computed columns.
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
 - `include_seq_qual` (BOOLEAN, optional, default false): Add sequence and quality score columns to output. When enabled, primary alignments (non-secondary, non-supplementary) and unmapped reads must have SEQ data or an error will be raised; a QUAL of `*` gives an empty `qual`.
-- `max_batch_bytes` (VARCHAR, optional, default `'64MiB'`): Set the soft limit on the bytes of the records produced at a time, a positive formatted byte size such as `'256MiB'`. See Behavior, below.
+- `max_batch_bytes` (VARCHAR, optional, default `'64MiB'`): Set the limit on the bytes a group of rows counts, as for `read_fastx` ([Memory and parallel reads](#memory-and-parallel-reads)). Behavior, below, says what a record counts.
 
 **Output schema includes:**
 
@@ -255,18 +255,17 @@ SELECT * FROM 'alignments.bam';
 - Supports gzip-compressed SAM files
 - Supports stdin input using `-` or `/dev/stdin` (single file only, not in arrays)
 - Reads files in parallel, one thread per file, up to DuckDB's `threads` setting; stdin is read on one thread
-- Rows come out in groups of up to 2,048 records. A group closes early once its records' bytes reach
-  `max_batch_bytes`, and a record that would take it past the limit waits for the next group, so only a group of one
-  record passes the limit. A record counts the variable-length part of its BAM record as htslib holds it, without its
-  bases and qualities: its name with its terminating NUL, padded to a multiple of 4 bytes, 4 bytes a CIGAR operation,
-  and every tag in BAM's binary encoding, returned as a column or not. With `include_seq_qual` it also counts a byte a
-  base for its bases and one for its qualities, a record whose QUAL is `*` included. Without `include_seq_qual`,
-  groups of short records reach 2,048 records long before the limit; with it, the limit bounds memory for long reads.
-  Large per-base tags, such as PacBio kinetics, can close groups early even without it, when a group's records
-  average more than about 32 KiB of tags at the default limit.
-- Output order, and the memory it costs to keep it while reading several files, are as for `read_fastx`
+- Rows come out in groups of up to 2,048 records, which `max_batch_bytes` closes early; the groups, the output order,
+  and the memory it costs to keep that order while reading several files are as for `read_fastx`
   ([Memory and parallel reads](#memory-and-parallel-reads)). Which `COPY` formats keep that order is in
   [Writing](writing.md).
+- A record counts the bytes htslib holds for its name, CIGAR and tags: its name with its terminating NUL, padded to a
+  multiple of 4 bytes, 4 bytes a CIGAR operation, and every tag in BAM's binary encoding, returned as a column or not.
+  With `include_seq_qual` it also counts a byte a base for its bases, and a byte a base for its qualities when it has
+  them (a QUAL of `*` counts none). Without `include_seq_qual`, groups of short records reach 2,048 records long
+  before the limit; with it, the limit bounds memory for long reads. Large per-base tags, such as PacBio kinetics, can
+  close groups early even without it, when a group's records average more than about 32 KiB of tags at the default
+  limit.
 - For headerless SAM files, provide reference information via `reference_lengths` parameter
 
 **Examples:**
@@ -390,7 +389,7 @@ SELECT * FROM read_sequences_sam('runs/*.bam', include_filepath = true);
 | --- | --- | --- | --- |
 | `filename` | `VARCHAR` or `VARCHAR[]` | Required | Path, glob, or list of paths, as `read_alignments` takes them. `-` or `/dev/stdin` reads standard input, as the only path. |
 | `include_filepath` | `BOOLEAN` | `false` | Include the source path. |
-| `max_batch_bytes` | `VARCHAR` | `'64MiB'` | Set the soft limit on the bytes of the records produced at a time, a positive formatted byte size such as `'256MiB'`. |
+| `max_batch_bytes` | `VARCHAR` | `'64MiB'` | Set the limit on the bytes a group of rows counts, as for `read_fastx` ([Memory and parallel reads](#memory-and-parallel-reads)). Behavior, below, says what a record counts. |
 
 **Output columns:** those of `read_fastx`. `sequence_index` counts from 1 in each file, `read_id` is the record's
 QNAME, `sequence1` its SEQ, and `qual1` its raw Phred scores, or `NULL` for a record whose QUAL is `*`. `comment`,
@@ -403,15 +402,15 @@ QNAME, `sequence1` its SEQ, and `qual1` its raw Phred scores, or `NULL` for a re
 - Returns SEQ and QUAL as stored. For a reverse-strand alignment (flag 0x10) that is the reverse complement of the
   read as sequenced, with its qualities reversed; a hard-clipped alignment holds only part of the read; and each
   record of a pair is a row of its own, with `sequence2` `NULL`.
-- Rows come out in groups of up to 2,048 records. A group closes early once the bytes of its read IDs, sequences and
-  qualities reach `max_batch_bytes`, and a record that would take it past the limit waits for the next group, so only
-  a group of one record passes the limit. This bounds memory for long reads and assemblies stored as uBAM.
+- Rows come out in groups of up to 2,048 records, which `max_batch_bytes` closes early; the groups, the output order,
+  and the memory it costs to keep that order while reading several files are as for `read_fastx`
+  ([Memory and parallel reads](#memory-and-parallel-reads)). Which `COPY` formats keep that order is in
+  [Writing](writing.md).
+- A record counts the bytes of its read ID and bases, and a byte a base for its qualities when it has them. This
+  bounds memory for long reads and assemblies stored as uBAM.
 - Reads files in parallel, one thread per file, up to DuckDB's `threads` setting. stdin is read on one thread. A
   single file, other than stdin, is read with an htslib pool of one thread fewer than `threads`, at most four, and
   none when `threads` is below 3.
-- Output order, and the memory it costs to keep it while reading several files, are as for `read_fastx`
-  ([Memory and parallel reads](#memory-and-parallel-reads)). Which `COPY` formats keep that order is in
-  [Writing](writing.md).
 
 ### PAF
 
