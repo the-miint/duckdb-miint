@@ -94,7 +94,12 @@ unique_ptr<FunctionData> ReadAlignmentsTableFunction::Bind(ClientContext &contex
 		include_seq_qual = seq_param->second.GetValue<bool>();
 	}
 
-	auto data = duckdb::make_uniq<Data>(sam_paths, reference_lengths_table, include_filepath, include_seq_qual);
+	uint64_t max_batch_bytes = ParseMaxBatchBytesParameter(input.named_parameters);
+
+	ScanBatchIndex::KeepForSeveralFiles(input.table_function, sam_paths.size());
+
+	auto data = duckdb::make_uniq<Data>(sam_paths, reference_lengths_table, include_filepath, include_seq_qual,
+	                                    max_batch_bytes);
 	for (auto &name : data->names) {
 		names.emplace_back(name);
 	}
@@ -196,15 +201,18 @@ void ReadAlignmentsTableFunction::Execute(ClientContext &context, TableFunctionI
 				local_state.current_file_idx = global_state.next_file_idx;
 				global_state.next_file_idx++;
 				local_state.has_file = true;
+				local_state.file_chunks = 0;
 			} // Lock released before I/O
 
 			// Open reader without holding the lock — safe because this thread
-			// has exclusive ownership of the claimed file index
+			// has exclusive ownership of the claimed file index, and readers is
+			// sized once, in GlobalState's constructor
 			global_state.OpenReader(local_state.current_file_idx);
 		}
 
 		// Read from claimed file (no lock needed - exclusive access)
-		batch = global_state.readers[local_state.current_file_idx]->read(STANDARD_VECTOR_SIZE);
+		batch =
+		    global_state.readers[local_state.current_file_idx]->read(STANDARD_VECTOR_SIZE, bind_data.max_batch_bytes);
 		current_filepath = global_state.filepaths[local_state.current_file_idx];
 
 		// If this file is exhausted, release it and try to claim another
@@ -216,6 +224,10 @@ void ReadAlignmentsTableFunction::Execute(ClientContext &context, TableFunctionI
 		// Got data, break out of loop
 		break;
 	}
+
+	// Files are claimed in increasing order, and a chunk never spans two, as ScanBatchIndex requires.
+	local_state.batch_index =
+	    ScanBatchIndex::Index(local_state.current_file_idx, local_state.file_chunks++, global_state.batch_stride);
 
 	// Set result vectors by directly copying from SOA batch
 	size_t field_idx = 0;
@@ -255,11 +267,18 @@ void ReadAlignmentsTableFunction::Execute(ClientContext &context, TableFunctionI
 	output.SetChildCardinality(batch.size());
 }
 
+OperatorPartitionData ReadAlignmentsTableFunction::GetPartitionData(ClientContext &context,
+                                                                    TableFunctionGetPartitionInput &input) {
+	return ScanBatchIndex::PartitionData(input, input.local_state->Cast<LocalState>().batch_index);
+}
+
 TableFunction ReadAlignmentsTableFunction::GetFunction() {
 	auto tf = TableFunction("read_alignments", {LogicalType::ANY}, Execute, Bind, InitGlobal, InitLocal);
 	AddNamedParameter(tf, "reference_lengths", LogicalType::ANY);
 	AddNamedParameter(tf, "include_filepath", LogicalType::BOOLEAN);
 	AddNamedParameter(tf, "include_seq_qual", LogicalType::BOOLEAN);
+	AddNamedParameter(tf, "max_batch_bytes", LogicalType::VARCHAR);
+	tf.get_partition_data = GetPartitionData;
 	return tf;
 }
 
@@ -267,11 +286,9 @@ void ReadAlignmentsTableFunction::Register(ExtensionLoader &loader) {
 	// Register the main function
 	loader.RegisterFunction(GetFunction());
 
-	// Register backward compatibility alias
-	auto read_sam_alias = TableFunction("read_sam", {LogicalType::ANY}, Execute, Bind, InitGlobal, InitLocal);
-	AddNamedParameter(read_sam_alias, "reference_lengths", LogicalType::ANY);
-	AddNamedParameter(read_sam_alias, "include_filepath", LogicalType::BOOLEAN);
-	AddNamedParameter(read_sam_alias, "include_seq_qual", LogicalType::BOOLEAN);
+	// Register backward compatibility alias: the same function under its older name
+	auto read_sam_alias = GetFunction();
+	read_sam_alias.name = "read_sam";
 	loader.RegisterFunction(read_sam_alias);
 }
 

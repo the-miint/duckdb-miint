@@ -236,7 +236,8 @@ SELECT * FROM 'alignments.bam';
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `reference_lengths` (VARCHAR, optional): Table or view name containing reference sequences for headerless SAM files. Must have at least 2 columns: first column = reference name (VARCHAR, BIGINT or UUID, matched as its text (BIGINT in decimal, UUID in the lowercase hyphenated form)), second column = reference length (INTEGER/BIGINT). Column names don't matter. Views are fully supported and can include computed columns.
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
-- `include_seq_qual` (BOOLEAN, optional, default false): Add sequence and quality score columns to output. When enabled, primary alignments (non-secondary, non-supplementary) and unmapped reads must have SEQ/QUAL data or an error will be raised.
+- `include_seq_qual` (BOOLEAN, optional, default false): Add sequence and quality score columns to output. When enabled, primary alignments (non-secondary, non-supplementary) and unmapped reads must have SEQ data or an error will be raised; a QUAL of `*` gives an empty `qual`.
+- `max_batch_bytes` (VARCHAR, optional, default `'64MiB'`): Set the soft limit on the bytes of the records produced at a time, a positive formatted byte size such as `'256MiB'`. See Behavior, below.
 
 **Output schema includes:**
 
@@ -254,6 +255,18 @@ SELECT * FROM 'alignments.bam';
 - Supports gzip-compressed SAM files
 - Supports stdin input using `-` or `/dev/stdin` (single file only, not in arrays)
 - Reads files in parallel, one thread per file, up to DuckDB's `threads` setting; stdin is read on one thread
+- Rows come out in groups of up to 2,048 records. A group closes early once its records' bytes reach
+  `max_batch_bytes`, and a record that would take it past the limit waits for the next group, so only a group of one
+  record passes the limit. A record counts the variable-length part of its BAM record as htslib holds it, without its
+  bases and qualities: its name with its terminating NUL, padded to a multiple of 4 bytes, 4 bytes a CIGAR operation,
+  and every tag in BAM's binary encoding, returned as a column or not. With `include_seq_qual` it also counts a byte a
+  base for its bases and one for its qualities, a record whose QUAL is `*` included. Without `include_seq_qual`,
+  groups of short records reach 2,048 records long before the limit; with it, the limit bounds memory for long reads.
+  Large per-base tags, such as PacBio kinetics, can close groups early even without it, when a group's records
+  average more than about 32 KiB of tags at the default limit.
+- Output order, and the memory it costs to keep it while reading several files, are as for `read_fastx`
+  ([Memory and parallel reads](#memory-and-parallel-reads)). Which `COPY` formats keep that order is in
+  [Writing](writing.md).
 - For headerless SAM files, provide reference information via `reference_lengths` parameter
 
 **Examples:**
@@ -300,7 +313,7 @@ SELECT * FROM read_alignments('/dev/stdin');
 CREATE TABLE refs AS SELECT 'chr1' AS name, 248956422 AS length;
 SELECT * FROM read_alignments('-', reference_lengths='refs');
 
--- Backward compatible: read_sam still works
+-- Backward compatible: read_sam is the same function, with the same parameters
 SELECT * FROM read_sam('alignments.sam');
 ```
 
