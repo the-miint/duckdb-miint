@@ -3,6 +3,7 @@
 #include "SAMRecord.hpp"
 #include "remote_file_helper.hpp"
 #include "hfile_duckdb.hpp"
+#include "scan_batch_index.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/typedefs.hpp"
@@ -23,15 +24,16 @@ public:
 		std::optional<std::string> reference_lengths_table;
 		bool include_filepath;
 		bool include_seq_qual;
+		uint64_t max_batch_bytes;
 
 		std::vector<std::string> names;
 		std::vector<LogicalType> types;
 		std::vector<miint::SAMRecordField> fields;
 
 		explicit Data(const std::vector<std::string> &paths, const std::optional<std::string> &ref_table,
-		              bool include_fp, bool include_sq)
+		              bool include_fp, bool include_sq, uint64_t max_bytes)
 		    : sam_paths(paths), reference_lengths_table(ref_table), include_filepath(include_fp),
-		      include_seq_qual(include_sq),
+		      include_seq_qual(include_sq), max_batch_bytes(max_bytes),
 		      names({"read_id", "flags",          "reference",     "position",        "stop_position", "mapq",
 		             "cigar",   "mate_reference", "mate_position", "template_length", "tag_as",        "tag_xs",
 		             "tag_ys",  "tag_xn",         "tag_xm",        "tag_xo",          "tag_xg",        "tag_nm",
@@ -91,6 +93,7 @@ public:
 		FileSystem &fs;
 		std::optional<std::unordered_map<std::string, uint64_t>> ref_lengths;
 		bool include_seq_qual;
+		idx_t batch_stride;
 
 		idx_t MaxThreads() const override {
 			return filepaths.size();
@@ -99,12 +102,13 @@ public:
 		GlobalState(const std::vector<std::string> &paths, FileSystem &fs,
 		            std::optional<std::unordered_map<std::string, uint64_t>> ref_lengths, bool include_seq_qual)
 		    : filepaths(paths), next_file_idx(0), fs(fs), ref_lengths(std::move(ref_lengths)),
-		      include_seq_qual(include_seq_qual) {
+		      include_seq_qual(include_seq_qual), batch_stride(ScanBatchIndex::Stride(paths.size())) {
 			// Pre-allocate slots but don't open connections yet
 			readers.resize(paths.size());
 		}
 
-		// Open reader for a specific file index. Called under lock when a thread claims the file.
+		// Open reader for a specific file index. Called without the lock, after a thread claims the file (Execute says
+		// why that is safe).
 		void OpenReader(size_t file_idx) {
 			if (readers[file_idx]) {
 				return; // Already opened
@@ -136,8 +140,11 @@ public:
 	struct LocalState : public LocalTableFunctionState {
 		size_t current_file_idx;
 		bool has_file;
+		// Chunks emitted from the current file, and the batch index of the last chunk emitted.
+		idx_t file_chunks;
+		idx_t batch_index;
 
-		LocalState() : current_file_idx(0), has_file(false) {
+		LocalState() : current_file_idx(0), has_file(false), file_chunks(0), batch_index(0) {
 		}
 	};
 
@@ -150,6 +157,8 @@ public:
 	                                                     GlobalTableFunctionState *global_state);
 
 	static void Execute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
+
+	static OperatorPartitionData GetPartitionData(ClientContext &context, TableFunctionGetPartitionInput &input);
 
 	static TableFunction GetFunction();
 	static void Register(ExtensionLoader &loader);

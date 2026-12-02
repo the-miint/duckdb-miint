@@ -98,15 +98,11 @@ public:
 		// Chunks emitted from the current file, and the batch index of the last chunk emitted.
 		idx_t file_chunks;
 		idx_t batch_index;
-		// The read the last chunk held back, because it would have taken that chunk past max_batch_bytes; the next
-		// chunk starts with it. It points into the current file's reader, valid until that reader reads again, and
-		// only this thread reads that file.
-		const bam1_t *held_read;
 		// Reused across Execute calls to accumulate one chunk's raw quality bytes before a
 		// single bulk copy into the qual1 LIST child (avoids per-record heap allocation).
 		std::vector<uint8_t> qual_scratch;
 
-		LocalState() : current_file_idx(0), has_file(false), file_chunks(0), batch_index(0), held_read(nullptr) {
+		LocalState() : current_file_idx(0), has_file(false), file_chunks(0), batch_index(0) {
 		}
 	};
 

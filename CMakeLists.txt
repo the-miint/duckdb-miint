@@ -752,14 +752,16 @@ if(BUILD_UNITTESTS)
     test/cpp/test_CopySequenceOrder.cpp
     test/cpp/test_ReadFastxBatchIndex.cpp
     test/cpp/test_ReadSequencesSamBatchIndex.cpp
+    test/cpp/test_ReadAlignmentsBatchIndex.cpp
     test/cpp/test_ReadSraHttpStatus.cpp)
-  # They include SequenceReader.hpp and hfile_duckdb.hpp, whose declarations
+  # They include SequenceReader.hpp or hfile_duckdb.hpp, whose declarations
   # depend on MIINT_STATIC_BUILD: compiled as the miint they link was, or the
   # two disagree on the classes.
   set_source_files_properties(
     test/cpp/test_ReadFastxBatchIndex.cpp
-    test/cpp/test_ReadSequencesSamBatchIndex.cpp PROPERTIES COMPILE_DEFINITIONS
-                                                            MIINT_STATIC_BUILD)
+    test/cpp/test_ReadSequencesSamBatchIndex.cpp
+    test/cpp/test_ReadAlignmentsBatchIndex.cpp
+    PROPERTIES COMPILE_DEFINITIONS MIINT_STATIC_BUILD)
   target_link_libraries(tests_duckdb Catch2::Catch2WithMain duckdb_static)
   link_extension_libraries(tests_duckdb "")
   # These set RLIMIT_FSIZE, so POSIX only
