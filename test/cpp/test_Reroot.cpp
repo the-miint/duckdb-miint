@@ -19,19 +19,23 @@
 // Rerooting turns an arbitrarily rooted tree into one rooted where its taxonomy says it should be
 // (tax2tree's reroot, t2t/util.py:97-135 at b737947), before decoration names its clades. The root
 // goes on one edge, chosen by a set of tips: the edge above their lowest common ancestor. Rerooting
-// changes nothing a tree measures: every tip-to-tip path keeps its length and the unrooted splits
-// stay the same, so these tests hold reroot to those invariants on random trees as well as to the
-// rules for what moves. Names stay on nodes (tax2tree moves them with edges): a node keeps its name
-// only while it spans the same tips, so the nodes on the reversed path, which now span other tips,
-// lose theirs. Lengths and edge ids follow edges, so a placement made on the input still finds its
-// edge.
+// changes nothing a tree measures: every tip-to-tip path keeps its length (when its lengths are
+// known: a splice counts a missing one as 0) and the unrooted splits stay the same, so these tests
+// hold reroot to those invariants on random trees, whose lengths are known, as well as to the rules
+// for what moves. Names stay on nodes (tax2tree moves them with edges): a node keeps its name only
+// while it spans the same tips, so the nodes on the reversed path, which now span other tips, lose
+// theirs. Lengths and edge ids follow edges.
 
 using Catch::Matchers::ContainsSubstring;
 using miint::NewickTree;
 using miint::NodeInput;
+using miint::test::arrays_of;
 using miint::test::CheckNodes;
 using miint::test::Expected;
+using miint::test::naive_lca;
+using miint::test::naive_root_distance;
 using miint::test::SameLength;
+using miint::test::TreeArrays;
 
 namespace {
 
@@ -333,25 +337,13 @@ TEST_CASE("reroot matches targets to tip names", "[NewickTree][reroot]") {
 
 namespace {
 
-uint32_t Lca(const NewickTree &tree, const std::vector<uint32_t> &nodes) {
-	std::vector<uint32_t> path;
-	for (uint32_t v = nodes.front(); v != kRoot; v = tree.parent(v)) {
-		path.push_back(v);
+// The LCA of a set of nodes.
+uint32_t Lca(const TreeArrays &t, const std::vector<uint32_t> &nodes) {
+	uint32_t lca = nodes.front();
+	for (const uint32_t v : nodes) {
+		lca = naive_lca(t, lca, v);
 	}
-	std::reverse(path.begin(), path.end()); // root first
-	size_t depth = path.size();
-	for (const uint32_t node : nodes) {
-		std::unordered_set<uint32_t> above;
-		for (uint32_t v = node; v != kRoot; v = tree.parent(v)) {
-			above.insert(v);
-		}
-		size_t d = 0;
-		while (d < depth && above.count(path[d])) {
-			d++;
-		}
-		depth = d;
-	}
-	return path[depth - 1];
+	return lca;
 }
 
 std::vector<uint32_t> TipsBelow(const NewickTree &tree, uint32_t node) {
@@ -370,17 +362,8 @@ std::vector<uint32_t> TipsBelow(const NewickTree &tree, uint32_t node) {
 	return out;
 }
 
-// The root's own length is no edge's, whatever it holds.
-double RootDistance(const NewickTree &tree, uint32_t v) {
-	double d = 0.0;
-	for (; tree.parent(v) != kRoot; v = tree.parent(v)) {
-		d += tree.branch_length(v);
-	}
-	return d;
-}
-
-double TipDistance(const NewickTree &tree, uint32_t a, uint32_t b) {
-	return RootDistance(tree, a) + RootDistance(tree, b) - 2.0 * RootDistance(tree, Lca(tree, {a, b}));
+double TipDistance(const TreeArrays &t, uint32_t a, uint32_t b) {
+	return naive_root_distance(t, a) + naive_root_distance(t, b) - 2.0 * naive_root_distance(t, naive_lca(t, a, b));
 }
 
 std::map<std::string, uint32_t> TipsByName(const NewickTree &tree) {
@@ -456,14 +439,15 @@ void CheckReroot(const NewickTree &tree, const std::vector<uint32_t> &target_tip
 	}
 
 	// The edge: above the targets' LCA, or the other tips' when that is the root.
-	const uint32_t root = Lca(tree, all_tips);
-	uint32_t edge = Lca(tree, target_tips);
+	const auto arrays = arrays_of(tree);
+	const uint32_t root = Lca(arrays, all_tips);
+	uint32_t edge = Lca(arrays, target_tips);
 	std::set<uint32_t> side;
 	if (edge != root) {
 		const auto below = TipsBelow(tree, edge);
 		side.insert(below.begin(), below.end());
 	} else {
-		edge = Lca(tree, others);
+		edge = Lca(arrays, others);
 		if (edge == root) {
 			CHECK_THROWS_WITH(tree.reroot(names, true, false), ContainsSubstring("both the root"));
 			return;
@@ -597,11 +581,12 @@ void CheckReroot(const NewickTree &tree, const std::vector<uint32_t> &target_tip
 		REQUIRE(tips_out.count(tip.first));
 		tip_names.push_back(tip.first);
 	}
+	const auto out_arrays = arrays_of(out);
 	const size_t step = std::max<size_t>(1, tip_names.size() / 25);
 	for (size_t i = 0; i < tip_names.size(); i += step) {
 		for (size_t k = i + 1; k < tip_names.size(); k++) {
-			const double before = TipDistance(tree, tips_in.at(tip_names[i]), tips_in.at(tip_names[k]));
-			const double after = TipDistance(out, tips_out.at(tip_names[i]), tips_out.at(tip_names[k]));
+			const double before = TipDistance(arrays, tips_in.at(tip_names[i]), tips_in.at(tip_names[k]));
+			const double after = TipDistance(out_arrays, tips_out.at(tip_names[i]), tips_out.at(tip_names[k]));
 			INFO(tip_names[i] << " to " << tip_names[k]);
 			CHECK(std::abs(before - after) <= 1e-9 * (1.0 + std::abs(before)));
 		}
@@ -665,10 +650,11 @@ TEST_CASE("reroot on random trees", "[NewickTree][reroot]") {
 			// A clade, its complement, a random set and one tip; most random sets are no clade, so
 			// they exercise allow_nonmonophyletic, and complements often span the root.
 			std::vector<std::vector<uint32_t>> target_sets;
-			const uint32_t all = Lca(tree, tips);
+			const auto shape = arrays_of(tree);
+			const uint32_t all = Lca(shape, tips);
 			std::vector<uint32_t> below_all;
 			for (uint32_t v = 0; v < n; v++) {
-				if (v != all && Lca(tree, {v, all}) == all) {
+				if (v != all && naive_lca(shape, v, all) == all) {
 					below_all.push_back(v);
 				}
 			}

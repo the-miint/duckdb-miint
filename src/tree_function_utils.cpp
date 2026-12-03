@@ -12,6 +12,7 @@
 #include "duckdb/parser/keyword_helper.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_set>
@@ -76,6 +77,22 @@ void ReadRelation(ClientContext &context, const char *fn, const std::string &rel
 	if (stream->HasError()) {
 		throw InvalidInputException("%s: failed to read '%s': %s", fn, relation, stream->GetError());
 	}
+}
+
+LogicalType BindIdColumn(ClientContext &context, const char *fn, const std::string &relation, const char *kind,
+                         const char *column, const std::string &values) {
+	std::string entity = kind;
+	entity[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(entity[0])));
+	const auto columns = GetTableOrViewColumns(context, relation, entity);
+	LogicalType type;
+	if (!FindColumnType(columns, column, type)) {
+		throw BinderException("%s: %s '%s' has no '%s' column", fn, kind, relation, column);
+	}
+	// Matched by text, so any id type names a tip, whatever the tree's.
+	if (!IsAllowedIdType(type)) {
+		throw BinderException("%s: %s must be %s, but they are %s", fn, values, AllowedIdTypeList(), type.ToString());
+	}
+	return type;
 }
 
 std::set<std::string> ReadIdTexts(ClientContext &context, const char *fn, const std::string &relation,

@@ -56,16 +56,23 @@ inline void CheckNodes(const NewickTree &tree, const std::vector<Expected> &expe
 	}
 }
 
+// A parsed Newick tree's parents and lengths.
+inline TreeArrays arrays_of(const NewickTree &tree) {
+	const uint32_t n = static_cast<uint32_t>(tree.num_nodes());
+	TreeArrays t;
+	t.parent.resize(n);
+	t.length.resize(n);
+	for (uint32_t v = 0; v < n; ++v) {
+		t.parent[v] = tree.parent(v);
+		t.length[v] = tree.branch_length(v);
+	}
+	return t;
+}
+
 // The index of a parsed Newick tree, through the same validation as any other input.
 inline TreeIndex index_of(const NewickTree &tree) {
-	const uint32_t n = static_cast<uint32_t>(tree.num_nodes());
-	std::vector<uint32_t> parent(n);
-	std::vector<double> length(n);
-	for (uint32_t v = 0; v < n; ++v) {
-		parent[v] = tree.parent(v);
-		length[v] = tree.branch_length(v);
-	}
-	return TreeIndex::Build(parent, length);
+	const auto t = arrays_of(tree);
+	return TreeIndex::Build(t.parent, t.length);
 }
 
 // ---------------------------------------------------------------------------

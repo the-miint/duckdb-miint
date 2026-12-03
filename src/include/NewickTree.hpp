@@ -322,7 +322,7 @@ public:
 	// ========================================================================
 
 	// Return a new tree rooted on one edge, chosen by the tips named in `target_names` (tax2tree's
-	// reroot, util.py:97-135 at b737947, with the differences below). "The root" here is the
+	// reroot, t2t/util.py:97-135 at b737947, with the differences below). "The root" here is the
 	// lowest common ancestor of every tip; the single-child nodes above it, if any, are dropped.
 	//
 	// - The edge: the one above the targets' LCA; when that LCA is the root, the one above the LCA

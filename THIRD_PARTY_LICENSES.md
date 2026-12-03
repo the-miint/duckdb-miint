@@ -1932,7 +1932,8 @@ The reference for miint's taxonomy decoration. `src/TaxonomyDecorator.cpp`
 reimplements its algorithms from `t2t/nlevel.py` (name placement, backfill,
 promotion, lineage emission, and `promote_to_multifurcation`);
 `NewickTree::insert_name_holders` (`src/NewickTree.cpp`) follows its
-`_add_nameholders` (`scripts/t2t`); and the default bad-name tokens in
+`_add_nameholders` (`scripts/t2t`); `NewickTree::reroot` (`src/NewickTree.cpp`)
+follows its `reroot` (`t2t/util.py`); and the default bad-name tokens in
 `src/TaxonomyStore.cpp` are its `BAD_NAMES` list, in its order. Executed at
 `b737947` to generate the committed goldens under `data/tax2tree/` that
 `test/cpp/test_TaxonomyDecoratorParity.cpp` reads; each folder's

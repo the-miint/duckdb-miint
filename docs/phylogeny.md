@@ -188,8 +188,8 @@ SELECT * FROM tree_reroot('backbone', 'archaea');
 - **The new root** halves the edge. It has no name (`''` in a VARCHAR tree, NULL in a BIGINT or UUID tree), a NULL `branch_length` and a NULL `label`. The lower half keeps the edge's `edge_id`; a NULL length stays NULL on both halves.
 - **The path** from the edge's upper end up to the old root is reversed. Each edge on it keeps its length and `edge_id`, which move to the node at its new child end. Names and labels stay on nodes, and each node on the path now spans other tips, so it loses its name and its `label`. That includes a node with one child directly above the tips' LCA, such as a name-holder above a named tip, so reroot before inserting name-holders. No node off the path loses its name or `label`.
 - **The old root**, left with one child, is spliced out: that child keeps its `edge_id` and takes the two lengths summed, a NULL one counted as 0 unless both are NULL. An old root with three or more children stays. Every other node with one child stays, name-holders included.
-- **Edge ids.** When every node from the root down has an `edge_id` (the dropped nodes above it do not count), the upper half of the split edge gets the largest `edge_id` plus 1 and the new root the largest plus 2, so a backbone numbered on every node, as krepp requires, stays so. The number of an edge the splice or the drop removes is not used again. When any other node has no `edge_id`, the new ones are NULL.
-- **What stays the same.** Every path between two tips keeps its length, and the tree's unrooted splits are unchanged.
+- **Edge ids.** When every node from the root down has an `edge_id` (the dropped nodes above it do not count), the upper half of the split edge gets the largest `edge_id` plus 1 and the new root the largest plus 2, so a backbone numbered on every node stays so, as krepp needs: it takes `{N}` on every node or on none. The number of an edge the splice or the drop removes is not used again. When any other node has no `edge_id`, the new ones are NULL.
+- **What stays the same.** The tree's unrooted splits are unchanged, and so is the length of every path between two tips, unless exactly one of the old root's two edges has no length: the splice counts that one as 0, so a path across it, which had no length, gets one.
 - **Numbering.** The input's nodes keep their order, renumbered densely without the removed ones, and the new root is last. On an input numbered in postorder, as `read_newick` numbers it, each node on the reversed path is numbered before the node now below it, so the output is not.
 
 **Reroot before placing.** A placement names an edge by its `edge_id` and a position along it, and rerooting changes edges: it halves one, and joins the old root's two edges into one, which keeps only one of their `edge_id`s. Build the krepp index and place reads on the rerooted tree.
@@ -199,6 +199,7 @@ SELECT * FROM tree_reroot('backbone', 'archaea');
 **Differences from tax2tree.**
 
 - Names stay on nodes, and the nodes on the reversed path lose theirs; tax2tree moves names with edges.
+- A split edge with no length has none on either half; tax2tree gives the upper half 0.
 - Only the old root is spliced out; tax2tree removes every node with one child, name-holders included.
 - New edge ids only on a tree numbered on every node; tax2tree numbers every node without one.
 - When the tips' LCA is the root, the other tips' LCA chooses the edge; tax2tree fails. Its command line's `--out-of-target` first roots on up to ten tips of the root's largest clade.

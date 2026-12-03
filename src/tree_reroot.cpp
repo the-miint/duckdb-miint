@@ -1,14 +1,12 @@
 #include "tree_reroot.hpp"
 
 #include "catalog_utils.hpp"
-#include "id_column_utils.hpp"
 #include "miint_function_reference.hpp"
 #include "miint_named_parameter.hpp"
 #include "tree_function_utils.hpp"
 #include "tree_table_reader.hpp"
 
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
@@ -42,16 +40,7 @@ unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &in
 	// Schemas only: no rows are read until InitGlobal (docs/internals/architecture.md).
 	auto columns = BindTreeOutput(context, kFn, tree, return_types, names);
 	RejectTreeAs(kFn, tree, tips, "pass the tips as a relation of their own");
-	const auto tip_columns = GetTableOrViewColumns(context, tips, "Tips table");
-	LogicalType tips_type;
-	if (!FindColumnType(tip_columns, "name", tips_type)) {
-		throw BinderException("%s: tips table '%s' has no 'name' column", kFn, tips);
-	}
-	// Matched by text, so any id type names a tip, whatever the tree's.
-	if (!IsAllowedIdType(tips_type)) {
-		throw BinderException("%s: names in the tips table '%s' must be %s, but they are %s", kFn, tips,
-		                      AllowedIdTypeList(), tips_type.ToString());
-	}
+	auto tips_type = BindIdColumn(context, kFn, tips, "tips table", "name", "names in the tips table '" + tips + "'");
 	const bool allow_nonmonophyletic = GetBoolParam(input, "allow_nonmonophyletic", false);
 	const bool ignore_missing = GetBoolParam(input, "ignore_missing", false);
 	return make_uniq<RerootBindData>(std::move(tree), columns, std::move(tips), std::move(tips_type),

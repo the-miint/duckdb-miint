@@ -2,14 +2,12 @@
 
 #include "TaxonomyDecorator.hpp"
 #include "catalog_utils.hpp"
-#include "id_column_utils.hpp"
 #include "miint_function_reference.hpp"
 #include "miint_named_parameter.hpp"
 #include "tree_function_utils.hpp"
 #include "tree_table_reader.hpp"
 
 #include "duckdb/common/exception.hpp"
-#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
@@ -46,16 +44,7 @@ unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &in
 	// Schemas only: no rows are read until InitGlobal (docs/internals/architecture.md).
 	auto columns = BindTree(context, kFn, tree);
 	RejectTreeAs(kFn, tree, fragments, "pass the fragments as a relation of their own");
-	const auto fragment_columns = GetTableOrViewColumns(context, fragments, "Fragments table");
-	LogicalType fragment_type;
-	if (!FindColumnType(fragment_columns, "fragment_id", fragment_type)) {
-		throw BinderException("%s: fragments table '%s' has no 'fragment_id' column", kFn, fragments);
-	}
-	// Matched by text, so any id type names a tip, whatever the tree's.
-	if (!IsAllowedIdType(fragment_type)) {
-		throw BinderException("%s: fragment ids must be %s, but they are %s", kFn, AllowedIdTypeList(),
-		                      fragment_type.ToString());
-	}
+	auto fragment_type = BindIdColumn(context, kFn, fragments, "fragments table", "fragment_id", "fragment ids");
 	const bool ignore_missing = GetBoolParam(input, "ignore_missing", false);
 
 	AddTreeOutputSchema(columns.name_type, columns.has_label, return_types, names);

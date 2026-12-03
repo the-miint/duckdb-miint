@@ -7,7 +7,8 @@ require miint
 # A backbone built or downloaded with an arbitrary root has to be rooted where its taxonomy puts
 # it before decoration names its clades (tax2tree's reroot). The root goes on the edge above the
 # LCA of a set of tips, or, when that LCA is the root, above the LCA of every other tip. Rerooting
-# keeps every tip-to-tip path length and the unrooted splits; lengths and edge ids follow edges,
+# keeps the unrooted splits and, where lengths are known, every tip-to-tip path length; lengths and
+# edge ids follow edges,
 # names stay on nodes, and the nodes on the reversed path, which now span other tips, lose theirs.
 
 # =============================================================================
@@ -53,7 +54,8 @@ edge_id	BIGINT
 parent_index	BIGINT
 is_tip	BOOLEAN
 
-# Why: rerooting changes nothing the tree measures. Every tip-to-tip path keeps its length.
+# Why: rerooting changes nothing the tree measures. With every length known, every tip-to-tip path
+# keeps its length.
 statement ok
 CREATE TABLE rt_out AS SELECT * FROM tree_reroot('rt', 'rt_ab');
 
@@ -372,6 +374,19 @@ SELECT count(*) FROM (
 ----
 0
 
+# And BIGINT tips name a VARCHAR tree's tips by their text: 1 and 2 name the tips '1' and '2'.
+statement ok
+CREATE TABLE rt_digits AS SELECT * REPLACE (CASE name WHEN 'a' THEN '1' WHEN 'b' THEN '2' ELSE name END AS name) FROM rt;
+
+query ITI
+SELECT node_index, name, edge_id FROM tree_reroot('rt_digits', 'rt_big_ab') WHERE node_index IN (0, 1, 2, 8)
+ORDER BY node_index;
+----
+0	1	0
+1	2	1
+2	c	2
+8	(empty)	10
+
 statement ok
 CREATE TABLE rt_uuid AS SELECT node_index,
     CASE WHEN name IS NOT NULL THEN ('00000000-0000-0000-0000-00000000000' || name)::UUID END AS name,
@@ -413,6 +428,18 @@ SELECT count(*) FROM (
     (SELECT * FROM tree_reroot('rt', 'rt_abzz', ignore_missing := true) EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_ab'))
     UNION ALL
     (SELECT * FROM tree_reroot('rt', 'rt_ab') EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_abzz', ignore_missing := true)));
+----
+0
+
+# A name on several rows counts once.
+statement ok
+CREATE TABLE rt_aab AS SELECT * FROM (VALUES ('a'), ('a'), ('b')) AS t(name);
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM tree_reroot('rt', 'rt_aab') EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_ab'))
+    UNION ALL
+    (SELECT * FROM tree_reroot('rt', 'rt_ab') EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_aab')));
 ----
 0
 
