@@ -244,7 +244,8 @@ void AddRepeatDiagnostics(const miint::TreeIndex &tree, const TreeRows &rows,
 	}
 }
 
-// The taxonomy, read and checked (TaxonomyStore's errors, prefixed with `fn`).
+// The taxonomy, read and checked (TaxonomyStore's errors, prefixed with `fn`). Its problems name
+// the relation and point at taxonomy_violations, since the message lists only the first 10.
 miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const DecorateBindData &bind) {
 	std::vector<miint::TaxonomyRow> rows;
 	std::vector<bool> id_null;
@@ -257,6 +258,9 @@ miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const Dec
 	}
 	try {
 		return miint::TaxonomyStore(rows, bind.bad_name_tokens);
+	} catch (const miint::TaxonomyProblemsError &e) {
+		throw InvalidInputException("%s: taxonomy '%s': %s", fn, bind.taxonomy,
+		                            e.Message(" (taxonomy_violations('" + bind.taxonomy + "') lists every one)"));
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: %s", fn, e.what());
 	}

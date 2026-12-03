@@ -99,13 +99,23 @@ struct LineageTruncation {
 // FindMultipleParents finds, and so one taxonomy_violations lists.
 class TaxonomyProblemsError : public std::invalid_argument {
 public:
-	using std::invalid_argument::invalid_argument;
+	// `count` problems, the first of which are `listed`. what() is "taxonomy: " then Message("").
+	TaxonomyProblemsError(size_t count, std::vector<std::string> listed);
+
+	// "<n> problem(s)<note>:", or "<n> problems<note>; the first <k>:" when some are not listed,
+	// then each listed problem on its own line. A caller that knows where the taxonomy came from
+	// says so in `note`.
+	std::string Message(const std::string &note) const;
+
+private:
+	size_t count_;
+	std::vector<std::string> listed_;
 };
 
 // A taxonomy's lineages, validated, cleaned and interned per rank, with each name's parent.
 // Every name has one parent, so walking Parent() from a name gives its one lineage.
 //
-// Construction throws std::invalid_argument from two passes, each giving the number of
+// Construction throws TaxonomyProblemsError from two passes, each giving the number of
 // problems and the first 10 in input order:
 //   1. Rows, all checked before anything is cleaned: a feature_id is empty or repeated; a
 //      rank value is empty, starts or ends with whitespace, starts with a rank prefix
@@ -113,8 +123,8 @@ public:
 //      Any problem stops construction here.
 //   2. Names, over the cleaned lineages: a name is under more than one name at the rank
 //      above it (its parent).
-// It also throws, without a count, for an empty bad-name token, and for more distinct names
-// at one rank than NameId can number.
+// It also throws std::invalid_argument, without a count, for an empty bad-name token, and for
+// more distinct names at one rank than NameId can number.
 //
 // Cleaning, per row: the first rank whose value contains a bad-name token, and every rank
 // below it, become missing; then a lineage missing its domain or its phylum becomes missing
