@@ -1,5 +1,7 @@
 #pragma once
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -22,6 +24,10 @@ bool IsGzipped(const std::string &path);
 
 // Parse include_filepath named parameter (optional BOOLEAN, default false)
 bool ParseIncludeFilepathParameter(const named_argument_map_t &named_parameters);
+
+// Parse the max_batch_bytes named parameter (optional VARCHAR such as '16KB' or '1MiB', default 64 MiB, NULL for the
+// default): the bytes at which a reader closes a chunk, each reader counting a record's bytes by its own rule.
+uint64_t ParseMaxBatchBytesParameter(const named_argument_map_t &named_parameters);
 
 // Row-count estimate for a table function that streams files, so the query optimizer knows
 // roughly how big the scan is. Without one, DuckDB assumes a tiny scan and can pick it as a
@@ -82,6 +88,8 @@ idx_t GetNonNegativeOption(ClientContext &context, const char *name, idx_t if_nu
 // Used by read_fastx, read_alignments, read_sequences_sam, and other table functions.
 
 void SetResultVectorNull(Vector &result_vector);
+// One text cell of a flat output vector: NULL for nullopt.
+void SetResultTextCell(Vector &result_vector, idx_t row, std::optional<std::string_view> text);
 void SetResultVectorString(Vector &result_vector, const std::vector<std::string> &values);
 void SetResultVectorStringNullable(Vector &result_vector, const std::vector<std::string> &values);
 void SetResultVectorFilepath(Vector &result_vector, const std::string &filepath);

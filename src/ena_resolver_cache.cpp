@@ -1,6 +1,7 @@
 #include "ena_resolver_cache.hpp"
 #include "ena_parser.hpp"
 #include <algorithm>
+#include <sstream>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -65,21 +66,47 @@ static constexpr const char *BATCH_FIELDS = "run_accession,sample_accession,expe
                                             "fastq_ftp,fastq_aspera,fastq_bytes,fastq_md5,library_layout,"
                                             "submitted_ftp,submitted_aspera,submitted_bytes,submitted_format";
 
-// Column name on a returned TSV row that matches the input accession for a given type.
-// STUDY-typed inputs are matched against the row's study_accession, etc.
-static int GroupingColumn(ENAAccessionType type, const ENAColumnIndexMap &cols) {
-	switch (type) {
-	case ENAAccessionType::STUDY:
-		return cols.study_accession;
-	case ENAAccessionType::SAMPLE:
-		return cols.sample_accession;
-	case ENAAccessionType::RUN:
-		return cols.run_accession;
-	case ENAAccessionType::EXPERIMENT:
-		return cols.experiment_accession;
-	default:
-		return -1;
+// One batched Portal search for `batch`, all accessions of `type`: the answer's header,
+// and its rows grouped by the input accession each one matches on the type's column
+// (study_accession for STUDY inputs, etc.). Every input accession is a key, with no rows
+// when ENA returned none for it. Rows whose key is empty or names no input are counted
+// in `unmatched` and not kept.
+struct BatchAnswer {
+	std::vector<std::string> column_names;
+	std::unordered_map<std::string, std::vector<std::vector<std::string>>> rows;
+	size_t unmatched = 0;
+};
+
+static BatchAnswer SearchBatch(const ENAFetcher &fetcher, const std::vector<std::string> &batch, ENAAccessionType type,
+                               const std::string &result_type, const std::string &fields) {
+	BatchAnswer answer;
+	for (const auto &acc : batch) {
+		answer.rows[acc]; // ensure every input accession appears, even if no rows match
 	}
+
+	auto parsed = ENAParser::ParseTSV(fetcher(ENAParser::BuildSearchURLBatch(batch, type, result_type, fields)));
+	answer.column_names = std::move(parsed.column_names);
+	if (answer.column_names.empty()) {
+		// Empty body, so no header and no rows: every input accession keeps its empty entry.
+		return answer;
+	}
+	auto group_name = ENAParser::QueryParamForAccessionType(type);
+	auto group_it = std::find(answer.column_names.begin(), answer.column_names.end(), group_name);
+	if (group_it == answer.column_names.end()) {
+		throw std::runtime_error("ENA batched response is missing the expected grouping column '" + group_name +
+		                         "' for the requested accession type (unexpected API response or server error)");
+	}
+	int group_col = static_cast<int>(group_it - answer.column_names.begin());
+
+	for (auto &row : parsed.rows) {
+		auto it = answer.rows.find(ENAColumnIndexMap::Get(row, group_col));
+		if (it == answer.rows.end()) {
+			answer.unmatched++;
+			continue;
+		}
+		it->second.push_back(std::move(row));
+	}
+	return answer;
 }
 
 // Fetch + parse + group one batch of accessions of the same type. Returns a map keyed
@@ -88,45 +115,19 @@ static std::unordered_map<std::string, std::vector<ENARunInfo>> FetchBatch(const
                                                                            const std::vector<std::string> &batch,
                                                                            ENAAccessionType type,
                                                                            const std::string &prefer_format) {
+	// Rows whose grouping key matches no requested accession (unexpected ENA response) are
+	// dropped by SearchBatch: caching them under an unrequested key would consume a cache
+	// slot and could create a false-positive hit in a future query for that accession.
+	auto answer = SearchBatch(fetcher, batch, type, "read_run", BATCH_FIELDS);
+	auto cols = ENAColumnIndexMap::FromHeader(answer.column_names);
+
 	std::unordered_map<std::string, std::vector<ENARunInfo>> out;
-	for (const auto &acc : batch) {
-		out[acc]; // ensure every input accession appears, even if no rows match
-	}
-
-	auto url = ENAParser::BuildSearchURLBatch(batch, type, "read_run", BATCH_FIELDS);
-	auto tsv = fetcher(url);
-	auto parsed = ENAParser::ParseTSV(tsv);
-	if (parsed.column_names.empty()) {
-		// Header-only (or truly empty) TSV — nothing to group. Leave the pre-populated empty
-		// entries in place so callers negative-cache every requested accession.
-		return out;
-	}
-	auto cols = ENAColumnIndexMap::FromHeader(parsed.column_names);
-	int group_col = GroupingColumn(type, cols);
-	if (group_col < 0) {
-		throw std::runtime_error("ENA batched response is missing the expected grouping column for the requested "
-		                         "accession type (unexpected API response or server error)");
-	}
-
-	for (const auto &row : parsed.rows) {
-		auto row_runs = ENARunInfoExtractor::FromTSVRow(row, cols, prefer_format);
-		if (row_runs.empty()) {
-			continue;
-		}
-		std::string grouping_key = ENAColumnIndexMap::Get(row, group_col);
-		if (grouping_key.empty()) {
-			continue;
-		}
-		auto it = out.find(grouping_key);
-		if (it == out.end()) {
-			// Row's grouping key doesn't match any requested accession (unexpected ENA
-			// response). Skip silently — do NOT cache under an unrequested key, since
-			// that would consume a cache slot and could create a false-positive hit in
-			// a future query for that accession.
-			continue;
-		}
-		for (auto &info : row_runs) {
-			it->second.push_back(std::move(info));
+	for (const auto &kv : answer.rows) {
+		auto &acc_runs = out[kv.first];
+		for (const auto &row : kv.second) {
+			for (auto &info : ENARunInfoExtractor::FromTSVRow(row, cols, prefer_format)) {
+				acc_runs.push_back(std::move(info));
+			}
 		}
 	}
 	return out;
@@ -200,6 +201,74 @@ ResolveRunsBatch(const ENAFetcher &fetcher, ENAResolverCache &cache, const std::
 	}
 
 	return result;
+}
+
+// ---- ENAPortalRowStream ----
+
+ENAPortalRowStream::ENAPortalRowStream(ENAFetcher fetcher_p, PerAccessionSearch per_accession_p,
+                                       std::vector<std::string> accessions_p, std::string result_type_p,
+                                       std::string fields_p, size_t max_batch_size_p)
+    : fetcher(std::move(fetcher_p)), per_accession(std::move(per_accession_p)), accessions(std::move(accessions_p)),
+      result_type(std::move(result_type_p)), fields(std::move(fields_p)), max_batch_size(max_batch_size_p) {
+}
+
+bool ENAPortalRowStream::Batchable(const std::string &accession) const {
+	return result_type == "read_run" && ENAParser::DetectAccessionType(accession) == ENAAccessionType::RUN;
+}
+
+// The request's fields with run_accession appended when the caller did not ask for it:
+// the batch's rows are split by it.
+static std::string FieldsWithRunAccession(const std::string &fields) {
+	std::istringstream stream(fields);
+	for (std::string field; std::getline(stream, field, ',');) {
+		if (field == "run_accession") {
+			return fields;
+		}
+	}
+	return fields + ",run_accession";
+}
+
+void ENAPortalRowStream::FetchBatchFrom(size_t start) {
+	std::vector<std::string> batch;
+	std::unordered_set<std::string> in_batch;
+	for (size_t i = start; i < accessions.size() && batch.size() < std::max<size_t>(max_batch_size, 1); i++) {
+		const auto &acc = accessions[i];
+		if (Batchable(acc) && !pending.count(acc) && in_batch.insert(acc).second) {
+			batch.push_back(acc);
+		}
+	}
+	if (batch.size() < 2) {
+		return; // a lone run keeps the single-accession query
+	}
+
+	auto answer = SearchBatch(fetcher, batch, ENAAccessionType::RUN, result_type, FieldsWithRunAccession(fields));
+	if (answer.unmatched > 0) {
+		throw std::runtime_error("ENA batched read_run response has " + std::to_string(answer.unmatched) +
+		                         " row(s) whose run_accession matches no requested run (unexpected API response "
+		                         "or server error)");
+	}
+	for (auto &kv : answer.rows) {
+		pending[kv.first] = ENATSVResult {answer.column_names, std::move(kv.second)};
+	}
+}
+
+bool ENAPortalRowStream::Next(ENATSVResult &out) {
+	if (next_idx >= accessions.size()) {
+		return false;
+	}
+	const auto &acc = accessions[next_idx];
+	if (Batchable(acc) && !pending.count(acc)) {
+		FetchBatchFrom(next_idx);
+	}
+	auto it = pending.find(acc);
+	if (it != pending.end()) {
+		out = std::move(it->second);
+		pending.erase(it); // a later duplicate of this accession is searched again, as per accession
+	} else {
+		out = per_accession(acc);
+	}
+	next_idx++;
+	return true;
 }
 
 } // namespace miint

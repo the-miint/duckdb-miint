@@ -65,6 +65,11 @@ void RejectRelationNameAsLiteral(ClientContext &context, const std::string &func
 // The function name in the message is taken from input.table_function.
 void RejectCTERelationName(TableFunctionBindInput &input, const std::string &relation_name);
 
+// The relation name a table function's positional argument `i` gives, checked by
+// RejectCTERelationName. Throws BinderException "<fn>: the <what> must be a relation name, not NULL"
+// for a NULL argument.
+std::string RelationNameArgument(TableFunctionBindInput &input, idx_t i, const char *fn, const char *what);
+
 // Make the caller's TEMP tables and views resolvable on a helper connection (#193).
 //
 // Every function that takes a relation *by name* reads it through a second

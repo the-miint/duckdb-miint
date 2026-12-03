@@ -20,6 +20,11 @@ served as usual, and count only downloads:
 - /empty/K/<path>: the K-th download of <path> answers HTTP 200 with an empty body.
 - /slow/<path>: a download sends the first 600 bytes of the body, then a byte every
   100 ms.
+Unlike those, /status/CODE/<path> answers every request for <path>, HEADs and range
+GETs included, with HTTP CODE (4xx or 5xx) and a short HTML page, as a server that is
+down (503) or refuses the object (403) does from the first request on.
+/getstatus/CODE/<path> serves HEADs as usual and answers every GET with CODE, as a
+server that fails once the file is open and its reads begin. Neither is counted.
 The downloads are counted for as long as the server runs, so a test that counts them
 needs a server of its own run, as run_tests.sh starts one.
 
@@ -44,6 +49,7 @@ CUT = re.compile(r"/cut/(\d+)(/.*)")
 FAIL = re.compile(r"/fail/(\d+)(/.*)")
 FAULT = re.compile(r"/(?:(?:cut|fail|empty)/\d+|slow)(/.*)")
 EMPTY = re.compile(r"/empty/(\d+)(/.*)")
+STATUS = re.compile(r"/(status|getstatus)/([45]\d\d)(/.*)")
 FAIL_PAGE = b"<!DOCTYPE HTML>\n<html><body>Internal Server Error</body></html>\n"
 SLOW = "/slow"
 SLOW_FIRST_BYTES = 600
@@ -67,11 +73,33 @@ class RangeRequestHandler(http.server.SimpleHTTPRequestHandler):
         if fault:
             self.path = fault[1]
 
+    def _send_status(self):
+        """Answers a /status/CODE/ path, or a GET of a /getstatus/CODE/ path, with that status;
+        False for any other request, with a /getstatus/CODE/ prefix dropped."""
+        status = STATUS.fullmatch(self.path)
+        if not status:
+            return False
+        if status[1] == "getstatus" and self.command == "HEAD":
+            self.path = status[3]
+            return False
+        page = f"<!DOCTYPE HTML>\n<html><body>HTTP {status[2]}</body></html>\n".encode()
+        self.send_response(int(status[2]))
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(page)
+        return True
+
     def do_HEAD(self):
+        if self._send_status():
+            return
         self._drop_fault_prefix()
         super().do_HEAD()
 
     def do_GET(self):
+        if self._send_status():
+            return
         if "Range" in self.headers:
             self._drop_fault_prefix()
             super().do_GET()

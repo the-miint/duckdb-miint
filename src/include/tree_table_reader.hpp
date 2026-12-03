@@ -2,6 +2,7 @@
 
 #include "NewickTree.hpp"
 #include "TreeIndex.hpp"
+#include "catalog_utils.hpp"
 #include "read_newick.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -19,6 +20,8 @@ namespace duckdb {
 // Optional: name (read as text by ReadTreeTable; BindTreeOutput requires VARCHAR, BIGINT or UUID),
 // branch_length (DOUBLE/FLOAT), edge_id (integer)
 void ValidateTreeTableSchema(ClientContext &context, const std::string &table_name);
+// The same check on columns already looked up.
+void CheckTreeColumns(const TableOrViewColumns &info, const std::string &table_name);
 
 // Read tree node data from a table or view and return as NodeInput structs.
 // Uses a separate Connection to avoid deadlocking the current context.
@@ -35,6 +38,15 @@ struct TreeNameColumns {
 	LogicalType name_type = LogicalType::VARCHAR;
 	bool has_label = false;
 };
+
+// The output schema of a function that returns a tree: read_newick's (without filepath), with `name`
+// in `name_type`, and `label VARCHAR` last when `label` is set.
+void AddTreeOutputSchema(const LogicalType &name_type, bool label, vector<LogicalType> &return_types,
+                         vector<Identifier> &names);
+
+// Whether a tree table has a `label` column; throws BinderException, naming `fn`, when it is not
+// VARCHAR.
+bool BindLabelColumn(const char *fn, const std::string &table_name, const TableOrViewColumns &columns);
 
 // Bind a tree table for a function that returns a tree: check it (ValidateTreeTableSchema; `name`
 // an id type; `label` VARCHAR), throwing BinderException naming `fn` otherwise, and set the output
@@ -72,9 +84,11 @@ struct TreeOutputState : public GlobalTableFunctionState {
 	}
 
 	// Take the output tree's rows, with `labels` (BuildTree's, for the input tree) carried onto them.
-	// With `source` (NewickTree::shear's), output node j takes the label of input node source[j];
-	// without it, output node i takes input node i's, which suits an operation that keeps every
-	// input node at its index and appends the nodes it creates, and those have no label.
+	// With `source` (a NewickTree operation's map from each output node to the input node whose label
+	// it carries), output node j takes the label of input node source[j], and none where source[j] is
+	// NewickTree::CREATED_NODE; without it, output node i takes input node i's, which suits an
+	// operation that keeps every input node at its index and appends the nodes it creates, and those
+	// have no label.
 	void SetRows(const miint::NewickTree &tree, const std::vector<uint32_t> *source = nullptr);
 };
 

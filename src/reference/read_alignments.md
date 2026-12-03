@@ -33,6 +33,7 @@ Use [`read_sequences_sam`](#read_sequences_samfilename) when you want sequence r
 | `reference_lengths` | `VARCHAR` | Omitted | Name of a table or view supplying reference names and lengths for headerless SAM. |
 | `include_filepath` | `BOOLEAN` | `false` | Include the source path. |
 | `include_seq_qual` | `BOOLEAN` | `false` | Include the SAM sequence and Phred scores. |
+| `max_batch_bytes` | `VARCHAR` | `'64MiB'` | Set the soft byte limit for each group of rows. See [Memory and parallel reads](#memory-and-parallel-reads). |
 
 #### SAM and BAM output columns
 
@@ -49,25 +50,29 @@ Use [`read_sequences_sam`](#read_sequences_samfilename) when you want sequence r
 | `mate_position` | `BIGINT` | 1-based mate start (PNEXT), or 0 if unavailable. |
 | `template_length` | `BIGINT` | Signed template length (TLEN). |
 | `tag_as` | `BIGINT` | `AS:i`, score assigned to the reported alignment by the aligner. |
-| `tag_xs` | `BIGINT` | `XS:i`, Bowtie 2's score for the best alternative alignment found for this read. |
-| `tag_ys` | `BIGINT` | `YS:i`, Bowtie 2's alignment score for the mate in the reported paired alignment. |
-| `tag_xn` | `BIGINT` | `XN:i`, Bowtie 2's count of ambiguous reference bases covered by the alignment. |
-| `tag_xm` | `BIGINT` | `XM:i`, Bowtie 2's mismatch count. |
-| `tag_xo` | `BIGINT` | `XO:i`, Bowtie 2's count of gap openings in the read and reference. |
-| `tag_xg` | `BIGINT` | `XG:i`, Bowtie 2's count of gap extensions in the read and reference. |
+| `tag_xs` | `BIGINT` | `XS:i`, suboptimal alignment score. |
+| `tag_ys` | `BIGINT` | `YS:i`, mate alignment score. |
+| `tag_xn` | `BIGINT` | `XN:i`, count of ambiguous reference bases. |
+| `tag_xm` | `BIGINT` | `XM:i`, mismatch count. |
+| `tag_xo` | `BIGINT` | `XO:i`, gap opening count. |
+| `tag_xg` | `BIGINT` | `XG:i`, gap extension count. |
 | `tag_nm` | `BIGINT` | `NM:i`, edit distance to the reference, counting mismatches and inserted or deleted bases. |
-| `tag_yt` | `VARCHAR` | `YT:Z`, Bowtie 2's pairing status. `UU` denotes an unpaired read, `CP` a concordant pair, `DP` a discordant pair, and `UP` a pair with neither a concordant nor a discordant alignment. |
+| `tag_yt` | `VARCHAR` | `YT:Z`, pairing status. `UU` denotes an unpaired read, `CP` a concordant pair, `DP` a discordant pair, and `UP` a pair with neither a concordant nor a discordant alignment. |
 | `tag_md` | `VARCHAR` | `MD:Z`, runs of matches and the reference bases at mismatches and deletions. |
 | `tag_sa` | `VARCHAR` | `SA:Z`, list of the other segments of a chimeric alignment. |
 | `sequence` | `VARCHAR` | SEQ, returned with `include_seq_qual = true`. |
 | `qual` | `UTINYINT[]` | Phred scores (0–93), returned with `include_seq_qual = true`. Missing qualities produce an empty list. |
 | `filepath` | `VARCHAR` | Source path, returned with `include_filepath = true`. |
 
-Missing tags return `NULL`. The `X` and `Y` tags are reserved for custom use, so their meanings can vary by aligner. See the [SAM optional fields specification](https://samtools.github.io/hts-specs/SAMtags.pdf) and the [Bowtie 2 SAM output manual](https://bowtie-bio.sourceforge.net/bowtie2/manual.shtml#sam-output).
+`read_alignments` reads these tags by name from SAM or BAM produced by any aligner. Missing tags return `NULL`. The [SAM optional fields specification](https://samtools.github.io/hts-specs/SAMtags.pdf) defines `AS`, `NM`, `MD`, and `SA` and reserves tags starting with `X` or `Y` for custom use. The `X` and `Y` rows describe conventions documented by [Bowtie 2](https://bowtie-bio.sourceforge.net/bowtie2/manual.shtml#sam-output). [BWA](https://bio-bwa.sourceforge.net/bwa.shtml) uses several of the same `X` tags, and MIINT's `align_minimap2` uses the same `YT` codes. Check the producing tool's documentation for the custom tags in a particular file.
 
 #### Paths, compression, and parallel reads
 
 The reader detects SAM or BAM from the file contents and supports gzip-compressed SAM. A glob's matches are sorted alphabetically. List entries are literal paths. Files can be read in parallel, with one thread per file up to DuckDB's `threads` setting. `read_sam` is a compatibility alias for `read_alignments`.
+
+Rows come out in groups of up to 2,048 records. `max_batch_bytes` can close a group early, with the same grouping, output order, and memory tradeoffs as [`read_fastx`](#memory-and-parallel-reads). See [Writing](writing.md) for which `COPY` formats preserve that order.
+
+A record counts its NUL-terminated name padded to a multiple of four bytes, four bytes per CIGAR operation, and all tags in BAM's binary encoding, including tags that have no output column. With `include_seq_qual`, it also counts one byte per base and one byte per quality score when qualities are present. Large per-base tags, such as PacBio kinetics, can close a group early even when `include_seq_qual` is off.
 
 #### Headerless SAM and standard input
 

@@ -36,6 +36,22 @@ SELECT * FROM read_alignments(['/tmp/a.sam', NULL]);
 ----
 read_alignments: file path list cannot contain NULL
 
+# --- read_sam: read_alignments under its older name, whose errors name the function the query called ---
+statement error
+SELECT * FROM read_sam(NULL::VARCHAR);
+----
+read_sam: first argument cannot be NULL
+
+statement error
+SELECT * FROM read_sam(['/tmp/a.sam', NULL]);
+----
+read_sam: file path list cannot contain NULL
+
+statement error
+SELECT * FROM read_sam(42);
+----
+read_sam: first argument must be VARCHAR or VARCHAR[]
+
 # --- read_sequences_sam ---
 statement error
 SELECT * FROM read_sequences_sam(NULL::VARCHAR);

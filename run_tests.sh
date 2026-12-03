@@ -454,6 +454,9 @@ fi
 if echo "SELECT 1 FROM duckdb_functions() WHERE function_name = 'place_krepp';" | ./build/release/duckdb -csv -noheader 2>/dev/null | grep -q 1; then
     export KREPP_AVAILABLE=1
 fi
+if echo "SELECT 1 FROM duckdb_functions() WHERE function_name = 'read_hmm';" | ./build/release/duckdb -csv -noheader 2>/dev/null | grep -q 1; then
+    export HMMER_AVAILABLE=1
+fi
 
 # Toy krepp index for the place_krepp end-to-end test.
 #
@@ -470,10 +473,9 @@ fi
 # test/sql/place_krepp_toy.test skips; the validation tests in
 # test/sql/place_krepp.test still run.
 #
-# NOTE ON THE BINARY. As of 2026-09-10 bioconda's newest krepp is 0.9.1, while
-# the submodule pins 31205033, whose VERSION string is v0.10.0 and which is not
-# tagged - so `conda install bioconda::krepp` gives a binary older than the
-# linked library. Build it from source at the submodule's commit
+# NOTE ON THE BINARY. As of 2026-11-23 bioconda's newest krepp is 0.12.1, while
+# the submodule pins v0.12.3 (e6de5de) - so `conda install bioconda::krepp`
+# gives a binary older than the linked library. Build it from source at the submodule's commit
 # (`git clone https://github.com/bo1929/krepp && cd krepp &&
 # git checkout <ext/krepp's commit> && git submodule update --init --recursive
 # && make`). The stamp below records the CLI banner precisely so a mismatch
@@ -768,7 +770,7 @@ fi
 # Which skips are allowed: docs/testing.md, "Guards and skipped tests". A skip does not
 # change unittest's exit status, so a disallowed one, such as a skip for the mock server's
 # URL that this script exports, is caught here.
-HTTPFS_ALLOWED_SKIPS='ENA_AVAILABLE|NCBI_AVAILABLE|BLAST_LIVE_AVAILABLE|GTDB_AVAILABLE|MIINT_TAXDUMP_REMOTE|ENA_WEBIN_TEST_(USER|PASSWORD|AVAILABLE)|ASPERA_AVAILABLE|HDF5_AVAILABLE'
+HTTPFS_ALLOWED_SKIPS='ENA_AVAILABLE|NCBI_AVAILABLE|BLAST_LIVE_AVAILABLE|GTDB_AVAILABLE|MIINT_TAXDUMP_REMOTE|ENA_WEBIN_TEST_(USER|PASSWORD|AVAILABLE)|ASPERA_AVAILABLE|HDF5_AVAILABLE|HMMER_AVAILABLE'
 
 # run_httpfs_files <comma-separated files> <log>: run them as the httpfs pass does, and
 # exit the script when one fails or skips for a reason this run should have provided.
@@ -813,6 +815,12 @@ run_httpfs_files() {
 }
 
 run_httpfs_files "$HTTPFS_TESTS" "$PWD/build/release/httpfs_tests.log"
+
+# The C++ tests that need httpfs and the range server, hidden from the tests_duckdb run above
+# by their [.httpfs] tag: they check what the SQL runner cannot see, such as an error's extra info.
+echo "Running the C++ tests that need httpfs..."
+HOME="$HTTPFS_TEST_HOME" ${TIMEOUT_CMD:+"$TIMEOUT_CMD" --kill-after=60 "$HTTPFS_TIMEOUT_SECONDS"} \
+    ./build/release/extension/miint/tests_duckdb "[httpfs]"
 
 # The live ENA tests, which the pass above skipped (see MIINT_ENA_LIVE_TEST above).
 if [ "$ENA_LIVE" = "1" ]; then

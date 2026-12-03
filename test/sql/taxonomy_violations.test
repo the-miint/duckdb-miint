@@ -713,4 +713,4 @@ COPY (SELECT row_number() OVER () AS feature_id, domain, phylum, class, "order",
 statement error
 EXECUTE check_prep;
 ----
-<REGEX>:.*taxonomy_violations: column 'feature_id' of 'prep_tx' is BIGINT now but was VARCHAR when the statement was bound.*
+<REGEX>:.*taxonomy_violations: column 'feature_id' of taxonomy 'prep_tx' is BIGINT now but was VARCHAR when the statement was bound.*

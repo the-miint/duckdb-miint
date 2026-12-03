@@ -605,3 +605,191 @@ TEST_CASE("Header constructor with require_references=false works on aligned fil
 	REQUIRE((batch.read_ids[0] == "foo-1"));
 	REQUIRE((batch.references[0] == "G1234"));
 }
+
+// read(n, max_bytes) bounds a chunk's bytes, which an order-keeping sink holds whole once the chunk is a batch. A
+// record counts as SAMReader.hpp says at read(n, max_bytes). The record that would take a chunk past max_bytes is held
+// back and starts the next chunk: dropping it would lose a record and keeping it would pass the limit, so the whole
+// file is checked for both.
+namespace {
+// Records q0 to q9 of the given lengths, with qualities, one CIGAR operation and no tags: each counts 8 bytes (its
+// 3-byte name padded to 4, and the operation) plus two a base.
+std::vector<std::string> sized_records(const std::vector<int> &lengths) {
+	std::vector<std::string> lines {header_reference_line("g1", "100000")};
+	for (size_t i = 0; i < lengths.size(); i++) {
+		const auto n = std::to_string(lengths[i]);
+		lines.push_back("q" + std::to_string(i) + "\t0\tg1\t1\t60\t" + n + "M\t*\t0\t0\t" +
+		                std::string(lengths[i], 'A') + "\t" + std::string(lengths[i], 'I') + "\n");
+	}
+	return lines;
+}
+
+const std::vector<int> SIZED_LENGTHS {1000, 1000, 1000, 3000, 500, 500, 500, 500, 6000, 100};
+} // namespace
+
+TEST_CASE("read with max_bytes closes a chunk before the record that would pass it", "[SAMReader][max_bytes]") {
+	TempFileFixture fixture;
+	auto path = "test_max_bytes.sam";
+	fixture.write_temp_sam(path, sized_records(SIZED_LENGTHS));
+
+	// Under 4,500 bytes: q0 and q1 (4,016 bytes; q2 would make 6,024); q2 alone (q3 would make 8,016); q3 alone, past
+	// the limit as a chunk's only record may be; q4 to q7 (4,032; q8 would make 16,040); q8 alone; q9 at the end.
+	miint::SAMReader reader(path, /*include_seq_qual=*/true);
+	std::vector<size_t> chunk_sizes;
+	std::vector<std::string> read_ids;
+	std::vector<std::string> sequences;
+	while (true) {
+		auto batch = reader.read(2048, 4500);
+		if (batch.size() == 0) {
+			break;
+		}
+		chunk_sizes.push_back(batch.size());
+		read_ids.insert(read_ids.end(), batch.read_ids.begin(), batch.read_ids.end());
+		sequences.insert(sequences.end(), batch.sequences.begin(), batch.sequences.end());
+	}
+	REQUIRE((chunk_sizes == std::vector<size_t> {2, 1, 1, 4, 1, 1}));
+
+	// Every record once, in order, each with its own bases: a held record is parsed from itself, not from the one
+	// read after it.
+	REQUIRE((read_ids == std::vector<std::string> {"q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9"}));
+	REQUIRE((sequences.size() == SIZED_LENGTHS.size()));
+	for (size_t i = 0; i < SIZED_LENGTHS.size(); i++) {
+		INFO("record " << i);
+		REQUIRE((sequences[i] == std::string(SIZED_LENGTHS[i], 'A')));
+	}
+}
+
+TEST_CASE("read with max_bytes counts no bases or qualities when they are not read out", "[SAMReader][max_bytes]") {
+	TempFileFixture fixture;
+	auto path = "test_max_bytes_noseq.sam";
+	fixture.write_temp_sam(path, sized_records(SIZED_LENGTHS));
+
+	// Each record counts 8 bytes, so all ten fit under 4,500.
+	miint::SAMReader reader(path, /*include_seq_qual=*/false);
+	REQUIRE((reader.read(2048, 4500).size() == 10));
+	REQUIRE((reader.read(2048, 4500).size() == 0));
+}
+
+TEST_CASE("read without a limit returns the record a limited read held back first", "[SAMReader][max_bytes]") {
+	TempFileFixture fixture;
+	auto path = "test_max_bytes_then_read.sam";
+	fixture.write_temp_sam(path, sized_records(SIZED_LENGTHS));
+
+	miint::SAMReader reader(path, /*include_seq_qual=*/true);
+	auto first = reader.read(2048, 4500);
+	REQUIRE((first.read_ids == std::vector<std::string> {"q0", "q1"}));
+
+	auto rest = reader.read(2048);
+	REQUIRE((rest.read_ids == std::vector<std::string> {"q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9"}));
+	REQUIRE((rest.sequences.size() == 8));
+	REQUIRE((rest.sequences[0] == std::string(SIZED_LENGTHS[2], 'A')));
+	REQUIRE((reader.read(2048).size() == 0));
+}
+
+TEST_CASE("read_raw returns the record a limited read held back first", "[SAMReader][max_bytes]") {
+	TempFileFixture fixture;
+	auto path = "test_max_bytes_then_read_raw.sam";
+	fixture.write_temp_sam(path, sized_records(SIZED_LENGTHS));
+
+	miint::SAMReader reader(path, /*include_seq_qual=*/true);
+	auto first = reader.read(2048, 4500);
+	REQUIRE((first.read_ids == std::vector<std::string> {"q0", "q1"}));
+
+	// read_raw overwrites the record buffer that holds q2, so it must hand q2 out before reading on.
+	std::vector<std::string> rest;
+	while (const bam1_t *aln = reader.read_raw()) {
+		rest.emplace_back(bam_get_qname(aln));
+	}
+	INFO("read_raw returned " << rest.size() << " records, the first " << (rest.empty() ? "none" : rest.front()));
+	REQUIRE((rest == std::vector<std::string> {"q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9"}));
+}
+
+// Records with no CIGAR, bases, qualities or tags count their names alone. A 4-character name counts 8 bytes (with its
+// NUL, 5, padded to 8), so under 8 bytes each is a chunk of its own; counting the name without its NUL would put the
+// two in one chunk. A 2-character name counts 4 (with its NUL, 3, padded to 4): two fit under 8 bytes but not under 7,
+// where counting the name without its padding (3 + 3) would put them in one chunk.
+TEST_CASE("read with max_bytes counts a name with its NUL, padded to 4 bytes", "[SAMReader][max_bytes]") {
+	TempFileFixture fixture;
+	auto four_path = "test_max_bytes_name4.sam";
+	fixture.write_temp_sam(four_path, {header_reference_line("g1", "1000"), "abcd\t4\t*\t0\t0\t*\t*\t0\t0\t*\t*\n",
+	                                   "efgh\t4\t*\t0\t0\t*\t*\t0\t0\t*\t*\n"});
+	auto two_path = "test_max_bytes_name2.sam";
+	fixture.write_temp_sam(two_path, {header_reference_line("g1", "1000"), "ab\t4\t*\t0\t0\t*\t*\t0\t0\t*\t*\n",
+	                                  "cd\t4\t*\t0\t0\t*\t*\t0\t0\t*\t*\n"});
+
+	miint::SAMReader four(four_path);
+	REQUIRE((four.read(2048, 8).size() == 1));
+	REQUIRE((four.read(2048, 8).size() == 1));
+	REQUIRE((four.read(2048, 8).size() == 0));
+
+	miint::SAMReader two(two_path);
+	REQUIRE((two.read(2048, 8).size() == 2));
+
+	miint::SAMReader two_under_7(two_path);
+	REQUIRE((two_under_7.read(2048, 7).size() == 1));
+	REQUIRE((two_under_7.read(2048, 7).size() == 1));
+}
+
+// Two records whose only tag, XB, is an array of 1,000 bytes that read_alignments returns as no column. Each counts
+// 1,016 bytes: 4 for its name, 4 for its CIGAR operation and 1,008 for the tag (2 for its name, 1 for its type, 1 for
+// the element type, 4 for the count and 1,000 values). Under 2,000 bytes they are two chunks of one even without
+// include_seq_qual; counting only the tags read_alignments returns would put both in one chunk.
+TEST_CASE("read with max_bytes counts every tag, returned as a column or not", "[SAMReader][max_bytes]") {
+	std::string values;
+	for (int i = 0; i < 1000; i++) {
+		values += ",7";
+	}
+	TempFileFixture fixture;
+	auto path = "test_max_bytes_array_tag.sam";
+	fixture.write_temp_sam(path, {header_reference_line("g1", "1000"),
+	                              "q0\t0\tg1\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\tXB:B:C" + values + "\n",
+	                              "q1\t0\tg1\t1\t60\t4M\t*\t0\t0\tACGT\tIIII\tXB:B:C" + values + "\n"});
+
+	miint::SAMReader reader(path, /*include_seq_qual=*/false);
+	REQUIRE((reader.read(2048, 2000).size() == 1));
+	REQUIRE((reader.read(2048, 2000).size() == 1));
+	REQUIRE((reader.read(2048, 2000).size() == 0));
+}
+
+// Two records of 1,000 bases with no qualities (QUAL '*'), which read_alignments returns with an empty qual. Each
+// counts 1,008 bytes: 4 for its name, 4 for its CIGAR operation and a byte a base, and nothing for the qualities it
+// does not have. Under 2,100 bytes both fit one chunk, where counting a byte a base for the missing qualities (2,008
+// each) would give chunks of one; under 1,500 each is a chunk of its own, where counting no bytes for the bases would
+// put both in one.
+TEST_CASE("read with max_bytes counts the bases of a record without qualities, and no qualities",
+          "[SAMReader][max_bytes]") {
+	const std::string bases(1000, 'A');
+	TempFileFixture fixture;
+	auto path = "test_max_bytes_no_qual.sam";
+	fixture.write_temp_sam(path, {header_reference_line("g1", "100000"),
+	                              "q0\t0\tg1\t1\t60\t1000M\t*\t0\t0\t" + bases + "\t*\n",
+	                              "q1\t0\tg1\t1\t60\t1000M\t*\t0\t0\t" + bases + "\t*\n"});
+
+	miint::SAMReader both(path, /*include_seq_qual=*/true);
+	REQUIRE((both.read(2048, 2100).size() == 2));
+
+	miint::SAMReader one_each(path, /*include_seq_qual=*/true);
+	REQUIRE((one_each.read(2048, 1500).size() == 1));
+	REQUIRE((one_each.read(2048, 1500).size() == 1));
+	REQUIRE((one_each.read(2048, 1500).size() == 0));
+}
+
+// A caller of read_raw() that stops before a record it read, as read_sequences_sam does at its own byte limit, hands
+// the record back so that the reader returns it next, from read_raw() or read(), and every record is read once.
+TEST_CASE("hold_back hands the record read_raw returned to the next read_raw or read", "[SAMReader][max_bytes]") {
+	TempFileFixture fixture;
+	auto path = "test_hold_back.sam";
+	fixture.write_temp_sam(path, sized_records(SIZED_LENGTHS));
+
+	miint::SAMReader reader(path, /*include_seq_qual=*/true);
+	REQUIRE((std::string(bam_get_qname(reader.read_raw())) == "q0"));
+	reader.hold_back();
+	REQUIRE((std::string(bam_get_qname(reader.read_raw())) == "q0"));
+	REQUIRE((std::string(bam_get_qname(reader.read_raw())) == "q1"));
+	reader.hold_back();
+
+	auto rest = reader.read(2048);
+	REQUIRE((rest.read_ids == std::vector<std::string> {"q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9"}));
+	REQUIRE((rest.sequences.size() == 9));
+	REQUIRE((rest.sequences[0] == std::string(SIZED_LENGTHS[1], 'A')));
+	REQUIRE((reader.read_raw() == nullptr));
+}

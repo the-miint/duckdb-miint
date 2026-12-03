@@ -82,15 +82,37 @@ statement error
 SELECT * FROM krepp_index_create('refs', '{TEST_DIR}/idx_k_small',
                                  tree_table := 'backbone', k := 18, h := 11);
 ----
-The minimum allowed k-mer length (-k) is 19
+The k-mer length (-k) must be at least 19
 
 statement error
 SELECT * FROM krepp_index_create('refs', '{TEST_DIR}/idx_h_big',
                                  tree_table := 'backbone', k := 27, h := 16);
 ----
-The maximum number of LSH positions (-h) is 15
+The number of LSH positions (-h) must be at most 15
 
 # The session is still alive - the point of the two cases above.
+
+query I
+SELECT count(*) FROM refs;
+----
+2
+
+# A tree whose shape krepp refuses: a name-holder is a node with one child. The
+# tree's shape is not checked here first, as place_krepp checks its own
+# newick_path, so krepp's tree loader refuses it, and again the message is
+# krepp's and the session survives. The edge numbers are dropped first: the
+# holders carry none, and a partly decorated tree would be refused for that.
+
+statement ok
+CREATE TABLE backbone_bare AS SELECT * REPLACE (NULL::BIGINT AS edge_id) FROM backbone;
+
+statement ok
+CREATE TABLE backbone_held AS SELECT * FROM tree_insert_name_holders('backbone_bare');
+
+statement error
+SELECT * FROM krepp_index_create('refs', '{TEST_DIR}/idx_held', tree_table := 'backbone_held');
+----
+A node has a single child in the backbone tree
 
 query I
 SELECT count(*) FROM refs;
@@ -129,8 +151,8 @@ contains a character Newick has to quote
 # Reference sequences are held to the same nucleotide alphabet place_krepp holds
 # queries to, for two separate reasons.
 #
-# One: krepp subscripts a 128-entry nucleotide table with a plain char, so a byte
-# above 127 is a read past the end of that array rather than an unrecognised base.
+# One: krepp reads a byte above 127 as N, so it would be indexed as an ambiguous
+# base rather than reported.
 
 statement ok
 CREATE TABLE refs_utf8 AS SELECT * FROM (VALUES
@@ -331,17 +353,21 @@ SELECT * FROM krepp_index_create('refs', '{TEST_DIR}/idx_neg_m', tree_table := '
 ----
 m must not be negative
 
-# Zero is the one that matters. krepp's CLI bounds -m with PositiveNumber, but
-# validate_configuration - the only check the library path runs - looks at w, h
-# and k only, so m = 0 reaches set_nrows() and its `hash_size % m`. Measured on
-# arm64 that does not trap: it builds an index with zero k-mers at every node
-# and reports status='ok'. On x86_64 the same expression is a SIGFPE. Neither
-# is something a SQL caller should be able to reach.
+# m = 0 and r >= m are refused at bind; why there, in krepp_index_create.cpp's
+# Bind. m - 1 is the largest r krepp accepts, and is the control.
 
 statement error
 SELECT * FROM krepp_index_create('refs', '{TEST_DIR}/idx_zero_m', tree_table := 'backbone', m := 0);
 ----
 m must be at least 1
+
+statement error
+SELECT * FROM krepp_index_create('refs', '{TEST_DIR}/idx_r_eq_m', tree_table := 'backbone', m := 4, r := 4);
+----
+r must be less than m
+
+statement ok
+SELECT * FROM krepp_index_create('refs', '{TEST_DIR}/idx_r_below_m', tree_table := 'backbone', m := 4, r := 3);
 
 # threads is bounded the same way and for a plainer reason: krepp's
 # set_num_threads clamps 0 to 1 rather than passing it to omp_set_num_threads,

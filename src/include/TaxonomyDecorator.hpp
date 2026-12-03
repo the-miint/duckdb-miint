@@ -61,6 +61,10 @@ struct F1Score {
 	static double ScoreForReport(uint32_t c, uint32_t m, uint32_t total);
 };
 
+// The tree's nodes in preorder: entry p is the node at preorder position p, so each node comes after
+// its parent, and a node's subtree is the entries tree.pre(v) to tree.last(v).
+std::vector<uint32_t> PreorderNodes(const TreeIndex &tree);
+
 // Counts of taxonomy names over a tree's subtrees: for a node, a rank and a name, how many
 // informative tips below the node carry the name, in two binary searches.
 //
@@ -321,6 +325,11 @@ struct LabelPart {
 // above a named rank is a gap, not a missing rank.
 std::vector<LabelPart> ParseNodeLabel(std::string_view label);
 
+// The reason an error these functions throw gives: `message` ("ParseNodeLabel: label ...") without
+// its leading "<who>: ", for a caller that words the error in its own name. A message without that
+// prefix comes back whole.
+std::string ErrorReason(std::string_view message, std::string_view who);
+
 // A rank that a node's label holds and a label above it on its path already holds; the tips
 // below get the ancestor's name at that rank.
 struct RankRepeat {
@@ -351,5 +360,23 @@ struct EmittedLineages {
 // std::invalid_argument when `labels` and `tree` differ in size, or when an internal node's label
 // holds a rank twice or a rank past the last.
 EmittedLineages EmitLineages(const TreeIndex &tree, const std::vector<std::vector<LabelPart>> &labels);
+
+// tax2tree's promote_to_multifurcation (t2t/nlevel.py:1332-1385 at b737947), for a tree with placements resolved
+// into it: an internal node's label moves to its parent when the parent has no label and two
+// children, and the other child holds only fragments, so the fragments placed on the edge above a
+// labeled node take its name. Nodes are visited in postorder, children by ascending index, so a
+// label that moved can move again when its new node is visited (up a chain of placements on one
+// edge), and a label moved into a parent blocks the other child's. The root's label stays.
+//
+// `labels` holds each node's label as text, nullopt or "" for none; a tip's is ignored, its name
+// being its id. A label moves as it is, and leaves nullopt behind. `is_fragment` marks the tips that
+// are fragments; an internal node holds only fragments when every tip below it is one. `node_ids`
+// (optional, as TreeIndex::Build's) names nodes in errors. Every internal node's non-empty label is
+// read with ParseNodeLabel before any moves, so a label tax2tree would skip for not starting with a
+// rank letter is an error here. Throws std::invalid_argument when `labels`, `is_fragment` or
+// `node_ids` differ in size from `tree`, or "the label of node <id> cannot be read: <why>" when
+// ParseNodeLabel rejects a label.
+void PromoteToMultifurcation(const TreeIndex &tree, std::vector<std::optional<std::string>> &labels,
+                             const std::vector<bool> &is_fragment, const std::vector<int64_t> *node_ids = nullptr);
 
 } // namespace miint
