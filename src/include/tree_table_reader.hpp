@@ -84,9 +84,11 @@ struct TreeOutputState : public GlobalTableFunctionState {
 	}
 
 	// Take the output tree's rows, with `labels` (BuildTree's, for the input tree) carried onto them.
-	// With `source` (NewickTree::shear's), output node j takes the label of input node source[j];
-	// without it, output node i takes input node i's, which suits an operation that keeps every
-	// input node at its index and appends the nodes it creates, and those have no label.
+	// With `source` (a NewickTree operation's map from each output node to the input node whose label
+	// it carries), output node j takes the label of input node source[j], and none where source[j] is
+	// NewickTree::CREATED_NODE; without it, output node i takes input node i's, which suits an
+	// operation that keeps every input node at its index and appends the nodes it creates, and those
+	// have no label.
 	void SetRows(const miint::NewickTree &tree, const std::vector<uint32_t> *source = nullptr);
 };
 

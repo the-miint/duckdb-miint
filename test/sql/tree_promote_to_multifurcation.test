@@ -1,0 +1,622 @@
+# name: test/sql/tree_promote_to_multifurcation.test
+# description: tree_promote_to_multifurcation moves a node's label up past the fragments placed on its edge
+# group: [sql]
+
+require miint
+
+# Placements are resolved into a backbone after it is decorated, since decoration needs only the
+# backbone, so the fragments placed on the edge above a labeled node sit beside it, under
+# unlabeled nodes tree_resolve_placement made, and their lineages miss its name. tax2tree's
+# promote_to_multifurcation moves the label up past them: to an unlabeled parent with two
+# children whose other child holds only fragments, in postorder, so up a whole chain of
+# placements on one edge. It never moves past a backbone tip, which would give that tip a name it
+# was not decorated with. The C++ rule has hand cases of its own (PromoteToMultifurcation); these
+# hold the SQL function to it on tree_resolve_placement's output: where it reads labels, which
+# tips are fragments, what it returns, and one error per input rule.
+
+# =============================================================================
+# A labeled backbone and its placements. read_newick numbers in postorder: A=0, B=1, g__G=2, C=3,
+# root=4. Three fragments go on g__G's edge (edge 2) and f4 on C's; f1's second candidate, on A's
+# edge, loses on like_weight_ratio. The placements relation is passed as the fragments as it is.
+# =============================================================================
+
+statement ok
+COPY (SELECT '((A:1{0},B:1{1})g__G:1{2},C:1{3}):0{4};')
+TO '{TEST_DIR}/pm.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE pm AS SELECT * FROM read_newick('{TEST_DIR}/pm.nwk');
+
+statement ok
+CREATE TABLE pm_place AS SELECT * FROM (VALUES
+    ('f1', 2::BIGINT, 0.9::DOUBLE, 0.75::DOUBLE, 0.1::DOUBLE),
+    ('f1', 0::BIGINT, 0.1::DOUBLE, 0.5::DOUBLE, 0.1::DOUBLE),
+    ('f2', 2::BIGINT, 0.9::DOUBLE, 0.5::DOUBLE, 0.1::DOUBLE),
+    ('f3', 2::BIGINT, 0.9::DOUBLE, 0.25::DOUBLE, 0.1::DOUBLE),
+    ('f4', 3::BIGINT, 0.9::DOUBLE, 0.5::DOUBLE, 0.1::DOUBLE)
+) AS t(fragment_id, edge_id, like_weight_ratio, distal_length, pendant_length);
+
+statement ok
+CREATE TABLE pm_placed AS SELECT * FROM tree_resolve_placement('pm', 'pm_place');
+
+# The chain on edge 2, from the top: 5 (f1 beside it), 7 (f2), 9 (f3), then g__G. f4 hangs from
+# 11, on C's edge.
+query ITI
+SELECT node_index, name, parent_index FROM pm_placed ORDER BY node_index;
+----
+0	A	2
+1	B	2
+2	g__G	9
+3	C	11
+4	(empty)	NULL
+5	(empty)	4
+6	f1	5
+7	(empty)	5
+8	f2	7
+9	(empty)	7
+10	f3	9
+11	(empty)	4
+12	f4	11
+
+# g__G climbs the chain to 5, whose sibling 11 holds the backbone tip C, so it stops there. The
+# node it leaves gets '', as read_newick names an unlabeled node.
+query IT
+SELECT node_index, name FROM tree_promote_to_multifurcation('pm_placed', 'pm_place') WHERE NOT is_tip
+ORDER BY node_index;
+----
+2	(empty)
+4	(empty)
+5	g__G
+7	(empty)
+9	(empty)
+11	(empty)
+
+# Everything else comes back as it was, with the input's node_index.
+query I
+SELECT count(*) FROM (
+    SELECT node_index, branch_length, edge_id, parent_index, is_tip FROM pm_placed
+    EXCEPT
+    SELECT node_index, branch_length, edge_id, parent_index, is_tip
+    FROM tree_promote_to_multifurcation('pm_placed', 'pm_place'));
+----
+0
+
+query I
+SELECT count(*) FROM tree_promote_to_multifurcation('pm_placed', 'pm_place');
+----
+13
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_place'));
+----
+node_index	BIGINT
+name	VARCHAR
+branch_length	DOUBLE
+edge_id	BIGINT
+parent_index	BIGINT
+is_tip	BOOLEAN
+
+# Why: the fragments on g__G's edge take its genus, f4 on C's edge none, and C keeps none.
+statement ok
+CREATE TABLE pm_promoted AS SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_place');
+
+query TT
+SELECT feature_id, genus FROM tree_lineages('pm_promoted') ORDER BY feature_id;
+----
+A	G
+B	G
+C	NULL
+f1	G
+f2	G
+f3	G
+f4	NULL
+
+query TT
+SELECT feature_id, genus FROM tree_lineages('pm_placed') ORDER BY feature_id;
+----
+A	G
+B	G
+C	NULL
+f1	NULL
+f2	NULL
+f3	NULL
+f4	NULL
+
+# The input's node_index is kept, not renumbered.
+statement ok
+CREATE TABLE pm_sparse AS SELECT node_index * 10 + 5 AS node_index, name, branch_length, edge_id,
+    parent_index * 10 + 5 AS parent_index
+FROM pm_placed;
+
+query IT
+SELECT node_index, name FROM tree_promote_to_multifurcation('pm_sparse', 'pm_place')
+WHERE node_index IN (25, 55) ORDER BY node_index;
+----
+25	(empty)
+55	g__G
+
+# Only the fragments named count: with f1 alone, f3 beside g__G is a backbone tip, and nothing moves.
+statement ok
+CREATE TABLE pm_frag_f1 AS SELECT * FROM (VALUES ('f1')) AS v(fragment_id);
+
+query IT
+SELECT node_index, name FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_f1') WHERE NOT is_tip AND name <> ''
+ORDER BY node_index;
+----
+2	g__G
+
+# No fragments, or only NULL ids: nothing moves.
+statement ok
+CREATE TABLE pm_frag_none AS SELECT * FROM (VALUES (NULL::VARCHAR)) AS v(fragment_id);
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM pm_placed EXCEPT SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_none'));
+----
+0
+
+statement ok
+CREATE TABLE pm_frag_empty AS SELECT * FROM pm_frag_none WHERE false;
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM pm_placed EXCEPT SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_empty'));
+----
+0
+
+# =============================================================================
+# Labels in a `label` column. They move within it; `name` is left as it is, and an internal
+# node's name, which here is no label, is never read as one.
+# =============================================================================
+
+statement ok
+CREATE TABLE pml AS SELECT node_index, CASE WHEN node_index = 2 THEN 'n2' ELSE name END AS name, branch_length,
+    edge_id, parent_index, CASE WHEN node_index = 2 THEN 'g__G' END AS label
+FROM pm;
+
+statement ok
+CREATE TABLE pml_placed AS SELECT * FROM tree_resolve_placement('pml', 'pm_place');
+
+query ITT
+SELECT node_index, name, label FROM tree_promote_to_multifurcation('pml_placed', 'pm_place') WHERE NOT is_tip
+ORDER BY node_index;
+----
+2	n2	NULL
+4	(empty)	NULL
+5	(empty)	g__G
+7	(empty)	NULL
+9	(empty)	NULL
+11	(empty)	NULL
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_promote_to_multifurcation('pml_placed', 'pm_place'));
+----
+node_index	BIGINT
+name	VARCHAR
+branch_length	DOUBLE
+edge_id	BIGINT
+parent_index	BIGINT
+is_tip	BOOLEAN
+label	VARCHAR
+
+# =============================================================================
+# Typed trees. `name` keeps its id type, and fragment ids of any id type match tips by their
+# text. A typed tree's names are ids, never labels, so without a label column nothing moves.
+# A, B, C are 1, 2, 3, and f1 to f4 are 101 to 104.
+# =============================================================================
+
+statement ok
+CREATE TABLE pmb AS SELECT node_index,
+    CASE name WHEN 'A' THEN 1 WHEN 'B' THEN 2 WHEN 'C' THEN 3 END::BIGINT AS name,
+    branch_length, edge_id, parent_index, CASE WHEN node_index = 2 THEN 'g__G' END AS label
+FROM pm;
+
+statement ok
+CREATE TABLE pmb_place AS SELECT (100 + right(fragment_id, 1)::INTEGER)::BIGINT AS fragment_id, edge_id,
+    like_weight_ratio, distal_length, pendant_length
+FROM pm_place;
+
+statement ok
+CREATE TABLE pmb_placed AS SELECT * FROM tree_resolve_placement('pmb', 'pmb_place');
+
+query ITT
+SELECT node_index, name, label FROM tree_promote_to_multifurcation('pmb_placed', 'pmb_place') ORDER BY node_index;
+----
+0	1	NULL
+1	2	NULL
+2	NULL	NULL
+3	3	NULL
+4	NULL	NULL
+5	NULL	g__G
+6	101	NULL
+7	NULL	NULL
+8	102	NULL
+9	NULL	NULL
+10	103	NULL
+11	NULL	NULL
+12	104	NULL
+
+query T
+SELECT DISTINCT typeof(name) FROM tree_promote_to_multifurcation('pmb_placed', 'pmb_place');
+----
+BIGINT
+
+# VARCHAR fragment ids name the BIGINT tree's tips by their text.
+statement ok
+CREATE TABLE pmb_frag_text AS SELECT fragment_id::VARCHAR AS fragment_id FROM pmb_place;
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM tree_promote_to_multifurcation('pmb_placed', 'pmb_place')
+    EXCEPT
+    SELECT * FROM tree_promote_to_multifurcation('pmb_placed', 'pmb_frag_text'));
+----
+0
+
+query I
+SELECT count(*) FROM tree_promote_to_multifurcation('pmb_placed', 'pmb_frag_text') WHERE label = 'g__G' AND node_index = 5;
+----
+1
+
+# Without a label column, a typed tree has no labels: it comes back as it was.
+statement ok
+CREATE TABLE pmb_nolabel AS SELECT * EXCLUDE (label) FROM pmb_placed;
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM pmb_nolabel EXCEPT SELECT * FROM tree_promote_to_multifurcation('pmb_nolabel', 'pmb_place'));
+----
+0
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_promote_to_multifurcation('pmb_nolabel', 'pmb_place'));
+----
+node_index	BIGINT
+name	BIGINT
+branch_length	DOUBLE
+edge_id	BIGINT
+parent_index	BIGINT
+is_tip	BOOLEAN
+
+# A typed tree's names are ids on internal nodes too: without a label column none is read as a
+# label, so an id that is no label raises nothing, and nothing moves.
+statement ok
+CREATE TABLE pmb_named AS SELECT * EXCLUDE (label) REPLACE (CASE WHEN is_tip THEN name ELSE 900 + node_index END AS name)
+FROM pmb_placed;
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM pmb_named EXCEPT SELECT * FROM tree_promote_to_multifurcation('pmb_named', 'pmb_place'));
+----
+0
+
+query II
+SELECT node_index, name FROM tree_promote_to_multifurcation('pmb_named', 'pmb_place') WHERE node_index IN (2, 5)
+ORDER BY node_index;
+----
+2	902
+5	905
+
+# A UUID tree, with UUID fragment ids, and with the same ids as text.
+statement ok
+CREATE TABLE pmu AS SELECT node_index,
+    CASE WHEN name IS NOT NULL THEN ('00000000-0000-0000-0000-00000000000' || name)::UUID END AS name,
+    branch_length, edge_id, parent_index, label
+FROM pmb;
+
+statement ok
+CREATE TABLE pmu_place AS SELECT ('00000000-0000-0000-0000-000000000' || fragment_id)::UUID AS fragment_id, edge_id,
+    like_weight_ratio, distal_length, pendant_length
+FROM pmb_place;
+
+statement ok
+CREATE TABLE pmu_placed AS SELECT * FROM tree_resolve_placement('pmu', 'pmu_place');
+
+query ITT
+SELECT node_index, name, label FROM tree_promote_to_multifurcation('pmu_placed', 'pmu_place')
+WHERE node_index IN (2, 5, 6) ORDER BY node_index;
+----
+2	NULL	NULL
+5	NULL	g__G
+6	00000000-0000-0000-0000-000000000101	NULL
+
+query T
+SELECT DISTINCT typeof(name) FROM tree_promote_to_multifurcation('pmu_placed', 'pmu_place');
+----
+UUID
+
+statement ok
+CREATE TABLE pmu_frag_text AS SELECT fragment_id::VARCHAR AS fragment_id FROM pmu_place;
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM tree_promote_to_multifurcation('pmu_placed', 'pmu_place')
+    EXCEPT
+    SELECT * FROM tree_promote_to_multifurcation('pmu_placed', 'pmu_frag_text'));
+----
+0
+
+# BIGINT fragment ids placed into a VARCHAR tree name its tips '101' to '104', and the same BIGINT
+# ids name them.
+statement ok
+CREATE TABLE pm_placed_big AS SELECT * FROM tree_resolve_placement('pm', 'pmb_place');
+
+query IT
+SELECT node_index, name FROM tree_promote_to_multifurcation('pm_placed_big', 'pmb_place')
+WHERE node_index IN (2, 5, 6) ORDER BY node_index;
+----
+2	(empty)
+5	g__G
+6	101
+
+# UUID fragment ids placed into a VARCHAR tree name its tips by their text, and match them so.
+statement ok
+CREATE TABLE pm_place_uuid AS SELECT ('00000000-0000-0000-0000-00000000010' || right(fragment_id, 1))::UUID AS fragment_id,
+    edge_id, like_weight_ratio, distal_length, pendant_length
+FROM pm_place;
+
+statement ok
+CREATE TABLE pm_placed_uuid AS SELECT * FROM tree_resolve_placement('pm', 'pm_place_uuid');
+
+query IT
+SELECT node_index, name FROM tree_promote_to_multifurcation('pm_placed_uuid', 'pm_place_uuid') WHERE NOT is_tip AND name <> ''
+ORDER BY node_index;
+----
+5	g__G
+
+query T
+SELECT DISTINCT typeof(name) FROM tree_promote_to_multifurcation('pm_placed_uuid', 'pm_place_uuid');
+----
+VARCHAR
+
+# =============================================================================
+# Fragment ids that are not tips: an error, unless ignore_missing. An internal node's name is no
+# tip's.
+# =============================================================================
+
+statement ok
+CREATE TABLE pm_frag_missing AS SELECT * FROM (VALUES ('f1'), ('zz'), ('g__G'), (NULL)) AS v(fragment_id);
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_missing');
+----
+<REGEX>:.*tree_promote_to_multifurcation: 2 fragment id\(s\) are not tips in the tree 'pm_placed': 'g__G', 'zz'; pass ignore_missing := true to skip them.*
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_missing', ignore_missing := false);
+----
+<REGEX>:.*tree_promote_to_multifurcation: 2 fragment id\(s\) are not tips.*
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_missing', ignore_missing := NULL);
+----
+<REGEX>:.*tree_promote_to_multifurcation: 2 fragment id\(s\) are not tips.*
+
+# Skipped, only f1 is a fragment, as above.
+query IT
+SELECT node_index, name FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_missing', ignore_missing := true)
+WHERE NOT is_tip AND name <> '' ORDER BY node_index;
+----
+2	g__G
+
+# =============================================================================
+# Each relation is read exactly once, at execution. The volatility sits in a column each read must
+# evaluate (docs/internals/reading-tables-views.md), and it is inert.
+# =============================================================================
+
+statement ok
+CREATE SEQUENCE pm_tree_seq START 1;
+
+statement ok
+CREATE SEQUENCE pm_frag_seq START 1;
+
+statement ok
+CREATE VIEW pm_tree_volatile AS SELECT node_index + 0 * nextval('pm_tree_seq') AS node_index, name, branch_length,
+    edge_id, parent_index
+FROM pm_placed;
+
+statement ok
+CREATE VIEW pm_frag_volatile AS SELECT fragment_id || left('', 0 * nextval('pm_frag_seq')) AS fragment_id
+FROM pm_place;
+
+statement ok
+EXPLAIN SELECT * FROM tree_promote_to_multifurcation('pm_tree_volatile', 'pm_frag_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_promote_to_multifurcation('pm_tree_volatile', 'pm_frag_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_place'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+# The tree's 13 rows and the placements' 5, each once.
+query II
+SELECT currval('pm_tree_seq'), currval('pm_frag_seq');
+----
+13	5
+
+# Planning reads no rows of either relation.
+statement ok
+CREATE VIEW pm_tree_boom AS SELECT CAST(error('tree read at planning') AS BIGINT) AS node_index, name, parent_index
+FROM pm_placed;
+
+statement ok
+CREATE VIEW pm_frag_boom AS SELECT CAST(error('fragments read at planning') AS VARCHAR) AS fragment_id FROM pm_place;
+
+statement ok
+EXPLAIN SELECT * FROM tree_promote_to_multifurcation('pm_tree_boom', 'pm_place');
+
+statement ok
+EXPLAIN SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_boom');
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_tree_boom', 'pm_place');
+----
+tree read at planning
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_boom');
+----
+fragments read at planning
+
+# =============================================================================
+# Output types are fixed at bind. A view can change type without a catalog change (one over a file
+# that is rewritten, under a prepared statement), so each read checks its types against the bound
+# ones: a tree's names read in another type would be emitted under the wrong one, and fragment ids
+# read as text they no longer hold would match the wrong tips.
+# =============================================================================
+
+statement ok
+COPY (SELECT * FROM pmb_placed) TO '{TEST_DIR}/pm_prep_tree.csv';
+
+statement ok
+CREATE VIEW prep_pm AS SELECT * FROM read_csv('{TEST_DIR}/pm_prep_tree.csv');
+
+statement ok
+PREPARE prep_pm_tree AS SELECT node_index, label FROM tree_promote_to_multifurcation('prep_pm', 'pmb_place')
+WHERE label IS NOT NULL;
+
+query IT
+EXECUTE prep_pm_tree;
+----
+5	g__G
+
+statement ok
+COPY (SELECT * REPLACE ('x' || name AS name) FROM pmb_placed) TO '{TEST_DIR}/pm_prep_tree.csv';
+
+statement error
+EXECUTE prep_pm_tree;
+----
+<REGEX>:.*tree_promote_to_multifurcation: column 'name' of tree table 'prep_pm' is VARCHAR now but was BIGINT when the statement was bound.*
+
+statement ok
+COPY (SELECT fragment_id FROM pmb_place) TO '{TEST_DIR}/pm_prep_frag.csv';
+
+statement ok
+CREATE VIEW prep_pm_frag AS SELECT * FROM read_csv('{TEST_DIR}/pm_prep_frag.csv');
+
+statement ok
+PREPARE prep_pm_fragments AS SELECT node_index, label FROM tree_promote_to_multifurcation('pmb_placed', 'prep_pm_frag')
+WHERE label IS NOT NULL;
+
+query IT
+EXECUTE prep_pm_fragments;
+----
+5	g__G
+
+statement ok
+COPY (SELECT 'x' || fragment_id AS fragment_id FROM pmb_place) TO '{TEST_DIR}/pm_prep_frag.csv';
+
+statement error
+EXECUTE prep_pm_fragments;
+----
+<REGEX>:.*tree_promote_to_multifurcation: column 'fragment_id' of fragments table 'prep_pm_frag' is VARCHAR now but was BIGINT when the statement was bound.*
+
+# =============================================================================
+# Errors in the tree.
+# =============================================================================
+
+# A label the strict reader cannot read is an error naming the node by its node_index, where
+# tax2tree would skip it for not starting with a rank letter.
+statement ok
+CREATE TABLE pm_bad AS SELECT * REPLACE (CASE WHEN node_index = 95 THEN 'gamma' ELSE name END AS name) FROM pm_sparse;
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_bad', 'pm_place');
+----
+<REGEX>:.*tree_promote_to_multifurcation: the tree 'pm_bad' cannot be promoted: the label of node 95 cannot be read: label "gamma": component "gamma" is not a rank letter, two underscores and a name.*
+
+# A tip's name is its id: matching fragments by name needs it on one tip.
+statement ok
+CREATE TABLE pm_dup AS SELECT * REPLACE (CASE WHEN name = 'f4' THEN 'A' ELSE name END AS name) FROM pm_placed;
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_dup', 'pm_place');
+----
+<REGEX>:.*tree_promote_to_multifurcation: tip name 'A' is on 2 tips of the tree 'pm_dup'; a tip's name is its id, so it must be on one tip.*
+
+statement ok
+CREATE TABLE pm_null_tip AS SELECT * REPLACE (CASE WHEN name = 'f4' THEN NULL ELSE name END AS name) FROM pm_placed;
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_null_tip', 'pm_place');
+----
+<REGEX>:.*tree_promote_to_multifurcation: the tip with node_index 12 in tree 'pm_null_tip' has a NULL name.*
+
+statement ok
+CREATE TABLE pm_int_name AS SELECT node_index, node_index::INTEGER AS name, parent_index FROM pm_placed;
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_int_name', 'pm_place');
+----
+<REGEX>:.*tree_promote_to_multifurcation: tip names must be VARCHAR, BIGINT, or UUID, but they are INTEGER.*
+
+statement ok
+CREATE TABLE pm_int_label AS SELECT node_index, name, parent_index, 1 AS label FROM pm_placed;
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_int_label', 'pm_place');
+----
+<REGEX>:.*tree_promote_to_multifurcation: tree table 'pm_int_label' column 'label' must be VARCHAR, got INTEGER.*
+
+statement ok
+CREATE TABLE pm_no_parent AS SELECT node_index, name FROM pm_placed;
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_no_parent', 'pm_place');
+----
+<REGEX>:.*pm_no_parent.*parent_index.*
+
+statement ok
+CREATE TABLE pm_two_roots AS SELECT * REPLACE (CASE WHEN node_index = 2 THEN NULL ELSE parent_index END AS parent_index)
+FROM pm_placed;
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_two_roots', 'pm_place');
+----
+<REGEX>:.*tree_promote_to_multifurcation: the tree 'pm_two_roots' cannot be.*
+
+# =============================================================================
+# Errors in the fragments, and in the relation names.
+# =============================================================================
+
+statement ok
+CREATE TABLE pm_frag_noid AS SELECT fragment_id AS id FROM pm_place;
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_noid');
+----
+<REGEX>:.*tree_promote_to_multifurcation: fragments table 'pm_frag_noid' has no 'fragment_id' column.*
+
+statement ok
+CREATE TABLE pm_frag_int AS SELECT 6::INTEGER AS fragment_id;
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_frag_int');
+----
+<REGEX>:.*tree_promote_to_multifurcation: fragment ids must be VARCHAR, BIGINT, or UUID, but they are INTEGER.*
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'pm_placed');
+----
+<REGEX>:.*tree_promote_to_multifurcation: 'pm_placed' is the tree table; pass the fragments as a relation of their own.*
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation(NULL, 'pm_place');
+----
+<REGEX>:.*tree_promote_to_multifurcation: the tree must be a relation name, not NULL.*
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_placed', NULL);
+----
+<REGEX>:.*tree_promote_to_multifurcation: the fragments must be a relation name, not NULL.*
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('nope', 'pm_place');
+----
+does not exist
+
+statement error
+SELECT * FROM tree_promote_to_multifurcation('pm_placed', 'nope');
+----
+does not exist

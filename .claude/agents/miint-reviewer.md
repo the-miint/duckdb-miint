@@ -152,12 +152,17 @@ Only rules whose trigger appears in the diff can fire.
 | An `Execute` that claims units of many chunks or remote reads | R2 |
 | A test described as running in parallel; a window over the scan under test | R4 |
 | A doc or comment claiming errors are detected, or claiming coverage of real data | R7 |
+| A doc saying how other functions treat this function's output (which refuse a shape it produces, which accept it), or that an input is checked before an embedded tool sees it | R7, R4 |
 | A download pinned by a checksum in `run_tests.sh`; a checksum list or manifest under `data/**` | R4, R1 |
 | Code ported from or written against another project's source; `THIRD_PARTY_LICENSES.md` | R5 |
 | Any new or changed doc, docstring or comment; a test header comment; a `data/**/README*` | R7 |
 | A user-facing string: an exception message, a `docs/` page, a parameter description | R7, R9 |
 | A new file, moved code, feature- or platform-specific naming, a one-shot script, a fixture generator under `test/scripts/**`, a benchmark tree | R8 |
 | A function gains a callback the engine checks for (`prepare_batch`, `flush_batch`, `file_size_bytes`, `execution_mode`, a statistics or partition callback); a `plan` callback that rebinds a statement to another registration | R2 |
+| A function registered a second time under another name | R2 |
+| A named parameter added to a function where another function already takes one of that name | R6, R7 |
+| A member added to a class whose callers keep state of the same kind (a held-back record, a cursor, a buffer) | R6 |
+| A test fixture of several files | R4 |
 | A doc or comment claiming output is the same across thread counts or runs; a doc stating where in a query a rule applies | R7, R4 |
 | A timing, throughput or memory claim in a comment, doc, commit message, benchmark table or PR description | R10 |
 | An external tool's behaviour that correctness depends on | Outside the rule set |
@@ -183,7 +188,9 @@ Always run, in this order.
 7. **The PR description**, when one is in scope:
    - each issue the PR closes has its own closing keyword (`Closes #1, closes #2`); GitHub acts only on the first issue of a comma-separated list, and an issue addressed in part is named without one;
    - a change to code that talks to a remote service says whether it ran against the real service; a live run that did not happen is a "Not probed" entry with its reason;
-   - a change to documented behaviour is named as a contract change.
+   - a change to documented behaviour is named as a contract change;
+   - it carries nothing a reviewer cannot resolve: a milestone, phase or decision label from a private plan, or a deferral to one; a deferral names a public issue;
+   - each figure it states agrees with the commit message's, each memory figure names its measure (R10), and an effect that was not measured is worded as an expectation.
 8. **CI gates the diff must satisfy:** `make format-check` with the pinned `black` and `clang-format` versions (`CLAUDE.md`, "Formatting"), the `DuckDB version consistency` job for any change to a DuckDB version spelling (`docs/UPDATING.md`), and `review-loop-check` (`CLAUDE.md`, "Reviewing a branch").
 
 ## Rules
@@ -217,8 +224,9 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **A caught DuckDB exception is unwrapped.** A catch a DuckDB exception can reach (`std::exception`, `std::runtime_error`) that builds a message or a stored error string from it uses `ErrorData(e).RawMessage()`: `what()` is DuckDB's serialized form, and the user sees JSON inside the new message (`docs/internals/duckdb-engine-notes.md`, "Exceptions"). A worker thread's error is carried to the join as a `std::exception_ptr`. A catch around DuckDB-free code may keep `what()`.
 - **Interrupts are checked on every `Execute` call** when one claimed unit spans many chunks or remote reads; a check only between units leaves a cancel waiting on the whole unit.
 - **Threads follow DuckDB.** A function does not add its own `threads` parameter where DuckDB's setting applies [soft: ask what it adds]. An embedded tool that runs its own worker threads takes its count from DuckDB's setting [soft: ask how the count relates to DuckDB's own workers].
-- **A new engine callback unlocks what the engine gates on it.** DuckDB checks for some callbacks before it accepts an option or picks a mode: giving a COPY format `prepare_batch` and `flush_batch`, for one, makes the binder accept file rotation, which it then plans on all threads. List what the binder and planner accept once the callback exists, and test or refuse each under the format's contract.
+- **A new engine callback unlocks what the engine gates on it.** DuckDB checks for some callbacks before it accepts an option or picks a mode: giving a COPY format `prepare_batch` and `flush_batch`, for one, makes the binder accept file rotation, which it then plans on all threads. List what the binder and planner accept once the callback exists, and test or refuse each under the format's contract. A scan's batch index unlocks every order-keeping consumer (batch inserts and copies, the result collector, the batch limit, a sample above the scan, a materialized CTE); each one the docs or the PR description say keeps order has a test.
 - **A public registration that rebinds to an internal one keeps the public name in errors.** DuckDB checks options against the function it binds, so its errors name the internal registration. Refuse what the format cannot take before rebinding, under the name the statement used, and test the message.
+- **A function registered under a second name names, in its errors, the name the query used**: `Bind` takes it from the bound function rather than a literal, and a test calls each name.
 
 ### R3 — C++ safety and concurrency [strong]
 
@@ -246,7 +254,7 @@ Safety must not rest on convention or a comment; and a guard must be real, so do
 - **The fixture reaches the code.** A test of parallel or multi-batch machinery uses more rows than one `STANDARD_VECTOR_SIZE` batch, enough parts or shards for a transition, and the column variants the code branches on (paired-end, quality-bearing, NULL ids). A two-row fixture exercises none of a leader election.
 - **Expected values are derived, not typed.** A numeric expected value comes from an oracle, a committed golden, or a derivation the test states; ask where an unexplained carved value came from. It is computed by a different route than the code under test: an oracle that re-implements the production expression drifts with it.
 - **Tolerances come from the reference.** A tolerance on a ported quantity comes from the reference implementation's own test suite: what it asserts, and what it skips or marks platform-specific [soft]. Judge a bound by what the assertion compares. Numerical reproducibility is claimed per target: SIMD width changes reduction order across targets.
-- **Fixtures discriminate.** A parity fixture differs from the model in the property the code exists to handle (a missing feature, a same-size but different id set); a round-trip through one shared helper cannot see an error made the same way in both directions; property assertions (count, determinism) are paired with one concrete output when a specific function was chosen for a reason. When a mutation is killed, check which assertion killed it.
+- **Fixtures discriminate.** A parity fixture differs from the model in the property the code exists to handle (a missing feature, a same-size but different id set); a round-trip through one shared helper cannot see an error made the same way in both directions; property assertions (count, determinism) are paired with one concrete output when a specific function was chosen for a reason. When a mutation is killed, check which assertion killed it. A fixture of several files gives each file content of its own (record names, counts), so a test can tell which file a row came from: identical files pass a reader that opens the wrong one.
 - **Id types under test.** An id column that mirrors its input type is checked for its type and its values. `typeof()` is folded to a constant when the query binds, so it sees the bound type, as `DESCRIBE` does, not the vectors a run returns. The values are compared against the input's, in its own type, so that no cast to a common type hides a changed type. A bare integer in `VALUES` is INTEGER, not BIGINT, so id fixtures cast their literals.
 - **Paths.** A test that reads through a glob and asserts `filepath` values selects `replace(filepath, '\', '/')` (`docs/testing.md`, "Good practices for SQL tests").
 - **ISA kernels.** A test that calls an `avx2::` or `avx512::` kernel directly guards the call with `CpuIsaCeiling()` and reports the skip; carved values assume `MIINT_SIMD=baseline` (`docs/internals/embedded-tools.md`, "Per-instruction-set compilation").
@@ -284,6 +292,8 @@ When two similar code paths solve the same problem differently, factor out the s
 - **A copy-pasted sibling is parameterized**, not maintained twice. Same for near-duplicate blocks in one file and an error message or constant repeated across sites.
 - **A data check added to one of several writers of the same record goes in the check they share**, so every format refuses the same values. A value one format now refuses while a sibling still writes it, silently changed by the library underneath, is the finding; where the formats must differ, a comment says why.
 - **A binary format's layout is named, not spelled out.** Header and record offsets, field sizes, bit masks and shifts, version numbers, tags and type codes in a reader are named constants or enums, with the layout described where they are defined, even when used once; byte-to-bit and width conversions use `sizeof` and one shared bits-per-byte constant. One enum or constant style throughout the reader, and a constant two files need is shared, not defined twice.
+- **One parameter name, one meaning.** A named parameter several functions take means the same in each. Where the rule must differ (what a byte limit counts, what NULL means), a comment at each implementation says why, and each function's doc states its own rule.
+- **State a class keeps is not kept again by its callers.** When a class gains state a caller already keeps for itself (a held-back record, a cursor, a buffer), the caller moves to the class's, or a comment says why it keeps its own.
 - **Reader boilerplate comes from `table_function_common.hpp`.** A reader's shared columns, path-argument expansion and file-exists check use the helpers there, not a copy of them.
 - **Elsewhere, a literal with format meaning is named when it recurs.** A record's marker byte, a record or tag type letter, or a field separator compared at several sites becomes a named constant or enum, so each comparison says what it tests; error messages and comments keep the literal.
 - **Character classes and number parsing come from the standard library or DuckDB** where one matches the grammar. A hand-written one says why the library's does not fit: a locale dependence, or a header the code cannot include.
@@ -299,9 +309,11 @@ Flag:
 - **A comment, docstring or doc that enumerates the current members of a set that will grow** ("the three metrics"; a header comment listing the functions it registers; a cross-reference that lists the functions another page documents; not a pointer to one function) where a rule or a link would stay true: state the rule, or link to the page that owns the list.
 - **A comment that contradicts the code beside it**, or the PR's own measurements; and the module comment a PR's change falsifies. Read the comments of every changed file, not only the hunks.
 - **A doc asserting a capability, URL, option or error timing that does not exist**, or denying one that does. Verify against the code.
+- **A doc saying what other functions do with this function's output**, such as which refuse a shape it produces. Name them as examples ("such as"), not as the full set, and check each one against its own code and page: the refusal is an error, not a process exit or a wrong answer, and a test holds it there. The same for a claim that an input is checked before an embedded tool sees it: verify that every check the claim covers runs first.
 - **An integrity or coverage claim that outruns what was checked or measured.** "A damaged file raises an error" holds only where every byte is covered by a checksum or a structural check; "nearly all runs" gives the measured share or is softened.
 - **A determinism claim states its precondition.** Output that is the same at any thread count under an `ORDER BY` holds only for a total order, since a parallel sort puts ties in any order. A claim that holds under a condition names the condition.
 - **User-facing docs carrying internal notes.** Design rationale, benchmarks and implementation history go in `docs/internals/`; task pages say what a function does, its parameters, its output and its caveats, with the caveats beside the function they qualify.
+- **A parameter's doc that does not say what NULL does**, where the code accepts NULL for it: the default, no limit, or an error.
 - **Undefined terms and symbols** [soft]: a symbol used before it is defined, a name a reader cannot expand, a unit conversion stated without its reason.
 - **Comments naming a test file, a distant module's internals, or an issue number of this repo** where the invariant could be stated in words. A pointer to the one doc that holds a rationale is fine, and so is a qualified external issue.
 - **One rationale stated at several sites**, or a comment restating `CLAUDE.md` or `docs/internals/`. One home; the rest point at it.

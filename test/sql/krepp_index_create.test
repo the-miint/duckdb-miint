@@ -97,6 +97,28 @@ SELECT count(*) FROM refs;
 ----
 2
 
+# A tree whose shape krepp refuses: a name-holder is a node with one child. The
+# tree's shape is not checked here first, as place_krepp checks its own
+# newick_path, so krepp's tree loader refuses it, and again the message is
+# krepp's and the session survives. The edge numbers are dropped first: the
+# holders carry none, and a partly decorated tree would be refused for that.
+
+statement ok
+CREATE TABLE backbone_bare AS SELECT * REPLACE (NULL::BIGINT AS edge_id) FROM backbone;
+
+statement ok
+CREATE TABLE backbone_held AS SELECT * FROM tree_insert_name_holders('backbone_bare');
+
+statement error
+SELECT * FROM krepp_index_create('refs', '{TEST_DIR}/idx_held', tree_table := 'backbone_held');
+----
+A node has a single child in the backbone tree
+
+query I
+SELECT count(*) FROM refs;
+----
+2
+
 # A reference the backbone does not name. krepp indexes by walking the tree and
 # looking each tip up in the reference map, so 'C' would contribute nothing and
 # say nothing.

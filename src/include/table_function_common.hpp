@@ -25,8 +25,8 @@ bool IsGzipped(const std::string &path);
 // Parse include_filepath named parameter (optional BOOLEAN, default false)
 bool ParseIncludeFilepathParameter(const named_argument_map_t &named_parameters);
 
-// Parse the max_batch_bytes named parameter (optional VARCHAR such as '16KB' or '1MiB', default 64 MiB): the bytes at
-// which a sequence reader closes a chunk.
+// Parse the max_batch_bytes named parameter (optional VARCHAR such as '16KB' or '1MiB', default 64 MiB, NULL for the
+// default): the bytes at which a reader closes a chunk, each reader counting a record's bytes by its own rule.
 uint64_t ParseMaxBatchBytesParameter(const named_argument_map_t &named_parameters);
 
 // Row-count estimate for a table function that streams files, so the query optimizer knows

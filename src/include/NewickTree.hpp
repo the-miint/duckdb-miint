@@ -112,6 +112,9 @@ public:
 	// Constants
 	static constexpr uint32_t NO_PARENT = UINT32_MAX;
 	static constexpr uint32_t MAX_NODES = UINT32_MAX - 1;
+	// A `source` entry, in the map an operation that returns a new tree fills, for a node the
+	// operation created rather than kept.
+	static constexpr uint32_t CREATED_NODE = UINT32_MAX;
 
 	// Parse a Newick string into a tree
 	// Throws on parse errors (strict mode)
@@ -299,6 +302,60 @@ public:
 	// 0-based (original nodes keep their index; new nodes follow), so data a
 	// caller holds per node index stays with its node.
 	NewickTree resolve_multifurcations() const;
+
+	// ========================================================================
+	// Name-holders
+	// ========================================================================
+
+	// Return a new tree with a name-holder above every tip (tax2tree's _add_nameholders): an
+	// unnamed node with branch length 0 and no edge id, whose one child is the tip, in the tip's
+	// place under its parent. The tip keeps its name, branch length and edge id, so a placement on
+	// its edge lands below the holder. Every node keeps its children's order and its place in the
+	// numbering, and each holder is numbered right after its tip, so a tree numbered in postorder
+	// stays numbered in postorder. A one-node tree gets a holder as its root. When `source` is
+	// given, it receives, for each node of the returned tree, the index in this tree of the node it
+	// came from, or CREATED_NODE for a holder.
+	NewickTree insert_name_holders(std::vector<uint32_t> *source = nullptr) const;
+
+	// ========================================================================
+	// Reroot
+	// ========================================================================
+
+	// Return a new tree rooted on one edge, chosen by the tips named in `target_names` (tax2tree's
+	// reroot, t2t/util.py:97-135 at b737947, with the differences below). "The root" here is the
+	// lowest common ancestor of every tip; the single-child nodes above it, if any, are dropped.
+	//
+	// - The edge: the one above the targets' LCA; when that LCA is the root, the one above the LCA
+	//   of every other tip, which is the same edge whenever the targets form a clade of the
+	//   unrooted tree. Both at the root, or every tip a target, throws.
+	// - Monophyly: the tips on the targets' side of the edge must be the targets. Otherwise throws,
+	//   naming the foreign tips (non-targets on the targets' side) and the stray tips (targets on
+	//   the other side), unless allow_nonmonophyletic, which roots on the edge anyway.
+	// - The new root is unnamed, with no length and, unless numbered below, no edge id. The edge's
+	//   lower node keeps its edge id and half its length; its upper node takes the other half. A
+	//   missing (NaN) length stays missing on both halves.
+	// - The path from the edge's upper node up to the root is reversed: each edge keeps its length
+	//   and edge id, now on the node at its new child end, and every node on the path loses its
+	//   name. Names stay on nodes; no other node's name changes.
+	// - The old root, left with one child, is spliced out: that child keeps its edge id and takes
+	//   the sum of the two lengths, a missing one counted as 0 unless both are missing. Left with
+	//   two or more, it stays. Every other single-child node stays.
+	// - Edge ids: when every node from the root down has one (the dropped nodes above it do not
+	//   count), the upper half of the split edge gets the largest plus 1 and the new root the largest
+	//   plus 2; a number freed by a splice or a dropped node is not reused. Otherwise both stay
+	//   without one.
+	//
+	// `target_names` is matched against tip names only. A name matching no tip is "missing": if
+	// ignore_missing is false, throws std::runtime_error listing the missing names; otherwise the
+	// missing names are skipped. Throws std::runtime_error if no tip matches, if a tip has no name,
+	// or if a tip name is on two tips.
+	//
+	// The returned tree's nodes are this tree's in their order, less those removed, followed by the
+	// new root; every child list is in ascending index. When `source` is given, it receives, for each
+	// node of the returned tree, the index in this tree of the node whose name and per-node data it
+	// carries, or CREATED_NODE for the new root and for each node on the reversed path.
+	NewickTree reroot(const std::unordered_set<std::string> &target_names, bool allow_nonmonophyletic,
+	                  bool ignore_missing, std::vector<uint32_t> *source = nullptr) const;
 
 	// ========================================================================
 	// Comparative methods

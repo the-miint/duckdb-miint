@@ -17,6 +17,14 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 # docs/internals/build-system.md. Each embedded dependency lives in its own
 # cmake/deps/<name>.cmake (sylph and st3 are part of rust_glue.cmake).
 
+# DuckDB defines EXT_VERSION_MIINT, miint's commit, for every target in this
+# directory, so each new commit would recompile all of miint and every library
+# built here. Only miint_extension.cpp reads it. This must come before any
+# target or subdirectory, which take the directory's definitions when created.
+if(COMMAND set_extension_version_sources)
+  set_extension_version_sources(miint src/miint_extension.cpp)
+endif()
+
 # ---------------------------------------------------------------------------
 # Features
 # ---------------------------------------------------------------------------
@@ -39,6 +47,7 @@ option(MIINT_ENABLE_UNIFRAC
 option(MIINT_ENABLE_KREPP "Build with krepp phylogenetic placement support" ON)
 option(MIINT_ENABLE_VSEARCH
        "Build with vsearch search, clustering and chimera detection" ON)
+option(MIINT_ENABLE_HMMER "Build with HMMER profile HMM support" ON)
 option(MIINT_ENABLE_LIBDEFLATE "Build htslib bgzf with libdeflate (Linux only)"
        ON)
 
@@ -63,8 +72,9 @@ if(EMSCRIPTEN)
 elseif(WIN32)
   # All of these rely on POSIX APIs (mkdtemp, process pipes, shm, autotools);
   # MAFFT segfaults on MinGW. SortMeRNA's RocksDB and parasail have never been
-  # built for MinGW (upstream CI tests MSVC only).
+  # built for MinGW (upstream CI tests MSVC only). HMMER: see its deps file.
   set(MIINT_ENABLE_VSEARCH OFF)
+  set(MIINT_ENABLE_HMMER OFF)
   set(MIINT_ENABLE_MAFFT OFF)
   set(MIINT_ENABLE_ABPOA OFF)
   set(MIINT_ENABLE_SYLPH OFF)
@@ -75,12 +85,12 @@ elseif(WIN32)
     set(MIINT_ENABLE_SORTMERNA OFF)
     message(
       STATUS
-        "MinGW detected: disabling vsearch, MAFFT, SortMeRNA, sylph, gpl-boundary, UniFrac, and krepp (gpl-boundary relies on POSIX APIs; libssu inmem assumes POSIX; SortMeRNA untested)"
+        "MinGW detected: disabling vsearch, HMMER, MAFFT, SortMeRNA, sylph, gpl-boundary, UniFrac, and krepp (gpl-boundary relies on POSIX APIs; libssu inmem assumes POSIX; SortMeRNA untested)"
     )
   else()
     message(
       STATUS
-        "Windows detected: disabling vsearch, MAFFT, sylph, gpl-boundary, UniFrac, and krepp (require POSIX APIs)"
+        "Windows detected: disabling vsearch, HMMER, MAFFT, sylph, gpl-boundary, UniFrac, and krepp (require POSIX APIs)"
     )
   endif()
 elseif(APPLE)
@@ -141,6 +151,7 @@ foreach(
   ABPOA
   KREPP
   VSEARCH
+  HMMER
   SORTMERNA
   CURL
   UNIFRAC
@@ -415,9 +426,12 @@ list(
   src/tree_ancestors.cpp
   src/tree_decorate.cpp
   src/tree_function_utils.cpp
+  src/tree_insert_name_holders.cpp
   src/tree_lca.cpp
   src/tree_nearest_tip.cpp
   src/tree_node_depths.cpp
+  src/tree_promote_to_multifurcation.cpp
+  src/tree_reroot.cpp
   src/tree_resolve_multifurcations.cpp
   src/tree_resolve_placement.cpp
   src/tree_table_reader.cpp
@@ -585,6 +599,7 @@ list(
   test/cpp/test_MsBinaryDecoder.cpp
   test/cpp/test_MzMLReader.cpp
   test/cpp/test_MzXMLReader.cpp
+  test/cpp/test_NameHolders.cpp
   test/cpp/test_ncbi_client.cpp
   test/cpp/test_NearestTip.cpp
   test/cpp/test_NewickParser.cpp
@@ -594,6 +609,7 @@ list(
   test/cpp/test_qc_algorithms.cpp
   test/cpp/test_QualScore.cpp
   test/cpp/test_RemoteFileHelper.cpp
+  test/cpp/test_Reroot.cpp
   test/cpp/test_ResolveMultifurcations.cpp
   test/cpp/test_sam_style_tags.cpp
   test/cpp/test_SAMReader.cpp
@@ -739,14 +755,16 @@ if(BUILD_UNITTESTS)
     test/cpp/test_CopySequenceOrder.cpp
     test/cpp/test_ReadFastxBatchIndex.cpp
     test/cpp/test_ReadSequencesSamBatchIndex.cpp
+    test/cpp/test_ReadAlignmentsBatchIndex.cpp
     test/cpp/test_ReadSraHttpStatus.cpp)
-  # They include SequenceReader.hpp and hfile_duckdb.hpp, whose declarations
+  # They include SequenceReader.hpp or hfile_duckdb.hpp, whose declarations
   # depend on MIINT_STATIC_BUILD: compiled as the miint they link was, or the
   # two disagree on the classes.
   set_source_files_properties(
     test/cpp/test_ReadFastxBatchIndex.cpp
-    test/cpp/test_ReadSequencesSamBatchIndex.cpp PROPERTIES COMPILE_DEFINITIONS
-                                                            MIINT_STATIC_BUILD)
+    test/cpp/test_ReadSequencesSamBatchIndex.cpp
+    test/cpp/test_ReadAlignmentsBatchIndex.cpp
+    PROPERTIES COMPILE_DEFINITIONS MIINT_STATIC_BUILD)
   target_link_libraries(tests_duckdb Catch2::Catch2WithMain duckdb_static)
   link_extension_libraries(tests_duckdb "")
   # These set RLIMIT_FSIZE, so POSIX only

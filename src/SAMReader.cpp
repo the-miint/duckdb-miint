@@ -268,6 +268,10 @@ static void CheckReadError(htsFile *fp, int ret) {
 }
 
 const bam1_t *SAMReader::read_raw() {
+	if (held) {
+		held = false;
+		return aln.get();
+	}
 	int ret = sam_read1(fp.get(), hdr.get(), aln.get());
 	CheckReadError(fp.get(), ret);
 	if (ret >= 0) {
@@ -276,22 +280,46 @@ const bam1_t *SAMReader::read_raw() {
 	return nullptr;
 }
 
-SAMRecordBatch SAMReader::read(const int n) {
+// The bytes read(n, max_bytes) counts for a record, by the rule in SAMReader.hpp, known before parse_record_to_batch
+// copies the record out. read_sequences_sam returns only a record's name, bases and qualities, and counts those.
+// read_alignments also returns its CIGAR and tags, whose size as columns is known only once they are parsed, so the
+// name, CIGAR and tags count as htslib lays them out, through its accessors. The bases and qualities count as
+// read_sequences_sam counts them: a QUAL of '*' comes out as an empty qual, and counts nothing.
+static uint64_t RecordBytes(const bam1_t *aln, bool include_seq_qual) {
+	const uint64_t name_and_cigar = bam_get_seq(aln) - aln->data;
+	uint64_t bytes = name_and_cigar + bam_get_l_aux(aln);
+	if (include_seq_qual) {
+		const uint64_t l_qseq = aln->core.l_qseq;
+		const bool has_qual = l_qseq > 0 && bam_get_qual(aln)[0] != 0xFF;
+		bytes += l_qseq * (has_qual ? 2 : 1);
+	}
+	return bytes;
+}
+
+SAMRecordBatch SAMReader::read(const int n, const uint64_t max_bytes) {
 	SAMRecordBatch batch;
 	batch.reserve(n);
 
 	// Read up to n records from the SAM file
-	for (int i = 0; i < n; ++i) {
-		int ret = sam_read1(fp.get(), hdr.get(), aln.get());
-		CheckReadError(fp.get(), ret);
-		if (ret < 0) {
-			break; // -1: end of stream
+	int count = 0;
+	uint64_t bytes = 0;
+	while (count < n && bytes < max_bytes) {
+		const bam1_t *record = read_raw();
+		if (!record) {
+			break; // end of stream
+		}
+		const uint64_t record_bytes = RecordBytes(record, include_seq_qual);
+		if (count > 0 && bytes + record_bytes > max_bytes) {
+			hold_back();
+			break;
 		}
 		// Note: We cannot validate that references in headerless files match the expected set
 		// because htslib automatically marks reads with unknown references as unmapped (tid=-1, FLAG 0x4)
 		// making them indistinguishable from genuinely unmapped reads. Users must ensure their
 		// reference_lengths table includes all references present in the data files.
-		sam_utils::parse_record_to_batch(aln.get(), hdr.get(), batch, include_seq_qual);
+		sam_utils::parse_record_to_batch(record, hdr.get(), batch, include_seq_qual);
+		bytes += record_bytes;
+		count++;
 	}
 	return batch;
 }

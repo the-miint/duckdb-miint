@@ -640,6 +640,11 @@ WITH c AS (SELECT 1 AS x) SELECT * FROM tree_decorate_scores('nope', 'c');
 tree_decorate_scores: 'c' is a common table expression
 
 statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_insert_name_holders('c');
+----
+tree_insert_name_holders: 'c' is a common table expression
+
+statement error
 WITH c AS (SELECT 1 AS x) SELECT * FROM tree_lca('c', 'nope');
 ----
 tree_lca: 'c' is a common table expression
@@ -673,6 +678,26 @@ statement error
 WITH c AS (SELECT 1 AS x) SELECT * FROM tree_node_depths('c');
 ----
 tree_node_depths: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_promote_to_multifurcation('c', 'nope');
+----
+tree_promote_to_multifurcation: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_promote_to_multifurcation('nope', 'c');
+----
+tree_promote_to_multifurcation: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_reroot('c', 'nope');
+----
+tree_reroot: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_reroot('nope', 'c');
+----
+tree_reroot: 'c' is a common table expression
 
 statement error
 WITH c AS (SELECT 1 AS x) SELECT * FROM tree_resolve_multifurcations('c');
