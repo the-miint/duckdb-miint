@@ -690,6 +690,16 @@ WITH c AS (SELECT 1 AS x) SELECT * FROM tree_promote_to_multifurcation('nope', '
 tree_promote_to_multifurcation: 'c' is a common table expression
 
 statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_reroot('c', 'nope');
+----
+tree_reroot: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM tree_reroot('nope', 'c');
+----
+tree_reroot: 'c' is a common table expression
+
+statement error
 WITH c AS (SELECT 1 AS x) SELECT * FROM tree_resolve_multifurcations('c');
 ----
 tree_resolve_multifurcations: 'c' is a common table expression

@@ -2,6 +2,7 @@
 
 #include "TreeIndex.hpp"
 #include "catalog_utils.hpp"
+#include "quote_names.hpp"
 
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -47,8 +49,20 @@ void ReadRelation(ClientContext &context, const char *fn, const std::string &rel
                   const std::vector<std::pair<std::string, LogicalType>> &columns,
                   const std::function<void(DataChunk &)> &consume, const char *kind = nullptr);
 
-// "'a', 'b', ... (n more)": the first ten names, quoted.
-std::string QuoteSome(const std::vector<std::string> &names);
+// At bind, the type of an id column of a relation whose values name tips by their text: the relation
+// must exist and have `column`, of an id type. `kind` names the relation in errors ("tips table"), and
+// `values` the column's values in the type error ("tip names").
+LogicalType BindIdColumn(ClientContext &context, const char *fn, const std::string &relation, const char *kind,
+                         const char *column, const std::string &values);
+
+// The distinct non-NULL values of an id column (`column`, bound as `type`, an id type) of a
+// relation, as text (ExtractIdColumnAsStrings), read once through ReadRelation, whose `kind` this is.
+// `column` goes into the SQL as it is, so it must be the caller's own literal, as ReadRelation says.
+std::set<std::string> ReadIdTexts(ClientContext &context, const char *fn, const std::string &relation,
+                                  const std::string &column, const LogicalType &type, const char *kind);
+
+// "'a', 'b', ... (n more)": the first ten names, quoted; shared with the DuckDB-free tree code.
+using miint::QuoteSome;
 
 // The tip a name names, and how many tips carry it (0: none; more than 1: ambiguous).
 struct TipMatch {

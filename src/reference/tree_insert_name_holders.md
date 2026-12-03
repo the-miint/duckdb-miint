@@ -32,11 +32,12 @@ SELECT * FROM tree_insert_name_holders('backbone');
 
 **Where it fits.** Decorating a tree with placements takes these steps, each a function over a tree table:
 
-1. Insert name-holders (optional).
-2. Decorate the tree with `tree_decorate`.
-3. Resolve the placements into the decorated tree with [`tree_resolve_placement`](#resolve-placements).
-4. [Promote to multifurcation](#promote-to-multifurcation), so the fragments placed on a named node's edge take its name.
-5. Read each tip's lineage with `tree_lineages`.
+1. [Reroot](#reroot) the tree (optional).
+2. Insert name-holders (optional).
+3. Decorate the tree with `tree_decorate`.
+4. Resolve the placements into the decorated tree with [`tree_resolve_placement`](#resolve-placements).
+5. [Promote to multifurcation](#promote-to-multifurcation), so the fragments placed on a named node's edge take its name.
+6. Read each tip's lineage with `tree_lineages`.
 
 **A tree with name-holders has single-child nodes and NULL edge ids.** Some functions refuse a node with one child, such as [`phylo_independent_contrasts`](#independent-contrasts-pic), [`phylo_ancestral_states`](#ancestral-states-brownian-motion) and krepp's index build and placement, and each says so in its error. krepp also refuses `{N}` edge numbers on only some nodes. Build the krepp index and place reads on the tree without holders; the placements still address the tree's edges once it has name-holders.
 

@@ -431,6 +431,7 @@ list(
   src/tree_nearest_tip.cpp
   src/tree_node_depths.cpp
   src/tree_promote_to_multifurcation.cpp
+  src/tree_reroot.cpp
   src/tree_resolve_multifurcations.cpp
   src/tree_resolve_placement.cpp
   src/tree_table_reader.cpp
@@ -608,6 +609,7 @@ list(
   test/cpp/test_qc_algorithms.cpp
   test/cpp/test_QualScore.cpp
   test/cpp/test_RemoteFileHelper.cpp
+  test/cpp/test_Reroot.cpp
   test/cpp/test_ResolveMultifurcations.cpp
   test/cpp/test_sam_style_tags.cpp
   test/cpp/test_SAMReader.cpp

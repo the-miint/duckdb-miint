@@ -12,6 +12,7 @@
 #include "duckdb/parser/keyword_helper.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_set>
@@ -78,16 +79,39 @@ void ReadRelation(ClientContext &context, const char *fn, const std::string &rel
 	}
 }
 
-std::string QuoteSome(const std::vector<std::string> &names) {
-	constexpr size_t cap = 10;
-	std::string out;
-	for (size_t i = 0; i < names.size() && i < cap; ++i) {
-		out += (i ? ", '" : "'") + names[i] + "'";
+LogicalType BindIdColumn(ClientContext &context, const char *fn, const std::string &relation, const char *kind,
+                         const char *column, const std::string &values) {
+	std::string entity = kind;
+	entity[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(entity[0])));
+	const auto columns = GetTableOrViewColumns(context, relation, entity);
+	LogicalType type;
+	if (!FindColumnType(columns, column, type)) {
+		throw BinderException("%s: %s '%s' has no '%s' column", fn, kind, relation, column);
 	}
-	if (names.size() > cap) {
-		out += ", ... (" + std::to_string(names.size() - cap) + " more)";
+	// Matched by text, so any id type names a tip, whatever the tree's.
+	if (!IsAllowedIdType(type)) {
+		throw BinderException("%s: %s must be %s, but they are %s", fn, values, AllowedIdTypeList(), type.ToString());
 	}
-	return out;
+	return type;
+}
+
+std::set<std::string> ReadIdTexts(ClientContext &context, const char *fn, const std::string &relation,
+                                  const std::string &column, const LogicalType &type, const char *kind) {
+	std::set<std::string> ids;
+	std::vector<std::string> text;
+	std::vector<bool> is_null;
+	ReadRelation(
+	    context, fn, relation, {{column, type}},
+	    [&](DataChunk &chunk) {
+		    ExtractIdColumnAsStrings(chunk, 0, type, text, is_null);
+		    for (idx_t i = 0; i < chunk.size(); i++) {
+			    if (!is_null[i]) {
+				    ids.insert(std::move(text[i]));
+			    }
+		    }
+	    },
+	    kind);
+	return ids;
 }
 
 IndexedTree ReadIndexedTree(ClientContext &context, const char *fn, const std::string &tree_table, TipMatches &tips,
