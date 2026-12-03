@@ -73,6 +73,7 @@ std::string RowText(const std::string &feature_id, size_t row) {
 	return "feature_id '" + feature_id + "'";
 }
 
+// The text of TaxonomyProblemsError::Message, as its declaration describes it.
 std::string FormatProblems(size_t count, const std::vector<std::string> &listed, const std::string &note) {
 	std::string message = std::to_string(count) + (count == 1 ? " problem" : " problems") + note;
 	message += count > listed.size() ? "; the first " + std::to_string(listed.size()) + ":" : ":";
