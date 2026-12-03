@@ -1,4 +1,5 @@
 #include "NewickTree.hpp"
+#include "quote_names.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -1047,26 +1048,11 @@ private:
 	bool known_ = false;
 };
 
-// Up to ten names, sorted and quoted: "'a', 'b', ... (3 more)".
-std::string QuoteNames(std::vector<std::string> names) {
-	std::sort(names.begin(), names.end());
-	constexpr size_t cap = 10;
-	std::string out;
-	for (size_t i = 0; i < names.size() && i < cap; ++i) {
-		out += (i ? ", '" : "'") + names[i] + "'";
-	}
-	if (names.size() > cap) {
-		out += ", ... (" + std::to_string(names.size() - cap) + " more)";
-	}
-	return out;
-}
-
-// The error for requested tip names that no tip has.
+// The error for requested tip names that no tip has, naming the first few in sorted order.
 std::runtime_error MissingTips(const char *who, std::vector<std::string> missing) {
-	const size_t count = missing.size();
-	return std::runtime_error(
-	    std::string(who) + ": " + std::to_string(count) +
-	    " requested tip name(s) not found as tips in the tree: " + QuoteNames(std::move(missing)));
+	std::sort(missing.begin(), missing.end());
+	return std::runtime_error(std::string(who) + ": " + std::to_string(missing.size()) +
+	                          " requested tip name(s) not found as tips in the tree: " + QuoteSome(missing));
 }
 
 } // namespace
@@ -1321,18 +1307,26 @@ RerootEdge ChooseRerootEdge(const NewickTree &tree, const std::unordered_set<std
                             bool allow_nonmonophyletic, bool ignore_missing) {
 	const uint32_t n = static_cast<uint32_t>(tree.num_nodes());
 
-	// Tips by name. Targets are matched by name, so a name on two tips would make them ambiguous.
+	// Tips by name. Targets are matched by name, so a tip without one could not be matched, and a
+	// name on two tips would make them ambiguous.
 	std::unordered_map<std::string_view, uint32_t> tip_by_name;
 	std::map<std::string_view, uint32_t> repeated; // a name on two or more tips -> how many
 	uint32_t num_tips = 0;
+	uint32_t unnamed = 0;
 	for (uint32_t v = 0; v < n; ++v) {
 		if (!tree.is_tip(v)) {
 			continue;
 		}
 		++num_tips;
-		if (!tip_by_name.emplace(tree.name(v), v).second) {
+		if (tree.name(v).empty()) {
+			++unnamed;
+		} else if (!tip_by_name.emplace(tree.name(v), v).second) {
 			++repeated.emplace(tree.name(v), 1).first->second;
 		}
+	}
+	if (unnamed) {
+		throw std::runtime_error("reroot: " + std::to_string(unnamed) +
+		                         " tip(s) without a name; tips are matched by name, so every tip needs one");
 	}
 	if (!repeated.empty()) {
 		const auto &first = *repeated.begin();
@@ -1422,7 +1416,8 @@ RerootEdge ChooseRerootEdge(const NewickTree &tree, const std::unordered_set<std
 			}
 			stack.insert(stack.end(), tree.children(v).begin(), tree.children(v).end());
 		}
-		const std::string names = QuoteNames(std::move(wrong));
+		std::sort(wrong.begin(), wrong.end());
+		const std::string names = QuoteSome(wrong);
 		throw std::runtime_error("reroot: the targets are not monophyletic: " + std::to_string(foreign) +
 		                         " foreign tip(s) (non-targets on the targets' side)" +
 		                         (foreign ? ": " + names : std::string()) + "; " + std::to_string(stray) +
@@ -1445,15 +1440,24 @@ NewickTree NewickTree::reroot(const std::unordered_set<std::string> &target_name
 	const uint32_t edge = chosen.edge;
 	const uint32_t n = static_cast<uint32_t>(nodes_.size());
 
-	// New edge ids, only when every node has one.
+	// The nodes above the root are dropped, and so is the root itself when, giving up the path, it is
+	// left with one child (below).
+	std::vector<bool> removed(n, false);
+	for (uint32_t v = nodes_[root].parent; v != NO_PARENT; v = nodes_[v].parent) {
+		removed[v] = true;
+	}
+
+	// New edge ids, only when every node from the root down has one; the dropped nodes above it do not
+	// count, but their numbers stay taken.
 	bool fully_numbered = true;
 	int64_t largest = std::numeric_limits<int64_t>::min();
-	for (const auto &node : nodes_) {
-		if (!node.edge_id) {
+	for (uint32_t v = 0; v < n; ++v) {
+		const auto &id = nodes_[v].edge_id;
+		if (id) {
+			largest = std::max(largest, *id);
+		} else if (!removed[v]) {
 			fully_numbered = false;
-			break;
 		}
-		largest = std::max(largest, *node.edge_id);
 	}
 	if (fully_numbered && largest > std::numeric_limits<int64_t>::max() - 2) {
 		throw std::runtime_error("reroot: the largest edge id, " + std::to_string(largest) +
@@ -1466,18 +1470,13 @@ NewickTree NewickTree::reroot(const std::unordered_set<std::string> &target_name
 		return largest + k;
 	};
 
-	// The path from the edge's upper node up to the root, and the nodes removed: those above the root,
-	// and the root itself when, giving up the path, it is left with one child.
+	// The path from the edge's upper node up to the root.
 	std::vector<uint32_t> path;
 	for (uint32_t v = nodes_[edge].parent;; v = nodes_[v].parent) {
 		path.push_back(v);
 		if (v == root) {
 			break;
 		}
-	}
-	std::vector<bool> removed(n, false);
-	for (uint32_t v = nodes_[root].parent; v != NO_PARENT; v = nodes_[v].parent) {
-		removed[v] = true;
 	}
 	const bool splice = nodes_[root].children.size() == 2;
 	uint32_t spliced_child = NO_PARENT;

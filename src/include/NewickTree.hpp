@@ -340,14 +340,15 @@ public:
 	// - The old root, left with one child, is spliced out: that child keeps its edge id and takes
 	//   the sum of the two lengths, a missing one counted as 0 unless both are missing. Left with
 	//   two or more, it stays. Every other single-child node stays.
-	// - Edge ids: when every node of this tree has one, the upper half of the split edge gets the
-	//   largest plus 1 and the new root the largest plus 2; a number freed by a splice or a dropped
-	//   node is not reused. Otherwise both stay without one.
+	// - Edge ids: when every node from the root down has one (the dropped nodes above it do not
+	//   count), the upper half of the split edge gets the largest plus 1 and the new root the largest
+	//   plus 2; a number freed by a splice or a dropped node is not reused. Otherwise both stay
+	//   without one.
 	//
 	// `target_names` is matched against tip names only. A name matching no tip is "missing": if
 	// ignore_missing is false, throws std::runtime_error listing the missing names; otherwise the
-	// missing names are skipped. Throws std::runtime_error if no tip matches, or if a tip name is on
-	// two tips.
+	// missing names are skipped. Throws std::runtime_error if no tip matches, if a tip has no name,
+	// or if a tip name is on two tips.
 	//
 	// The returned tree's nodes are this tree's in their order, less those removed, followed by the
 	// new root; every child list is in ascending index. When `source` is given, it receives, for each

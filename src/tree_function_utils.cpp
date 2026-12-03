@@ -97,18 +97,6 @@ std::set<std::string> ReadIdTexts(ClientContext &context, const char *fn, const 
 	return ids;
 }
 
-std::string QuoteSome(const std::vector<std::string> &names) {
-	constexpr size_t cap = 10;
-	std::string out;
-	for (size_t i = 0; i < names.size() && i < cap; ++i) {
-		out += (i ? ", '" : "'") + names[i] + "'";
-	}
-	if (names.size() > cap) {
-		out += ", ... (" + std::to_string(names.size() - cap) + " more)";
-	}
-	return out;
-}
-
 IndexedTree ReadIndexedTree(ClientContext &context, const char *fn, const std::string &tree_table, TipMatches &tips,
                             const LogicalType &name_type, miint::LengthPolicy policy, const char *use) {
 	std::unordered_set<std::string_view> keep_names;

@@ -2,6 +2,7 @@
 
 #include "TreeIndex.hpp"
 #include "catalog_utils.hpp"
+#include "quote_names.hpp"
 
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
@@ -53,8 +54,8 @@ void ReadRelation(ClientContext &context, const char *fn, const std::string &rel
 std::set<std::string> ReadIdTexts(ClientContext &context, const char *fn, const std::string &relation,
                                   const std::string &column, const LogicalType &type, const char *kind);
 
-// "'a', 'b', ... (n more)": the first ten names, quoted.
-std::string QuoteSome(const std::vector<std::string> &names);
+// "'a', 'b', ... (n more)": the first ten names, quoted; shared with the DuckDB-free tree code.
+using miint::QuoteSome;
 
 // The tip a name names, and how many tips carry it (0: none; more than 1: ambiguous).
 struct TipMatch {
