@@ -2,6 +2,7 @@
 
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
+#include "miint_function_reference.hpp"
 #include "miint_named_parameter.hpp"
 #include "tree_function_utils.hpp"
 #include "tree_table_reader.hpp"
@@ -9,6 +10,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 #include <string>
 #include <unordered_set>
@@ -81,7 +83,10 @@ void TreeRerootTableFunction::Register(ExtensionLoader &loader) {
 	TableFunction tf(kFn, {LogicalType::VARCHAR, LogicalType::VARCHAR}, TreeOutputExecute, Bind, InitGlobal);
 	AddNamedParameter(tf, "allow_nonmonophyletic", LogicalType::BOOLEAN);
 	AddNamedParameter(tf, "ignore_missing", LogicalType::BOOLEAN);
-	loader.RegisterFunction(tf);
+	CreateTableFunctionInfo info(tf);
+	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	info.descriptions.push_back(::miint::reference::tree_reroot());
+	loader.RegisterFunction(std::move(info));
 }
 
 } // namespace duckdb

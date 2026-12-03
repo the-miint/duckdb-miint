@@ -1312,8 +1312,9 @@ SELECT * FROM 'tree.nwk';
 
 For `((A,B)C,(D,E)F)G;` the indices are A 0, B 1, C 2, D 3, E 4, F 5, G 6. [`shear_tree`](phylogeny.md#shear-subset-to-tips)
 keeps this order, and so does [`tree_insert_name_holders`](phylogeny.md#name-holders), which numbers each holder
-right after its tip; `tree_resolve_multifurcations` and `tree_resolve_placement` append the nodes they create, so their
-output is not postorder.
+right after its tip; `tree_resolve_multifurcations` and `tree_resolve_placement` append the nodes they create, and
+[`tree_reroot`](phylogeny.md#reroot) numbers each node on the path it reverses before the node now below it, so
+their output is not postorder.
 
 **Tree tables:** the functions that take a tree read it from a table or view in this schema, so a tree can be built in
 SQL or persisted (in Parquet, say) as well as read from Newick.
@@ -1325,9 +1326,10 @@ SQL or persisted (in Parquet, say) as well as read from Newick.
 - Text labels, such as taxonomy names on internal nodes, go in an optional `label` column (VARCHAR), so that a tree
   with BIGINT or UUID tip ids can still carry them. The functions that take a tree and return one return `label`
   when the input has it: each node keeps its label, and the nodes a function creates have none (NULL). The exceptions
-  are the functions whose work is labels: `tree_decorate` replaces them, and
+  are the functions whose work is labels: `tree_decorate` replaces them,
   [`tree_promote_to_multifurcation`](phylogeny.md#promote-to-multifurcation) moves them between nodes (in a VARCHAR
-  tree without `label`, within the internal names it reads them from).
+  tree without `label`, within the internal names it reads them from), and [`tree_reroot`](phylogeny.md#reroot)
+  clears them, with the names, on the nodes whose clades it changes.
 - An unnamed node's `name` is `''` in a VARCHAR tree, as `read_newick` writes it, and NULL in a BIGINT or UUID tree.
 - The functions that take a tree and return one hold an unspecified length as NaN, so a NaN `branch_length` comes
   back NULL, and a VARCHAR tree's NULL `name` comes back `''`. `tree_decorate` returns each length as it was read.

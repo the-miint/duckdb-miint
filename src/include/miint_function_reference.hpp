@@ -64,5 +64,16 @@ inline duckdb::FunctionDescription tree_promote_to_multifurcation() {
 	return doc;
 }
 
+inline duckdb::FunctionDescription tree_reroot() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Root a tree on the edge a set of tips chooses: above their lowest common ancestor, or, when that is the root, above the other tips'. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/phylogeny/#reroot";
+	doc.examples = {
+	    "CREATE TABLE backbone AS SELECT * FROM read_newick('backbone.nwk');\nCREATE TABLE archaea AS SELECT feature_id AS name FROM taxonomy WHERE domain = 'Archaea';\nSELECT * FROM tree_reroot('backbone', 'archaea');"
+	};
+	return doc;
+}
+
 // clang-format on
 } // namespace miint::reference
