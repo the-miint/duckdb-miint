@@ -4,8 +4,9 @@
 //
 // The models are HMMER's own test files at the pinned fork (ext/hmmer), with
 // trailing whitespace removed: testsuite/M1.hmm, XYPPX.hmm and 3box.hmm, and
-// the two HMMER2 models written out by testsuite/i15-hmmconvert.pl. Expected
-// header values are as written in the files. The HMMER2 statistics, which HMMER
+// the two HMMER2 models written out by testsuite/i15-hmmconvert.pl; and a model
+// with HMMER's toy dice alphabet, made for these tests (data/hmmer/dice.hmm).
+// Expected header values are as written in the files. The HMMER2 statistics, which HMMER
 // computes on read, are those the fork's hmmconvert prints for the same models.
 // A model's probabilities and per-node lines are compared with HMMER's own read
 // of the same text, for these models and for every model file in data/hmmer/.
@@ -320,6 +321,37 @@ HMM        A      C      D      E      F      G      H      I      K      L     
     20  -1667  -1473  -2001  -1964   1181  -2210    -25  -1224  -1658  -1018   -871  -1505  -2415  -1423  -1618  -1747  -1692  -1248    501   4149    20
      x      *      *      *      *      *      *      *      *      *      *      *      *      *      *      *      *      *      *      *      *
      -      *      *      *      *      *      *      *      *      0
+//
+)hmm";
+
+// HMMER3/f, HMMER's toy dice alphabet: data/hmmer/dice.hmm, with trailing
+// whitespace removed.
+const char *const DICE_HMM = R"hmm(HMMER3/f [3.4 | Aug 2023]
+NAME  dice
+LENG  2
+ALPH  dice
+RF    no
+MM    no
+CONS  yes
+CS    no
+MAP   yes
+NSEQ  1
+EFFN  1.000000
+CKSUM 0
+STATS LOCAL MSV       -5.0000  0.70000
+STATS LOCAL VITERBI   -5.0000  0.70000
+STATS LOCAL FORWARD   -2.0000  0.70000
+HMM          1        2        3        4        5        6
+            m->m     m->i     m->d     i->m     i->i     d->m     d->d
+  COMPO   1.79176  1.79176  1.79176  1.79176  1.79176  1.79176
+          1.79176  1.79176  1.79176  1.79176  1.79176  1.79176
+          0.01467  4.62483  5.34718  0.61958  0.77255  0.00000        *
+      1   0.69315  2.30259  2.30259  2.30259  2.30259  2.30259      1 1 - - -
+          1.79176  1.79176  1.79176  1.79176  1.79176  1.79176
+          0.00529  5.64135  6.36369  0.61958  0.77255  0.48576  0.95510
+      2   2.30259  2.30259  2.30259  2.30259  2.30259  0.69315      2 6 - - -
+          1.79176  1.79176  1.79176  1.79176  1.79176  1.79176
+          0.00990  4.62006        *  0.61958  0.77255  0.00000        *
 //
 )hmm";
 
@@ -713,6 +745,14 @@ TEST_CASE("HMMER profile - with CONS no, HMMER computes the consensus", "[hmmer]
 	CHECK(ParseProfile(record).consensus == "A");
 }
 
+// Easel 0.49 gave a dice alphabet the type coins.
+TEST_CASE("HMMER profile - a dice model's alphabet is dice", "[hmmer]") {
+	Initialize();
+	ProfileHmm h = ParseProfile(DICE_HMM);
+	CHECK(h.alphabet == "dice");
+	CHECK(h.alphabet_size == 6);
+}
+
 TEST_CASE("HMMER profile - HMMER2 models: format, header, and calibrated statistics", "[hmmer]") {
 	Initialize();
 
@@ -796,6 +836,7 @@ TEST_CASE("HMMER profile - every fixture model's probabilities and per-node line
 	    {"data/hmmer/globins4.hmm.gz", 1}, {"data/hmmer/fn3.hmm.gz", 1},      {"data/hmmer/Pkinase.hmm.gz", 1},
 	    {"data/hmmer/MADE1.hmm.gz", 1},    {"data/hmmer/example.hmm.gz", 2},  {"data/hmmer/XYPPX.hmm", 1},
 	    {"data/hmmer/XYPPX.hmm.gz", 1},    {"data/hmmer/example.hmm2.gz", 2}, {"data/hmmer/ecori.hmm2", 1},
+	    {"data/hmmer/dice.hmm", 1},
 	};
 	for (const auto &file : files) {
 		INFO(file.first);
@@ -874,6 +915,30 @@ TEST_CASE("HMMER profile - a model HMMER rejects is an error with HMMER's messag
 	}
 	SECTION("MM line in a file older than HMMER3/f") {
 		ExpectRecordError(Replace(m1, "LENG  1\n", "MM    yes\nLENG  1\n"), "MM line in a file older than HMMER3/f", 3);
+	}
+	// A number HMMER can't take as one, reported with its line's tag or its
+	// node: a cutoff, a HMMER3 probability's score (a real number or '*'), and
+	// a HMMER2 score (an integer or '*').
+	SECTION("a cutoff that is not a finite number") {
+		for (const std::string v : {"xx", "nan", "inf"}) {
+			INFO(v);
+			ExpectRecordError(Replace(XYPPX_HMM, "GA    14.30 0.70\n", "GA    " + v + " 0.70;\n"),
+			                  "Invalid value on GA line: should be a real number, not " + v, 15);
+		}
+	}
+	SECTION("a HMMER3 probability that is not a finite number") {
+		for (const std::string v : {"xx", "nan", "inf"}) {
+			INFO(v);
+			ExpectRecordError(Replace(XYPPX_HMM, " 0.91707 ", " " + v + " "),
+			                  "Invalid match emission on node 1: should be a real number or *, not " + v, 26);
+		}
+	}
+	SECTION("a HMMER2 score that is not an integer") {
+		for (const std::string v : {"xx", "nan", "inf", "12.5"}) {
+			INFO(v);
+			ExpectRecordError(Replace(H2_NT_HMM, "     1   -585   -585   1000", "     1   " + v + "   -585   1000"),
+			                  "Invalid match emission on node 1: should be an integer or *, not " + v, 18);
+		}
 	}
 	SECTION("ends in the middle of the model") {
 		ExpectRecordError(FirstLines(m1, 20), "Premature end of data in main model section, at node 1 (expected 1)",

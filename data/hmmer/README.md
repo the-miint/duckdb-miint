@@ -49,3 +49,7 @@ was written with
 ```sh
 python3 -c 'import gzip; body = ">seq1 not a model\n" + ("ACGT" * 15 + "\n") * 20000; data = gzip.compress(body.encode(), mtime=0); open("data/hmmer/truncated_fasta.fa.gz", "wb").write(data[:-200])'
 ```
+
+One model is made here as well: `dice.hmm`, `dice`, a HMMER3/f model of two nodes with HMMER's toy `dice`
+alphabet, which no file in HMMER's or Easel's distributions uses. It was written by hand and then rewritten by
+the fork's `hmmconvert`, which writes it back unchanged, so it is in HMMER's own form.
