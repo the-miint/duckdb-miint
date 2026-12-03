@@ -13,6 +13,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 
 #include <algorithm>
@@ -259,8 +260,10 @@ miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const Dec
 	try {
 		return miint::TaxonomyStore(rows, bind.bad_name_tokens);
 	} catch (const miint::TaxonomyProblemsError &e) {
-		throw InvalidInputException("%s: taxonomy '%s': %s", fn, bind.taxonomy,
-		                            e.Message(" (taxonomy_violations('" + bind.taxonomy + "') lists every one)"));
+		// A call to paste, so the name is a SQL string.
+		const std::string pointer =
+		    " (taxonomy_violations(" + SQLString::ToString(bind.taxonomy) + ") lists every one)";
+		throw InvalidInputException("%s: taxonomy '%s': %s", fn, bind.taxonomy, e.Message(pointer));
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: %s", fn, e.what());
 	}
