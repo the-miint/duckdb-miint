@@ -83,7 +83,7 @@ A malformed record, a file that ends inside a FASTQ record, a truncated or corru
 
 #### Memory and parallel reads
 
-The reader streams records from each file rather than loading it whole. Rows come out in groups of up to 2,048 records. `max_batch_bytes` is a positive formatted byte size such as `'256MiB'` or `'2GB'`. A group closes early once the uncompressed bytes of its read IDs, comments, sequences and qualities reach it. This bounds memory for large records such as assembled genomes. With short reads, a group reaches 2,048 records long before the cap.
+The reader streams records from each file rather than loading it whole. Rows come out in groups of up to 2,048 records. `max_batch_bytes`, a positive formatted byte size such as `'256MiB'` or `'2GB'`, also closes a group early: a record that would take the group's bytes past it waits for the next group, so only a group of one record passes the limit. `NULL` takes the default, 64 MiB. Here a record counts the uncompressed bytes of its read IDs, comments, sequences and qualities. Other readers that take `max_batch_bytes` group their rows the same way, and their sections say what a record counts. This bounds memory for large records such as assembled genomes. With short reads, a group reaches 2,048 records long before the cap.
 
 The reader uses one thread per file or file pair, up to DuckDB's `threads` setting. It reads stdin on one thread.
 

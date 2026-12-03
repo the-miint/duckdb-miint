@@ -57,12 +57,7 @@ public:
 		if (count_ == 0) {
 			return;
 		}
-		std::string message = "taxonomy: " + std::to_string(count_) + (count_ == 1 ? " problem" : " problems");
-		message += count_ > listed_.size() ? "; the first " + std::to_string(listed_.size()) + ":" : ":";
-		for (const auto &problem : listed_) {
-			message += "\n  " + problem;
-		}
-		throw std::invalid_argument(message);
+		throw TaxonomyProblemsError(count_, listed_);
 	}
 
 private:
@@ -78,7 +73,26 @@ std::string RowText(const std::string &feature_id, size_t row) {
 	return "feature_id '" + feature_id + "'";
 }
 
+// The text of TaxonomyProblemsError::Message, as its declaration describes it.
+std::string FormatProblems(size_t count, const std::vector<std::string> &listed, const std::string &note) {
+	std::string message = std::to_string(count) + (count == 1 ? " problem" : " problems") + note;
+	message += count > listed.size() ? "; the first " + std::to_string(listed.size()) + ":" : ":";
+	for (const auto &problem : listed) {
+		message += "\n  " + problem;
+	}
+	return message;
+}
+
 } // namespace
+
+TaxonomyProblemsError::TaxonomyProblemsError(size_t count, std::vector<std::string> listed)
+    : std::invalid_argument("taxonomy: " + FormatProblems(count, listed, "")), count_(count),
+      listed_(std::move(listed)) {
+}
+
+std::string TaxonomyProblemsError::Message(const std::string &note) const {
+	return FormatProblems(count_, listed_, note);
+}
 
 const std::vector<std::string> &DefaultBadNameTokens() {
 	// BAD_NAMES in biocore/tax2tree's t2t/nlevel.py, in its order. The first token that

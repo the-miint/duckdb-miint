@@ -6,6 +6,8 @@ Methods for estimating and operating on phylogenies.
 
 - [Shear (subset to tips)](#shear-subset-to-tips) - Prune a tree down to a set of tips.
 - [Resolve multifurcations](#resolve-multifurcations) - Resolve polytomies into a strictly bifurcating tree.
+- [Reroot](#reroot) - Root a tree on the edge above a set of tips, for taxonomy decoration.
+- [Name-holders](#name-holders) - Put an unnamed, zero-length node above every tip, for taxonomy decoration.
 - [Nearest target tip](#nearest-target-tip) - For each query tip, the nearest of a set of target tips by path length, per group, with exact ties.
 - [Node depths](#node-depths) - Every node's depth and distance from the root.
 - [Lowest common ancestor](#lowest-common-ancestor) - For pairs of tips, the lowest common ancestor and the path length between them.
@@ -13,6 +15,7 @@ Methods for estimating and operating on phylogenies.
 - [Phylogenetic placement (krepp)](#phylogenetic-placement-krepp) - Place query sequences onto a backbone phylogeny with krepp.
 - [Build a krepp index](#build-a-krepp-index) - Build the index `place_krepp` reads, from relations.
 - [Resolve placements](#resolve-placements) - Fully resolve sequence placements against a backbone.
+- [Promote to multifurcation](#promote-to-multifurcation) - Move a node's taxonomy label up past the fragments placed on its edge.
 - [FastTree](#fasttree) - Estimate a phylogeny from a MSA with FastTree.
 - [Independent contrasts (PIC)](#independent-contrasts-pic) - Felsenstein (1985) phylogenetic independent contrasts.
 - [Ancestral states (Brownian motion)](#ancestral-states-brownian-motion) - Continuous ancestral state reconstruction under Brownian motion.
@@ -151,6 +154,142 @@ COPY (
 - `tree_table` does not exist.
 - `tree_table` missing required `node_index` / `parent_index` columns.
 - The tree's `name` is not VARCHAR, BIGINT or UUID, or its `label` is not VARCHAR; or either has changed type since the query was planned (a view under a prepared statement), when the tree is read.
+
+<!-- BEGIN REFERENCE: tree_reroot -->
+### Reroot
+
+Root a tree on the edge a set of tips chooses: above their lowest common ancestor, or, when that is the root, above the other tips'.
+
+Taxonomy decoration names a tree's clades, and which groups of tips are clades depends on where the tree is rooted. A tree inferred without a root is written with an arbitrary one. This function roots it where you choose, on the edge above a set of tips, such as an outgroup or one domain's genomes. It is tax2tree's `reroot` step, as a function you apply to the tree before decorating it.
+
+**Function signature**:
+
+`tree_reroot(tree_table, tips_table, allow_nonmonophyletic := false, ignore_missing := false)`
+
+```sql
+CREATE TABLE backbone AS SELECT * FROM read_newick('backbone.nwk');
+CREATE TABLE archaea AS SELECT feature_id AS name FROM taxonomy WHERE domain = 'Archaea';
+SELECT * FROM tree_reroot('backbone', 'archaea');
+```
+
+**Parameters:**
+
+- `tree_table` (VARCHAR): Name of a table or view containing tree data in [`read_newick`](reading.md#newick) schema (requires `node_index` and `parent_index`; `name`, `branch_length`, `edge_id` optional), with `name` VARCHAR, BIGINT or UUID and an optional `label` (VARCHAR) column (see "Tree tables" under [Newick](reading.md#newick)).
+- `tips_table` (VARCHAR): Name of a table or view with a `name` column (VARCHAR, BIGINT or UUID) naming the tips that choose the edge. Names match tip names by their text, whatever the two types: a BIGINT `101` names the VARCHAR tip `'101'`. NULL names are skipped, and a name on several rows counts once.
+- `allow_nonmonophyletic` (BOOLEAN, default `false`): Root on the chosen edge even when the tips will not be one clade of the rerooted tree, instead of failing.
+- `ignore_missing` (BOOLEAN, default `false`): Skip names that are no tip's name instead of failing.
+
+**Output schema:** Same as [`read_newick`](reading.md#newick) (without filepath), reindexed 0-based: `node_index`, `name` (in the tree's type), `branch_length`, `edge_id`, `parent_index`, `is_tip`, and `label` last when the tree has one. A VARCHAR tree's NULL names and a NaN `branch_length` come back as "Tree tables" under [Newick](reading.md#newick) says.
+
+**Behavior / semantics:**
+
+- **The edge.** The new root goes on the edge above the tips' lowest common ancestor (LCA). When that LCA is the root, it goes on the edge above the LCA of every other tip instead. That is the same edge whenever the tips are a clade of the unrooted tree, such as an outgroup the current root happens to split. "The root" here is the LCA of every tip: a node with one child above it, which no path between tips crosses, is dropped.
+- **Monophyly.** The tips on the chosen side of the edge must be exactly the named tips. If they are not, the function fails and names the foreign tips (tips on that side that `tips_table` does not name) and the stray tips (named tips on the other side). With `allow_nonmonophyletic := true` it roots on the edge anyway.
+- **The new root** halves the edge. It has no name (`''` in a VARCHAR tree, NULL in a BIGINT or UUID tree), a NULL `branch_length` and a NULL `label`. The lower half keeps the edge's `edge_id`; a NULL length stays NULL on both halves.
+- **The path** from the edge's upper end up to the old root is reversed. Each edge on it keeps its length and `edge_id`, which move to the node at its new child end. Names and labels stay on nodes, and each node on the path now spans other tips, so it loses its name and its `label`. That includes a node with one child directly above the tips' LCA, such as a name-holder above a named tip, so reroot before inserting name-holders. No node off the path loses its name or `label`.
+- **The old root**, left with one child, is spliced out: that child keeps its `edge_id` and takes the two lengths summed, a NULL one counted as 0 unless both are NULL. An old root with three or more children stays. Every other node with one child stays, name-holders included.
+- **Edge ids.** When every node from the root down has an `edge_id` (the dropped nodes above it do not count), the upper half of the split edge gets the largest `edge_id` plus 1 and the new root the largest plus 2, so a backbone numbered on every node stays so, as krepp needs: it takes `{N}` on every node or on none. The number of an edge the splice or the drop removes is not used again. When any other node has no `edge_id`, the new ones are NULL.
+- **What stays the same.** The tree's unrooted splits are unchanged, and so is the length of every path between two tips, unless exactly one of the old root's two edges has no length: the splice counts that one as 0, so a path across it, which had no length, can get one.
+- **Numbering.** The input's nodes keep their order, renumbered densely without the removed ones, and the new root is last. On an input numbered in postorder, as `read_newick` numbers it, each node on the reversed path is numbered before the node now below it, so the output is not.
+
+**Reroot before placing.** A placement names an edge by its `edge_id` and a position along it, and rerooting changes edges: it halves one, and joins the old root's two edges into one, which keeps only one of their `edge_id`s. Build the krepp index and place reads on the rerooted tree.
+
+**Where it fits.** Rerooting is the first, optional, step of decorating a tree with placements (see [Name-holders](#name-holders), "Where it fits").
+
+**Differences from tax2tree.**
+
+- Names stay on nodes, and the nodes on the reversed path lose theirs; tax2tree moves names with edges.
+- A split edge with no length has none on either half; tax2tree gives the upper half 0.
+- Only the old root is spliced out; tax2tree removes every node with one child, name-holders included.
+- New edge ids only on a tree numbered on every node; tax2tree numbers every node without one.
+- When the tips' LCA is the root, the other tips' LCA chooses the edge; tax2tree fails. Its command line's `--out-of-target` first roots on up to ten tips of the root's largest clade.
+- Tips that would not be a clade are an error unless `allow_nonmonophyletic := true`, and a name that is no tip's is an error unless `ignore_missing := true`; tax2tree roots there, and drops the name, without saying so.
+
+**Examples:**
+```sql
+-- Root the backbone on its archaea, then decorate it.
+CREATE TABLE rooted AS SELECT * FROM tree_reroot('backbone', 'archaea');
+SELECT * FROM tree_decorate('rooted', 'taxonomy');
+
+-- Index the rerooted backbone with krepp; reads placed on it address its edges.
+SELECT * FROM krepp_index_create('references', 'rooted.krepp', tree_table := 'rooted');
+
+-- An outgroup given by name. Names the tree does not have are skipped.
+CREATE TABLE outgroup AS SELECT * FROM (VALUES ('G000005825'), ('G000006155'), ('G999999999')) AS t(name);
+SELECT * FROM tree_reroot('backbone', 'outgroup', ignore_missing := true);
+```
+
+**Error conditions:**
+
+- `tree_table` or `tips_table` is NULL, does not exist, or names a common table expression; `tips_table` is the tree.
+- `tree_table` is missing the required `node_index` or `parent_index` column; its `name` is not VARCHAR, BIGINT or UUID, or its `label` is not VARCHAR; or either has changed type since the query was planned (a view under a prepared statement), when the tree is read.
+- `tips_table` has no `name` column, or it is not VARCHAR, BIGINT or UUID; or it has changed type since the query was planned, when the tips are read.
+- The tree has no rows, or its rows are not one rooted tree (two roots, a parent that is no row's `node_index`, a cycle).
+- A name in `tips_table` is no tip's name, unless `ignore_missing := true`; the error names the first few. No name matches a tip.
+- A tip has a NULL or empty name, or a tip name is on two tips.
+- Every tip is named, or the named tips and the other tips both have the root as their LCA: no edge divides them.
+- The named tips would not be a clade of the rerooted tree, unless `allow_nonmonophyletic := true`.
+- The tree is numbered on every node and its largest `edge_id` is within 2 of BIGINT's maximum, leaving no room for the two new ids.
+<!-- END REFERENCE: tree_reroot -->
+
+<!-- BEGIN REFERENCE: tree_insert_name_holders -->
+### Name-holders
+
+Put an unnamed, zero-length node above every tip of a tree, so a taxon that one tip holds has a node to be named on.
+
+Taxonomy decoration names internal nodes only, since a tip's name is its id. A taxon that one tip holds, such as a strain or a species of one genome, then has no node of its own. A name-holder is that node. This is tax2tree's `--add-nameholder` step, as a function you apply to the tree before decorating it.
+
+**Function signature**:
+
+`tree_insert_name_holders(tree_table)`
+
+```sql
+CREATE TABLE backbone AS SELECT * FROM read_newick('backbone.nwk');
+SELECT * FROM tree_insert_name_holders('backbone');
+```
+
+**Parameters:**
+
+- `tree_table` (VARCHAR): Name of a table or view containing tree data in [`read_newick`](reading.md#newick) schema (requires `node_index` and `parent_index`; `name`, `branch_length`, `edge_id` optional), with `name` VARCHAR, BIGINT or UUID and an optional `label` (VARCHAR) column (see "Tree tables" under [Newick](reading.md#newick)).
+
+**Output schema:** Same as [`read_newick`](reading.md#newick) (without filepath), reindexed 0-based: `node_index`, `name` (in the tree's type), `branch_length`, `edge_id`, `parent_index`, `is_tip`, and `label` last when the tree has one. A VARCHAR tree's NULL names and a NaN `branch_length` come back as "Tree tables" under [Newick](reading.md#newick) says.
+
+**Behavior / semantics:**
+
+- Every tip gets a holder: a new internal node with branch length `0`, a NULL `edge_id`, no name (`''` in a VARCHAR tree, NULL in a BIGINT or UUID tree) and a NULL `label`, whose one child is the tip.
+- The holder takes the tip's place among its parent's children, so sibling order is unchanged. tax2tree appends the holder after the parent's other children, which reorders them, and with them decoration's tie-breaks and the Newick child order.
+- The tip keeps its name, branch length, `edge_id` and `label`, so every path length is unchanged. A placement on the tip's edge, made on the tree before holders were added, still finds the edge by its `edge_id` and lands below the holder, where it takes the holder's name.
+- The input's nodes keep their order and each holder is numbered right after its tip, so a tree numbered in postorder, as `read_newick` numbers it, stays numbered in postorder.
+- Every tip gets a holder, whatever is above it: calling the function twice gives each tip two. A one-node tree gets a holder as its root.
+
+**Where it fits.** Decorating a tree with placements takes these steps, each a function over a tree table:
+
+1. [Reroot](#reroot) the tree (optional).
+2. Insert name-holders (optional).
+3. Decorate the tree with `tree_decorate`.
+4. Resolve the placements into the decorated tree with [`tree_resolve_placement`](#resolve-placements).
+5. [Promote to multifurcation](#promote-to-multifurcation), so the fragments placed on a named node's edge take its name.
+6. Read each tip's lineage with `tree_lineages`.
+
+**A tree with name-holders has single-child nodes and NULL edge ids.** Some functions refuse a node with one child, such as [`phylo_independent_contrasts`](#independent-contrasts-pic), [`phylo_ancestral_states`](#ancestral-states-brownian-motion) and krepp's index build and placement, and each says so in its error. krepp also refuses `{N}` edge numbers on only some nodes. Build the krepp index and place reads on the tree without holders; the placements still address the tree's edges once it has name-holders.
+
+**Examples:**
+```sql
+-- Decorate down to strains: each strain is named on its tip's holder.
+CREATE TABLE held AS SELECT * FROM tree_insert_name_holders('backbone');
+SELECT * FROM tree_decorate('held', 'taxonomy');
+
+-- Write the tree with name-holders out.
+COPY (SELECT * FROM tree_insert_name_holders('backbone')) TO 'held.nwk' (FORMAT NEWICK);
+```
+
+**Error conditions:**
+
+- `tree_table` is NULL, does not exist, or names a common table expression.
+- `tree_table` is missing the required `node_index` or `parent_index` column.
+- The tree's `name` is not VARCHAR, BIGINT or UUID, or its `label` is not VARCHAR; or either has changed type since the query was planned (a view under a prepared statement), when the tree is read.
+- The tree has no rows, or its rows are not one rooted tree (two roots, a parent that is no row's `node_index`, a cycle).
+<!-- END REFERENCE: tree_insert_name_holders -->
 
 ### Nearest target tip
 
@@ -582,8 +721,8 @@ Build the index [`place_krepp`](#phylogenetic-placement-krepp) reads, from relat
 
   **Every distinct `read_id` becomes one krepp reference, and every row carrying that `read_id` becomes one record inside it.** A multi-contig genome is therefore just several rows sharing a `read_id` — there is no separate mapping table. Reassemble chunked storage first, e.g. `SELECT feature_id AS read_id, string_agg(chunk_data ORDER BY chunk_index) AS sequence1 FROM chunks GROUP BY feature_id`.
 - `output_path` (VARCHAR, required, positional): Directory to write the index into. It may be absent, empty, or already hold other residues of the **same** index built with `frac := false`, which is how one build is split across jobs (see `m`, `r` and `frac` below). A different index, the same residue again, a second `frac := true` partial, an incomplete partial, or files with no complete partial beside them are refused, because krepp writes files whose names encode the resolved config and never clears what is already there. Files that are not index files — anything with an extension, or a name that does not start with `cmer-`, `crecord-`, `inc-`, `metadata-`, `tree-` or `reflist-` — are not inspected, so beside a complete partial they stay where they are and the build goes ahead. Nothing is deleted.
-- `tree_table` (VARCHAR): Name of a table or view holding the backbone tree in [`read_newick`](reading.md#newick)'s row shape (`node_index`, `parent_index`, `name`, `branch_length`, `edge_id`). **This is the form to prefer.** The tree never becomes a file the caller has to render, so none of the strict-Newick hazards listed under `place_krepp`'s `newick_path` apply — there is no indentation, no CRLF, no `[&R]` marker to get wrong. An `edge_id` column is carried through the build and comes back verbatim as `place_krepp`'s `edge_num`.
-- `newick_path` (VARCHAR): Backbone tree as a Newick file, for callers who already have one. Held to exactly the same strictness `place_krepp` applies to its own `newick_path`, and checked before krepp sees it.
+- `tree_table` (VARCHAR): Name of a table or view holding the backbone tree in [`read_newick`](reading.md#newick)'s row shape (`node_index`, `parent_index`, `name`, `branch_length`, `edge_id`). **This is the form to prefer.** The tree never becomes a file the caller has to render, so the formatting hazards listed under `place_krepp`'s `newick_path` do not apply — there is no indentation, no CRLF, no `[&R]` marker to get wrong. Its shape is still krepp's to refuse: a node with one child, such as a [name-holder](#name-holders), is an error (see "Behavior"). An `edge_id` column is carried through the build and comes back verbatim as `place_krepp`'s `edge_num`.
+- `newick_path` (VARCHAR): Backbone tree as a Newick file, for callers who already have one. Held to the same formatting strictness `place_krepp` applies to its own `newick_path`, and checked before krepp sees it. Its shape is left to krepp, as `tree_table`'s is.
 
   Exactly one of `tree_table` and `newick_path` is required. krepp will build without a backbone — it invents a tree from the reference names and then writes no tree file at all — but `place_krepp` cannot use that index without being handed a separate Newick, so the no-tree case is refused here rather than left as a trap.
 - `k` (INTEGER, default 29): *k*-mer length. krepp requires 19 ≤ *k* ≤ 31.
@@ -645,7 +784,7 @@ SELECT * FROM place_krepp(query_table := 'reads', index_path := 'my_index');
 - The function materialises one FASTA per reference in a temporary directory (under `$TMPDIR`) and hands krepp a `name -> path` map, because that is the only shape krepp's builder accepts *with* a guide tree: handed a single FASTA it switches to per-sequence mode, where each record is its own reference and a guide tree is refused outright. The temporary directory is removed when the call finishes, successfully or not. One file is open at a time, so the descriptor cost does not grow with the reference count; rows sharing a `read_id` that are not adjacent cost an extra open apiece, so grouping them pays.
 - **Reference sequences are held to the IUPAC nucleotide alphabet** (`ACGTURYKMSWBDHVN`, either case) — the same rule [`place_krepp`](#phylogenetic-placement-krepp) applies to queries, for two reasons rather than one. A byte above 127 is read as N by krepp (its nucleotide table maps every byte from 0x80 up to N), so it would be indexed as an ambiguous base rather than reported. And a newline followed by `>` inside a sequence would open a *second* FASTA record in that reference's file, which krepp neither rejects nor notices: it folds every record in a reference's file into the same tree leaf, so the reference would silently carry k-mers from content no row claimed. Offending rows raise, naming the byte and its offset.
 - **A non-NULL `sequence2` raises.** A krepp reference is a single sequence; handed a paired-end relation, indexing only `sequence1` would build a plausible index from half the data and report `status = 'ok'`. The column may exist as long as every value is NULL — the same contract the aligners' subject tables use.
-- Fatal errors inside krepp — an out-of-range `k`, a malformed tree, an unreadable input — are reported as SQL errors carrying krepp's own message. Without that, krepp's `error_exit` is a `std::exit` that would take the DuckDB process down with no error at all.
+- Fatal errors inside krepp — an out-of-range `k`, a tree krepp refuses (a node with one child, two nodes sharing a name, `{N}` edge numbers on only some nodes), an unreadable input — are reported as SQL errors carrying krepp's own message. Without that, krepp's `error_exit` is a `std::exit` that would take the DuckDB process down with no error at all.
 
 **Availability:** built when `MIINT_ENABLE_KREPP` is on, which excludes WASM and Windows. Check with `SELECT 1 FROM duckdb_functions() WHERE function_name = 'krepp_index_create';`.
 
@@ -757,6 +896,68 @@ WHERE is_tip = true;
 - Placement references an `edge_id` not present in the tree
 - `distal_length` exceeds the edge's branch length
 - Negative `distal_length` or `pendant_length`
+
+<!-- BEGIN REFERENCE: tree_promote_to_multifurcation -->
+### Promote to multifurcation
+
+Move a node's taxonomy label up past the fragments placed on its edge, so they take its name (tax2tree's promote_to_multifurcation).
+
+Placements are resolved into a tree after it is decorated (see [Name-holders](#name-holders), "Where it fits"). The fragments placed on the edge above a named node then sit beside it, under the unnamed nodes [`tree_resolve_placement`](#resolve-placements) creates, and their lineages miss its name. This function moves the name up to them.
+
+**Function signature**:
+
+`tree_promote_to_multifurcation(tree_table, fragments_table, ignore_missing := false)`
+
+```sql
+CREATE TABLE placed AS SELECT * FROM tree_resolve_placement('decorated', 'placements');
+SELECT * FROM tree_promote_to_multifurcation('placed', 'placements');
+```
+
+**Parameters:**
+
+- `tree_table` (VARCHAR): Name of a table or view containing tree data in [`read_newick`](reading.md#newick) schema, with `node_index`, `parent_index` and `name` (VARCHAR, BIGINT or UUID: a tip's name is its id), and optional `branch_length`, `edge_id` and `label` (VARCHAR) columns (see "Tree tables" under [Newick](reading.md#newick)).
+- `fragments_table` (VARCHAR): Name of a table or view with a `fragment_id` column (VARCHAR, BIGINT or UUID) naming the tips that are fragments, so the placements relation can be passed as it is. Ids match tip names by their text, whatever the two types: a BIGINT `101` names the VARCHAR tip `'101'`. NULL ids are skipped, and an id on several rows counts once.
+- `ignore_missing` (BOOLEAN, default `false`): Skip fragment ids that are no tip's name instead of failing.
+
+**Output schema:** Every row of the tree, with its own `node_index`: `node_index`, `name` (in the tree's type), `branch_length`, `edge_id`, `parent_index`, `is_tip`, and `label` last when the tree has one. Only labels move; a VARCHAR tree's NULL names and a NaN `branch_length` come back as "Tree tables" under [Newick](reading.md#newick) says.
+
+**Behavior / semantics:**
+
+- Labels are read from the `label` column when the tree has one, and otherwise from a VARCHAR tree's internal names, where `read_newick` puts a Newick file's internal labels. A BIGINT or UUID tree without `label` has no labels and comes back as it was. A tip's label is never read or moved.
+- Nodes are visited in postorder, a node's children by ascending `node_index`. A node's label moves to its parent when the node is internal and labeled, the parent has no label (NULL or `''`) and exactly two children, and the other child holds only fragments: it is a fragment, or every tip below it is one.
+- The node a label leaves has none: NULL in `label`, `''` in a VARCHAR tree's names.
+- A moved label can move again when its new node is visited, so it climbs a chain of placements on one edge, and every fragment placed on the edge above a named node takes the name. It stops at a node whose other child holds a tip of the backbone, so no backbone tip takes a name it was not decorated with.
+- The walk moves labels as it goes: of two labeled siblings that could each move into their unlabeled parent, the one with the lower `node_index` moves, and blocks the other. tax2tree's walk depends on order in the same way, but takes children in its own tree's child order, which need not be `node_index` order.
+
+**Differences from tax2tree.** Every internal label is read strictly, as `tree_lineages` reads it, before any label moves: one it cannot read (a support value such as `95`, a word such as `gamma`, a rank left out between two named ones) is an error naming the node, where tax2tree skips a name that does not start with a rank letter and moves one that does. A fragment id that is no tip's name is an error unless `ignore_missing := true`, where tax2tree ignores it.
+
+**Examples:**
+```sql
+-- Placements made on the backbone, resolved into its decorated tree, then promoted.
+CREATE TABLE decorated AS SELECT * FROM tree_decorate('backbone', 'taxonomy');
+CREATE TABLE placed AS SELECT * FROM tree_resolve_placement('decorated', 'placements');
+CREATE TABLE promoted AS SELECT * FROM tree_promote_to_multifurcation('placed', 'placements');
+
+-- Each fragment's lineage, now with the names of the node it was placed above.
+SELECT * FROM tree_lineages('promoted');
+
+-- Resolved from a filtered view but promoted with every placement: the fragments the filter
+-- dropped are no tips, and ignore_missing skips them.
+CREATE VIEW confident_placements AS SELECT * FROM placements WHERE like_weight_ratio > 0.8;
+CREATE TABLE placed_confident AS SELECT * FROM tree_resolve_placement('decorated', 'confident_placements');
+SELECT * FROM tree_promote_to_multifurcation('placed_confident', 'placements', ignore_missing := true);
+```
+
+**Error conditions:**
+
+- `tree_table` or `fragments_table` is NULL, does not exist, or names a common table expression; `fragments_table` is the tree.
+- The tree is missing `node_index`, `parent_index` or `name`, its `name` is not VARCHAR, BIGINT or UUID, or its `label` is not VARCHAR; or a column has changed type since the query was planned (a view under a prepared statement), when the tree is read.
+- `fragments_table` has no `fragment_id` column, or it is not VARCHAR, BIGINT or UUID; or it has changed type since the query was planned, when the fragments are read.
+- A tip has a NULL or empty name, or a name on more than one tip.
+- A fragment id is no tip's name, unless `ignore_missing := true`; the error names the first few.
+- An internal node's label cannot be read (see "Differences from tax2tree").
+- The tree's rows are not one rooted tree (no rows, a NULL or repeated `node_index`, a parent that is no row's `node_index`, two roots, a cycle).
+<!-- END REFERENCE: tree_promote_to_multifurcation -->
 
 ### FastTree
 

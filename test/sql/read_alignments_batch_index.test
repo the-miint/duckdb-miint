@@ -1,0 +1,470 @@
+# name: test/sql/read_alignments_batch_index.test
+# description: With insertion order kept, what read_alignments and read_sam feed an order-keeping consumer comes out in file order, then record order, at 1 and at 8 threads: a CREATE TABLE AS and a query's result keep it, and an order-kept COPY CSV and COPY BAM of a glob of BAM files write the source's records in that order; at 8 threads, a LIMIT above a filter, a materialized CTE, an order-kept COPY to Parquet and a row-level sample keep it too, with md5s pinned at commit 1c84e95b. The source spans more files than threads, and files of two chunks. A multi-file scan feeds DuckDB's batch sinks and a one-file scan declares no batch index. max_batch_bytes closes a chunk before the record that would pass it.
+# group: [sql]
+
+require miint
+
+require parquet
+
+# 12 files of 2,100 to 2,900 records, so each spans two chunks of 2,048 rows; 30,000 records. They cover unmapped
+# records (NULL reference, position, mapq and cigar), reverse-strand and secondary flags, CIGARs with S, I and D, all of
+# query length 50, and three tag columns with NULLs. Derived from md5 and arithmetic only, so they are the same on every
+# platform and DuckDB version (hash() is not).
+statement ok
+CREATE TABLE src AS
+SELECT k, i, 'f' || k || '_' || i AS read_id,
+       (CASE WHEN unmapped THEN 4 ELSE 0 END | CASE WHEN (i + k) % 3 = 0 THEN 16 ELSE 0 END
+        | CASE WHEN i % 11 = 0 AND NOT unmapped THEN 256 ELSE 0 END)::USMALLINT AS flags,
+       CASE WHEN unmapped THEN NULL ELSE 'ref' || lpad(((i * 7 + k) % 20)::VARCHAR, 2, '0') END AS reference,
+       CASE WHEN unmapped THEN NULL ELSE 1 + (i * 37 + k * 101) % 100000 END::BIGINT AS position,
+       CASE WHEN unmapped THEN NULL ELSE (i + k) % 61 END::UTINYINT AS mapq,
+       CASE WHEN unmapped THEN NULL ELSE ['50M', '5S45M', '20M2I28M', '25M3D25M'][1 + (i + k) % 4] END AS cigar,
+       '*' AS mate_reference, 0::BIGINT AS mate_position, 0::BIGINT AS template_length,
+       CASE WHEN unmapped OR i % 7 = 0 THEN NULL ELSE (i + k) % 150 - 20 END::BIGINT AS tag_as,
+       CASE WHEN unmapped THEN NULL ELSE (i + k) % 9 END::BIGINT AS tag_nm,
+       CASE WHEN unmapped OR i % 6 = 0 THEN NULL ELSE (20 + i % 25)::VARCHAR || 'A' || (29 - i % 25)::VARCHAR END
+           AS tag_md
+FROM (SELECT k, i, (i + k) % 20 = 0 AS unmapped
+      FROM range(10, 22) a(k), range(0, 2900) b(i)
+      WHERE i < 2100 + 400 * (k % 3));
+
+# Each record's read, 50 bases with qualities, written into the BAM files as SEQ and QUAL.
+statement ok
+CREATE TABLE seq_data AS
+SELECT read_id, left(repeat(translate(md5(read_id), '0123456789abcdef', 'ACGTACGTACGTACGT'), 2), 50) AS sequence1,
+       list_transform(range(50), lambda j: ((i * 7 + j * 13 + k) % 41)::UTINYINT) AS qual1
+FROM src;
+
+statement ok
+CREATE TABLE ref_lens AS
+SELECT 'ref' || lpad(k::VARCHAR, 2, '0') AS name, (100000 + k * 1000)::BIGINT AS length FROM range(20) t(k);
+
+# Each file in its own record order, with a header. Two-digit numbers sort as the files are claimed.
+loop k 10 22
+
+statement ok
+COPY (SELECT * EXCLUDE (k, i) FROM src WHERE k = {k} ORDER BY i)
+TO '{TEST_DIR}/rab_in_{k}.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens', SEQUENCE_DATA 'seq_data');
+
+endloop
+
+# The bytes each order-kept COPY below must write: the same records sorted into file order, then record order. The
+# ORDER BY fixes that order whatever the reader's batch index does, so the unsorted COPYs below match these files only
+# if the scan keeps the order.
+statement ok
+COPY (FROM read_alignments('{TEST_DIR}/rab_in_*.bam', include_seq_qual = true)
+      ORDER BY split_part(read_id, '_', 1), split_part(read_id, '_', 2)::INTEGER)
+TO '{TEST_DIR}/rab_out_expected.csv' (FORMAT CSV);
+
+statement ok
+COPY (FROM read_alignments('{TEST_DIR}/rab_in_*.bam')
+      ORDER BY split_part(read_id, '_', 1), split_part(read_id, '_', 2)::INTEGER)
+TO '{TEST_DIR}/rab_out_expected.bam' (FORMAT BAM, COMPRESSION_LEVEL 0, REFERENCE_LENGTHS 'ref_lens');
+
+foreach thr 1 8
+
+statement ok
+SET threads={thr};
+
+# --- CREATE TABLE AS keeps file order, then record order ---
+# rowid follows insertion order, so row n of the table must be record n of the source in (file, record) order.
+
+statement ok
+CREATE OR REPLACE TABLE ctas AS
+SELECT filepath, read_id FROM read_alignments('{TEST_DIR}/rab_in_*.bam', include_filepath = true);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE c.read_id IS DISTINCT FROM s.read_id)
+FROM ctas c FULL JOIN (SELECT read_id, row_number() OVER (ORDER BY k, i) - 1 AS pos FROM src) s ON c.rowid = s.pos;
+----
+30000	0
+
+# Each row's filepath names the file it was read from.
+query I
+SELECT count(*) FROM ctas
+WHERE split_part(read_id, '_', 1) <> 'f' || regexp_extract(filepath, 'rab_in_(\d+)\.bam$', 1);
+----
+0
+
+# read_sam is the same function under its older name.
+statement ok
+CREATE OR REPLACE TABLE ctas_sam AS SELECT read_id FROM read_sam('{TEST_DIR}/rab_in_*.bam');
+
+query II
+SELECT count(*), count(*) FILTER (WHERE c.read_id IS DISTINCT FROM s.read_id)
+FROM ctas_sam c FULL JOIN (SELECT read_id, row_number() OVER (ORDER BY k, i) - 1 AS pos FROM src) s ON c.rowid = s.pos;
+----
+30000	0
+
+# The same with chunks of at most 16,000 bytes, about 110 records of 50 bases with qualities, so each file spans
+# dozens of chunks.
+statement ok
+CREATE OR REPLACE TABLE ctas_small AS
+SELECT read_id FROM read_alignments('{TEST_DIR}/rab_in_*.bam', include_seq_qual = true, max_batch_bytes = '16KB');
+
+query II
+SELECT count(*), count(*) FILTER (WHERE c.read_id IS DISTINCT FROM s.read_id)
+FROM ctas_small c FULL JOIN (SELECT read_id, row_number() OVER (ORDER BY k, i) - 1 AS pos FROM src) s ON c.rowid = s.pos;
+----
+30000	0
+
+# --- A query's result keeps the order ---
+# At 8 threads DuckDB collects a query's result by batch index, so this catches a wrong index; a missing one would
+# still keep the order, on one thread. The source's (file, record) order hashes the same, below the loop.
+
+query I
+SELECT read_id FROM read_alignments('{TEST_DIR}/rab_in_*.bam')
+----
+30000 values hashing to 094b55c5f2430068a07191616837cad3
+
+query I
+SELECT read_id FROM read_sam('{TEST_DIR}/rab_in_*.bam')
+----
+30000 values hashing to 094b55c5f2430068a07191616837cad3
+
+# --- COPY CSV writes the same order ---
+
+statement ok
+COPY (FROM read_alignments('{TEST_DIR}/rab_in_*.bam', include_seq_qual = true)) TO '{TEST_DIR}/rab_out_{thr}.csv' (FORMAT CSV);
+
+query II
+SELECT md5(content), md5(content) = (SELECT md5(content) FROM read_text('{TEST_DIR}/rab_out_expected.csv'))
+FROM read_text('{TEST_DIR}/rab_out_{thr}.csv');
+----
+b803f10a018e22f99b926f9e9d517075	true
+
+statement ok
+COPY (FROM read_sam('{TEST_DIR}/rab_in_*.bam', include_seq_qual = true)) TO '{TEST_DIR}/rab_out_sam_{thr}.csv' (FORMAT CSV);
+
+query II
+SELECT md5(content), md5(content) = (SELECT md5(content) FROM read_text('{TEST_DIR}/rab_out_expected.csv'))
+FROM read_text('{TEST_DIR}/rab_out_sam_{thr}.csv');
+----
+b803f10a018e22f99b926f9e9d517075	true
+
+# --- Order-kept COPY BAM of the glob writes the source's records in order ---
+# With PRESERVE_ORDER true this writer keeps order on one thread, so it checks the order files are claimed and read in,
+# not the batch index.
+
+statement ok
+COPY (FROM read_alignments('{TEST_DIR}/rab_in_*.bam'))
+TO '{TEST_DIR}/rab_out_{thr}.bam' (FORMAT BAM, COMPRESSION_LEVEL 0, REFERENCE_LENGTHS 'ref_lens', PRESERVE_ORDER true);
+
+query II
+SELECT md5(content), md5(content) = (SELECT md5(content) FROM read_blob('{TEST_DIR}/rab_out_expected.bam'))
+FROM read_blob('{TEST_DIR}/rab_out_{thr}.bam');
+----
+cf9a06c76efaff55e92eae5c5ee27575	true
+
+endloop
+
+query I
+SELECT read_id FROM src ORDER BY k, i
+----
+30000 values hashing to 094b55c5f2430068a07191616837cad3
+
+# --- With order kept, read_alignments and read_sam feed DuckDB's batch sinks ---
+# DuckDB uses them only over a source with a batch index (docs/internals/duckdb-engine-notes.md, "Output order costs
+# threads and memory").
+
+statement ok
+SET threads=8;
+
+query II
+EXPLAIN CREATE TABLE ex AS FROM read_alignments('{TEST_DIR}/rab_in_*.bam');
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+statement ok
+CREATE TABLE ins AS SELECT * FROM read_alignments('{TEST_DIR}/rab_in_10.bam') LIMIT 0;
+
+query II
+EXPLAIN INSERT INTO ins SELECT * FROM read_alignments('{TEST_DIR}/rab_in_*.bam');
+----
+physical_plan	<REGEX>:.*Batch Insert.*
+
+query II
+EXPLAIN COPY (FROM read_alignments('{TEST_DIR}/rab_in_*.bam')) TO '{TEST_DIR}/rab_ex.csv' (FORMAT CSV);
+----
+physical_plan	<REGEX>:.*Batch Copy To File.*
+
+# Two files keep it.
+query II
+EXPLAIN CREATE TABLE ex2 AS FROM read_alignments(['{TEST_DIR}/rab_in_10.bam', '{TEST_DIR}/rab_in_11.bam']);
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+query II
+EXPLAIN CREATE TABLE ex AS FROM read_sam('{TEST_DIR}/rab_in_*.bam');
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+query II
+EXPLAIN INSERT INTO ins SELECT * FROM read_sam('{TEST_DIR}/rab_in_*.bam');
+----
+physical_plan	<REGEX>:.*Batch Insert.*
+
+query II
+EXPLAIN COPY (FROM read_sam('{TEST_DIR}/rab_in_*.bam')) TO '{TEST_DIR}/rab_ex.csv' (FORMAT CSV);
+----
+physical_plan	<REGEX>:.*Batch Copy To File.*
+
+# --- Other consumers that keep order by the batch index ---
+# Over several files, a LIMIT above a filter (read_alignments takes no filter pushdown) plans DuckDB's batch limit,
+# not the streaming one a one-file scan gets, and a materialized CTE keeps the order by batch index too. The first
+# 3,000 mapped records span files 10 and 11; the source's first 3,000 hash the same, in the query after the LIMIT's.
+
+query II
+EXPLAIN SELECT read_id FROM read_alignments('{TEST_DIR}/rab_in_*.bam') WHERE flags & 4 = 0 LIMIT 3000;
+----
+physical_plan	<REGEX>:.*Limit.*
+
+query II
+EXPLAIN SELECT read_id FROM read_alignments('{TEST_DIR}/rab_in_*.bam') WHERE flags & 4 = 0 LIMIT 3000;
+----
+physical_plan	<!REGEX>:.*Streaming Limit.*
+
+query I
+SELECT read_id FROM read_alignments('{TEST_DIR}/rab_in_*.bam') WHERE flags & 4 = 0 LIMIT 3000
+----
+3000 values hashing to 365fc7d7fa1879873c337a15e8adae32
+
+query I
+SELECT read_id FROM src WHERE flags & 4 = 0 ORDER BY k, i LIMIT 3000
+----
+3000 values hashing to 365fc7d7fa1879873c337a15e8adae32
+
+# The CTE's rows hash as the source's (file, record) order does, checked after the threads loop. EXPLAIN shows the
+# same plan with and without a batch index, so this catches a wrong index; a missing one would still keep the order,
+# on one thread, and the LIMIT's EXPLAIN above shows the index is there.
+query I
+WITH x AS MATERIALIZED (SELECT read_id FROM read_alignments('{TEST_DIR}/rab_in_*.bam')) SELECT read_id FROM x
+----
+30000 values hashing to 094b55c5f2430068a07191616837cad3
+
+# An order-kept COPY to Parquet is a batch copy as well, and writes the source's (file, record) order. Chunks of at most
+# 16,000 bytes give each file dozens of batches.
+query II
+EXPLAIN COPY (FROM read_alignments('{TEST_DIR}/rab_in_*.bam')) TO '{TEST_DIR}/rab_ex.parquet' (FORMAT PARQUET);
+----
+physical_plan	<REGEX>:.*Batch Copy To File.*
+
+statement ok
+COPY (SELECT read_id FROM read_alignments('{TEST_DIR}/rab_in_*.bam', max_batch_bytes = '16KB'))
+TO '{TEST_DIR}/rab_out.parquet' (FORMAT PARQUET);
+
+query I
+SELECT read_id FROM read_parquet('{TEST_DIR}/rab_out.parquet', file_row_number = true) ORDER BY file_row_number
+----
+30000 values hashing to 094b55c5f2430068a07191616837cad3
+
+# A sample keeps the order of the rows it keeps. Which rows a row-level sample keeps varies from run to run, so the
+# sample is stored (rowid follows insertion order) and checked for rows that come before the row stored ahead of them in
+# the source's (file, record) order. It keeps rows from every chunk, where a sample of a number of rows (system) plans a
+# streaming sample under the batch limit above, and so keeps the first chunks it samples.
+statement ok
+CREATE TABLE rab_sample AS
+SELECT read_id FROM read_alignments('{TEST_DIR}/rab_in_*.bam', max_batch_bytes = '16KB')
+USING SAMPLE 10 PERCENT (bernoulli);
+
+# Enough rows from enough files that a misordered sample would show, and none that comes before the row ahead of it.
+query II
+SELECT count(*) > 500, count(DISTINCT src.k) >= 10 FROM rab_sample JOIN src USING (read_id);
+----
+true	true
+
+query I
+SELECT count(*) FROM (
+    SELECT src.k * 100000 + src.i AS pos, lag(src.k * 100000 + src.i) OVER (ORDER BY t.rowid) AS prev
+    FROM rab_sample t JOIN src USING (read_id))
+WHERE pos < prev;
+----
+0
+
+# --- A one-file scan declares no batch index ---
+# ScanBatchIndex::KeepForSeveralFiles says why: a file, a list of one file, and a glob that matches one file. The first
+# query keeps the <!REGEX> ones below from passing on a plan that is empty or has no CREATE TABLE AS.
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_alignments('{TEST_DIR}/rab_in_10.bam');
+----
+physical_plan	<REGEX>:.*Create Table As.*
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_alignments('{TEST_DIR}/rab_in_10.bam');
+----
+physical_plan	<!REGEX>:.*Batch.*
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_alignments(['{TEST_DIR}/rab_in_10.bam']);
+----
+physical_plan	<!REGEX>:.*Batch.*
+
+query II
+EXPLAIN COPY (FROM read_alignments('{TEST_DIR}/rab_in_21*.bam')) TO '{TEST_DIR}/rab_ex1.csv' (FORMAT CSV);
+----
+physical_plan	<!REGEX>:.*Batch.*
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_sam('{TEST_DIR}/rab_in_10.bam');
+----
+physical_plan	<!REGEX>:.*Batch.*
+
+# --- max_batch_bytes closes a chunk before the record that would pass it ---
+# A record counts as SAMReader::read(n, max_bytes) says (src/include/SAMReader.hpp). With ROW_GROUP_SIZE 1 a COPY
+# flushes each chunk on its own, and DuckDB logs each flush with its row count. These scans read one file each.
+
+statement ok
+CALL enable_logging('PhysicalOperator', storage = 'memory');
+
+# Short records fill 2,048-row chunks at the default: 2,500 records of 50 bases with qualities.
+statement ok
+COPY (SELECT read_id FROM read_alignments('{TEST_DIR}/rab_in_10.bam', include_seq_qual = true))
+TO '{TEST_DIR}/rab_short.csv' (FORMAT CSV, ROW_GROUP_SIZE 1);
+
+query III
+SELECT count(*), sum(info.rows::BIGINT), max(info.rows::BIGINT)
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE event = 'FlushBatch' AND parse_filename(info.file) = 'rab_short.csv';
+----
+2	2500	2048
+
+# Ten unmapped records of 300,000 bases with qualities. Each counts its 4-byte name (h0 to h9, padded) and 600,000
+# bytes, so under '1MB' (1,000,000 bytes) a second record would pass the limit and waits for the next chunk: ten chunks
+# of one. Keeping the record that passes the limit would give chunks of two, as would counting the bases and qualities
+# as BAM stores them (1.5 bytes a base), and counting the bases alone chunks of three.
+statement ok
+CREATE TABLE hifi_seq AS
+SELECT 'h' || i AS read_id, repeat('ACGT', 75000) AS sequence1, list_resize([]::UTINYINT[], 300000, 30::UTINYINT) AS qual1
+FROM range(10) r(i);
+
+statement ok
+COPY (SELECT read_id, 4::USMALLINT AS flags, NULL::VARCHAR AS reference, NULL::BIGINT AS position,
+             NULL::UTINYINT AS mapq, NULL::VARCHAR AS cigar, '*' AS mate_reference, 0::BIGINT AS mate_position,
+             0::BIGINT AS template_length
+      FROM hifi_seq ORDER BY read_id)
+TO '{TEST_DIR}/rab_hifi.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens', SEQUENCE_DATA 'hifi_seq');
+
+statement ok
+COPY (SELECT read_id FROM read_alignments('{TEST_DIR}/rab_hifi.bam', include_seq_qual = true, max_batch_bytes = '1MB'))
+TO '{TEST_DIR}/rab_hifi.csv' (FORMAT CSV, ROW_GROUP_SIZE 1);
+
+query III
+SELECT count(*), sum(info.rows::BIGINT), max(info.rows::BIGINT)
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE event = 'FlushBatch' AND parse_filename(info.file) = 'rab_hifi.csv';
+----
+10	10	1
+
+# Without include_seq_qual the bases and qualities are not read out, and do not count: each record counts 4 bytes and
+# all ten fit one chunk. Counting them as BAM stores them would give chunks of two.
+statement ok
+COPY (SELECT read_id FROM read_alignments('{TEST_DIR}/rab_hifi.bam', max_batch_bytes = '1MB'))
+TO '{TEST_DIR}/rab_hifi_noseq.csv' (FORMAT CSV, ROW_GROUP_SIZE 1);
+
+query III
+SELECT count(*), sum(info.rows::BIGINT), max(info.rows::BIGINT)
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE event = 'FlushBatch' AND parse_filename(info.file) = 'rab_hifi_noseq.csv';
+----
+1	10	10
+
+# The default holds at most 64 MiB (67,108,864 bytes). Five unmapped records of 16,000,000 bases without qualities
+# (QUAL '*'), which come out with an empty qual and count nothing for it, so each counts 16,000,004 bytes: a chunk
+# takes four (64,000,016 bytes), as a fifth would pass the limit, and the fifth is a chunk of its own. Counting a byte a
+# base for the missing qualities would give chunks of two, a limit of 64 MB (64,000,000) chunks of three, and no limit
+# one chunk of five.
+statement ok
+CREATE TABLE big_seq AS
+SELECT 'g' || i AS read_id,
+       left(repeat(translate(md5(i::VARCHAR), '0123456789abcdef', 'ACGTACGTACGTACGT'), 500000), 16000000) AS sequence1,
+       NULL::UTINYINT[] AS qual1
+FROM range(5) r(i);
+
+statement ok
+COPY (SELECT read_id, 4::USMALLINT AS flags, NULL::VARCHAR AS reference, NULL::BIGINT AS position,
+             NULL::UTINYINT AS mapq, NULL::VARCHAR AS cigar, '*' AS mate_reference, 0::BIGINT AS mate_position,
+             0::BIGINT AS template_length
+      FROM big_seq ORDER BY read_id)
+TO '{TEST_DIR}/rab_big.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens', SEQUENCE_DATA 'big_seq');
+
+statement ok
+COPY (SELECT read_id, length(sequence) AS n FROM read_alignments('{TEST_DIR}/rab_big.bam', include_seq_qual = true))
+TO '{TEST_DIR}/rab_big.csv' (FORMAT CSV, ROW_GROUP_SIZE 1);
+
+query III
+SELECT count(*), sum(info.rows::BIGINT), max(info.rows::BIGINT)
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE event = 'FlushBatch' AND parse_filename(info.file) = 'rab_big.csv';
+----
+2	5	4
+
+# A limit of one byte still returns every record, one per chunk, and the same records.
+statement ok
+COPY (SELECT read_id FROM read_alignments('{TEST_DIR}/rab_in_10.bam', include_seq_qual = true, max_batch_bytes = '1B'))
+TO '{TEST_DIR}/rab_1b.csv' (FORMAT CSV, ROW_GROUP_SIZE 1);
+
+query III
+SELECT count(*), sum(info.rows::BIGINT), max(info.rows::BIGINT)
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE event = 'FlushBatch' AND parse_filename(info.file) = 'rab_1b.csv';
+----
+2500	2500	1
+
+query II
+SELECT (SELECT count(*) FROM read_alignments('{TEST_DIR}/rab_in_10.bam', include_seq_qual = true, max_batch_bytes = '1B')),
+       (SELECT count(*) FROM (FROM read_alignments('{TEST_DIR}/rab_in_10.bam', include_seq_qual = true, max_batch_bytes = '1B')
+                              EXCEPT ALL FROM read_alignments('{TEST_DIR}/rab_in_10.bam', include_seq_qual = true)));
+----
+2500	0
+
+# Under a limit that holds records back, over several files, the rows are the same as with none: a held record comes
+# out whole (flags, tags, bases and qualities).
+query II
+SELECT (SELECT count(*) FROM read_alignments('{TEST_DIR}/rab_in_*.bam', include_seq_qual = true, max_batch_bytes = '16KB')),
+       (SELECT count(*) FROM (FROM read_alignments('{TEST_DIR}/rab_in_*.bam', include_seq_qual = true, max_batch_bytes = '16KB')
+                              EXCEPT ALL FROM read_alignments('{TEST_DIR}/rab_in_*.bam', include_seq_qual = true)));
+----
+30000	0
+
+# read_sam takes it too.
+query I
+SELECT count(*) FROM read_sam('{TEST_DIR}/rab_in_10.bam', max_batch_bytes = '1B');
+----
+2500
+
+# NULL takes the default: the five 16,000,000-base records again come out in a chunk of four and a chunk of one, where
+# no limit would give one chunk of five.
+statement ok
+COPY (SELECT read_id, length(sequence) AS n
+      FROM read_alignments('{TEST_DIR}/rab_big.bam', include_seq_qual = true, max_batch_bytes = NULL))
+TO '{TEST_DIR}/rab_big_null.csv' (FORMAT CSV, ROW_GROUP_SIZE 1);
+
+query III
+SELECT count(*), sum(info.rows::BIGINT), max(info.rows::BIGINT)
+FROM duckdb_logs_parsed('PhysicalOperator')
+WHERE event = 'FlushBatch' AND parse_filename(info.file) = 'rab_big_null.csv';
+----
+2	5	4
+
+# --- max_batch_bytes is parsed and checked as read_fastx's is ---
+
+statement error
+FROM read_alignments('{TEST_DIR}/rab_in_10.bam', max_batch_bytes = 'not_a_size');
+----
+max_batch_bytes: Memory must have a number (e.g. 1GB)
+
+statement error
+FROM read_alignments('{TEST_DIR}/rab_in_10.bam', max_batch_bytes = '1048576');
+----
+max_batch_bytes: Unknown unit for memory: ''
+
+statement error
+FROM read_alignments('{TEST_DIR}/rab_in_10.bam', max_batch_bytes = '0B');
+----
+max_batch_bytes must be greater than 0
+
+statement error
+FROM read_alignments('{TEST_DIR}/rab_in_10.bam', max_batch_bytes = '0MB');
+----
+max_batch_bytes must be greater than 0

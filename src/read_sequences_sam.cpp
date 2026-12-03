@@ -112,14 +112,10 @@ void ReadSequencesSamTableFunction::Execute(ClientContext &context, TableFunctio
 		count = 0;
 		idx_t chunk_bytes = 0;
 		while (count < STANDARD_VECTOR_SIZE && chunk_bytes < bind_data.max_batch_bytes) {
-			// The read the last chunk held back comes first.
-			const bam1_t *aln = local_state.held_read;
-			local_state.held_read = nullptr;
+			// read_raw() returns the read the last chunk held back first.
+			const bam1_t *aln = reader.read_raw();
 			if (!aln) {
-				aln = reader.read_raw();
-				if (!aln) {
-					break; // end of this file
-				}
+				break; // end of this file
 			}
 
 			const int seq_len = aln->core.l_qseq;
@@ -141,7 +137,7 @@ void ReadSequencesSamTableFunction::Execute(ClientContext &context, TableFunctio
 			const bool has_qual = seq_len > 0 && qual[0] != 0xFF;
 			const idx_t read_bytes = qname_size + static_cast<idx_t>(seq_len) * (has_qual ? 2 : 1);
 			if (count > 0 && chunk_bytes + read_bytes > bind_data.max_batch_bytes) {
-				local_state.held_read = aln;
+				reader.hold_back();
 				break;
 			}
 

@@ -1,6 +1,6 @@
 # Reading files
 
-MIINT supports reading FASTA, FASTQ, SAM, BAM, PAF, GFA, SFF, SRA, BIOM, mzML, mzXML, GFF, jplace and Newick, and the output directory of the myloasm assembler.  
+MIINT supports reading FASTA, FASTQ, SAM, BAM, PAF, GFA, SFF, SRA, BIOM, mzML, mzXML, GFF, jplace, Newick and HMMER profile HMMs, and the output directory of the myloasm assembler.  
 
 A reader expands each path it is given as DuckDB's own readers do: a `file:` URI names the local path it spells (`file:///p`, `file://localhost/p` and `file:/p` name `/p`; on Windows, `file:///C:/p` names `C:/p`), and a leading `~` names the directory of DuckDB's `home_directory` setting (by default your home directory). This holds for a single path, for each path in a list (a list's paths are literal paths, never globs), and for the files a glob matches. Index and database paths given to aligners and classifiers are passed to their libraries as given, so give those as plain paths.
 
@@ -29,6 +29,7 @@ A reader expands each path it is given as DuckDB's own readers do: a `file:` URI
 - [jplace](#jplace) - jplace formatted files.
 - [Newick](#newick) - Phylogenies in Newick.
 - [GFFv3](#gff) - GFF formatted annotation data.
+- [HMMER profile HMMs](#hmmer-profile-hmms) - Profile HMM files as HMMER writes them (HMMER3 and HMMER2), one row per model.
 - [Coordinate conventions](#coordinate-conventions) - How positions on references and on reads are reported, and how each format is converted.
 
 ### Reading a file by its name
@@ -56,6 +57,7 @@ SELECT * FROM tree.nwk;            -- a name made of plain words needs no quotes
 | `.mzXML` | `read_mzxml` | |
 | `.sff` | `read_sequences_sff` | |
 | `.biom` | `read_biom`, in a build with [`MIINT_ENABLE_HDF5`](installation.md#optional-feature-flags) | |
+| `.hmm` | `read_hmm`, in a build with [`MIINT_ENABLE_HMMER`](installation.md#optional-feature-flags) | `.gz` |
 
 - The format's suffix is matched in any case, so `.mzML` and `.mzml` are both read by `read_mzml`. The compression suffix must be lower case: `.gz` or `.zst`.
 - Only the path is passed. For any other parameter, such as `sequence2` for paired-end reads or `include_filepath`, call the reader.
@@ -148,7 +150,7 @@ A malformed record, a file that ends inside a FASTQ record, a truncated or corru
 
 #### Memory and parallel reads
 
-The reader streams records from each file rather than loading it whole. Rows come out in groups of up to 2,048 records. `max_batch_bytes` is a positive formatted byte size such as `'256MiB'` or `'2GB'`. A group closes early once the uncompressed bytes of its read IDs, comments, sequences and qualities reach it. This bounds memory for large records such as assembled genomes. With short reads, a group reaches 2,048 records long before the cap.
+The reader streams records from each file rather than loading it whole. Rows come out in groups of up to 2,048 records. `max_batch_bytes`, a positive formatted byte size such as `'256MiB'` or `'2GB'`, also closes a group early: a record that would take the group's bytes past it waits for the next group, so only a group of one record passes the limit. `NULL` takes the default, 64 MiB. Here a record counts the uncompressed bytes of its read IDs, comments, sequences and qualities. Other readers that take `max_batch_bytes` group their rows the same way, and their sections say what a record counts. This bounds memory for large records such as assembled genomes. With short reads, a group reaches 2,048 records long before the cap.
 
 The reader uses one thread per file or file pair, up to DuckDB's `threads` setting. It reads stdin on one thread.
 
@@ -236,7 +238,8 @@ SELECT * FROM 'alignments.bam';
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `reference_lengths` (VARCHAR, optional): Table or view name containing reference sequences for headerless SAM files. Must have at least 2 columns: first column = reference name (VARCHAR, BIGINT or UUID, matched as its text (BIGINT in decimal, UUID in the lowercase hyphenated form)), second column = reference length (INTEGER/BIGINT). Column names don't matter. Views are fully supported and can include computed columns.
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
-- `include_seq_qual` (BOOLEAN, optional, default false): Add sequence and quality score columns to output. When enabled, primary alignments (non-secondary, non-supplementary) and unmapped reads must have SEQ/QUAL data or an error will be raised.
+- `include_seq_qual` (BOOLEAN, optional, default false): Add sequence and quality score columns to output. When enabled, primary alignments (non-secondary, non-supplementary) and unmapped reads must have SEQ data or an error will be raised; a QUAL of `*` gives an empty `qual`.
+- `max_batch_bytes` (VARCHAR, optional, default `'64MiB'`): Set the limit on the bytes a group of rows counts, as for `read_fastx` ([Memory and parallel reads](#memory-and-parallel-reads)). Behavior, below, says what a record counts.
 
 **Output schema includes:**
 
@@ -254,6 +257,17 @@ SELECT * FROM 'alignments.bam';
 - Supports gzip-compressed SAM files
 - Supports stdin input using `-` or `/dev/stdin` (single file only, not in arrays)
 - Reads files in parallel, one thread per file, up to DuckDB's `threads` setting; stdin is read on one thread
+- Rows come out in groups of up to 2,048 records, which `max_batch_bytes` closes early; the groups, the output order,
+  and the memory it costs to keep that order while reading several files are as for `read_fastx`
+  ([Memory and parallel reads](#memory-and-parallel-reads)). Which `COPY` formats keep that order is in
+  [Writing](writing.md).
+- A record counts the bytes htslib holds for its name, CIGAR and tags: its name with its terminating NUL, padded to a
+  multiple of 4 bytes, 4 bytes a CIGAR operation, and every tag in BAM's binary encoding, returned as a column or not.
+  With `include_seq_qual` it also counts a byte a base for its bases, and a byte a base for its qualities when it has
+  them (a QUAL of `*` counts none). Without `include_seq_qual`, groups of short records reach 2,048 records long
+  before the limit; with it, the limit bounds memory for long reads. Large per-base tags, such as PacBio kinetics, can
+  close groups early even without it, when a group's records average more than about 32 KiB of tags at the default
+  limit.
 - For headerless SAM files, provide reference information via `reference_lengths` parameter
 
 **Examples:**
@@ -300,7 +314,7 @@ SELECT * FROM read_alignments('/dev/stdin');
 CREATE TABLE refs AS SELECT 'chr1' AS name, 248956422 AS length;
 SELECT * FROM read_alignments('-', reference_lengths='refs');
 
--- Backward compatible: read_sam still works
+-- Backward compatible: read_sam is the same function, with the same parameters
 SELECT * FROM read_sam('alignments.sam');
 ```
 
@@ -377,7 +391,7 @@ SELECT * FROM read_sequences_sam('runs/*.bam', include_filepath = true);
 | --- | --- | --- | --- |
 | `filename` | `VARCHAR` or `VARCHAR[]` | Required | Path, glob, or list of paths, as `read_alignments` takes them. `-` or `/dev/stdin` reads standard input, as the only path. |
 | `include_filepath` | `BOOLEAN` | `false` | Include the source path. |
-| `max_batch_bytes` | `VARCHAR` | `'64MiB'` | Set the soft limit on the bytes of the records produced at a time, a positive formatted byte size such as `'256MiB'`. |
+| `max_batch_bytes` | `VARCHAR` | `'64MiB'` | Set the limit on the bytes a group of rows counts, as for `read_fastx` ([Memory and parallel reads](#memory-and-parallel-reads)). Behavior, below, says what a record counts. |
 
 **Output columns:** those of `read_fastx`. `sequence_index` counts from 1 in each file, `read_id` is the record's
 QNAME, `sequence1` its SEQ, and `qual1` its raw Phred scores, or `NULL` for a record whose QUAL is `*`. `comment`,
@@ -390,15 +404,15 @@ QNAME, `sequence1` its SEQ, and `qual1` its raw Phred scores, or `NULL` for a re
 - Returns SEQ and QUAL as stored. For a reverse-strand alignment (flag 0x10) that is the reverse complement of the
   read as sequenced, with its qualities reversed; a hard-clipped alignment holds only part of the read; and each
   record of a pair is a row of its own, with `sequence2` `NULL`.
-- Rows come out in groups of up to 2,048 records. A group closes early once the bytes of its read IDs, sequences and
-  qualities reach `max_batch_bytes`, and a record that would take it past the limit waits for the next group, so only
-  a group of one record passes the limit. This bounds memory for long reads and assemblies stored as uBAM.
+- Rows come out in groups of up to 2,048 records, which `max_batch_bytes` closes early; the groups, the output order,
+  and the memory it costs to keep that order while reading several files are as for `read_fastx`
+  ([Memory and parallel reads](#memory-and-parallel-reads)). Which `COPY` formats keep that order is in
+  [Writing](writing.md).
+- A record counts the bytes of its read ID and bases, and a byte a base for its qualities when it has them. This
+  bounds memory for long reads and assemblies stored as uBAM.
 - Reads files in parallel, one thread per file, up to DuckDB's `threads` setting. stdin is read on one thread. A
   single file, other than stdin, is read with an htslib pool of one thread fewer than `threads`, at most four, and
   none when `threads` is below 3.
-- Output order, and the memory it costs to keep it while reading several files, are as for `read_fastx`
-  ([Memory and parallel reads](#memory-and-parallel-reads)). Which `COPY` formats keep that order is in
-  [Writing](writing.md).
 
 ### PAF
 
@@ -1309,8 +1323,10 @@ SELECT * FROM 'tree.nwk';
 - with several files, each tree is numbered from 0 on its own.
 
 For `((A,B)C,(D,E)F)G;` the indices are A 0, B 1, C 2, D 3, E 4, F 5, G 6. [`shear_tree`](phylogeny.md#shear-subset-to-tips)
-keeps this order; `tree_resolve_multifurcations` and `tree_resolve_placement` append the nodes they create, so their
-output is not postorder.
+keeps this order, and so does [`tree_insert_name_holders`](phylogeny.md#name-holders), which numbers each holder
+right after its tip; `tree_resolve_multifurcations` and `tree_resolve_placement` append the nodes they create, and
+[`tree_reroot`](phylogeny.md#reroot) numbers each node on the path it reverses before the node now below it, so
+their output is not postorder.
 
 **Tree tables:** the functions that take a tree read it from a table or view in this schema, so a tree can be built in
 SQL or persisted (in Parquet, say) as well as read from Newick.
@@ -1321,8 +1337,14 @@ SQL or persisted (in Parquet, say) as well as read from Newick.
   type, and refuse a `name` of another type (cast it).
 - Text labels, such as taxonomy names on internal nodes, go in an optional `label` column (VARCHAR), so that a tree
   with BIGINT or UUID tip ids can still carry them. The functions that take a tree and return one return `label`
-  when the input has it: each node keeps its label, and the nodes a function creates have none (NULL).
+  when the input has it: each node keeps its label, and the nodes a function creates have none (NULL). The exceptions
+  are the functions that change labels: `tree_decorate` replaces them,
+  [`tree_promote_to_multifurcation`](phylogeny.md#promote-to-multifurcation) moves them between nodes (in a VARCHAR
+  tree without `label`, within the internal names it reads them from), and [`tree_reroot`](phylogeny.md#reroot)
+  clears them, with the names, on the nodes whose clades it changes.
 - An unnamed node's `name` is `''` in a VARCHAR tree, as `read_newick` writes it, and NULL in a BIGINT or UUID tree.
+- The functions that take a tree and return one hold an unspecified length as NaN, so a NaN `branch_length` comes
+  back NULL, and a VARCHAR tree's NULL `name` comes back `''`. `tree_decorate` returns each length as it was read.
 - Newick holds one label per node, so `read_newick` puts every node's text in `name` and returns no `label`.
   [`COPY ... (FORMAT NEWICK)`](writing.md#newick) writes a node's `label` where its `name` is NULL or `''`, so a
   tree written out and read back has its labels in `name`.
@@ -1548,6 +1570,149 @@ SELECT parse_gff_attributes('ID=gene1;Name=TEST1;biotype=protein_coding');
     - Other standard GFF3 producers
 
 **Implementation note:** Implemented as a DuckDB macro using `read_csv` with GFF-specific parsing.
+
+### HMMER profile HMMs
+
+Read the profile HMMs in a HMMER model file, as `hmmbuild` writes it and as Pfam and Dfam distribute it, through the `read_hmm` table function, or by naming a `.hmm` or `.hmm.gz` file in `FROM` ([Reading a file by its name](#reading-a-file-by-its-name)). Each row is one whole model: its header, its E-value statistics, its emission and transition probabilities, and its per-node annotation lines.
+
+**Basic example:**
+
+```sql
+SELECT * FROM 'Pfam-A.hmm.gz';
+
+SELECT hmm_name, hmm_accession, hmm_length FROM read_hmm('models/*.hmm');
+```
+
+**Parameters:**
+
+- `filename` (VARCHAR or VARCHAR[]): Path to model file(s), or a glob pattern (e.g., `'models/*.hmm'`)
+    - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
+    - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
+- `include_filepath` (BOOLEAN, optional, default false): Add a `filepath` column to the output
+
+**Output schema.** Each header column is a line of the model's header, which HMMER's documentation describes under the same tag; the model columns, from `match_emissions` on, are its main model section (see **The model's probabilities and per-node lines**, below). A field the model does not have is NULL. So is a negative `MAXL` or `NSEQ`, which HMMER3's parser accepts, and a `HMMER2.0` model's `NSEQ 0`: HMMER holds these as unset and does not write them back out (`hmmconvert` drops the line).
+
+| Column | Type | In HMMER's file |
+|---|---|---|
+| `hmm_name` | VARCHAR | `NAME` |
+| `hmm_accession` | VARCHAR | `ACC` |
+| `hmm_description` | VARCHAR | `DESC` |
+| `hmm_length` | BIGINT | `LENG`, the number of match states |
+| `alphabet` | VARCHAR | `ALPH`: `amino`, `DNA` or `RNA`, or HMMER's toy alphabets `coins` and `dice` (Easel 0.49 reports a `dice` model as `coins`) |
+| `format` | VARCHAR | The format tag on the model's first line: `HMMER3/a` to `HMMER3/f`, or `HMMER2.0` |
+| `max_instance_length` | BIGINT | `MAXL`, the longest an instance of the model is expected to be, in residues (nhmmer uses it). From `HMMER3/c` on; HMMER skips the line in an older model |
+| `sequence_count` | BIGINT | `NSEQ` |
+| `effective_sequence_count` | FLOAT | `EFFN` |
+| `checksum` | UINTEGER | `CKSUM` |
+| `gathering_threshold_sequence`, `gathering_threshold_domain` | FLOAT | `GA`, the per-sequence and per-domain gathering thresholds, in bits |
+| `trusted_cutoff_sequence`, `trusted_cutoff_domain` | FLOAT | `TC`, the trusted cutoffs |
+| `noise_cutoff_sequence`, `noise_cutoff_domain` | FLOAT | `NC`, the noise cutoffs |
+| `consensus` | VARCHAR | The consensus residue of each match state, from the `CONS` column (see below) |
+| `msv_mu`, `msv_lambda` | FLOAT | `STATS LOCAL MSV`: the location and slope of the MSV score distribution |
+| `viterbi_mu`, `viterbi_lambda` | FLOAT | `STATS LOCAL VITERBI` |
+| `forward_tau`, `forward_lambda` | FLOAT | `STATS LOCAL FORWARD` |
+| `match_emissions` | FLOAT[][] | Each node's match emission line: a list per node, of one probability per residue |
+| `insert_emissions` | FLOAT[][] | Each node's insert emission line, the same way |
+| `transitions` | STRUCT(mm, mi, md, im, ii, dm, dd FLOAT)[] | Each node's state transition line |
+| `node0_insert_emissions` | FLOAT[] | Node 0's first line: insert state 0's emissions |
+| `node0_transitions` | STRUCT(mm, mi, md, im, ii, dm, dd FLOAT) | Node 0's second line: the begin state's and insert state 0's transitions |
+| `composition` | FLOAT[] | `COMPO`, one probability per residue |
+| `alignment_map` | INTEGER[] | The `MAP` field of each node |
+| `reference_annotation` | VARCHAR | The `RF` field of each node |
+| `model_mask` | VARCHAR | The `MM` field of each node |
+| `consensus_structure` | VARCHAR | The `CS` field of each node |
+| `filepath` | VARCHAR | Only with `include_filepath = true` |
+
+HMMER holds the cutoffs, `EFFN`, the statistics and the probabilities as 32-bit floats, and read_hmm returns them as `FLOAT`. The cutoffs, `EFFN` and a HMMER3 model's statistics compare and print as written in the file (`7.2`, where a `DOUBLE` of the same value prints `7.199999809265137`); the probabilities are computed from the file's scores (below). HMMER computes a HMMER3 model's probabilities with the platform's `expf`, so the last bit of one can differ between platforms (Apple's and glibc's math libraries differ for some values).
+
+**The model's probabilities and per-node lines:**
+
+- Each value is a probability as HMMER holds it once it has read the model, not the file's score: a HMMER3 file writes a probability as its negative natural log, and a HMMER2 file as an integer log-odds score in thousandths of a bit. `*`, probability 0, reads as 0.0.
+- `match_emissions[k]`, `insert_emissions[k]` and `transitions[k]` are node k, from 1 to `hmm_length`, as the file numbers the nodes. An emission list holds one probability per residue, in Easel's order: `ACDEFGHIKLMNPQRSTVWY` for `amino`, `ACGT` for `DNA`, `ACGU` for `RNA`, `HT` for `coins`, and `123456` for a model whose `ALPH` line says `dice` (its `alphabet` reads `coins`).
+- A node's transitions are named as in the file's `m->m m->i m->d i->m i->i d->m d->d` line, where M<sub>k</sub>, I<sub>k</sub> and D<sub>k</sub> are node k's match, insert and delete states: `mm` is M<sub>k</sub> → M<sub>k+1</sub>, `mi` M<sub>k</sub> → I<sub>k</sub>, `md` M<sub>k</sub> → D<sub>k+1</sub>, `im` I<sub>k</sub> → M<sub>k+1</sub>, `ii` I<sub>k</sub> → I<sub>k</sub>, `dm` D<sub>k</sub> → M<sub>k+1</sub>, `dd` D<sub>k</sub> → D<sub>k+1</sub>. After the last node comes the end state and no delete state, so HMMER writes the last node's `md` and `dd` as 0 and its `dm` as 1, and sets them so in a converted `HMMER2.0` model; a HMMER3 model's are read from the file like any other.
+- Node 0 is the begin node, B. It has no match state, and so no match emissions; its two lines have columns of their own. `node0_insert_emissions` are insert state 0's emissions. `node0_transitions` are B → M<sub>1</sub> (`mm`), B → I<sub>0</sub> (`mi`), B → D<sub>1</sub> (`md`), I<sub>0</sub> → M<sub>1</sub> (`im`) and I<sub>0</sub> → I<sub>0</sub> (`ii`), then `dm` 1 and `dd` 0, as HMMER writes them for the delete state 0 that does not exist; a HMMER3 model's are read from the file like any other.
+- `composition` is the model's average residue composition, as `hmmbuild` computed it: its match and insert emissions, each state's weighted by how often a sequence is expected to pass through it. `hmmsearch`'s composition bias filter uses it. NULL when the model has no `COMPO` line.
+- `reference_annotation`, `model_mask` and `consensus_structure` hold one character per node, node k at position k, as `consensus` does. `model_mask` holds the file's character for each node: HMMER treats a node as masked when it is `m`. HMMER reads it from `HMMER3/f` on. `alignment_map` is each node's column in the alignment the model was built from. Each is NULL when the header says `no` (`RF no`, and so on).
+- HMMER's binary format, and `hmmbuild`, can also carry a surface accessibility line (`CA`) that no text model file holds; it is not output.
+
+**Behavior:**
+
+- Each model is read by HMMER 3.4 itself, one model at a time. So a file may mix format versions and alphabets, which HMMER's own programs refuse, and a model reads the same whichever file it is in.
+- A HMMER3 `DNA` or `RNA` model has one value on each of its `GA`, `TC` and `NC` lines; HMMER uses it for both the per-sequence and per-domain columns. A `HMMER2.0` model has two, whatever its alphabet.
+- `consensus` is the file's `CONS` column when the model has one (`CONS yes`, in `HMMER3/e` and `HMMER3/f`). Otherwise HMMER computes it from the match emissions, as it does for every older model: each match state's most probable residue, upper case when its probability is at least 0.5 (`amino`) or 0.9 (`DNA`, `RNA`).
+- A `HMMER2.0` model is converted as HMMER 3 reads one, the way `hmmconvert` converts it:
+    - its E-value statistics are calibrated by HMMER as the model is read. The random seed is fixed, so a model always gets the same values;
+    - it has no `EFFN` or `MAXL`. Its `CKSUM` is HMMER2's own checksum, a different one, which HMMER 3 ignores, so `checksum` is NULL;
+    - a `Nucleic` alphabet is read as `DNA`;
+    - every insert state emits HMMER's background residue frequencies, whatever the file's insert lines say, so each node's `insert_emissions` equal `node0_insert_emissions`;
+    - insert state 0 is never entered (`node0_transitions`: `mi` 0, `im` 1, `ii` 0), and the last node's transitions are `mm`, `im` and `dm` 1 and the rest 0. HMMER then renormalizes each distribution;
+    - it has no `composition` or `model_mask`.
+- For a HMMER3 model, `checksum` is NULL only when the model has no `CKSUM` line; `CKSUM 0` gives 0.
+- Lines with no column are not output: `DATE`, `COM`, and HMMER2's `XT`, `NULT`, `NULE` and `EVD` lines and each node's `b->m` and `m->e` scores.
+- Blank lines and lines whose first word starts with `#` are skipped, as HMMER skips them. A file of nothing else returns no rows.
+- HMMER checks few of a model's numbers. It rejects a `LENG` outside 1 to 100000, an `EFFN` that is not positive, an `NSEQ` that reads as 0 (a `HMMER2.0` model's `NSEQ 0` itself is NULL), and from `HMMER3/c` on a `MAXL` that reads as 0. It reads each by its leading number (`LENG 5x` is 5). It reads the cutoffs, the statistics and the model's probabilities without checking them: a value there that does not start with a number reads as 0, in read_hmm as in HMMER's own programs. So `GA xx yy;` gives cutoffs of 0.0 and 0.0, and in a HMMER3 model a probability field written `xx` reads as a score of 0, which is a probability of 1.0. `nan` and `inf` are numbers to `atof`, which reads these: `GA nan inf;` gives NaN and infinity, and a HMMER3 probability field written `nan` reads as NaN, and `inf` as 0. A `HMMER2.0` model's scores are read with `atoi`, so `xx`, `nan` and `inf` there each read as a score of 0.
+- gzip-compressed files (`.gz`) are decompressed transparently, including multi-member (bgzip) files. Remote paths (`s3://`, `https://`) are read through DuckDB's file system.
+- One thread reads each file; several files are read in parallel.
+- An empty file returns no rows.
+- stdin is not supported.
+- Every column of each model is built, whichever columns a query selects: a query of header columns alone still reads and copies every model's probabilities.
+- Available in builds with HMMER (`MIINT_ENABLE_HMMER`), which is every build except Windows.
+
+**A model HMMER rejects fails the scan.** The error names the file, the model's number in the file, the line HMMER stopped at, and HMMER's own message:
+
+```
+read_hmm: models.hmm: model 2 (line 47): Unrecognized alphabet type custom
+```
+
+Among the defects HMMER rejects:
+
+- a first line that is not a format tag, as in a file that is not a HMMER model file at all. read_hmm stops at that line rather than reading on;
+- a model cut off before its closing `//`;
+- no `NAME`, `LENG`, `ALPH` or `HMM` line; an alphabet HMMER doesn't know; a `GA`, `TC` or `NC` line before `ALPH`;
+- an `MM` line in a file older than `HMMER3/f`; a `HMMER2.0` model with no `NULE` line;
+- a model longer than 100000 match states;
+- a node line with too few fields.
+
+read_hmm also rejects a single model of 1 GiB of text or more.
+
+**Differences from HMMER's programs:**
+
+| HMMER | `read_hmm` |
+|---|---|
+| A model without a field marks it unset, and holds an unset cutoff or statistic as −99999 | NULL |
+| `hmmconvert` calibrates a `HMMER2.0` model's statistics | The same calibration, as the model is read |
+| A `HMMER3/e` or `HMMER3/f` model saying `CONS no` has no consensus | `consensus` is always filled in: computed when the model has no `CONS` column |
+| The file writes each probability as a score (in HMMER3, its negative natural log), `*` for 0 | Probabilities, as HMMER holds them once it has read the model |
+| HMMER holds node 0 as a node, with match emissions set by convention | Node 0's insert emissions and transitions in columns of their own, and no match emissions |
+| A `HMMER2.0` model is converted to a HMMER3 one as it is read | The converted model's values, not the file's (above) |
+| `DATE` and `COM` | Not output |
+| Every model of a file must share one alphabet | Each model is read on its own; formats and alphabets may mix |
+
+**Examples:**
+```sql
+-- Pfam families with a gathering threshold of at least 25 bits
+SELECT hmm_accession, hmm_name, gathering_threshold_sequence
+FROM read_hmm('Pfam-A.hmm.gz')
+WHERE gathering_threshold_sequence >= 25;
+
+-- Models by alphabet and format across a directory
+SELECT alphabet, format, count(*) AS models
+FROM read_hmm('models/*.hmm')
+GROUP BY ALL;
+
+-- Dfam models with their length and maximum instance length
+SELECT hmm_name, hmm_length, max_instance_length FROM 'Dfam.hmm.gz' WHERE alphabet = 'DNA';
+
+-- The probability of each node's most likely residue, for one Pfam family
+SELECT hmm_name, list_transform(match_emissions, lambda e: list_max(e)) AS top_residue_probability
+FROM read_hmm('Pfam-A.hmm.gz')
+WHERE hmm_name = 'Pkinase';
+
+-- One row per node, with its match-to-match and match-to-delete probabilities
+SELECT hmm_name, node, t.mm, t.md
+FROM read_hmm('globins4.hmm'), UNNEST(transitions) WITH ORDINALITY AS u(t, node)
+ORDER BY node;
+```
 
 ### Coordinate conventions
 

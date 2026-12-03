@@ -4,7 +4,7 @@ Start with [installation](installation.md), or choose a task below. For function
 
 ## Reading & writing
 
-- [Reading files](reading.md) - File formats with read support in MIINT (FASTA/FASTQ, SAM/BAM, PAF, GFA, SFF, SRA, BIOM, mzML/mzXML, GFF, jplace, Newick), and myloasm assembly output.
+- [Reading files](reading.md) - File formats with read support in MIINT (FASTA/FASTQ, SAM/BAM, PAF, GFA, SFF, SRA, BIOM, mzML/mzXML, GFF, jplace, Newick, HMMER profile HMMs), and myloasm assembly output.
 - [Writing files](writing.md) - File formats with write support in MIINT.
 
 ## Public data repositories
@@ -37,7 +37,7 @@ Start with [installation](installation.md), or choose a task below. For function
 
 ## Phylogeny & diversity
 
-- [Phylogeny estimation](phylogeny.md) - Phylogenetic estimation, placement of query sequences onto a backbone and index building (krepp), tree manipulation (shear, resolve multifurcations/placements), the nearest target tip per query and group, node depths, lowest common ancestors and ancestors, and comparative methods (independent contrasts, ancestral state reconstruction: Brownian-motion, parsimony, and Mk maximum likelihood).
+- [Phylogeny estimation](phylogeny.md) - Phylogenetic estimation, placement of query sequences onto a backbone and index building (krepp), tree manipulation (shear, resolve multifurcations/placements, reroot, name-holders, promote to multifurcation), the nearest target tip per query and group, node depths, lowest common ancestors and ancestors, and comparative methods (independent contrasts, ancestral state reconstruction: Brownian-motion, parsimony, and Mk maximum likelihood).
 - [Alpha and beta diversity](diversity.md) - Methods to compute and analyze alpha and beta diversity, including rarefaction, non-phylogenetic community distances, ordination (PCoA) and Procrustes alignment, sample clustering, and the two-sample Kolmogorov-Smirnov test.
 - [Community simulation](simulation.md) - Generate synthetic gradient / clustered OTU tables with known ground truth for benchmarking resemblance and ordination methods.
 - [scikit-bio methods](scikit_bio.md) - Statistics computed by scikit-bio itself, through skb-arrow, such as the Mantel test's permutation p-value and ANCOM-BC differential abundance.

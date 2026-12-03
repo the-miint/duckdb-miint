@@ -29,6 +29,8 @@
 #include <tree_lca.hpp>
 #include <tree_nearest_tip.hpp>
 #include <tree_node_depths.hpp>
+#include <tree_insert_name_holders.hpp>
+#include <tree_reroot.hpp>
 #include <tree_resolve_multifurcations.hpp>
 #include <tree_resolve_placement.hpp>
 #include <kseq++/seqio.hpp>
@@ -51,6 +53,7 @@
 #include <parse_lineage.hpp>
 #include <taxonomy_violations.hpp>
 #include <tree_decorate.hpp>
+#include <tree_promote_to_multifurcation.hpp>
 #include <lineage_rank.hpp>
 #include <gtdb_label.hpp>
 #include <blast_search.hpp>
@@ -80,6 +83,10 @@
 #include <mzml_peak_pair_function.hpp>
 #ifdef MIINT_HAS_MAFFT
 #include <align_mafft.hpp>
+#endif
+#ifdef MIINT_HAS_HMMER
+#include "HmmerProfile.hpp"
+#include "read_hmm.hpp"
 #endif
 #ifdef MIINT_HAS_KREPP
 #include "krepp_index_create.hpp"
@@ -259,6 +266,10 @@ static unique_ptr<FunctionData> MiintVersionsBind(ClientContext &context, TableF
 #ifdef MIINT_HAS_VSEARCH
 	data->versions.emplace_back("vsearch", VSEARCH_GIT_VERSION);
 #endif
+#ifdef MIINT_HAS_HMMER
+	data->versions.emplace_back("hmmer", HMMER_GIT_VERSION);
+	data->versions.emplace_back("easel", EASEL_GIT_VERSION);
+#endif
 #ifdef MIINT_HAS_MAFFT
 	data->versions.emplace_back("mafft", MAFFT_GIT_VERSION);
 #endif
@@ -414,6 +425,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	TreeNodeDepthsTableFunction::Register(loader);
 	TreeAncestorsTableFunction::Register(loader);
 	TreeResolveMultifurcationsTableFunction::Register(loader);
+	TreeInsertNameHoldersTableFunction::Register(loader);
+	TreeRerootTableFunction::Register(loader);
 	PhyloIndependentContrastsTableFunction::Register(loader);
 	PhyloAncestralStatesTableFunction::Register(loader);
 	PhyloAncestralParsimonyTableFunction::Register(loader);
@@ -449,6 +462,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	ParseLineageFunction::Register(loader);
 	TaxonomyViolationsTableFunction::Register(loader);
 	TreeDecorateFunctions::Register(loader);
+	TreePromoteToMultifurcationTableFunction::Register(loader);
 	LineageRankFunction::Register(loader);
 	GtdbLabelFunctions::Register(loader);
 	BlastSearchTableFunction::Register(loader);
@@ -523,6 +537,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 #ifdef MIINT_HAS_SORTMERNA
 	AlignSortMeRNATableFunction::Register(loader);
 	AlignSortMeRNARRNATableFunction::Register(loader);
+#endif
+#ifdef MIINT_HAS_HMMER
+	// Before any HMMER call can happen; why is in miint::hmmer::Initialize().
+	miint::hmmer::Initialize();
+	ReadHmmTableFunction::Register(loader);
 #endif
 #ifdef MIINT_HAS_KREPP
 	// Before any krepp call can happen, which is what krepp's set_error_handler

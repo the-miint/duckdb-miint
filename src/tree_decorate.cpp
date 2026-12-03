@@ -13,6 +13,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 
 #include <algorithm>
@@ -34,192 +35,6 @@ constexpr char kDecorate[] = "tree_decorate";
 constexpr char kDiagnostics[] = "tree_decorate_diagnostics";
 constexpr char kScores[] = "tree_decorate_scores";
 constexpr char kLineages[] = "tree_lineages";
-
-// =============================================================================
-// The tree, as both kinds of function read it.
-// =============================================================================
-
-// A tree table's columns, as bound.
-struct TreeColumns {
-	// VARCHAR, BIGINT or UUID: the type tip names are matched and emitted in.
-	LogicalType name_type;
-	bool has_label = false;
-	bool has_branch_length = false;
-	bool has_edge_id = false;
-};
-
-// BindTreeOutput's checks, but `name` is required (a tip's name is its id), and branch_length and
-// edge_id are noted: tree_decorate returns every row with its node_index and those columns as they
-// were, where the functions BindTreeOutput serves build a NewickTree and number its nodes anew.
-// The other functions here return no tree.
-TreeColumns BindTree(ClientContext &context, const char *fn, const std::string &tree) {
-	const auto columns = GetTableOrViewColumns(context, tree, "Tree table");
-	CheckTreeColumns(columns, tree);
-	TreeColumns out;
-	out.name_type = TipNameType(fn, tree, columns);
-	out.has_label = BindLabelColumn(fn, tree, columns);
-	out.has_branch_length = HasColumn(columns, "branch_length");
-	out.has_edge_id = HasColumn(columns, "edge_id");
-	return out;
-}
-
-// A tree's rows, by dense index (ascending node_index).
-struct TreeRows {
-	std::vector<int64_t> node_ids;
-	// Each node's name as text (as ExtractIdColumnAsStrings writes it); nullopt for NULL.
-	std::vector<std::optional<std::string>> names;
-	// Each node's label; empty when the tree has no label column.
-	std::vector<std::optional<std::string>> labels;
-	// branch_length and edge_id as read, for a function that returns the rows; empty otherwise.
-	std::vector<std::optional<double>> branch_lengths;
-	std::vector<std::optional<int64_t>> edge_ids;
-};
-
-// A tree's index and its rows, apart, since decoration takes the index over (CladeCountIndex).
-struct IndexedTreeRows {
-	miint::TreeIndex index;
-	TreeRows rows;
-};
-
-// Read a tree once, each column checked against its bound type (ReadRelation), number its rows
-// by node_index (DenseTree) and index it; with `row_values`, keep branch_length and edge_id too.
-// A tree that cannot be numbered or indexed is "<fn>: the tree '<tree>' cannot be <use>: <why>".
-IndexedTreeRows ReadTree(ClientContext &context, const char *fn, const std::string &tree, const TreeColumns &columns,
-                         bool row_values, const char *use) {
-	std::vector<std::pair<std::string, LogicalType>> read {{"node_index::BIGINT", LogicalType::BIGINT},
-	                                                       {"parent_index::BIGINT", LogicalType::BIGINT},
-	                                                       {"name", columns.name_type}};
-	const idx_t label_col = read.size();
-	if (columns.has_label) {
-		read.emplace_back("label", LogicalType::VARCHAR);
-	}
-	const idx_t length_col = read.size();
-	if (row_values) {
-		read.emplace_back(columns.has_branch_length ? "branch_length::DOUBLE" : "NULL::DOUBLE", LogicalType::DOUBLE);
-		read.emplace_back(columns.has_edge_id ? "edge_id::BIGINT" : "NULL::BIGINT", LogicalType::BIGINT);
-	}
-
-	std::vector<int64_t> ids, parent_ids;
-	std::vector<bool> has_parent;
-	std::vector<std::optional<std::string>> names, labels;
-	std::vector<std::optional<double>> length_values;
-	std::vector<std::optional<int64_t>> edge_values;
-	std::vector<std::string> name_text;
-	std::vector<bool> name_null;
-	ReadRelation(
-	    context, fn, tree, read,
-	    [&](DataChunk &chunk) {
-		    UnifiedVectorFormat node_data, parent_data, label_data, length_data, edge_data;
-		    chunk.data[0].ToUnifiedFormat(node_data);
-		    chunk.data[1].ToUnifiedFormat(parent_data);
-		    ExtractIdColumnAsStrings(chunk, 2, columns.name_type, name_text, name_null);
-		    if (columns.has_label) {
-			    chunk.data[label_col].ToUnifiedFormat(label_data);
-		    }
-		    if (row_values) {
-			    chunk.data[length_col].ToUnifiedFormat(length_data);
-			    chunk.data[length_col + 1].ToUnifiedFormat(edge_data);
-		    }
-		    for (idx_t i = 0; i < chunk.size(); i++) {
-			    const auto ni = node_data.sel->get_index(i);
-			    if (!node_data.validity.RowIsValid(ni)) {
-				    throw InvalidInputException("%s: the tree '%s' cannot be %s: a row's node_index is NULL", fn, tree,
-				                                use);
-			    }
-			    ids.push_back(UnifiedVectorFormat::GetData<int64_t>(node_data)[ni]);
-			    const auto pi = parent_data.sel->get_index(i);
-			    const bool parent_valid = parent_data.validity.RowIsValid(pi);
-			    has_parent.push_back(parent_valid);
-			    parent_ids.push_back(parent_valid ? UnifiedVectorFormat::GetData<int64_t>(parent_data)[pi] : 0);
-			    names.push_back(name_null[i] ? std::nullopt : std::optional<std::string>(std::move(name_text[i])));
-			    if (columns.has_label) {
-				    const auto li = label_data.sel->get_index(i);
-				    labels.push_back(label_data.validity.RowIsValid(li)
-				                         ? std::optional<std::string>(
-				                               UnifiedVectorFormat::GetData<string_t>(label_data)[li].GetString())
-				                         : std::nullopt);
-			    }
-			    if (row_values) {
-				    const auto bi = length_data.sel->get_index(i);
-				    length_values.push_back(
-				        length_data.validity.RowIsValid(bi)
-				            ? std::optional<double>(UnifiedVectorFormat::GetData<double>(length_data)[bi])
-				            : std::nullopt);
-				    const auto ei = edge_data.sel->get_index(i);
-				    edge_values.push_back(
-				        edge_data.validity.RowIsValid(ei)
-				            ? std::optional<int64_t>(UnifiedVectorFormat::GetData<int64_t>(edge_data)[ei])
-				            : std::nullopt);
-			    }
-		    }
-	    },
-	    "tree table");
-
-	IndexedTreeRows out;
-	miint::DenseTree dense;
-	try {
-		// Decoration and emission never read a length, so the index gets none: a length it would
-		// refuse cannot stop them.
-		std::vector<double> lengths(ids.size(), 0.0);
-		dense = miint::DenseTree::FromRows(ids, std::move(parent_ids), std::move(has_parent), std::move(lengths));
-		out.index = miint::TreeIndex::Build(dense.parent, dense.branch_length, &dense.node_ids,
-		                                    miint::LengthPolicy::UnknownAllowed);
-	} catch (const std::invalid_argument &e) {
-		throw InvalidInputException("%s: the tree '%s' cannot be %s: %s", fn, tree, use, e.what());
-	}
-	// The rows came in the relation's order; the index numbers them by node_index.
-	const size_t n = ids.size();
-	out.rows.names.resize(n);
-	out.rows.labels.resize(columns.has_label ? n : 0);
-	out.rows.branch_lengths.resize(row_values ? n : 0);
-	out.rows.edge_ids.resize(row_values ? n : 0);
-	for (size_t i = 0; i < n; i++) {
-		const uint32_t v = dense.find(ids[i]);
-		out.rows.names[v] = std::move(names[i]);
-		if (columns.has_label) {
-			out.rows.labels[v] = std::move(labels[i]);
-		}
-		if (row_values) {
-			out.rows.branch_lengths[v] = length_values[i];
-			out.rows.edge_ids[v] = edge_values[i];
-		}
-	}
-	out.rows.node_ids = std::move(dense.node_ids);
-	return out;
-}
-
-// A tip's name is its id, so it is never NULL or empty and is on one tip only. Returns the tips by
-// ascending node.
-std::vector<uint32_t> CheckTipNames(const char *fn, const std::string &tree_name, const IndexedTreeRows &tree) {
-	const auto &rows = tree.rows;
-	std::vector<uint32_t> tips;
-	std::unordered_map<std::string_view, uint32_t> count;
-	for (uint32_t v = 0; v < rows.names.size(); v++) {
-		if (!tree.index.is_tip(v)) {
-			continue;
-		}
-		const auto &name = rows.names[v];
-		if (!name) {
-			throw InvalidInputException("%s: the tip with node_index %d in tree '%s' has a NULL name", fn,
-			                            rows.node_ids[v], tree_name);
-		}
-		if (name->empty()) {
-			throw InvalidInputException("%s: the tip with node_index %d in tree '%s' has an empty name", fn,
-			                            rows.node_ids[v], tree_name);
-		}
-		count[*name]++;
-		tips.push_back(v);
-	}
-	for (const uint32_t v : tips) {
-		const uint32_t c = count[*rows.names[v]];
-		if (c > 1) {
-			throw InvalidInputException(
-			    "%s: tip name '%s' is on %d tips of the tree '%s'; a tip's name is its id, so it must be on one tip",
-			    fn, *rows.names[v], static_cast<int64_t>(c), tree_name);
-		}
-	}
-	return tips;
-}
 
 // The tips below `node`, by ascending node. `node_at` is the index's nodes by preorder position.
 std::vector<uint32_t> TipsBelow(const miint::TreeIndex &tree, const std::vector<uint32_t> &node_at, uint32_t node) {
@@ -430,7 +245,8 @@ void AddRepeatDiagnostics(const miint::TreeIndex &tree, const TreeRows &rows,
 	}
 }
 
-// The taxonomy, read and checked (TaxonomyStore's errors, prefixed with `fn`).
+// The taxonomy, read and checked (TaxonomyStore's errors, prefixed with `fn`). Its problems name
+// the relation and point at taxonomy_violations, since the message lists only the first few.
 miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const DecorateBindData &bind) {
 	std::vector<miint::TaxonomyRow> rows;
 	std::vector<bool> id_null;
@@ -443,6 +259,12 @@ miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const Dec
 	}
 	try {
 		return miint::TaxonomyStore(rows, bind.bad_name_tokens);
+	} catch (const miint::TaxonomyProblemsError &e) {
+		// The pointer is a call the user can copy and run, so the name in it is a SQL string literal,
+		// with each ' doubled; the name shown before it is as given, as other errors show it.
+		const std::string pointer =
+		    " (taxonomy_violations(" + SQLString::ToString(bind.taxonomy) + ") lists every one)";
+		throw InvalidInputException("%s: taxonomy '%s': %s", fn, bind.taxonomy, e.Message(pointer));
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: %s", fn, e.what());
 	}
@@ -691,31 +513,20 @@ unique_ptr<GlobalTableFunctionState> LineagesInit(ClientContext &context, TableF
 	auto tree = ReadTree(context, kLineages, bind.tree, bind.columns, false, "read");
 	CheckTipNames(kLineages, bind.tree, tree);
 
-	// An internal node's label is in the label column when the tree has one, and otherwise in a
-	// VARCHAR tree's names; a typed tree's names are ids, never labels.
-	const bool labels_in_names = !bind.columns.has_label && bind.columns.name_type.id() == LogicalTypeId::VARCHAR;
+	const auto *texts = LabelTexts(bind.columns, tree.rows);
 	const size_t n = tree.rows.names.size();
 	state->labels.resize(n);
-	for (uint32_t v = 0; v < n; v++) {
-		if (tree.index.is_tip(v)) {
-			continue;
-		}
-		const auto *text = bind.columns.has_label ? &tree.rows.labels[v]
-		                   : labels_in_names      ? &tree.rows.names[v]
-		                                          : nullptr;
-		if (!text || !*text || (*text)->empty()) {
+	for (uint32_t v = 0; texts && v < n; v++) {
+		const auto &text = (*texts)[v];
+		if (tree.index.is_tip(v) || !text || text->empty()) {
 			continue;
 		}
 		try {
-			state->labels[v] = miint::ParseNodeLabel(**text);
+			state->labels[v] = miint::ParseNodeLabel(*text);
 		} catch (const std::invalid_argument &e) {
-			std::string why = e.what();
-			const std::string prefix = "ParseNodeLabel: ";
-			if (why.compare(0, prefix.size(), prefix) == 0) {
-				why.erase(0, prefix.size());
-			}
 			throw InvalidInputException("%s: the label of node %d in tree '%s' cannot be read: %s", kLineages,
-			                            tree.rows.node_ids[v], bind.tree, why);
+			                            tree.rows.node_ids[v], bind.tree,
+			                            miint::ErrorReason(e.what(), "ParseNodeLabel"));
 		}
 	}
 	state->lineages = miint::EmitLineages(tree.index, state->labels);

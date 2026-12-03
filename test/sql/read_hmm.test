@@ -1,0 +1,1151 @@
+# name: test/sql/read_hmm.test
+# description: read_hmm reads profile HMMs, one row per model, and fails loudly on a malformed model
+# group: [sql]
+
+require miint
+
+require-env HMMER_AVAILABLE
+
+# The fixtures are HMMER's and Easel's own model files (data/hmmer/README.md). Each expected
+# header value is as written in the file, and is checked field by field: a query turns a
+# model's row into (field, value) pairs, every value as VARCHAR, so a FLOAT prints as the
+# shortest decimal that reads back as it, and is compared exactly. A consensus is the file's
+# CONS column. HMMER computes two kinds of value as it reads a model, and for those the
+# expected value is what the fork's hmmconvert prints for the same file: the consensus of a
+# model with no CONS column (HMMER3/b and HMMER2.0 here), and a HMMER2 model's statistics,
+# compared within the precision hmmconvert prints them with.
+
+# --- Errors: arguments ---
+
+statement error
+SELECT * FROM read_hmm('data/hmmer/does_not_exist.hmm');
+----
+File not found: data/hmmer/does_not_exist.hmm
+
+statement error
+SELECT * FROM read_hmm(NULL);
+----
+read_hmm: first argument cannot be NULL
+
+statement error
+SELECT * FROM read_hmm(42);
+----
+read_hmm: first argument must be VARCHAR or VARCHAR[]
+
+statement error
+SELECT * FROM read_hmm('-');
+----
+read_hmm: stdin is not supported
+
+statement error
+SELECT * FROM read_hmm([]::VARCHAR[]);
+----
+read_hmm: at least one file path must be provided
+
+# --- Schema ---
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_hmm('data/hmmer/XYPPX.hmm'));
+----
+hmm_name	VARCHAR
+hmm_accession	VARCHAR
+hmm_description	VARCHAR
+hmm_length	BIGINT
+alphabet	VARCHAR
+format	VARCHAR
+max_instance_length	BIGINT
+sequence_count	BIGINT
+effective_sequence_count	FLOAT
+checksum	UINTEGER
+gathering_threshold_sequence	FLOAT
+gathering_threshold_domain	FLOAT
+trusted_cutoff_sequence	FLOAT
+trusted_cutoff_domain	FLOAT
+noise_cutoff_sequence	FLOAT
+noise_cutoff_domain	FLOAT
+consensus	VARCHAR
+msv_mu	FLOAT
+msv_lambda	FLOAT
+viterbi_mu	FLOAT
+viterbi_lambda	FLOAT
+forward_tau	FLOAT
+forward_lambda	FLOAT
+match_emissions	FLOAT[][]
+insert_emissions	FLOAT[][]
+transitions	STRUCT(mm FLOAT, mi FLOAT, md FLOAT, im FLOAT, ii FLOAT, dm FLOAT, dd FLOAT)[]
+node0_insert_emissions	FLOAT[]
+node0_transitions	STRUCT(mm FLOAT, mi FLOAT, md FLOAT, im FLOAT, ii FLOAT, dm FLOAT, dd FLOAT)
+composition	FLOAT[]
+alignment_map	INTEGER[]
+reference_annotation	VARCHAR
+model_mask	VARCHAR
+consensus_structure	VARCHAR
+
+# --- Every header column of each tutorial model ---
+
+# A model's header and statistics, without its probabilities and per-node lines, which are
+# checked under "Each model's probabilities and per-node lines".
+statement ok
+CREATE MACRO hmm_header(path) AS TABLE
+SELECT COLUMNS(lambda c: c NOT IN ('match_emissions', 'insert_emissions', 'transitions', 'node0_insert_emissions',
+                                   'node0_transitions', 'composition', 'alignment_map', 'reference_annotation',
+                                   'model_mask', 'consensus_structure'))
+FROM read_hmm(path);
+
+# No accession, description, MAXL or cutoffs: each is NULL.
+query TT
+FROM (SELECT COLUMNS(*)::VARCHAR FROM hmm_header('data/hmmer/globins4.hmm.gz'))
+UNPIVOT INCLUDE NULLS (value FOR field IN (COLUMNS(*)));
+----
+hmm_name	globins4
+hmm_accession	NULL
+hmm_description	NULL
+hmm_length	149
+alphabet	amino
+format	HMMER3/f
+max_instance_length	NULL
+sequence_count	4
+effective_sequence_count	0.964844
+checksum	2027839109
+gathering_threshold_sequence	NULL
+gathering_threshold_domain	NULL
+trusted_cutoff_sequence	NULL
+trusted_cutoff_domain	NULL
+noise_cutoff_sequence	NULL
+noise_cutoff_domain	NULL
+consensus	vvLseaektkvkavWakveadveesGadiLvrlfkstPatqefFekFkdLstedelkksadvkkHgkkvldAlsdalakldekleaklkdLselHakklkvdpkyfkllsevlvdvlaarlpkeftadvqaaleKllalvakllaskYk
+msv_mu	-9.9014
+msv_lambda	0.70957
+viterbi_mu	-10.7224
+viterbi_lambda	0.70957
+forward_tau	-4.1637
+forward_lambda	0.70957
+
+# Pfam models with all three cutoffs.
+query TT
+FROM (SELECT COLUMNS(*)::VARCHAR FROM hmm_header('data/hmmer/fn3.hmm.gz'))
+UNPIVOT INCLUDE NULLS (value FOR field IN (COLUMNS(*)));
+----
+hmm_name	fn3
+hmm_accession	PF00041.13
+hmm_description	Fibronectin type III domain
+hmm_length	86
+alphabet	amino
+format	HMMER3/f
+max_instance_length	NULL
+sequence_count	106
+effective_sequence_count	11.415833
+checksum	3564431818
+gathering_threshold_sequence	8.0
+gathering_threshold_domain	7.2
+trusted_cutoff_sequence	8.0
+trusted_cutoff_domain	7.2
+noise_cutoff_sequence	7.9
+noise_cutoff_domain	7.9
+consensus	psaPenlsvsevtstsltlsWsppkdgggpitgYeveyqekgegeewqevtvprtttsvtltgLepgteYefrVqavngagegpes
+msv_mu	-9.4043
+msv_lambda	0.71847
+viterbi_mu	-9.7737
+viterbi_lambda	0.71847
+forward_tau	-3.8341
+forward_lambda	0.71847
+
+query TT
+FROM (SELECT COLUMNS(*)::VARCHAR FROM hmm_header('data/hmmer/Pkinase.hmm.gz'))
+UNPIVOT INCLUDE NULLS (value FOR field IN (COLUMNS(*)));
+----
+hmm_name	Pkinase
+hmm_accession	PF00069.17
+hmm_description	Protein kinase domain
+hmm_length	260
+alphabet	amino
+format	HMMER3/f
+max_instance_length	NULL
+sequence_count	54
+effective_sequence_count	3.358521
+checksum	3106786190
+gathering_threshold_sequence	70.3
+gathering_threshold_domain	70.3
+trusted_cutoff_sequence	70.3
+trusted_cutoff_domain	70.3
+noise_cutoff_sequence	70.2
+noise_cutoff_domain	70.2
+consensus	yelleklGsGsfGkVykakkkktgkkvAvKilkkeeekskkektavrElkilkklsHpnivkllevfetkdelylvleyveggdlfdllkkegklseeeikkialqilegleylHsngiiHrDLKpeNiLldkkgevkiaDFGlakkleksseklttlvgtreYmAPEvllkakeytkkvDvWslGvilyelltgklpfsgeseedqleliekilkkkleedepkssskseelkdlikkllekdpakRltaeeilkhpwl
+msv_mu	-10.7215
+msv_lambda	0.70254
+viterbi_mu	-11.6541
+viterbi_lambda	0.70254
+forward_tau	-5.2305
+forward_lambda	0.70254
+
+# A DNA model with MAXL.
+query TT
+FROM (SELECT COLUMNS(*)::VARCHAR FROM hmm_header('data/hmmer/MADE1.hmm.gz'))
+UNPIVOT INCLUDE NULLS (value FOR field IN (COLUMNS(*)));
+----
+hmm_name	MADE1
+hmm_accession	DF0000629.2
+hmm_description	MADE1 (MAriner Derived Element 1), a TcMar-Mariner DNA transposon
+hmm_length	80
+alphabet	DNA
+format	HMMER3/f
+max_instance_length	426
+sequence_count	1997
+effective_sequence_count	3.911818
+checksum	3015610723
+gathering_threshold_sequence	NULL
+gathering_threshold_domain	NULL
+trusted_cutoff_sequence	NULL
+trusted_cutoff_domain	NULL
+noise_cutoff_sequence	NULL
+noise_cutoff_domain	NULL
+consensus	ttaggttggtgcaaaagtaattgcggtttttgccattacttttaatggcaaaaaccgcaattacttttgcaccaacctaa
+msv_mu	-8.5786
+msv_lambda	0.71858
+viterbi_mu	-9.3632
+viterbi_lambda	0.71858
+forward_tau	-3.4823
+forward_lambda	0.71858
+
+# --- Files of several models: a row each, in the file's order ---
+
+query TTT
+SELECT hmm_name, format, alphabet FROM read_hmm('data/hmmer/example.hmm.gz');
+----
+US2	HMMER3/b	amino
+Glyco_transf_28	HMMER3/b	amino
+
+# HMMER3/b has no CONS column, so HMMER computes each consensus.
+query TT
+FROM (SELECT COLUMNS(*)::VARCHAR FROM hmm_header('data/hmmer/example.hmm.gz') WHERE hmm_name = 'US2')
+UNPIVOT INCLUDE NULLS (value FOR field IN (COLUMNS(*)));
+----
+hmm_name	US2
+hmm_accession	PF02476.8
+hmm_description	US2 family
+hmm_length	126
+alphabet	amino
+format	HMMER3/b
+max_instance_length	NULL
+sequence_count	15
+effective_sequence_count	2.047119
+checksum	2472745667
+gathering_threshold_sequence	25.0
+gathering_threshold_domain	25.0
+trusted_cutoff_sequence	30.9
+trusted_cutoff_domain	30.0
+noise_cutoff_sequence	19.5
+noise_cutoff_domain	18.8
+consensus	lLnsgiignrpyhLWvlGAADLCkpvlelipgpkRlvavkvpdawagksWalPdelkplltvewtpfeeaalskleallsakrlvYavvdpealreeaslrppepakrseresskeapsraaccis
+msv_mu	-9.7952
+msv_lambda	0.71252
+viterbi_mu	-10.9655
+viterbi_lambda	0.71252
+forward_tau	-3.6497
+forward_lambda	0.71252
+
+query TT
+FROM (SELECT COLUMNS(*)::VARCHAR FROM hmm_header('data/hmmer/example.hmm.gz') WHERE hmm_name = 'Glyco_transf_28')
+UNPIVOT INCLUDE NULLS (value FOR field IN (COLUMNS(*)));
+----
+hmm_name	Glyco_transf_28
+hmm_accession	PF03033.13
+hmm_description	Glycosyltransferase family 28 N-terminal domain
+hmm_length	139
+alphabet	amino
+format	HMMER3/b
+max_instance_length	NULL
+sequence_count	43
+effective_sequence_count	7.057312
+checksum	3380827595
+gathering_threshold_sequence	26.2
+gathering_threshold_domain	26.2
+trusted_cutoff_sequence	26.2
+trusted_cutoff_domain	26.2
+noise_cutoff_sequence	26.1
+noise_cutoff_domain	26.1
+consensus	vvlaggGTrGdvePavAlareLqrrGheVrlatppgleefveeagleavpigpdvklwakleslktlkelaeglkalrkakeilkeakpdvvvgfggyvadlaliaallagipanvaEqngipglvnkllprrangvlv
+msv_mu	-10.0618
+msv_lambda	0.71071
+viterbi_mu	-10.4218
+viterbi_lambda	0.71071
+forward_tau	-4.4128
+forward_lambda	0.71071
+
+query TTT
+SELECT hmm_name, format, alphabet FROM read_hmm('data/hmmer/example.hmm2.gz');
+----
+Orn_DAP_Arg_deC	HMMER2.0	amino
+NIF3	HMMER2.0	amino
+
+# HMMER2 has no EFFN or MAXL, and HMMER ignores its CKSUM, which is a different checksum:
+# all three are NULL. Every HMMER2 consensus is computed. The statistics are checked below.
+query TT
+FROM (SELECT COLUMNS(* EXCLUDE (msv_mu, msv_lambda, viterbi_mu, viterbi_lambda, forward_tau, forward_lambda))::VARCHAR
+      FROM hmm_header('data/hmmer/example.hmm2.gz') WHERE hmm_name = 'Orn_DAP_Arg_deC')
+UNPIVOT INCLUDE NULLS (value FOR field IN (COLUMNS(*)));
+----
+hmm_name	Orn_DAP_Arg_deC
+hmm_accession	PF00278.15
+hmm_description	Pyridoxal-dependent decarboxylase, C-terminal sheet domain
+hmm_length	123
+alphabet	amino
+format	HMMER2.0
+max_instance_length	NULL
+sequence_count	105
+effective_sequence_count	NULL
+checksum	NULL
+gathering_threshold_sequence	20.1
+gathering_threshold_domain	20.1
+trusted_cutoff_sequence	20.4
+trusted_cutoff_domain	20.1
+noise_cutoff_sequence	19.8
+noise_cutoff_domain	20.0
+consensus	tLvtnVigvkerggdrkldlnerlafvyylddGvygslpdpalydalhpilpvsrldeeptepvtlaGPtCdsgDvlarFdvsLPlHlelevGDllvffdaGAYteslasnFNgfprpaeVlv
+
+query TT
+FROM (SELECT COLUMNS(* EXCLUDE (msv_mu, msv_lambda, viterbi_mu, viterbi_lambda, forward_tau, forward_lambda))::VARCHAR
+      FROM hmm_header('data/hmmer/example.hmm2.gz') WHERE hmm_name = 'NIF3')
+UNPIVOT INCLUDE NULLS (value FOR field IN (COLUMNS(*)));
+----
+hmm_name	NIF3
+hmm_accession	PF01784.11
+hmm_description	NIF3 (NGG1p interacting factor 3)
+hmm_length	350
+alphabet	amino
+format	HMMER2.0
+max_instance_length	NULL
+sequence_count	122
+effective_sequence_count	NULL
+checksum	NULL
+gathering_threshold_sequence	23.4
+gathering_threshold_domain	23.4
+trusted_cutoff_sequence	24.1
+trusted_cutoff_domain	24.0
+noise_cutoff_sequence	22.0
+noise_cutoff_domain	23.3
+consensus	eiieileelaPpslAedwDnvGLqvGapdpegkrevkkilvaLDaTeevieeAielgadlIitHHPliFkkplkritgddpkgrlikkLiknnIslYsaHTNlDaapglGvNdwLAelLvGLesniepldpskaekyyKlvvFVPeheVrAlsaGAGiGnYshCtfsvGtGtFrPEGanPfiGeGlErVeERiEtivpqllkvikallaHPYEEvAydlyplenkgegeGlGriGeLpeplsleelakrvkekLglegilrpvlrvvdldkkikkVAvcgGSGgdslieeAkaaGAlDlyiTGdlkyHdaldAkelGiavIdaGHyatErpglkaLaelLkekgfddaev
+
+# A HMMER2 model's statistics are calibrated by HMMER as it reads the model, as hmmconvert
+# does. Each must be within the precision hmmconvert prints it with: mu and tau to 4
+# decimals, lambda to 5. This runs HMMER's SIMD filters, on whichever implementation the
+# build uses.
+query TT
+SELECT r.hmm_name,
+       abs(r.msv_mu::DOUBLE - e.msv_mu) <= 0.00005 AND abs(r.msv_lambda::DOUBLE - e.msv_lambda) <= 0.000005
+       AND abs(r.viterbi_mu::DOUBLE - e.viterbi_mu) <= 0.00005 AND abs(r.viterbi_lambda::DOUBLE - e.viterbi_lambda) <= 0.000005
+       AND abs(r.forward_tau::DOUBLE - e.forward_tau) <= 0.00005 AND abs(r.forward_lambda::DOUBLE - e.forward_lambda) <= 0.000005
+FROM read_hmm(['data/hmmer/example.hmm2.gz', 'data/hmmer/ecori.hmm2']) r
+JOIN (VALUES ('Orn_DAP_Arg_deC', -9.0990, 0.70304, -9.4619, 0.70304, -5.4947, 0.70304),
+             ('NIF3', -10.4048, 0.69634, -10.7694, 0.69634, -6.5945, 0.69634),
+             ('ecori', -8.4900, 1.84961, -8.7980, 1.84961, -0.8137, 1.84961))
+     e(hmm_name, msv_mu, msv_lambda, viterbi_mu, viterbi_lambda, forward_tau, forward_lambda)
+ON r.hmm_name = e.hmm_name
+ORDER BY r.hmm_name;
+----
+NIF3	true
+Orn_DAP_Arg_deC	true
+ecori	true
+
+# HMMER's own programs refuse a file whose alphabet changes from one model to the next.
+# read_hmm reads each model on its own, so a file may mix alphabets and format versions.
+statement ok
+COPY (SELECT rtrim(x.content || h2.content, chr(10))
+      FROM read_text('data/hmmer/XYPPX.hmm') x, read_text('data/hmmer/ecori.hmm2') h2)
+TO '{TEST_DIR}/mixed.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query TTTT
+SELECT hmm_name, format, alphabet, consensus FROM read_hmm('{TEST_DIR}/mixed.hmm');
+----
+XYPPX	HMMER3/e	amino	GYPPq
+ecori	HMMER2.0	DNA	gaattc
+
+# --- Each model's probabilities and per-node lines ---
+
+# Every model of the fixtures above, once each.
+statement ok
+CREATE VIEW hmm_fixtures AS
+SELECT * FROM read_hmm(['data/hmmer/globins4.hmm.gz', 'data/hmmer/fn3.hmm.gz', 'data/hmmer/Pkinase.hmm.gz', 'data/hmmer/MADE1.hmm.gz',
+                       'data/hmmer/example.hmm.gz', 'data/hmmer/XYPPX.hmm', 'data/hmmer/example.hmm2.gz', 'data/hmmer/ecori.hmm2']);
+
+# A transition STRUCT as a list, in HMMER's order: m->m, m->i, m->d, i->m, i->i, d->m, d->d.
+statement ok
+CREATE MACRO transition_list(t) AS [t.mm, t.mi, t.md, t.im, t.ii, t.dm, t.dd];
+
+# Node k of a model is at index k of each per-node list, 1 to hmm_length, and each emission list
+# holds one value per residue of the alphabet: 20 for amino, 4 for DNA. Node 0 is not a node HMMER
+# emits a match from, so its insert emissions and transitions have columns of their own. A model
+# without a COMPO line (HMMER2 has none) has no composition.
+query TIIIIIIIIIII
+SELECT hmm_name, hmm_length,
+       len(match_emissions), list_min(list_transform(match_emissions, lambda e: len(e))),
+       list_max(list_transform(match_emissions, lambda e: len(e))),
+       len(insert_emissions), list_min(list_transform(insert_emissions, lambda e: len(e))),
+       list_max(list_transform(insert_emissions, lambda e: len(e))),
+       len(transitions), len(node0_insert_emissions), len(composition), len(alignment_map)
+FROM hmm_fixtures
+ORDER BY hmm_name;
+----
+Glyco_transf_28	139	139	20	20	139	20	20	139	20	20	139
+MADE1	80	80	4	4	80	4	4	80	4	4	80
+NIF3	350	350	20	20	350	20	20	350	20	NULL	350
+Orn_DAP_Arg_deC	123	123	20	20	123	20	20	123	20	NULL	123
+Pkinase	260	260	20	20	260	20	20	260	20	20	260
+US2	126	126	20	20	126	20	20	126	20	20	126
+XYPPX	5	5	20	20	5	20	20	5	20	20	5
+ecori	6	6	4	4	6	4	4	6	4	NULL	6
+fn3	86	86	20	20	86	20	20	86	20	20	86
+globins4	149	149	20	20	149	20	20	149	20	20	149
+
+# Two FLOAT lists of the same length whose values each differ by at most 4 units in the last
+# place (|a - e| <= 5e-7 * |e|; a 0 must be exactly 0), and the largest relative difference.
+statement ok
+CREATE MACRO within_float_ulps(actual, expected) AS
+    actual IS NOT NULL AND len(actual) = len(expected)
+    AND list_bool_and(list_transform(generate_series(1, len(expected)),
+                                     lambda i: abs(actual[i] - expected[i]) <= 5e-7 * abs(expected[i])));
+
+statement ok
+CREATE MACRO max_relative_difference(actual, expected) AS
+    list_max(list_transform(generate_series(1, len(expected)),
+                            lambda i: CASE WHEN expected[i] = 0 THEN abs(actual[i])
+                                           ELSE abs(actual[i] - expected[i]) / abs(expected[i]) END));
+
+# The values at node 0, node 1 and the last node, and the composition, of each model: each is a
+# probability as HMMER holds it once it has read the file, not the file's score. The expected
+# values are HMMER's own on Linux (glibc), printed to 9 significant digits, which read back as the
+# same FLOAT. They are compared within 4 units in the last place: HMMER computes a HMMER3
+# probability as expf(-score), and platforms' expf can round the last bit differently (Apple's and
+# glibc's do, for some of these values). HMMER reads "*" as 0; at node 0 and the last node, d->m is
+# 1 and d->d 0 by its convention. test/cpp/test_HmmerProfile.cpp compares every value of every
+# model with HMMER's own read, on the same platform, exactly. A row here is a value that differs by
+# more, or is missing, with its largest relative difference.
+query TTIR
+WITH actual AS (
+    SELECT m.hmm_name, a.part, a.node, a.v
+    FROM hmm_fixtures m,
+    LATERAL (VALUES ('match', 1, m.match_emissions[1]),
+                    ('match', m.hmm_length, m.match_emissions[m.hmm_length]),
+                    ('insert', 0, m.node0_insert_emissions),
+                    ('insert', 1, m.insert_emissions[1]),
+                    ('insert', m.hmm_length, m.insert_emissions[m.hmm_length]),
+                    ('transitions', 0, transition_list(m.node0_transitions)),
+                    ('transitions', 1, transition_list(m.transitions[1])),
+                    ('transitions', m.hmm_length, transition_list(m.transitions[m.hmm_length])),
+                    ('composition', NULL, m.composition)) a(part, node, v))
+SELECT e.hmm_name, e.part, e.node, max_relative_difference(a.v, e.v::FLOAT[])
+FROM (VALUES
+    ('globins4', 'match', 1, '[0.182614118, 0.015339409, 0.0232455842, 0.0344977938, 0.0241659656, 0.0370372906, 0.0139023121, 0.0902817473, 0.0371682644, 0.078611277, 0.0263051651, 0.0286962129, 0.0196077581, 0.0268894844, 0.0282743592, 0.0659426376, 0.0583649427, 0.187630624, 0.00485765282, 0.0165675413]'),
+    ('globins4', 'match', 149, '[0.0538270101, 0.00600153627, 0.0376098268, 0.0703065693, 0.01135315, 0.0273984186, 0.081152916, 0.020573942, 0.206815124, 0.0350125022, 0.0151071036, 0.0449690893, 0.018953057, 0.0656130984, 0.157850012, 0.0542734638, 0.0448859669, 0.0287056901, 0.00442064274, 0.0151712941]'),
+    ('globins4', 'insert', 0, '[0.0681257546, 0.0120045431, 0.0623513423, 0.0651247874, 0.03131181, 0.090261884, 0.0241092462, 0.0371415131, 0.0687258467, 0.0676255152, 0.0143053755, 0.0548205525, 0.0647520423, 0.0415158495, 0.0551206917, 0.0926626399, 0.0623513423, 0.0505743921, 0.0102038514, 0.0269101933]'),
+    ('globins4', 'insert', 1, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('globins4', 'insert', 149, '[0.0681298301, 0.0120052649, 0.0623270273, 0.0651554093, 0.0313136838, 0.0902934819, 0.0241104476, 0.0371162668, 0.0687299594, 0.0676566213, 0.0143062351, 0.0548238456, 0.0647280887, 0.0415453389, 0.0551240034, 0.0926403925, 0.0623270273, 0.0505218245, 0.0102044642, 0.0269390047]'),
+    ('globins4', 'transitions', 0, '[0.562457323, 0.168515086, 0.269030631, 0.172774166, 0.827223778, 1, 0]'),
+    ('globins4', 'transitions', 1, '[0.968932807, 0.0209135059, 0.0101559022, 0.538170457, 0.461833894, 0.708886385, 0.291111171]'),
+    ('globins4', 'transitions', 149, '[0.801211774, 0.19878529, 0, 0.222326115, 0.77767235, 1, 0]'),
+    ('globins4', 'composition', NULL, '[0.0938995183, 0.0108263725, 0.0514528267, 0.0668883771, 0.0404301323, 0.0486847274, 0.0330184065, 0.0550006703, 0.0778228715, 0.0951691046, 0.0253927894, 0.0408389047, 0.0315573104, 0.0423871577, 0.0459895991, 0.0694450065, 0.0575702153, 0.076562345, 0.0105257584, 0.0265371408]'),
+    ('fn3', 'match', 1, '[0.042009484, 0.00543731498, 0.0108744437, 0.0369005054, 0.0129994247, 0.0151820695, 0.0134488745, 0.0348044485, 0.0246627796, 0.120422363, 0.0132923052, 0.0131696519, 0.46437633, 0.0198649168, 0.0146345515, 0.0393397473, 0.0400871262, 0.056009721, 0.0030168267, 0.0194698144]'),
+    ('fn3', 'match', 86, '[0.0479690172, 0.00262942538, 0.0234109834, 0.0513459034, 0.00516489707, 0.0541054681, 0.0255859997, 0.0162705258, 0.0505536571, 0.0144453887, 0.00681308517, 0.0236640107, 0.00946353003, 0.0330560729, 0.0438105725, 0.484600693, 0.08534614, 0.0132845994, 0.001683585, 0.00679811556]'),
+    ('fn3', 'insert', 0, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('fn3', 'insert', 1, '[0.0681332424, 0.0120058656, 0.0623307712, 0.0651619211, 0.0313152522, 0.0902546719, 0.0241118949, 0.0371181257, 0.0687437057, 0.067666769, 0.0143069448, 0.0548265912, 0.0647423342, 0.041520413, 0.0551267639, 0.0926450342, 0.0623388737, 0.05053192, 0.0102049755, 0.0269131586]'),
+    ('fn3', 'insert', 86, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('fn3', 'transitions', 0, '[0.996625721, 0.00226919586, 0.00110194343, 0.538170457, 0.461833894, 1, 0]'),
+    ('fn3', 'transitions', 1, '[0.906685174, 0.0922170728, 0.00110194343, 0.90425849, 0.0957446992, 0.615229428, 0.384773672]'),
+    ('fn3', 'transitions', 86, '[0.99773258, 0.00227169227, 0, 0.538170457, 0.461833894, 1, 0]'),
+    ('fn3', 'composition', NULL, '[0.0669841021, 0.00735319732, 0.0481843948, 0.0713049173, 0.0272399671, 0.0582250245, 0.0237056967, 0.0459859148, 0.0609068312, 0.0703945085, 0.0157858673, 0.0519091561, 0.0566309243, 0.0487154052, 0.0517541803, 0.0864810497, 0.0744542852, 0.0760168582, 0.017823102, 0.0401448943]'),
+    ('Pkinase', 'match', 1, '[0.0540935621, 0.0134297907, 0.00853559468, 0.0264769699, 0.121344715, 0.0308968853, 0.012310043, 0.102654114, 0.018945476, 0.136310488, 0.0324374996, 0.0150606465, 0.0118229846, 0.0162602793, 0.0253740046, 0.0396620668, 0.0428872816, 0.0945099592, 0.0359671228, 0.161021069]'),
+    ('Pkinase', 'match', 260, '[0.0499516353, 0.0127006788, 0.00706289709, 0.0130422655, 0.177641109, 0.0242751986, 0.0110690743, 0.145702273, 0.0161025133, 0.184044078, 0.0608666502, 0.0131367743, 0.0108291917, 0.0142387236, 0.0159654208, 0.0306313913, 0.0396390669, 0.136837661, 0.0141435005, 0.0221211761]'),
+    ('Pkinase', 'insert', 0, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('Pkinase', 'insert', 1, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('Pkinase', 'insert', 260, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('Pkinase', 'transitions', 0, '[0.990148842, 0.00662894081, 0.00321911159, 0.538170457, 0.461833894, 1, 0]'),
+    ('Pkinase', 'transitions', 1, '[0.990148842, 0.00662894081, 0.00321911159, 0.538170457, 0.461833894, 0.615229428, 0.384773672]'),
+    ('Pkinase', 'transitions', 260, '[0.993352175, 0.00665038778, 0, 0.538170457, 0.461833894, 1, 0]'),
+    ('Pkinase', 'composition', NULL, '[0.0742609575, 0.0150126787, 0.0528186969, 0.0715119913, 0.0350538492, 0.0555101149, 0.0307037625, 0.0611546189, 0.0740770176, 0.0876380503, 0.0266189985, 0.0468253717, 0.0329468399, 0.0451877154, 0.0525983758, 0.0701934621, 0.0562690869, 0.0686516613, 0.0106678559, 0.0322983228]'),
+    ('MADE1', 'match', 1, '[0.0673636347, 0.0868163779, 0.0598921329, 0.785928071]'),
+    ('MADE1', 'match', 80, '[0.839591324, 0.0474679805, 0.0569045506, 0.0560321324]'),
+    ('MADE1', 'insert', 0, '[0.250001103, 0.250001103, 0.250001103, 0.250001103]'),
+    ('MADE1', 'insert', 1, '[0.250001103, 0.250001103, 0.250001103, 0.250001103]'),
+    ('MADE1', 'insert', 80, '[0.250001103, 0.250001103, 0.250001103, 0.250001103]'),
+    ('MADE1', 'transitions', 0, '[0.961173832, 0.0194126591, 0.0194126591, 0.230768561, 0.769234061, 1, 0]'),
+    ('MADE1', 'transitions', 1, '[0.961173832, 0.0194126591, 0.0194126591, 0.230768561, 0.769234061, 0.333334088, 0.666663408]'),
+    ('MADE1', 'transitions', 80, '[0.979757667, 0.0202390775, 0, 0.230768561, 0.769234061, 1, 0]'),
+    ('MADE1', 'composition', NULL, '[0.288641453, 0.203050613, 0.196113825, 0.312194169]'),
+    ('US2', 'match', 1, '[0.0956844017, 0.0133422427, 0.017346058, 0.030871246, 0.0358733721, 0.0212929342, 0.0699237362, 0.0629792437, 0.0343353488, 0.147436157, 0.07651411, 0.0235238634, 0.0146995233, 0.0266062263, 0.0271290522, 0.0438974053, 0.0489209294, 0.0764430016, 0.00786958542, 0.125311822]'),
+    ('US2', 'match', 126, '[0.110680245, 0.0792743936, 0.0273699388, 0.0477885082, 0.0242329966, 0.0256418344, 0.0182527434, 0.045779448, 0.0635492578, 0.105709545, 0.0253557414, 0.0319414735, 0.0602826998, 0.0365896411, 0.0347064398, 0.128013447, 0.0504672863, 0.0584718399, 0.00580996927, 0.020083433]'),
+    ('US2', 'insert', 0, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('US2', 'insert', 1, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('US2', 'insert', 126, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('US2', 'transitions', 0, '[0.985673606, 0.00964505225, 0.00468373299, 0.538170457, 0.461833894, 1, 0]'),
+    ('US2', 'transitions', 1, '[0.985673606, 0.00964505225, 0.00468373299, 0.538170457, 0.461833894, 0.615229428, 0.384773672]'),
+    ('US2', 'transitions', 126, '[0.990307271, 0.00969039556, 0, 0.538170457, 0.461833894, 1, 0]'),
+    ('US2', 'composition', NULL, '[0.0903413519, 0.0205012392, 0.0484234989, 0.0658773929, 0.030091878, 0.047804758, 0.0250232499, 0.0540270656, 0.0648764893, 0.0843981355, 0.022535352, 0.0432140268, 0.0513705648, 0.0437313542, 0.0595451817, 0.0721678883, 0.0592138357, 0.06627848, 0.0217846427, 0.0287939496]'),
+    ('Glyco_transf_28', 'match', 1, '[0.052987989, 0.04330834, 0.00457696058, 0.00840313826, 0.182460785, 0.0100696441, 0.00710788975, 0.208866507, 0.0103627248, 0.087085925, 0.0207873639, 0.00852723513, 0.00705852034, 0.00907329097, 0.0102635119, 0.0199333727, 0.0264103301, 0.251885653, 0.00438936893, 0.0264409874]'),
+    ('Glyco_transf_28', 'match', 139, '[0.0725448728, 0.00942631625, 0.00556911109, 0.0102662873, 0.0340049267, 0.0117436815, 0.00843690429, 0.122550748, 0.0125794597, 0.120006435, 0.0341504328, 0.0101638278, 0.0725129545, 0.0281302445, 0.0122399516, 0.0914420336, 0.0652245134, 0.159323275, 0.0840612054, 0.0356227793]'),
+    ('Glyco_transf_28', 'insert', 0, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('Glyco_transf_28', 'insert', 1, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('Glyco_transf_28', 'insert', 139, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('Glyco_transf_28', 'transitions', 0, '[0.994763732, 0.00352233858, 0.00171048252, 0.538170457, 0.461833894, 1, 0]'),
+    ('Glyco_transf_28', 'transitions', 1, '[0.994763732, 0.00352233858, 0.00171048252, 0.538170457, 0.461833894, 0.615229428, 0.384773672]'),
+    ('Glyco_transf_28', 'transitions', 139, '[0.996476233, 0.0035283668, 0, 0.538170457, 0.461833894, 1, 0]'),
+    ('Glyco_transf_28', 'composition', NULL, '[0.100353122, 0.0106346244, 0.0425740592, 0.0628069267, 0.0370265543, 0.0712108463, 0.027803041, 0.0593834333, 0.0559157096, 0.0955524519, 0.0246716607, 0.0359459072, 0.0447559915, 0.0403316021, 0.0525489524, 0.0601827241, 0.0580001287, 0.0838915855, 0.00976119749, 0.0266498979]'),
+    ('XYPPX', 'match', 1, '[0.399688423, 0.0041498621, 0.0034886871, 0.003345832, 0.00170534127, 0.510706604, 0.00162636128, 0.00269103353, 0.00298048276, 0.00367927318, 0.00174393679, 0.00582177471, 0.00585247809, 0.0028137702, 0.00302017597, 0.0224833544, 0.0153627452, 0.00711791869, 0.000480530318, 0.00124032737]'),
+    ('XYPPX', 'match', 5, '[0.159572005, 0.00349458749, 0.0145625807, 0.0178288054, 0.0028875696, 0.0143179661, 0.00506191794, 0.00484169647, 0.0167697258, 0.00741700642, 0.00329262484, 0.012846549, 0.22639817, 0.444858074, 0.0120226853, 0.0239073317, 0.016983211, 0.00899065286, 0.000874104851, 0.00307287998]'),
+    ('XYPPX', 'insert', 0, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('XYPPX', 'insert', 1, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('XYPPX', 'insert', 5, '[0.0681407303, 0.0120071881, 0.0623376258, 0.0651391149, 0.0313186944, 0.0902537704, 0.0241145454, 0.0371222049, 0.0687409714, 0.0676403791, 0.0143085206, 0.0548326187, 0.0647390932, 0.0415249877, 0.0551328249, 0.0926552191, 0.0623376258, 0.0505304113, 0.0102060949, 0.0269161165]'),
+    ('XYPPX', 'transitions', 0, '[0.994723976, 0.00354807591, 0.00172299729, 0.538170457, 0.461833894, 1, 0]'),
+    ('XYPPX', 'transitions', 1, '[0.994723976, 0.00354807591, 0.00172299729, 0.538170457, 0.461833894, 0.615229428, 0.384773672]'),
+    ('XYPPX', 'transitions', 5, '[0.996446311, 0.00355421938, 0, 0.538170457, 0.461833894, 1, 0]'),
+    ('XYPPX', 'composition', NULL, '[0.167102143, 0.00245622406, 0.00534021109, 0.00598852662, 0.00548065826, 0.107748002, 0.00277823326, 0.00309892488, 0.00567116961, 0.00510962168, 0.00183898758, 0.00556159578, 0.4350954, 0.0901500285, 0.0046599987, 0.0131185213, 0.0092631625, 0.00550642377, 0.00129240577, 0.122740842]'),
+    ('Orn_DAP_Arg_deC', 'match', 1, '[0.0678296313, 0.0284201764, 0.000573093945, 0.0010613082, 0.0237498023, 0.0012859581, 0.0111104371, 0.105116375, 0.00132119516, 0.0659291074, 0.0430769324, 0.0182375964, 0.000894307916, 0.00116218813, 0.00131753716, 0.0770030469, 0.226574808, 0.224075899, 0.0180990677, 0.0831614956]'),
+    ('Orn_DAP_Arg_deC', 'match', 123, '[0.0237500574, 0.0214939546, 0.000573100115, 0.00106131949, 0.0871156007, 0.00128597184, 0.00998566952, 0.196564525, 0.00934930425, 0.11908593, 0.0305660684, 0.00108813623, 0.00089431752, 0.00116220058, 0.0188809466, 0.0189464968, 0.0207905956, 0.324676514, 0.0175312757, 0.0951979905]'),
+    ('Orn_DAP_Arg_deC', 'insert', 0, '[0.0787945092, 0.0151600018, 0.0535222068, 0.0668298081, 0.0397062041, 0.0695071071, 0.022919802, 0.0590092093, 0.0594422072, 0.096372813, 0.0237718038, 0.0414386019, 0.0482904091, 0.0395639054, 0.0540978089, 0.0683364049, 0.0540687069, 0.0673417076, 0.0114135006, 0.0304133035]'),
+    ('Orn_DAP_Arg_deC', 'insert', 1, '[0.0787945092, 0.0151600018, 0.0535222068, 0.0668298081, 0.0397062041, 0.0695071071, 0.022919802, 0.0590092093, 0.0594422072, 0.096372813, 0.0237718038, 0.0414386019, 0.0482904091, 0.0395639054, 0.0540978089, 0.0683364049, 0.0540687069, 0.0673417076, 0.0114135006, 0.0304133035]'),
+    ('Orn_DAP_Arg_deC', 'insert', 123, '[0.0787945092, 0.0151600018, 0.0535222068, 0.0668298081, 0.0397062041, 0.0695071071, 0.022919802, 0.0590092093, 0.0594422072, 0.096372813, 0.0237718038, 0.0414386019, 0.0482904091, 0.0395639054, 0.0540978089, 0.0683364049, 0.0540687069, 0.0673417076, 0.0114135006, 0.0304133035]'),
+    ('Orn_DAP_Arg_deC', 'transitions', 0, '[0.990557969, 0, 0.00944203325, 1, 0, 1, 0]'),
+    ('Orn_DAP_Arg_deC', 'transitions', 1, '[0.999606013, 0.000265211595, 0.00012880101, 0.538221717, 0.461778313, 0.615208745, 0.384791255]'),
+    ('Orn_DAP_Arg_deC', 'transitions', 123, '[1, 0, 0, 1, 0, 1, 0]'),
+    ('NIF3', 'match', 1, '[0.0335925072, 0.000353324955, 0.253188431, 0.308915317, 0.0080952039, 0.0179519374, 0.00167025405, 0.00113450864, 0.0773359686, 0.0243536774, 0.000922146311, 0.0417315774, 0.00135854993, 0.0759020895, 0.0518067256, 0.0337558985, 0.0430239365, 0.023737032, 0.000229420722, 0.000941522652]'),
+    ('NIF3', 'match', 350, '[0.0416017175, 0.0189821459, 0.000441220356, 0.00871542562, 0.0757708624, 0.000979129341, 0.000693790149, 0.283179164, 0.00100595877, 0.158965662, 0.00198147027, 0.000828498625, 0.000684712955, 0.000881829241, 0.000999010168, 0.00194338441, 0.0176619329, 0.374954402, 0.0083430279, 0.00138661894]'),
+    ('NIF3', 'insert', 0, '[0.0787945092, 0.0151600018, 0.0535222068, 0.0668298081, 0.0397062041, 0.0695071071, 0.022919802, 0.0590092093, 0.0594422072, 0.096372813, 0.0237718038, 0.0414386019, 0.0482904091, 0.0395639054, 0.0540978089, 0.0683364049, 0.0540687069, 0.0673417076, 0.0114135006, 0.0304133035]'),
+    ('NIF3', 'insert', 1, '[0.0787945092, 0.0151600018, 0.0535222068, 0.0668298081, 0.0397062041, 0.0695071071, 0.022919802, 0.0590092093, 0.0594422072, 0.096372813, 0.0237718038, 0.0414386019, 0.0482904091, 0.0395639054, 0.0540978089, 0.0683364049, 0.0540687069, 0.0673417076, 0.0114135006, 0.0304133035]'),
+    ('NIF3', 'insert', 350, '[0.0787945092, 0.0151600018, 0.0535222068, 0.0668298081, 0.0397062041, 0.0695071071, 0.022919802, 0.0590092093, 0.0594422072, 0.096372813, 0.0237718038, 0.0414386019, 0.0482904091, 0.0395639054, 0.0540978089, 0.0683364049, 0.0540687069, 0.0673417076, 0.0114135006, 0.0304133035]'),
+    ('NIF3', 'transitions', 0, '[0.991927087, 0, 0.00807291828, 1, 0, 1, 0]'),
+    ('NIF3', 'transitions', 1, '[0.99966383, 0.000226298536, 0.000109902736, 0.538221717, 0.461778313, 0.615208745, 0.384791255]'),
+    ('NIF3', 'transitions', 350, '[1, 0, 0, 1, 0, 1, 0]'),
+    ('ecori', 'match', 1, '[0.166664496, 0.166664496, 0.500006497, 0.166664496]'),
+    ('ecori', 'match', 6, '[0.166664496, 0.500006497, 0.166664496, 0.166664496]'),
+    ('ecori', 'insert', 0, '[0.25, 0.25, 0.25, 0.25]'),
+    ('ecori', 'insert', 1, '[0.25, 0.25, 0.25, 0.25]'),
+    ('ecori', 'insert', 6, '[0.25, 0.25, 0.25, 0.25]'),
+    ('ecori', 'transitions', 0, '[0.750004828, 0, 0.249995112, 1, 0, 1, 0]'),
+    ('ecori', 'transitions', 1, '[0.985432208, 0.00980564766, 0.00476214942, 0.538221717, 0.461778313, 0.615208745, 0.384791255]'),
+    ('ecori', 'transitions', 6, '[1, 0, 0, 1, 0, 1, 0]')
+) e(hmm_name, part, node, v)
+LEFT JOIN actual a ON a.hmm_name = e.hmm_name AND a.part = e.part AND a.node IS NOT DISTINCT FROM e.node
+WHERE NOT within_float_ulps(a.v, e.v::FLOAT[])
+ORDER BY ALL;
+----
+
+# The per-node lines as each file writes them: RF (reference_annotation), MM (model_mask, from
+# HMMER3/f on), CS (consensus_structure) and MAP (alignment_map), one character or number per node.
+# Each is NULL when the file's header says no.
+query TTT
+FROM (SELECT hmm_name, reference_annotation, model_mask, consensus_structure, alignment_map::VARCHAR AS alignment_map
+      FROM hmm_fixtures)
+UNPIVOT INCLUDE NULLS (value FOR field IN (alignment_map, consensus_structure, model_mask, reference_annotation))
+ORDER BY hmm_name, field;
+----
+Glyco_transf_28	alignment_map	[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 47, 48, 49, 50, 51, 52, 53, 54, 55, 58, 59, 60, 61, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187]
+Glyco_transf_28	consensus_structure	EEEE-------HHHHHHHHHHHHH---EEEEEETGGGHHHHHH---EEEE----S------.-HHHCCSHHHHHHHHHHHHHHHHHHHHHHHHHC----EEEE--HHHHHHHHHHHHHH----EEEEESSGGGSCCCSC
+Glyco_transf_28	model_mask	NULL
+Glyco_transf_28	reference_annotation	NULL
+MADE1	alignment_map	[1, 2, 3, 4, 5, 6, 12, 14, 15, 18, 21, 26, 28, 30, 33, 37, 41, 46, 57, 66, 74, 84, 88, 90, 106, 131, 151, 170, 194, 215, 248, 280, 317, 347, 388, 439, 465, 512, 550, 578, 592, 609, 646, 675, 701, 725, 764, 792, 824, 833, 853, 883, 911, 934, 960, 983, 999, 1017, 1034, 1037, 1056, 1060, 1062, 1068, 1073, 1075, 1078, 1081, 1093, 1097, 1098, 1103, 1105, 1106, 1107, 1108, 1109, 1110, 1111, 1112]
+MADE1	consensus_structure	NULL
+MADE1	model_mask	NULL
+MADE1	reference_annotation	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+NIF3	alignment_map	[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 20, 21, 23, 24, 25, 55, 56, 60, 61, 62, 63, 72, 73, 74, 75, 76, 77, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 130, 131, 133, 134, 135, 136, 137, 138, 139, 140, 141, 145, 147, 148, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 191, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 228, 229, 230, 235, 236, 237, 238, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 271, 273, 275, 276, 278, 279, 280, 282, 283, 284, 285, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 299, 300, 301, 302, 303, 304, 305, 307, 308, 309, 310, 311, 319, 320, 321, 322, 324, 326, 327, 328, 329, 330, 331, 333, 334, 335, 336, 337, 338, 339, 340, 342, 343, 345, 346, 347, 348, 349, 350, 351, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 380, 381, 382, 383, 384, 386, 391, 392, 393, 394, 395, 396, 397, 398, 399, 400, 401, 402, 403, 404, 406, 407, 417, 418, 419, 420, 422, 423, 424, 425, 426, 427, 428, 438, 439, 440, 441, 442, 443, 444, 450, 451, 452, 455, 456, 457, 458, 459, 460, 461, 463, 464, 465, 466, 467, 470, 471, 472, 473, 474, 475, 476, 477, 479, 482, 483, 484, 485, 486, 487, 488, 500, 501, 502, 503, 504, 505, 506, 507, 510, 511, 512, 518, 525, 526, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 550, 551, 552, 553, 554, 555, 556, 557, 558, 559, 560, 561, 562, 583, 584]
+NIF3	consensus_structure	NULL
+NIF3	model_mask	NULL
+NIF3	reference_annotation	NULL
+Orn_DAP_Arg_deC	alignment_map	[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 104, 105, 106, 111, 112, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 145, 146, 147, 148, 149, 150, 151, 152, 153, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 221, 222, 226, 227, 228, 237, 238, 239, 240, 241, 242, 243, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 274, 275, 276, 277, 278, 279, 282, 283, 284, 285, 286, 287, 288]
+Orn_DAP_Arg_deC	consensus_structure	EEEEEEEEEEE--SS-E........EEEEES----S-.-CHHHHS----EEECSS-TTSSEEEEEEE-----TT--SEE.EEEEE...------EEEES-----SGCC-B-TTT--.-EEEEE
+Orn_DAP_Arg_deC	model_mask	NULL
+Orn_DAP_Arg_deC	reference_annotation	NULL
+Pkinase	alignment_map	[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 78, 79, 80, 81, 82, 83, 84, 85, 87, 91, 92, 93, 96, 99, 100, 101, 102, 103, 104, 105, 106, 107, 126, 127, 128, 129, 130, 133, 134, 135, 136, 137, 138, 139, 140, 141, 147, 148, 149, 152, 153, 154, 155, 172, 173, 174, 175, 176, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 202, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 229, 230, 231, 232, 233, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 281, 282, 283, 284, 285, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 305, 306, 311, 312, 327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 355, 356, 363, 364, 365, 366, 368, 369, 375, 376, 377, 378, 379, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399, 400, 401, 402, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455, 456, 457, 458, 459, 460, 461, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476]
+Pkinase	consensus_structure	EEEEEEEEEETTEEEEEEEETTTTEEEEEEEEEHHHCCCCCCHHHHHHHHHHHHHSSSSB--EEEEEEETTEEEEEEE--TS-BHHHHHHHHHST-HHHHHHHHHHHHHHHHHHHHTTEE-S--SGGGEEEETTTEEEE--GTT.E..EECSS-C-S--S-GGGS-HHHHCCS-CTHHHHHHHHHHHHHHHHHHSS-TTSSSHHCCTHHHHSSHHH......TTS.....HHHHHHHHHHT-SSGGGSTTHHHHHTSGGG
+Pkinase	model_mask	NULL
+Pkinase	reference_annotation	NULL
+US2	alignment_map	[1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 57, 58, 59, 67, 68, 69, 70, 71, 72, 73, 74, 75, 85, 86, 96, 97, 98, 99, 100, 101, 102, 103, 104, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174]
+US2	consensus_structure	NULL
+US2	model_mask	NULL
+US2	reference_annotation	NULL
+XYPPX	alignment_map	[1, 2, 3, 4, 5]
+XYPPX	consensus_structure	NULL
+XYPPX	model_mask	NULL
+XYPPX	reference_annotation	NULL
+ecori	alignment_map	[1, 2, 3, 4, 5, 6]
+ecori	consensus_structure	NULL
+ecori	model_mask	NULL
+ecori	reference_annotation	NULL
+fn3	alignment_map	[1, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 49, 50, 51, 52, 53, 54, 55, 66, 67, 68, 69, 70, 71, 75, 76, 77, 78, 83, 84, 87, 88, 89, 90, 91, 92, 93, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 107, 108, 109, 110, 111, 112, 117, 118, 119, 120, 121]
+fn3	consensus_structure	----CEEEEEEECTTEEEEEEE--S--SS--SEEEEEEEETTTCCGCEEEEEETTTSEEEEES--TT-EEEEEEEEEETTEE-EBE
+fn3	model_mask	NULL
+fn3	reference_annotation	NULL
+globins4	alignment_map	[9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 94, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165]
+globins4	consensus_structure	NULL
+globins4	model_mask	NULL
+globins4	reference_annotation	NULL
+
+# HMMER converts a HMMER2 model to a HMMER3 one as it reads it: every insert state emits the
+# background, whatever the file says, so each node's insert emissions equal node 0's; node 0 has no
+# insert state to enter or stay in (m->i 0, i->m 1, i->i 0); the last node's transitions are fixed;
+# and there is no composition or model mask.
+query TIRRRRRTTT
+SELECT hmm_name,
+       len(list_filter(insert_emissions, lambda e: e != node0_insert_emissions)),
+       node0_transitions.mi, node0_transitions.im, node0_transitions.ii, node0_transitions.dm, node0_transitions.dd,
+       transition_list(transitions[hmm_length]), composition IS NULL, model_mask IS NULL
+FROM hmm_fixtures
+WHERE format = 'HMMER2.0'
+ORDER BY hmm_name;
+----
+NIF3	0	0.0	1.0	0.0	1.0	0.0	[1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0]	true	true
+Orn_DAP_Arg_deC	0	0.0	1.0	0.0	1.0	0.0	[1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0]	true	true
+ecori	0	0.0	1.0	0.0	1.0	0.0	[1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0]	true	true
+
+# A model mask (MM yes) is read from HMMER3/f on, and no fixture has one: XYPPX as HMMER3/f, with
+# nodes 2 and 4 masked. Reading the mask changes no probability: HMMER applies a mask when it builds
+# a model (hmmbuild) and when it scores one, not when it reads one.
+statement ok
+COPY (SELECT rtrim(replace(replace(replace(replace(
+          regexp_replace(content, '( [A-Za-z] -) -\n', '\1 - -' || chr(10), 'g'),
+          'HMMER3/e', 'HMMER3/f'), 'RF    no' || chr(10), 'RF    no' || chr(10) || 'MM    yes' || chr(10)),
+          ' 2 Y - - -', ' 2 Y - m -'), ' 4 P - - -', ' 4 P - m -'), chr(10))
+      FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/mm_yes.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query TT
+SELECT format, model_mask FROM read_hmm('{TEST_DIR}/mm_yes.hmm');
+----
+HMMER3/f	-m-m-
+
+query I
+SELECT count(*) FROM (
+    SELECT * EXCLUDE (format, model_mask) FROM read_hmm('{TEST_DIR}/mm_yes.hmm')
+    EXCEPT
+    SELECT * EXCLUDE (format, model_mask) FROM read_hmm('data/hmmer/XYPPX.hmm'));
+----
+0
+
+# A HMMER3 model without its COMPO line has no composition, and nothing else changes.
+statement ok
+COPY (SELECT rtrim(regexp_replace(content, '\n  COMPO [^\n]*', ''), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/no_compo.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query TI
+SELECT (SELECT composition IS NULL FROM read_hmm('{TEST_DIR}/no_compo.hmm')),
+       (SELECT count(*) FROM (
+           SELECT * EXCLUDE (composition) FROM read_hmm('{TEST_DIR}/no_compo.hmm')
+           EXCEPT
+           SELECT * EXCLUDE (composition) FROM read_hmm('data/hmmer/XYPPX.hmm')));
+----
+true	0
+
+# A model with neither a composition nor a map between two that have both, in one output vector:
+# the row between takes no list entry, and the next row's lists start where the first row's end.
+statement ok
+COPY (SELECT rtrim(replace(content, 'NAME  XYPPX', 'NAME  a')
+                   || replace(replace(regexp_replace(content, '\n  COMPO [^\n]*', ''), 'MAP   yes', 'MAP   no'), 'NAME  XYPPX', 'NAME  b')
+                   || replace(content, 'NAME  XYPPX', 'NAME  c'), chr(10))
+      FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/null_between.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query TTTTTT
+SELECT m.hmm_name, m.composition IS NULL, m.alignment_map IS NULL,
+       m.composition IS NOT DISTINCT FROM x.composition, m.alignment_map IS NOT DISTINCT FROM x.alignment_map,
+       (m.match_emissions, m.insert_emissions, m.transitions, m.node0_insert_emissions, m.node0_transitions) IS NOT DISTINCT FROM (x.match_emissions, x.insert_emissions, x.transitions, x.node0_insert_emissions, x.node0_transitions)
+FROM read_hmm('{TEST_DIR}/null_between.hmm') m, read_hmm('data/hmmer/XYPPX.hmm') x
+ORDER BY m.hmm_name;
+----
+a	false	false	true	true	true
+b	true	true	false	false	true
+c	false	false	true	true	true
+
+# --- Inputs ---
+
+# gzip is read transparently and changes nothing.
+query I
+SELECT count(*) FROM (
+    SELECT * FROM read_hmm('data/hmmer/XYPPX.hmm')
+    EXCEPT
+    SELECT * FROM read_hmm('data/hmmer/XYPPX.hmm.gz'));
+----
+0
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM read_hmm('data/hmmer/XYPPX.hmm.gz')
+    EXCEPT
+    SELECT * FROM read_hmm('data/hmmer/XYPPX.hmm'));
+----
+0
+
+# Nor do Windows line endings.
+statement ok
+COPY (SELECT rtrim(replace(content, chr(10), chr(13) || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/crlf.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM read_hmm('{TEST_DIR}/crlf.hmm')
+    EXCEPT
+    SELECT * FROM read_hmm('data/hmmer/XYPPX.hmm'));
+----
+0
+
+query II
+SELECT count(*), count(*) FILTER (WHERE hmm_name = 'XYPPX') FROM read_hmm('{TEST_DIR}/crlf.hmm');
+----
+1	1
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM read_hmm('data/hmmer/XYPPX.hmm')
+    EXCEPT
+    SELECT * FROM read_hmm('{TEST_DIR}/crlf.hmm'));
+----
+0
+
+query TI
+SELECT replace(filepath, '\', '/'), count(*)
+FROM read_hmm('data/hmmer/XYPPX.hmm*', include_filepath := true)
+GROUP BY ALL ORDER BY 1;
+----
+data/hmmer/XYPPX.hmm	1
+data/hmmer/XYPPX.hmm.gz	1
+
+# globins4, fn3, Pkinase, MADE1, two in example.hmm.gz, and XYPPX.
+query I
+SELECT count(*) FROM read_hmm('data/hmmer/*.hmm.gz');
+----
+7
+
+query I
+SELECT count(*) FROM read_hmm(['data/hmmer/example.hmm.gz', 'data/hmmer/example.hmm2.gz', 'data/hmmer/ecori.hmm2']);
+----
+5
+
+# The scan has a row estimate that grows with the files, not DuckDB's default of one row (why:
+# EstimateFileScanCardinality in src/include/table_function_common.hpp).
+query II
+EXPLAIN SELECT * FROM read_hmm('data/hmmer/*.gz');
+----
+physical_plan	<!REGEX>:.*~1 row.*
+
+# A model per 1000 bytes: XYPPX.hmm is 3399 bytes.
+query II
+EXPLAIN SELECT * FROM read_hmm('data/hmmer/XYPPX.hmm');
+----
+physical_plan	<REGEX>:.*~3 rows.*
+
+# A file with no model in it, empty or holding only blank and comment lines, gives no rows.
+# HMMER reads a line starting with # as a comment, and so does read_hmm.
+statement ok
+COPY (SELECT 'unused' AS line WHERE false) TO '{TEST_DIR}/empty.hmm'
+(FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement ok
+COPY (SELECT chr(10) || '   ' || chr(10) || '# no models here') TO '{TEST_DIR}/blank.hmm'
+(FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query II
+SELECT (SELECT count(*) FROM read_hmm('{TEST_DIR}/empty.hmm')), (SELECT count(*) FROM read_hmm('{TEST_DIR}/blank.hmm'));
+----
+0	0
+
+# Blank and comment lines after the last model are not a model either.
+statement ok
+COPY (SELECT content || chr(10) || '# end of models' || chr(10) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/trailing_comment.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query I
+SELECT count(*) FROM read_hmm('{TEST_DIR}/trailing_comment.hmm');
+----
+1
+
+# --- Malformed models ---
+
+# Each is written here from XYPPX.hmm, or ecori.hmm2 for HMMER2, so the defect sits beside its
+# assertion; COPY ends the text with one newline. Every message names the function, the file,
+# the model's number in the file and the line HMMER stopped at, then HMMER's own message.
+
+# A cutoff line before ALPH: HMMER needs the alphabet to know how many values the line holds.
+statement ok
+COPY (SELECT rtrim(replace(content, 'ALPH  amino', 'GA    25.00 25.00' || chr(10) || 'ALPH  amino'), chr(10))
+      FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/ga_before_alph.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/ga_before_alph.hmm');
+----
+read_hmm: {TEST_DIR}/ga_before_alph.hmm: model 1 (line 6): ALPH must precede GA
+
+statement ok
+COPY (SELECT rtrim(replace(content, 'ALPH  amino', 'TC    25.00 25.00' || chr(10) || 'ALPH  amino'), chr(10))
+      FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/tc_before_alph.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/tc_before_alph.hmm');
+----
+read_hmm: {TEST_DIR}/tc_before_alph.hmm: model 1 (line 6): ALPH must precede TC
+
+statement ok
+COPY (SELECT rtrim(replace(content, 'ALPH  amino', 'NC    25.00 25.00' || chr(10) || 'ALPH  amino'), chr(10))
+      FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/nc_before_alph.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/nc_before_alph.hmm');
+----
+read_hmm: {TEST_DIR}/nc_before_alph.hmm: model 1 (line 6): ALPH must precede NC
+
+# An alphabet Easel has no name for.
+statement ok
+COPY (SELECT rtrim(replace(content, 'ALPH  amino', 'ALPH  custom'), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/alph_custom.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/alph_custom.hmm');
+----
+read_hmm: {TEST_DIR}/alph_custom.hmm: model 1 (line 6): Unrecognized alphabet type custom
+
+# No LENG line: found at the HMM line, where the header ends.
+statement ok
+COPY (SELECT rtrim(replace(content, 'LENG  5' || chr(10), ''), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/no_leng.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/no_leng.hmm');
+----
+read_hmm: {TEST_DIR}/no_leng.hmm: model 1 (line 20): No LENG found for HMM (or LENG <= 0)
+
+# A HMMER2 model with no NULE line, whose null model its scores are relative to.
+statement ok
+COPY (SELECT rtrim(regexp_replace(content, 'NULE[^\n]*\n', ''), chr(10)) FROM read_text('data/hmmer/ecori.hmm2'))
+TO '{TEST_DIR}/no_nule.hmm2' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/no_nule.hmm2');
+----
+read_hmm: {TEST_DIR}/no_nule.hmm2: model 1 (line 14): No NULE line (null model emissions)
+
+# An MM line, which HMMER3/f introduced, in a HMMER3/e model: HMMER would read no mask column.
+statement ok
+COPY (SELECT rtrim(replace(content, 'LENG  5', 'MM    yes' || chr(10) || 'LENG  5'), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/mm_before_3f.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/mm_before_3f.hmm');
+----
+read_hmm: {TEST_DIR}/mm_before_3f.hmm: model 1 (line 5): MM line in a file older than HMMER3/f
+
+# A last model cut off before its closing //: an error, not a model dropped.
+statement ok
+COPY (SELECT rtrim(content || regexp_replace(content, '//\n$', ''), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/truncated.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/truncated.hmm');
+----
+read_hmm: {TEST_DIR}/truncated.hmm: model 2 (line 81): Premature end of data: missing //?
+
+# A file that is not a profile at all.
+statement ok
+COPY (SELECT '>seq1 not a model' || chr(10) || 'ACGT') TO '{TEST_DIR}/not_a_model.hmm'
+(FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/not_a_model.hmm');
+----
+read_hmm: {TEST_DIR}/not_a_model.hmm: model 1 (line 1): Format tag is '>seq1': unrecognized (expected HMMER3/a to HMMER3/f, or HMMER2.0)
+
+# And is rejected at that line, without reading on, so a large file that isn't HMMER's is never held
+# in memory. This gzipped FASTA is cut off near its end: reading it through would fail there instead.
+statement error
+SELECT * FROM read_hmm('data/hmmer/truncated_fasta.fa.gz');
+----
+read_hmm: data/hmmer/truncated_fasta.fa.gz: model 1 (line 1): Format tag is '>seq1': unrecognized (expected HMMER3/a to HMMER3/f, or HMMER2.0)
+
+# A bad second model: the model number and the line count the whole file, not the model.
+statement ok
+COPY (SELECT rtrim(content || replace(content, 'ALPH  amino', 'ALPH  custom'), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/second_bad.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/second_bad.hmm');
+----
+read_hmm: {TEST_DIR}/second_bad.hmm: model 2 (line 47): Unrecognized alphabet type custom
+
+# One thread reads one file after another; each file's models and lines count from 1.
+statement ok
+SET threads = 1;
+
+query TI
+SELECT replace(filepath, '\', '/'), count(*)
+FROM read_hmm(['data/hmmer/example.hmm.gz', 'data/hmmer/XYPPX.hmm'], include_filepath := true)
+GROUP BY ALL ORDER BY 1;
+----
+data/hmmer/XYPPX.hmm	1
+data/hmmer/example.hmm.gz	2
+
+statement error
+SELECT * FROM read_hmm(['data/hmmer/example.hmm.gz', '{TEST_DIR}/second_bad.hmm']);
+----
+read_hmm: {TEST_DIR}/second_bad.hmm: model 2 (line 47): Unrecognized alphabet type custom
+
+statement ok
+RESET threads;
+
+# Defects no fixture has, each written from XYPPX, with the message and line HMMER gives
+# (p7_hmmfile_Read on the same text).
+statement ok
+COPY (SELECT rtrim(replace(content, 'LENG  5' || chr(10), 'LENG  100001' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/leng_big.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/leng_big.hmm');
+----
+read_hmm: {TEST_DIR}/leng_big.hmm: model 1 (line 5): Invalid model length 100001 on LENG line (must be 1..100000)
+
+statement ok
+COPY (SELECT rtrim(replace(content, 'NAME  XYPPX' || chr(10), ''), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/no_name.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/no_name.hmm');
+----
+read_hmm: {TEST_DIR}/no_name.hmm: model 1 (line 40): No NAME found for HMM
+
+# Without its cutoff lines too, which HMMER otherwise rejects first (ALPH must precede them).
+statement ok
+COPY (SELECT rtrim(regexp_replace(content, '\n(ALPH|GA|TC|NC) [^\n]*', '', 'g'), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/no_alph.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/no_alph.hmm');
+----
+read_hmm: {TEST_DIR}/no_alph.hmm: model 1 (line 17): No alphabet defined (no ALPH line?)
+
+# HMMER stops at the end of the text with no message here (end of data, an empty error buffer),
+# so the message is read_hmm's own.
+statement ok
+COPY (SELECT rtrim(regexp_replace(content, '\nHMM [^\n]*', ''), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/no_hmm_line.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/no_hmm_line.hmm');
+----
+read_hmm: {TEST_DIR}/no_hmm_line.hmm: model 1 (line 40): Premature end of data in the header: no HMM line
+
+# A match line cut to its node number and three of its 20 emissions.
+statement ok
+COPY (SELECT rtrim(regexp_replace(content, '\n      1 [^\n]*', chr(10) || '      1   0.91707  5.48468  5.65823'), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/short_node.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/short_node.hmm');
+----
+read_hmm: {TEST_DIR}/short_node.hmm: model 1 (line 26): Too few probability fields on match line, node 1: expected 20, got 3
+
+# A HMMER3 model without NSEQ has no sequence_count.
+statement ok
+COPY (SELECT rtrim(replace(content, 'NSEQ  7' || chr(10), ''), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/no_nseq.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query II
+SELECT sequence_count IS NULL, effective_sequence_count FROM read_hmm('{TEST_DIR}/no_nseq.hmm');
+----
+true	7.0
+
+# HMMER2 rejects an NSEQ that reads as 0, unless it is 0 itself, which reads as NULL.
+statement ok
+COPY (SELECT rtrim(replace(content, 'NSEQ  2' || chr(10), 'NSEQ  x' || chr(10)), chr(10)) FROM read_text('data/hmmer/ecori.hmm2'))
+TO '{TEST_DIR}/nseq_x.hmm2' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/nseq_x.hmm2');
+----
+read_hmm: {TEST_DIR}/nseq_x.hmm2: model 1 (line 9): Invalid nseq on NSEQ line: should be integer, not x
+
+statement ok
+COPY (SELECT rtrim(replace(content, 'NSEQ  2' || chr(10), 'NSEQ  0' || chr(10)), chr(10)) FROM read_text('data/hmmer/ecori.hmm2'))
+TO '{TEST_DIR}/nseq_0.hmm2' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query I
+SELECT sequence_count IS NULL FROM read_hmm('{TEST_DIR}/nseq_0.hmm2');
+----
+true
+
+# HMMER reads MAXL from HMMER3/c on: it skips the line in an older model, and rejects one that
+# reads as 0 in a later one. XYPPX is HMMER3/e, with no MAXL.
+statement ok
+COPY (SELECT rtrim(replace(replace(content, 'HMMER3/e', 'HMMER3/b'), 'LENG  5' || chr(10), 'LENG  5' || chr(10) || 'MAXL  426' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/maxl_3b.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query II
+SELECT format, max_instance_length IS NULL FROM read_hmm('{TEST_DIR}/maxl_3b.hmm');
+----
+HMMER3/b	true
+
+statement ok
+COPY (SELECT rtrim(replace(replace(content, 'HMMER3/e', 'HMMER3/c'), 'LENG  5' || chr(10), 'LENG  5' || chr(10) || 'MAXL  0' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/maxl0_3c.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/maxl0_3c.hmm');
+----
+read_hmm: {TEST_DIR}/maxl0_3c.hmm: model 1 (line 6): Invalid max length 0 on MAXL line
+
+# HMMER reads a cutoff that is not a number as 0, unchecked (atof), and read_hmm with it.
+statement ok
+COPY (SELECT rtrim(replace(content, 'GA    14.30 0.70' || chr(10), 'GA    xx yy;' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/ga_not_numbers.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query III
+SELECT gathering_threshold_sequence, gathering_threshold_domain, trusted_cutoff_sequence FROM read_hmm('{TEST_DIR}/ga_not_numbers.hmm');
+----
+0.0	0.0	14.4
+
+# atof reads nan and inf as numbers, so a cutoff written that way is NaN or infinity.
+statement ok
+COPY (SELECT rtrim(replace(content, 'GA    14.30 0.70' || chr(10), 'GA    nan inf;' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/ga_nan_inf.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query TT
+SELECT isnan(gathering_threshold_sequence), isinf(gathering_threshold_domain) FROM read_hmm('{TEST_DIR}/ga_nan_inf.hmm');
+----
+true	true
+
+# A HMMER3 probability is exp(-score), its score read the same way: a field written xx is a score
+# of 0, so a probability of 1; nan stays NaN; inf is a probability of 0. Node 1's first match
+# emission, in one model per word.
+statement ok
+COPY (SELECT rtrim(string_agg(replace(replace(content, ' 0.91707 ', ' ' || v || ' '), 'NAME  XYPPX', 'NAME  p_' || v), '' ORDER BY v), chr(10))
+      FROM read_text('data/hmmer/XYPPX.hmm'), (VALUES ('xx'), ('nan'), ('inf')) t(v))
+TO '{TEST_DIR}/probability_not_numbers.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query TTTT
+SELECT hmm_name, isnan(p), p = 1, p = 0
+FROM (SELECT hmm_name, match_emissions[1][1] AS p FROM read_hmm('{TEST_DIR}/probability_not_numbers.hmm'))
+ORDER BY hmm_name;
+----
+p_inf	false	false	true
+p_nan	true	false	false
+p_xx	false	true	false
+
+# A HMMER2 model's scores are read with atoi, so xx, nan and inf there are each a score of 0: node 1's
+# first match emission of ecori.hmm2, in one model per word, against the same model with 0 there.
+statement ok
+COPY (SELECT rtrim(string_agg(replace(replace(content, '     1   -585   -585   1000', '     1   ' || v || '   -585   1000'), 'NAME  ecori', 'NAME  s_' || v), '' ORDER BY v), chr(10))
+      FROM read_text('data/hmmer/ecori.hmm2'), (VALUES ('0'), ('xx'), ('nan'), ('inf')) t(v))
+TO '{TEST_DIR}/h2_score_not_numbers.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query IIT
+SELECT count(*), count(DISTINCT match_emissions),
+       bool_and(match_emissions <> (SELECT match_emissions FROM read_hmm('data/hmmer/ecori.hmm2')))
+FROM read_hmm('{TEST_DIR}/h2_score_not_numbers.hmm');
+----
+4	1	true
+
+# HMMER reads a model's lines, its closing // included, through Easel's NextLine, which skips
+# leading whitespace (a vertical tab or form feed too) before it takes the first word. The fork's
+# hmmstat, on the same files: a model closed by "\v//" and the model after it are two models; a line
+# holding only "\v" between two models is blank; and "\v" before a model's format tag is skipped.
+statement ok
+COPY (SELECT rtrim(replace(content, chr(10) || '//', chr(10) || chr(11) || '//') || content, chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/vt_end.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query II
+SELECT count(*), count(*) FILTER (WHERE hmm_name = 'XYPPX') FROM read_hmm('{TEST_DIR}/vt_end.hmm');
+----
+2	2
+
+statement ok
+COPY (SELECT rtrim(content || chr(11) || chr(10) || content, chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/vt_blank.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query II
+SELECT count(*), count(*) FILTER (WHERE hmm_name = 'XYPPX') FROM read_hmm('{TEST_DIR}/vt_blank.hmm');
+----
+2	2
+
+statement ok
+COPY (SELECT rtrim(chr(11) || content, chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/vt_tag.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query II
+SELECT count(*), count(*) FILTER (WHERE hmm_name = 'XYPPX') FROM read_hmm('{TEST_DIR}/vt_tag.hmm');
+----
+1	1
+
+# The same three with a form feed, in one file; the fork's hmmstat reads two models from it.
+statement ok
+COPY (SELECT rtrim(chr(12) || replace(content, chr(10) || '//', chr(10) || chr(12) || '//') || chr(12) || chr(10) || content, chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/ff.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query II
+SELECT count(*), count(*) FILTER (WHERE hmm_name = 'XYPPX') FROM read_hmm('{TEST_DIR}/ff.hmm');
+----
+2	2
+
+# Blank and comment lines before and between models count toward the line: a comment and a blank
+# line, XYPPX (lines 3 to 43), a blank line and a comment, then the bad model from line 46, whose
+# ALPH line is its sixth.
+statement ok
+COPY (SELECT rtrim('# leading comment' || chr(10) || chr(10) || content || chr(10) || '# between models' || chr(10)
+                   || replace(content, 'ALPH  amino', 'ALPH  custom'), chr(10))
+      FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/comments_bad.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/comments_bad.hmm');
+----
+read_hmm: {TEST_DIR}/comments_bad.hmm: model 2 (line 51): Unrecognized alphabet type custom
+
+# More models than one output vector holds (2048), and a defect past the first vector, so the
+# model number and line are checked where a per-chunk counter would reset. XYPPX.hmm is 41
+# lines: model 2050 starts at line 2049 * 41 + 1, and its ALPH line is its sixth.
+statement ok
+COPY (SELECT rtrim(string_agg(content, '' ORDER BY i), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'), range(2100) t(i))
+TO '{TEST_DIR}/many.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query III
+SELECT count(*), count(DISTINCT hmm_name), sum(hmm_length) FROM read_hmm('{TEST_DIR}/many.hmm');
+----
+2100	1	10500
+
+# Every model holds XYPPX's lists, past the first vector too, where each vector's lists start
+# again at 0.
+query I
+SELECT count(*) FROM read_hmm('{TEST_DIR}/many.hmm') m, read_hmm('data/hmmer/XYPPX.hmm') x
+WHERE (m.match_emissions, m.insert_emissions, m.transitions, m.node0_insert_emissions, m.node0_transitions, m.composition, m.alignment_map)
+      IS NOT DISTINCT FROM (x.match_emissions, x.insert_emissions, x.transitions, x.node0_insert_emissions, x.node0_transitions, x.composition, x.alignment_map);
+----
+2100
+
+statement ok
+COPY (SELECT rtrim(string_agg(CASE WHEN i = 2049 THEN replace(content, 'ALPH  amino', 'ALPH  custom') ELSE content END, '' ORDER BY i), chr(10))
+      FROM read_text('data/hmmer/XYPPX.hmm'), range(2100) t(i))
+TO '{TEST_DIR}/many_damaged.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT count(*) FROM read_hmm('{TEST_DIR}/many_damaged.hmm');
+----
+read_hmm: {TEST_DIR}/many_damaged.hmm: model 2050 (line 84015): Unrecognized alphabet type custom
+
+# A query stops at max_execution_time even partway through one output chunk: HMMER calibrates a
+# HMMER2 model as it reads it, a millisecond or more a model, so these 2000 models, which fit one
+# chunk, take seconds on one thread. read_hmm checks the deadline as it reads lines.
+statement ok
+COPY (SELECT rtrim(string_agg(content, '' ORDER BY i), chr(10)) FROM read_text('data/hmmer/ecori.hmm2'), range(2000) t(i))
+TO '{TEST_DIR}/many_hmmer2.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET max_execution_time = 200;
+
+statement error
+SELECT count(*) FROM read_hmm('{TEST_DIR}/many_hmmer2.hmm');
+----
+Query exceeded maximum execution time
+
+statement ok
+RESET max_execution_time;
+
+statement ok
+RESET threads;
