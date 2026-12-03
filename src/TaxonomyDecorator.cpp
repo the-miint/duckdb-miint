@@ -13,6 +13,9 @@ namespace miint {
 namespace {
 constexpr size_t kRanks = kLineageRanks.size();
 static_assert(kRanks <= 8, "a rank mask is one byte");
+// The rank whose names are a genus part and an epithet.
+constexpr size_t kSpeciesRank = 6;
+static_assert(kLineageRanks[kSpeciesRank].letter == 's', "kSpeciesRank is the species");
 
 // See F1Score::Threshold for why min_count 0 is rejected.
 void RequireMinCount(const char *caller, uint32_t min_count) {
@@ -444,18 +447,36 @@ Backfill BackfillNames(const NameAssignment &assignment, const TaxonomyStore &st
 	return out;
 }
 
-std::string_view PolyphyleticBase(std::string_view name, SuffixClass) {
+std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix) {
 	const size_t underscore = name.rfind('_');
 	if (underscore == std::string_view::npos || underscore == 0 || underscore + 1 == name.size()) {
 		return name;
 	}
-	const std::string_view suffix = name.substr(underscore + 1);
-	const bool capitals = std::all_of(suffix.begin(), suffix.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
-	return capitals ? name.substr(0, underscore) : name;
+	const std::string_view tail = name.substr(underscore + 1);
+	const bool digits = suffix == SuffixClass::kLettersAndDigits;
+	const bool in_class = std::all_of(tail.begin(), tail.end(), [digits](char c) {
+		return (c >= 'A' && c <= 'Z') || (digits && c >= '0' && c <= '9');
+	});
+	return in_class ? name.substr(0, underscore) : name;
 }
 
-bool EqualIgnoringPolyphyly(size_t, std::string_view a, std::string_view b) {
-	return a == b;
+bool EqualIgnoringPolyphyly(size_t rank, std::string_view a, std::string_view b) {
+	const auto base = [](std::string_view name) {
+		return PolyphyleticBase(name, SuffixClass::kLettersAndDigits);
+	};
+	if (rank != kSpeciesRank) {
+		return base(a) == base(b);
+	}
+	// A species name's genus part, up to its first space, and its epithet, after it.
+	const auto split = [](std::string_view name) {
+		const size_t space = name.find(' ');
+		return space == std::string_view::npos
+		           ? std::pair<std::string_view, std::string_view> {name, {}}
+		           : std::pair<std::string_view, std::string_view> {name.substr(0, space), name.substr(space + 1)};
+	};
+	const auto [genus_a, epithet_a] = split(a);
+	const auto [genus_b, epithet_b] = split(b);
+	return base(genus_a) == base(genus_b) && base(epithet_a) == base(epithet_b);
 }
 
 namespace {
@@ -569,8 +590,75 @@ DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store
 	return {std::move(assignment), std::move(labels), std::move(backfill.inverted)};
 }
 
-Correction CorrectLabels(std::vector<NodeLabel> labels, const TaxonomyStore &, const TreeIndex &) {
-	return {std::move(labels), {}};
+Correction CorrectLabels(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree) {
+	constexpr uint32_t kNone = LabelRemoval::kNone;
+	Correction out;
+	// Per node, once visited, the nearest node on its path from the root, itself included, whose
+	// label was kept. The kept labels on a path hold each rank from the domain to the deepest of
+	// them once, each adding the ranks below the one above it, so there are at most kRanks of them.
+	std::vector<uint32_t> kept(tree.size(), kNone);
+	const auto kept_above = [&](uint32_t v) {
+		return v == tree.root() ? kNone : kept[tree.parent(v)];
+	};
+	for (const uint32_t v : PreorderNodes(tree)) {
+		kept[v] = kept_above(v);
+		if (labels[v].empty()) {
+			continue;
+		}
+		// The names the kept labels above v hold, and their nodes.
+		std::array<uint32_t, kRanks> holder;
+		std::array<NameId, kRanks> held;
+		holder.fill(kNone);
+		held.fill(kMissingName);
+		for (uint32_t k = kept[v]; k != kNone; k = kept_above(k)) {
+			for (const auto &[rank, name] : labels[k]) {
+				holder[rank] = k;
+				held[rank] = name;
+			}
+		}
+		// v's own names, and the lineage of its deepest one.
+		std::array<NameId, kRanks> own, expected;
+		own.fill(kMissingName);
+		for (const auto &[rank, name] : labels[v]) {
+			own[rank] = name;
+		}
+		const RankName deepest = labels[v].back();
+		NameId name = deepest.name;
+		for (size_t r = deepest.rank;; r--) {
+			expected[r] = name;
+			if (r == 0) {
+				break;
+			}
+			name = store.Parent(r, name);
+		}
+
+		std::optional<LabelRemoval> removal;
+		for (size_t r = 0; r <= deepest.rank && !removal; r++) {
+			if (holder[r] != kNone && own[r] != kMissingName) {
+				removal = LabelRemoval {v, {}, r, LabelConflict::kRankTwice, expected[r], holder[r], held[r]};
+			} else if (holder[r] == kNone && own[r] == kMissingName) {
+				removal = LabelRemoval {v, {}, r, LabelConflict::kNoName, expected[r], kNone, kMissingName};
+			} else {
+				const uint32_t by = holder[r] != kNone ? holder[r] : v;
+				const NameId observed = holder[r] != kNone ? held[r] : own[r];
+				if (observed != expected[r] &&
+				    !EqualIgnoringPolyphyly(r, store.NameText(r, observed), store.NameText(r, expected[r]))) {
+					removal = LabelRemoval {v, {}, r, LabelConflict::kDifferentName, expected[r], by, observed};
+				}
+			}
+		}
+		if (removal) {
+			removal->label = std::move(labels[v]);
+			labels[v].clear();
+			out.removals.push_back(std::move(*removal));
+		} else {
+			kept[v] = v;
+		}
+	}
+	std::sort(out.removals.begin(), out.removals.end(),
+	          [](const LabelRemoval &a, const LabelRemoval &b) { return a.node < b.node; });
+	out.labels = std::move(labels);
+	return out;
 }
 
 namespace {
