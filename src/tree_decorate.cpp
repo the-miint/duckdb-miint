@@ -246,7 +246,7 @@ void AddRepeatDiagnostics(const miint::TreeIndex &tree, const TreeRows &rows,
 }
 
 // The taxonomy, read and checked (TaxonomyStore's errors, prefixed with `fn`). Its problems name
-// the relation and point at taxonomy_violations, since the message lists only the first 10.
+// the relation and point at taxonomy_violations, since the message lists only the first few.
 miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const DecorateBindData &bind) {
 	std::vector<miint::TaxonomyRow> rows;
 	std::vector<bool> id_null;
@@ -260,7 +260,8 @@ miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const Dec
 	try {
 		return miint::TaxonomyStore(rows, bind.bad_name_tokens);
 	} catch (const miint::TaxonomyProblemsError &e) {
-		// A call to paste, so the name is a SQL string.
+		// The pointer is a call the user can copy and run, so the name in it is a SQL string literal,
+		// a ' doubled; the name shown before it is as given, as other errors show it.
 		const std::string pointer =
 		    " (taxonomy_violations(" + SQLString::ToString(bind.taxonomy) + ") lists every one)";
 		throw InvalidInputException("%s: taxonomy '%s': %s", fn, bind.taxonomy, e.Message(pointer));

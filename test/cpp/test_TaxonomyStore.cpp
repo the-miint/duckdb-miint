@@ -338,10 +338,9 @@ TEST_CASE("TaxonomyStore reports the problem count and the first 10", "[taxonomy
 	CHECK(b12 < b11);
 }
 
-// tree_decorate tells a user whose taxonomy has problems that taxonomy_violations lists every
-// one. That holds for the problems (both passes) and for no other error the store throws: an
-// empty bad-name token is the caller's mistake, not the taxonomy's, and taxonomy_violations has
-// no row for it. So the problems must be a type of their own.
+// Every problem a pass counts is a TaxonomyProblemsError, and no other error is. A caller points
+// the problems at taxonomy_violations, which lists them; it has no row for the store's other
+// errors, such as an empty bad-name token.
 TEST_CASE("TaxonomyStore throws its problems, and only them, as TaxonomyProblemsError", "[taxonomy_store]") {
 	SECTION("a row problem") {
 		const std::vector<TaxonomyRow> rows {Row("G1", {"A", " B"})};

@@ -993,7 +993,7 @@ SELECT * FROM tree_decorate('ex', 'tax_gap');
 ----
 <REGEX>:.*tree_decorate: taxonomy 'tax_gap': 1 problem \(taxonomy_violations\('tax_gap'\) lists every one\):\s+feature_id 'T1': 'class' is NULL but deeper rank 'order' is not.*
 
-# The three functions read the taxonomy alike, and each names itself.
+# The tree_decorate functions read the taxonomy alike, and each names itself.
 statement error
 SELECT * FROM tree_decorate_diagnostics('ex', 'tax_gap');
 ----
