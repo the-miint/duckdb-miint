@@ -8,8 +8,8 @@ require miint
 # it before decoration names its clades (tax2tree's reroot). The root goes on the edge above the
 # LCA of a set of tips, or, when that LCA is the root, above the LCA of every other tip. Rerooting
 # keeps the unrooted splits and, where lengths are known, every tip-to-tip path length; lengths and
-# edge ids follow edges,
-# names stay on nodes, and the nodes on the reversed path, which now span other tips, lose theirs.
+# edge ids follow edges, names stay on nodes, and the nodes on the reversed path, which now span
+# other tips, lose theirs.
 
 # =============================================================================
 # ((a,b)c,d)e and (f,g)h under a binary root r, every node numbered. read_newick numbers in

@@ -1308,8 +1308,8 @@ RerootEdge ChooseRerootEdge(const NewickTree &tree, const std::unordered_set<std
 	const uint32_t n = static_cast<uint32_t>(tree.num_nodes());
 
 	// Tips by name. Targets are matched by name, so a tip without one could not be matched, and a
-	// name on two tips would make them ambiguous. The errors count such tips rather than name them:
-	// this tree keeps no node_index to name a tip by, and holds a NULL name as ''.
+	// name on two tips would make them ambiguous. A tip without a name has none to give, so the error
+	// counts such tips; a NULL name reads as '' here.
 	std::unordered_map<std::string_view, uint32_t> tip_by_name;
 	std::map<std::string_view, uint32_t> repeated; // a name on two or more tips -> how many
 	uint32_t num_tips = 0;
