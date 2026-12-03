@@ -338,6 +338,35 @@ TEST_CASE("TaxonomyStore reports the problem count and the first 10", "[taxonomy
 	CHECK(b12 < b11);
 }
 
+// tree_decorate tells a user whose taxonomy has problems that taxonomy_violations lists every
+// one. That holds for the problems (both passes) and for no other error the store throws: an
+// empty bad-name token is the caller's mistake, not the taxonomy's, and taxonomy_violations has
+// no row for it. So the problems must be a type of their own.
+TEST_CASE("TaxonomyStore throws its problems, and only them, as TaxonomyProblemsError", "[taxonomy_store]") {
+	SECTION("a row problem") {
+		const std::vector<TaxonomyRow> rows {Row("G1", {"A", " B"})};
+		CHECK_THROWS_AS(TaxonomyStore(rows), TaxonomyProblemsError);
+	}
+	SECTION("a name under two parents") {
+		const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B1", "C"}), Row("G2", {"A", "B2", "C"})};
+		CHECK_THROWS_AS(TaxonomyStore(rows), TaxonomyProblemsError);
+	}
+	SECTION("an empty bad-name token is another error") {
+		const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B"})};
+		bool problems = false;
+		bool other = false;
+		try {
+			TaxonomyStore store(rows, {""});
+		} catch (const TaxonomyProblemsError &) {
+			problems = true;
+		} catch (const std::invalid_argument &) {
+			other = true;
+		}
+		CHECK_FALSE(problems);
+		CHECK(other);
+	}
+}
+
 // --- FindRowViolations and FindMultipleParents --------------------------------------------
 //
 // The checks behind both TaxonomyStore's errors and taxonomy_violations' rows. A caller that

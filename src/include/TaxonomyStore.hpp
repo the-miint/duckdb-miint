@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -91,6 +92,14 @@ struct LineageTruncation {
 	size_t row;
 	size_t rank;
 	std::string token;
+};
+
+// What TaxonomyStore throws for a taxonomy's problems (its two counted passes) and for nothing
+// else, so a caller can tell them from its other errors: each is a problem FindRowViolations or
+// FindMultipleParents finds, and so one taxonomy_violations lists.
+class TaxonomyProblemsError : public std::invalid_argument {
+public:
+	using std::invalid_argument::invalid_argument;
 };
 
 // A taxonomy's lineages, validated, cleaned and interned per rank, with each name's parent.

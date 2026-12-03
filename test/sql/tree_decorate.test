@@ -915,7 +915,7 @@ FROM ex;
 statement error
 SELECT * FROM tree_decorate('two_roots', 'ex_tax');
 ----
-<REGEX>:.*tree_decorate: the tree 'two_roots' cannot be decorated.*
+<REGEX>:.*tree_decorate: the tree 'two_roots' cannot be decorated: the tree has 2 roots; a tree has exactly one.*
 
 statement ok
 CREATE TABLE empty_tree AS SELECT * FROM ex LIMIT 0;
@@ -923,7 +923,7 @@ CREATE TABLE empty_tree AS SELECT * FROM ex LIMIT 0;
 statement error
 SELECT * FROM tree_decorate('empty_tree', 'ex_tax');
 ----
-<REGEX>:.*tree_decorate: the tree 'empty_tree' cannot be decorated.*
+<REGEX>:.*tree_decorate: the tree 'empty_tree' cannot be decorated: the tree is empty.*
 
 # The taxonomy's schema.
 statement ok
@@ -973,7 +973,9 @@ SELECT * FROM tree_decorate('ex', NULL);
 ----
 <REGEX>:.*tree_decorate: the taxonomy must be a relation name, not NULL.*
 
-# The taxonomy's values, as TaxonomyStore checks them.
+# The taxonomy's values, as TaxonomyStore checks them. The error names the relation, since a
+# query can read several, and points at taxonomy_violations, since it lists the first 10
+# problems and taxonomy_violations every one.
 statement ok
 CREATE TABLE tax_prefix AS SELECT * REPLACE (CASE WHEN feature_id = 'T1' THEN 'p__Bacillota' ELSE phylum END AS phylum)
 FROM ex_tax;
@@ -981,7 +983,7 @@ FROM ex_tax;
 statement error
 SELECT * FROM tree_decorate('ex', 'tax_prefix');
 ----
-<REGEX>:.*tree_decorate: taxonomy: 1 problem.*column 'phylum': value 'p__Bacillota'.*
+<REGEX>:.*tree_decorate: taxonomy 'tax_prefix': 1 problem \(taxonomy_violations\('tax_prefix'\) lists every one\):\s+feature_id 'T1', column 'phylum': value 'p__Bacillota'.*
 
 statement ok
 CREATE TABLE tax_gap AS SELECT * REPLACE (CASE WHEN feature_id = 'T1' THEN NULL ELSE class END AS class) FROM ex_tax;
@@ -989,7 +991,13 @@ CREATE TABLE tax_gap AS SELECT * REPLACE (CASE WHEN feature_id = 'T1' THEN NULL 
 statement error
 SELECT * FROM tree_decorate('ex', 'tax_gap');
 ----
-<REGEX>:.*tree_decorate: taxonomy: 1 problem.*'class' is NULL but deeper rank 'order' is not.*
+<REGEX>:.*tree_decorate: taxonomy 'tax_gap': 1 problem \(taxonomy_violations\('tax_gap'\) lists every one\):\s+feature_id 'T1': 'class' is NULL but deeper rank 'order' is not.*
+
+# The three functions read the taxonomy alike, and each names itself.
+statement error
+SELECT * FROM tree_decorate_diagnostics('ex', 'tax_gap');
+----
+<REGEX>:.*tree_decorate_diagnostics: taxonomy 'tax_gap': 1 problem \(taxonomy_violations\('tax_gap'\) lists every one\):\s+feature_id 'T1': 'class' is NULL but deeper rank 'order' is not.*
 
 statement ok
 CREATE TABLE tax_dup AS SELECT * FROM ex_tax UNION ALL SELECT * FROM ex_tax WHERE feature_id = 'T1';
@@ -997,7 +1005,7 @@ CREATE TABLE tax_dup AS SELECT * FROM ex_tax UNION ALL SELECT * FROM ex_tax WHER
 statement error
 SELECT * FROM tree_decorate('ex', 'tax_dup');
 ----
-<REGEX>:.*tree_decorate: taxonomy: .*T1.* appears 2 times.*
+<REGEX>:.*tree_decorate: taxonomy 'tax_dup': 1 problem \(taxonomy_violations\('tax_dup'\) lists every one\):\s+feature_id 'T1' appears 2 times.*
 
 # A NULL feature_id is named as NULL, not as the empty id its text would be.
 statement ok
@@ -1016,7 +1024,22 @@ FROM ex_tax;
 statement error
 SELECT * FROM tree_decorate('ex', 'tax_two_parents');
 ----
-<REGEX>:.*tree_decorate: taxonomy: 1 problem.*'Clostridia' \(class\) is under 2 different phylum names.*
+<REGEX>:.*tree_decorate: taxonomy 'tax_two_parents': 1 problem \(taxonomy_violations\('tax_two_parents'\) lists every one\):\s+'Clostridia' \(class\) is under 2 different phylum names.*
+
+# Two problems in each of the 7 rows: the error lists the first 10, and taxonomy_violations, as
+# the error says, lists all 14.
+statement ok
+CREATE TABLE tax_many AS SELECT * REPLACE (' ' || phylum AS phylum, ' ' || class AS class) FROM ex_tax;
+
+statement error
+SELECT * FROM tree_decorate_scores('ex', 'tax_many');
+----
+<REGEX>:.*tree_decorate_scores: taxonomy 'tax_many': 14 problems \(taxonomy_violations\('tax_many'\) lists every one\); the first 10:\s+feature_id 'T1', column 'phylum'.*
+
+query I
+SELECT count(*) FROM taxonomy_violations('tax_many');
+----
+14
 
 # The parameters.
 statement error
