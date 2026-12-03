@@ -400,12 +400,7 @@ unique_ptr<FunctionData> ReadNcbiBind(ClientContext &context, TableFunctionBindI
 	auto data = make_uniq<SraScanData>();
 	data->function = "read_ncbi_sra_sequences";
 	data->remote_runs = true;
-	AccessionListMessages messages;
-	messages.null_argument = "the accession cannot be NULL";
-	messages.wrong_type = "the accession must be VARCHAR or VARCHAR[]";
-	messages.null_element = "the accession cannot be NULL";
-	messages.empty_accession = "the accession cannot be empty";
-	for (const auto &acc : ParseAccessionList(input.inputs[0], data->function, messages)) {
+	for (const auto &acc : ParseAccessionList(input.inputs[0], data->function)) {
 		// A run named twice is read once.
 		bool seen = false;
 		for (const auto &r : data->runs) {

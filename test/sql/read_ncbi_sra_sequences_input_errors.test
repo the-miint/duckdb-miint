@@ -7,7 +7,7 @@ require miint
 statement error
 SELECT * FROM read_ncbi_sra_sequences(NULL);
 ----
-read_ncbi_sra_sequences: the accession cannot be NULL
+read_ncbi_sra_sequences: accession cannot be NULL
 
 statement error
 SELECT * FROM read_ncbi_sra_sequences([]::VARCHAR[]);
@@ -17,39 +17,39 @@ read_ncbi_sra_sequences: at least one accession must be provided
 statement error
 SELECT * FROM read_ncbi_sra_sequences(['SRR4424282', NULL]);
 ----
-read_ncbi_sra_sequences: the accession cannot be NULL
+read_ncbi_sra_sequences: accession list cannot contain NULL
 
 statement error
 SELECT * FROM read_ncbi_sra_sequences('  ');
 ----
-read_ncbi_sra_sequences: the accession cannot be empty
+read_ncbi_sra_sequences: accession cannot be empty
 
 statement error
 SELECT * FROM read_ncbi_sra_sequences(E' \t\n\r');
 ----
-read_ncbi_sra_sequences: the accession cannot be empty
+read_ncbi_sra_sequences: accession cannot be empty
 
 statement error
 SELECT * FROM read_ncbi_sra_sequences(['SRR4424282', '  ']);
 ----
-read_ncbi_sra_sequences: the accession cannot be empty
+read_ncbi_sra_sequences: accession cannot be empty
 
 # NULL elements are refused before any accession is trimmed, as read_ena refuses them.
 statement error
 SELECT * FROM read_ncbi_sra_sequences(['  ', NULL]);
 ----
-read_ncbi_sra_sequences: the accession cannot be NULL
+read_ncbi_sra_sequences: accession list cannot contain NULL
 
 # The whole list is parsed before any accession is checked as a run.
 statement error
 SELECT * FROM read_ncbi_sra_sequences(['SRP000001', '  ']);
 ----
-read_ncbi_sra_sequences: the accession cannot be empty
+read_ncbi_sra_sequences: accession cannot be empty
 
 statement error
 SELECT * FROM read_ncbi_sra_sequences(42);
 ----
-read_ncbi_sra_sequences: the accession must be VARCHAR or VARCHAR[]
+read_ncbi_sra_sequences: first argument must be VARCHAR or VARCHAR[]
 
 # Only runs are fetched: a study, experiment, sample or project names many runs, which NCBI's
 # bucket does not resolve. The message says where to find the runs.
