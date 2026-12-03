@@ -1508,28 +1508,90 @@ TEST_CASE("PromoteCommonNames never merges three distinct names", "[taxonomy_dec
 	      TextsOf(14, {{0, u}, {1, "g__Bacillus_A"}, {3, "s__S1"}, {4, "s__S2"}, {5, "s__S4"}, {2, "g__Other"}}));
 }
 
-// The suffix is the one tax2tree's promotion looks for: an underscore and capital letters, here at
-// the end, after a non-empty base. tax2tree's pattern is anchored only at the start, so it finds a
-// suffix in Candidatus_Foo and Foo_A1.
-TEST_CASE("PolyphyleticBase strips a trailing capital-letter suffix", "[taxonomy_decorator]") {
-	const std::pair<std::string_view, std::string_view> cases[] = {
-	    {"Bacillus_A", "Bacillus"},
-	    {"Bacillus_AB", "Bacillus"},
-	    {"g__Bacillus_A", "g__Bacillus"},
-	    {"A_B_C", "A_B"},
-	    {"Bacillus_A subtilis_B", "Bacillus_A subtilis"},
-	    {"Bacillus", "Bacillus"},
-	    {"Foo_1", "Foo_1"},
-	    {"Foo_A1", "Foo_A1"},
-	    {"Foo_a", "Foo_a"},
-	    {"Foo_", "Foo_"},
-	    {"_A", "_A"},
-	    {"Candidatus_Foo", "Candidatus_Foo"},
-	    {"[Eubacterium]", "[Eubacterium]"},
+// The suffix is an underscore and characters of the class at the end of the name, after a
+// non-empty base: capital letters, as GTDB writes them, or capital letters and digits, which also
+// takes uniquing's numbers. tax2tree's letters pattern is anchored only at the start, so it finds a
+// suffix in Candidatus_Foo and Foo_A1; its letters-and-digits pattern ends the base at the first
+// character outside [a-zA-Z0-9-], so it reads Candidatus_Foo as Candidatus, and raises on
+// [Eubacterium]. Non-ASCII bytes are never suffix characters.
+TEST_CASE("PolyphyleticBase strips one trailing suffix of the class it is given", "[taxonomy_decorator]") {
+	struct Case {
+		std::string_view name, letters, letters_and_digits;
 	};
-	for (const auto &[name, base] : cases) {
+	const Case cases[] = {
+	    {"Bacillus_A", "Bacillus", "Bacillus"},
+	    {"Bacillus_AB", "Bacillus", "Bacillus"},
+	    {"g__Bacillus_A", "g__Bacillus", "g__Bacillus"},
+	    {"A_B_C", "A_B", "A_B"},
+	    {"Bacillus_A subtilis_B", "Bacillus_A subtilis", "Bacillus_A subtilis"},
+	    {"Bacillus_A subtilis_1", "Bacillus_A subtilis_1", "Bacillus_A subtilis"},
+	    {"Bacillus", "Bacillus", "Bacillus"},
+	    {"Foo_1", "Foo_1", "Foo"},
+	    {"Foo_12", "Foo_12", "Foo"},
+	    {"Foo_A1", "Foo_A1", "Foo"},
+	    {"Foo_A_1", "Foo_A_1", "Foo_A"},
+	    {"Foo-1_A", "Foo-1", "Foo-1"},
+	    {"Foo_a", "Foo_a", "Foo_a"},
+	    {"Foo_a1", "Foo_a1", "Foo_a1"},
+	    {"Foo_", "Foo_", "Foo_"},
+	    {"_A", "_A", "_A"},
+	    {"_1", "_1", "_1"},
+	    {"", "", ""},
+	    {"Candidatus_Foo", "Candidatus_Foo", "Candidatus_Foo"},
+	    {"[Eubacterium]", "[Eubacterium]", "[Eubacterium]"},
+	    {"[Eubacterium]_A", "[Eubacterium]", "[Eubacterium]"},
+	    {"[Eubacterium]_1", "[Eubacterium]_1", "[Eubacterium]"},
+	    {"F\xc3\xb3o_A", "F\xc3\xb3o", "F\xc3\xb3o"},
+	    {"Foo_\xc3\x84", "Foo_\xc3\x84", "Foo_\xc3\x84"},
+	    {"Foo_A\xc3\x84", "Foo_A\xc3\x84", "Foo_A\xc3\x84"},
+	};
+	for (const auto &[name, letters, letters_and_digits] : cases) {
 		INFO(name);
-		CHECK(PolyphyleticBase(name) == base);
+		CHECK(PolyphyleticBase(name, SuffixClass::kLetters) == letters);
+		CHECK(PolyphyleticBase(name, SuffixClass::kLettersAndDigits) == letters_and_digits);
+	}
+}
+
+// Correction asks whether the path's name at a rank is the taxonomy's, whatever polyphyly either
+// side expresses: GTDB's letters, or a number an earlier decoration added. A species is its genus
+// part and its epithet, each without its suffix, split at the first space so an epithet may hold
+// spaces. tax2tree reads Candidatus_Foo and Candidatus_Bar as one name (both have the base
+// Candidatus), raises on [Eubacterium] and on a species with no space, and splits a species at its
+// last space.
+TEST_CASE("EqualIgnoringPolyphyly compares names without their suffixes", "[taxonomy_decorator]") {
+	struct Case {
+		size_t rank;
+		std::string_view a, b;
+		bool equal;
+	};
+	const Case cases[] = {
+	    {kGenus, "Foo", "Foo", true},
+	    {kGenus, "Foo_A", "Foo", true},
+	    {kGenus, "Foo_A", "Foo_B", true},
+	    {kGenus, "Foo_1", "Foo", true},
+	    {kGenus, "Foo_A1", "Foo_B", true},
+	    {kFamily, "Fam_2", "Fam_A", true},
+	    {kStrain, "X_A", "X", true},
+	    {kGenus, "Foo", "Bar", false},
+	    {kGenus, "Baci", "Bacillus_A", false},
+	    {kGenus, "Foo_a", "Foo", false},
+	    {kGenus, "Candidatus_Foo", "Candidatus_Bar", false},
+	    {kGenus, "[Eubacterium]_A", "[Eubacterium]", true},
+	    {kGenus, "[Eubacterium]_A", "Eubacterium", false},
+	    {kGenus, "Bacillus_A subtilis_B", "Bacillus subtilis", false},
+	    {kSpecies, "Bacillus_A subtilis_B", "Bacillus subtilis", true},
+	    {kSpecies, "Bacillus_A subtilis", "Bacillus_B subtilis_1", true},
+	    {kSpecies, "Bacillus_A subtilis", "Bacillus_A cereus", false},
+	    {kSpecies, "Bacillus subtilis", "Paenibacillus subtilis", false},
+	    {kSpecies, "Bacillus_A sp. X_B", "Bacillus sp. X", true},
+	    {kSpecies, "Bacillus_A", "Bacillus", true},
+	    {kSpecies, "Bacillus", "Bacillus subtilis", false},
+	    {kSpecies, "F\xc3\xb3o_A b\xc3\xa1r", "F\xc3\xb3o b\xc3\xa1r", true},
+	};
+	for (const auto &[rank, a, b, equal] : cases) {
+		INFO(kLineageRanks[rank].column << ": " << a << " and " << b);
+		CHECK(EqualIgnoringPolyphyly(rank, a, b) == equal);
+		CHECK(EqualIgnoringPolyphyly(rank, b, a) == equal);
 	}
 }
 
@@ -1590,6 +1652,195 @@ TEST_CASE("PromoteCommonNames leaves an inverted name where it was placed", "[ta
 		    LabelsOf(store, 8, {{0, u}, {1, "c__C2"}, {2, "o__Ox; f__Fx"}, {5, "f__F9"}}), store, tree);
 		CHECK(LabelTexts(labels, store) == TextsOf(8, {{0, u}, {1, "c__C2"}, {2, "o__Ox; f__Fx"}, {5, "f__F9"}}));
 	}
+}
+
+namespace {
+// A removal as text, "1 [g__G2] f different: expected F2, held F1 at 0": the node, the label it
+// lost, the first conflicting rank's letter, the conflict, the taxonomy's name there, and the
+// shallowest holder of that rank on the path with its name.
+std::string RemovalText(const LabelRemoval &removal, const TaxonomyStore &store) {
+	static const char *const kConflicts[] = {"different", "none", "twice"};
+	std::string out = std::to_string(removal.node) + " [" + LabelText(removal.label, store) + "] " +
+	                  kLineageRanks[removal.rank].letter + " " + kConflicts[static_cast<int>(removal.conflict)] +
+	                  ": expected " + store.NameText(removal.rank, removal.expected);
+	if (removal.holder != LabelRemoval::kNone) {
+		out += ", held " + store.NameText(removal.rank, removal.held) + " at " + std::to_string(removal.holder);
+	}
+	return out;
+}
+
+std::vector<std::string> RemovalTexts(const Correction &correction, const TaxonomyStore &store) {
+	std::vector<std::string> out;
+	for (const auto &removal : correction.removals) {
+		out.push_back(RemovalText(removal, store));
+	}
+	return out;
+}
+} // namespace
+
+// tax2tree leaves the root's label out of every path and compares lineages by position, so under a
+// root named d__D1 every label is compared one rank off and removed, leaving each tip only its
+// domain (DESIGN A.16). Compared rank by rank with the root's label in the path, nothing conflicts.
+TEST_CASE("CorrectLabels keeps a single-domain tree's labels below the domain", "[taxonomy_decorator]") {
+	const auto store = StoreOf({{"D1", "P1", "C1", "O1", "F1"}, {"D1", "P1", "C1", "O1", "F2"}, {"D1", "P1", "C2"}});
+	const auto tree = TreeOf(kUvTree);
+	const auto labels = LabelsOf(
+	    store, 11, {{kU, "d__D1"}, {kV, "p__P1; c__C1; o__O1"}, {kA, "f__F1"}, {kB, "f__F2"}, {kC, "p__P1; c__C2"}});
+	const auto corrected = CorrectLabels(labels, store, tree);
+	CHECK(LabelTexts(corrected.labels, store) == LabelTexts(labels, store));
+	CHECK(corrected.removals.empty());
+}
+
+// Promotion put G2 on v, whose backfilled family is F1, but G2 is a genus of F2: the conflict is at
+// the family, held by v's own label, and the whole label goes, its order and family too. a and b
+// held their species below G2; without v's label their paths hold nothing from the order down, so
+// they go as well. Refilling the hole instead would put G2 back on a and on b, one genus on two
+// nodes.
+TEST_CASE("CorrectLabels removes a promoted name's whole label, and every label left below a hole",
+          "[taxonomy_decorator]") {
+	const auto store = StoreOf({{"D1", "P1", "C1", "O1", "F1", "G1"},
+	                            {"D1", "P1", "C1", "O1", "F2", "G2", "S2"},
+	                            {"D1", "P1", "C1", "O1", "F2", "G2", "S3"}});
+	const auto tree = TreeOf(kUvTree);
+	const auto corrected = CorrectLabels(LabelsOf(store, 11,
+	                                              {{kU, "d__D1; p__P1; c__C1"},
+	                                               {kV, "o__O1; f__F1; g__G2"},
+	                                               {kA, "s__S2"},
+	                                               {kB, "s__S3"},
+	                                               {kC, "o__O1; f__F1; g__G1"}}),
+	                                     store, tree);
+	CHECK(LabelTexts(corrected.labels, store) ==
+	      TextsOf(11, {{kU, "d__D1; p__P1; c__C1"}, {kC, "o__O1; f__F1; g__G1"}}));
+	CHECK(RemovalTexts(corrected, store) ==
+	      std::vector<std::string> {"1 [o__O1; f__F1; g__G2] f different: expected F2, held F1 at 1",
+	                                "3 [s__S2] o none: expected O1", "4 [s__S3] o none: expected O1"});
+}
+
+// The inversion of test/sql/tree_decorate.test: C2 was placed on x, inside u's clade, named down to
+// the order O1. C2 is a class of P2, and x's path holds P1 at the phylum (from u), so x's label goes,
+// the phylum being the first rank that conflicts; the class held twice comes after it. u, y and z
+// agree with the taxonomy.
+TEST_CASE("CorrectLabels removes an inverted label at its first conflicting rank", "[taxonomy_decorator]") {
+	// Nodes: b1 0, b2 1, x 2, a1-a3 3-5, u 6, y1-y6 7-12, y 13, z1-z3 14-16, z 17, root 18.
+	const std::vector<uint32_t> parent {2, 2, 6, 6, 6, 6, 18, 13, 13, 13, 13, 13, 13, 18, 17, 17, 17, 18, kNoParent};
+	const auto store = StoreOf({{"D1", "P2", "C2", "O2a"},
+	                            {"D1", "P2", "C2", "O2b"},
+	                            {"D1", "P1", "C1", "O1"},
+	                            {"D1", "P1", "C9", "O9"},
+	                            {"D1", "P2", "C3", "O3"}});
+	const auto labels = LabelsOf(store, 19,
+	                             {{2, "c__C2"},
+	                              {6, "p__P1; c__C1; o__O1"},
+	                              {13, "p__P1; c__C9; o__O9"},
+	                              {17, "p__P2; c__C3; o__O3"},
+	                              {18, "d__D1"}});
+	const auto corrected = CorrectLabels(labels, store, TreeOf(parent));
+	auto expected = LabelTexts(labels, store);
+	expected[2] = "";
+	CHECK(LabelTexts(corrected.labels, store) == expected);
+	CHECK(RemovalTexts(corrected, store) ==
+	      std::vector<std::string> {"2 [c__C2] p different: expected P2, held P1 at 6"});
+}
+
+// Each node is judged against its path as the removals above it left it. tax2tree caches every
+// path first, so a label below a removed one is still compared with it, and can survive or fall by
+// a name that is no longer there.
+TEST_CASE("CorrectLabels judges each node against its path after the removals above it", "[taxonomy_decorator]") {
+	SECTION("a label relying on a removed one is removed, though a suffix-blind match held it") {
+		// u(0) +-- v(2) +-- n(1) +-- t4, t5
+		//      |        +-- t6
+		//      +-- c(3) +-- t7, t8
+		// n is numbered before v, so removals listed by node come in another order than preorder's.
+		// Bacillus_A is a genus of F2, not of the path's F1, so v's label goes. With it there, n's
+		// path held Bacillus_A at the genus, which is n's Bacillus, suffix aside; without it, n's path
+		// has no genus and n's label goes too, rather than leave its tips a species with no genus.
+		const auto store = StoreOf({{"D1", "P1", "C1", "O1", "F1", "Bacillus", "Bacillus subtilis"},
+		                            {"D1", "P1", "C1", "O1", "F2", "Bacillus_A"},
+		                            {"D1", "P1", "C1", "O1", "F1", "Other"}});
+		const auto tree = TreeOf({kNoParent, 2, 0, 0, 1, 1, 2, 3, 3});
+		const auto corrected = CorrectLabels(LabelsOf(store, 9,
+		                                              {{0, "d__D1; p__P1; c__C1; o__O1; f__F1"},
+		                                               {2, "g__Bacillus_A"},
+		                                               {1, "s__Bacillus subtilis"},
+		                                               {3, "g__Other"}}),
+		                                     store, tree);
+		CHECK(LabelTexts(corrected.labels, store) ==
+		      TextsOf(9, {{0, "d__D1; p__P1; c__C1; o__O1; f__F1"}, {3, "g__Other"}}));
+		CHECK(RemovalTexts(corrected, store) ==
+		      std::vector<std::string> {"1 [s__Bacillus subtilis] g none: expected Bacillus",
+		                                "2 [g__Bacillus_A] f different: expected F2, held F1 at 0"});
+	}
+	SECTION("a removal can leave a label below it in agreement") {
+		// u(0) +-- v(1) +-- n(3) +-- t4, t5
+		//      |        +-- t6
+		//      +-- c(2) +-- t7, t8
+		// F2 is a family of O2, not of the path's O1, so v's label goes. n, holding the family F1
+		// below it, held the family twice on its path with v's label there, and agrees without it.
+		const auto store =
+		    StoreOf({{"D1", "P1", "C1", "O1", "F1"}, {"D1", "P1", "C1", "O2", "F2"}, {"D1", "P1", "C1", "O1", "F9"}});
+		const auto tree = TreeOf({kNoParent, 0, 0, 1, 3, 3, 1, 2, 2});
+		const auto corrected = CorrectLabels(
+		    LabelsOf(store, 9, {{0, "d__D1; p__P1; c__C1; o__O1"}, {1, "f__F2"}, {3, "f__F1"}, {2, "f__F9"}}), store,
+		    tree);
+		CHECK(LabelTexts(corrected.labels, store) ==
+		      TextsOf(9, {{0, "d__D1; p__P1; c__C1; o__O1"}, {3, "f__F1"}, {2, "f__F9"}}));
+		CHECK(RemovalTexts(corrected, store) ==
+		      std::vector<std::string> {"1 [f__F2] o different: expected O2, held O1 at 0"});
+	}
+}
+
+// tax2tree never judges the root (preorder(include_self=False)), so a name promoted onto the root
+// that conflicts with the root's backfilled names stays there and reaches every tip.
+TEST_CASE("CorrectLabels judges the root's own label", "[taxonomy_decorator]") {
+	const auto store = StoreOf({{"D1", "P1", "C1"}, {"D2", "P2"}});
+	const auto corrected = CorrectLabels(LabelsOf(store, 11, {{kU, "d__D1; p__P2"}}), store, TreeOf(kUvTree));
+	CHECK(LabelTexts(corrected.labels, store) == TextsOf(11, {}));
+	CHECK(RemovalTexts(corrected, store) ==
+	      std::vector<std::string> {"0 [d__D1; p__P2] d different: expected D2, held D1 at 0"});
+}
+
+// Suffixes are set aside on both sides, letters or digits, as tax2tree does: a genus Foo_A on the
+// path is the taxonomy's Foo or Foo_B, and a family Fam_1 is its Fam. Only the suffix is: tax2tree
+// reads Candidatus_Foo and Candidatus_Bar as one genus, Candidatus, and would keep n.
+TEST_CASE("CorrectLabels matches names whatever their suffixes, and nothing else", "[taxonomy_decorator]") {
+	SECTION("a suffix of letters or digits, on either side") {
+		const auto store = StoreOf({{"D1", "P1", "C1", "O1", "Fam", "Foo", "Foo bar"},
+		                            {"D1", "P1", "C1", "O1", "Fam_1", "Foo_A"},
+		                            {"D1", "P1", "C1", "O1", "Fam_1", "Foo_B", "Foo_B baz"}});
+		const auto labels = LabelsOf(
+		    store, 11,
+		    {{kU, "d__D1; p__P1; c__C1; o__O1; f__Fam_1"}, {kV, "g__Foo_A"}, {kA, "s__Foo bar"}, {kB, "s__Foo_B baz"}});
+		const auto corrected = CorrectLabels(labels, store, TreeOf(kUvTree));
+		CHECK(LabelTexts(corrected.labels, store) == LabelTexts(labels, store));
+		CHECK(corrected.removals.empty());
+	}
+	SECTION("Candidatus_Foo is not Candidatus_Bar") {
+		const auto store = StoreOf({{"D1", "P1", "C1", "O1", "F1", "Candidatus_Foo"},
+		                            {"D1", "P1", "C1", "O1", "F1", "Candidatus_Bar", "Candidatus_Bar x"}});
+		const auto corrected = CorrectLabels(
+		    LabelsOf(
+		        store, 11,
+		        {{kU, "d__D1; p__P1; c__C1; o__O1; f__F1"}, {kV, "g__Candidatus_Foo"}, {kA, "s__Candidatus_Bar x"}}),
+		    store, TreeOf(kUvTree));
+		CHECK(LabelTexts(corrected.labels, store) ==
+		      TextsOf(11, {{kU, "d__D1; p__P1; c__C1; o__O1; f__F1"}, {kV, "g__Candidatus_Foo"}}));
+		CHECK(RemovalTexts(corrected, store) ==
+		      std::vector<std::string> {
+		          "3 [s__Candidatus_Bar x] g different: expected Candidatus_Bar, held Candidatus_Foo at 1"});
+	}
+}
+
+// A rank held by two labels on a path is a conflict, even when both hold the same name: the tips
+// below would get two names there. It is reported as held twice, before any difference at that
+// rank: b's C2 differs from u's C1 too.
+TEST_CASE("CorrectLabels removes a label holding a rank its path already holds", "[taxonomy_decorator]") {
+	const auto store = StoreOf({{"D1", "P1", "C1", "O1", "F9"}, {"D1", "P1", "C2"}});
+	const auto corrected = CorrectLabels(
+	    LabelsOf(store, 11, {{kU, "d__D1; p__P1; c__C1; o__O1"}, {kA, "c__C1"}, {kB, "c__C2"}, {kC, "f__F9"}}), store,
+	    TreeOf(kUvTree));
+	CHECK(LabelTexts(corrected.labels, store) == TextsOf(11, {{kU, "d__D1; p__P1; c__C1; o__O1"}, {kC, "f__F9"}}));
+	CHECK(RemovalTexts(corrected, store) == std::vector<std::string> {"3 [c__C1] c twice: expected C1, held C1 at 0",
+	                                                                  "4 [c__C2] c twice: expected C2, held C1 at 0"});
 }
 
 namespace {

@@ -444,7 +444,7 @@ Backfill BackfillNames(const NameAssignment &assignment, const TaxonomyStore &st
 	return out;
 }
 
-std::string_view PolyphyleticBase(std::string_view name) {
+std::string_view PolyphyleticBase(std::string_view name, SuffixClass) {
 	const size_t underscore = name.rfind('_');
 	if (underscore == std::string_view::npos || underscore == 0 || underscore + 1 == name.size()) {
 		return name;
@@ -452,6 +452,10 @@ std::string_view PolyphyleticBase(std::string_view name) {
 	const std::string_view suffix = name.substr(underscore + 1);
 	const bool capitals = std::all_of(suffix.begin(), suffix.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
 	return capitals ? name.substr(0, underscore) : name;
+}
+
+bool EqualIgnoringPolyphyly(size_t, std::string_view a, std::string_view b) {
+	return a == b;
 }
 
 namespace {
@@ -478,10 +482,10 @@ std::optional<RankName> AgreedName(const std::vector<uint32_t> &descendants, con
 	}
 	const std::string &a = store.NameText(first->rank, first->name);
 	const std::string &b = store.NameText(second->rank, second->name);
-	if (PolyphyleticBase(b) == a) {
+	if (PolyphyleticBase(b, SuffixClass::kLetters) == a) {
 		return second;
 	}
-	if (PolyphyleticBase(a) == b) {
+	if (PolyphyleticBase(a, SuffixClass::kLetters) == b) {
 		return first;
 	}
 	return std::nullopt;
@@ -563,6 +567,10 @@ DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store
 	auto backfill = BackfillNames(assignment, store, index.Tree());
 	auto labels = PromoteCommonNames(std::move(backfill.labels), store, index.Tree());
 	return {std::move(assignment), std::move(labels), std::move(backfill.inverted)};
+}
+
+Correction CorrectLabels(std::vector<NodeLabel> labels, const TaxonomyStore &, const TreeIndex &) {
+	return {std::move(labels), {}};
 }
 
 namespace {

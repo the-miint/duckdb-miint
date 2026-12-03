@@ -257,14 +257,31 @@ struct Backfill {
 // `assignment` must come from AssignNames over an index built on `tree` and `store`.
 Backfill BackfillNames(const NameAssignment &assignment, const TaxonomyStore &store, const TreeIndex &tree);
 
-// A name without its polyphyletic suffix, a trailing underscore and one or more capital letters:
-// "Bacillus_A" and "Bacillus_AB" give "Bacillus". A name without one is returned whole, as is a
-// name that is nothing but one ("_A"). Digits and lower-case letters are no suffix, so "Foo_1",
-// as tax2tree's make_names_unique numbers a name it finds on several nodes, "Foo_A1" and
-// "Candidatus_Foo" are returned whole. This is the suffix tax2tree's promotion looks for, but
-// anchored at the end of the name; tax2tree's pattern is anchored only at the start, so it finds
-// a suffix in "Foo_A1" and "Candidatus_Foo".
-std::string_view PolyphyleticBase(std::string_view name);
+// The characters a polyphyletic suffix is made of, after its underscore. tax2tree uses two classes
+// (t2t/nlevel.py:860-861 at b737947), and so does each stage here that reads suffixes:
+//   - kLetters, capital letters, as GTDB writes "Bacillus_A": promotion, sibling recovery and
+//     binomial correction. Uniquing's numbers ("Foo_1") are no suffix to them.
+//   - kLettersAndDigits, capital letters and digits: correction against the taxonomy, which takes a
+//     number from an earlier decoration as a suffix too.
+enum class SuffixClass { kLetters, kLettersAndDigits };
+
+// A name without its polyphyletic suffix: a trailing underscore and one or more characters of
+// `suffix`'s class. "Bacillus_A" and "Bacillus_AB" give "Bacillus" in both classes, and "Foo_1" and
+// "Foo_A1" give "Foo" in kLettersAndDigits only. A name without one is returned whole, as is a name
+// that is nothing but one ("_A"); lower-case letters are no suffix, so "Candidatus_Foo" is returned
+// whole. Only the last underscore is looked at, so "A_B_C" gives "A_B". tax2tree's patterns are
+// anchored only at the start: its letters pattern finds a suffix in "Foo_A1" and
+// "Candidatus_Foo", and its letters-and-digits pattern takes the base up to the first character
+// outside [a-zA-Z0-9-], so "Candidatus_Foo" has the base "Candidatus" there, and raises on a name
+// that starts with another one, such as "[Eubacterium]".
+std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix);
+
+// Whether two names at `rank` (a kLineageRanks index) are one taxon, polyphyletic suffixes aside
+// (tax2tree's equal_ignoring_polyphyletic): their PolyphyleticBase in kLettersAndDigits are equal,
+// so "Foo_A", "Foo_B", "Foo_1" and "Foo" all match. A species name is a genus part, up to its first
+// space, and an epithet after it, empty when it has no space; the two names match when their genus
+// parts and their epithets each match without their suffixes. Never throws.
+bool EqualIgnoringPolyphyly(size_t rank, std::string_view a, std::string_view b);
 
 // tax2tree's commonname_promotion over the labels BackfillNames gave a tree's nodes. In preorder,
 // each internal node finds its nearest descendants with a non-empty label, searching below the
@@ -301,6 +318,58 @@ struct DecorateResult {
 
 // Throws std::invalid_argument when min_count is 0.
 DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store, uint32_t min_count);
+
+// How a node's path disagrees, at one rank, with the lineage its label's deepest name has in the
+// taxonomy.
+enum class LabelConflict {
+	// The one label on the path holding the rank holds another name there (EqualIgnoringPolyphyly).
+	kDifferentName,
+	// No label on the path holds the rank.
+	kNoName,
+	// Two labels on the path hold the rank.
+	kRankTwice,
+};
+
+// A label CorrectLabels removed, and why: the first rank, from the domain down, at which the
+// node's path disagreed with the lineage of the label's deepest name.
+struct LabelRemoval {
+	static constexpr uint32_t kNone = UINT32_MAX;
+	uint32_t node;
+	// The label as it was.
+	NodeLabel label;
+	size_t rank;
+	LabelConflict conflict;
+	// The lineage's name at `rank`.
+	NameId expected;
+	// The shallowest node on the path whose label holds `rank`, and its name there; kNone and
+	// kMissingName for kNoName. For kRankTwice, the other holder is `node` itself.
+	uint32_t holder;
+	NameId held;
+
+	bool operator==(const LabelRemoval &) const = default;
+};
+
+struct Correction {
+	// One label per node.
+	std::vector<NodeLabel> labels;
+	// By ascending node.
+	std::vector<LabelRemoval> removals;
+};
+
+// tax2tree's correct_decorated over the labels promotion gave a tree's nodes: removes each label
+// that disagrees with the taxonomy. Nodes are judged in preorder, the root included, each against
+// its path from the root, its own label included, with the labels removed before it gone. At each
+// rank from the domain to the label's deepest, the path must hold one name, the one the deepest
+// name's lineage holds there (TaxonomyStore::Parent), suffixes aside (EqualIgnoringPolyphyly). At
+// the first rank that fails, the whole label is removed, its names that agree too, as tax2tree
+// does: the conflict usually means a name was paired with the wrong ones. A removal leaves a hole
+// in the path of every labeled node below that relied on it, which is then removed in turn.
+// tax2tree differs: it compares lineages by position, not rank, and leaves out the root's label, so
+// a path that does not start at the domain is misaligned; it compares every node with the paths as
+// they were before any removal, so a node can survive under a removed label; it never judges the
+// root; and it has no ranks to find one held twice.
+// `labels` has one entry per node of `tree`, each a label of names in `store` by ascending rank.
+Correction CorrectLabels(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree);
 
 // A name of a label read from text, at a rank (a kLineageRanks index).
 struct LabelPart {
