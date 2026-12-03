@@ -96,9 +96,10 @@ struct LineageTruncation {
 
 // What TaxonomyStore throws for a taxonomy's problems (the two counted passes its comment lists)
 // and for nothing else, so a caller can tell them from its other errors. taxonomy_violations
-// lists every such problem: the row pass is FindRowViolations, as there; the name pass runs
-// FindMultipleParents over the cleaned lineages, and since cleaning only cuts lineages short,
-// each conflict it finds is also one over the rows as given, which taxonomy_violations checks.
+// lists every such problem: the row pass is FindRowViolations, as in taxonomy_violations; the
+// name pass runs FindMultipleParents over the cleaned lineages, and since cleaning only cuts
+// lineages short, each conflict it finds is also one over the rows as given, which
+// taxonomy_violations checks.
 class TaxonomyProblemsError : public std::invalid_argument {
 public:
 	// `count` problems, the first of which are `listed`. what() is "taxonomy: " then Message("").

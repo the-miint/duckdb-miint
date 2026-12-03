@@ -261,7 +261,7 @@ miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const Dec
 		return miint::TaxonomyStore(rows, bind.bad_name_tokens);
 	} catch (const miint::TaxonomyProblemsError &e) {
 		// The pointer is a call the user can copy and run, so the name in it is a SQL string literal,
-		// a ' doubled; the name shown before it is as given, as other errors show it.
+		// with each ' doubled; the name shown before it is as given, as other errors show it.
 		const std::string pointer =
 		    " (taxonomy_violations(" + SQLString::ToString(bind.taxonomy) + ") lists every one)";
 		throw InvalidInputException("%s: taxonomy '%s': %s", fn, bind.taxonomy, e.Message(pointer));
