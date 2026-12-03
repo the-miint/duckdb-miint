@@ -1,7 +1,8 @@
 # HMMER profile fixtures
 
-Inputs for the `read_hmm` tests: profile HMMs from HMMER's and Easel's own source distributions, copied
-from the vendored fork (`ext/hmmer`, the-miint/hmmer at `3a9f83bd`, which is HMMER 3.4 with Easel 0.49).
+Inputs for the HMMER tests: profile HMMs, and the tutorial's target sequences, from HMMER's and Easel's own
+source distributions, copied from the vendored fork (`ext/hmmer`, the-miint/hmmer at `3a9f83bd`, which is
+HMMER 3.4 with Easel 0.49).
 Each test's expected header values are as written in these files. Where HMMER computes a value as it reads
 a model (the consensus of a model older than HMMER3/e, and every statistic of a HMMER2 model), the expected
 value is what the fork's `hmmconvert` prints for the same file.
@@ -34,6 +35,8 @@ source byte for byte.
 | `XYPPX.hmm` | `testsuite/XYPPX.hmm` | `XYPPX` (PF02162.8): HMMER3/e, amino; GA, TC and NC. Small and plain, so tests derive malformed models from it with `read_text` |
 | `XYPPX.hmm.gz` | the same | The same bytes, gzipped |
 | `ecori.hmm2` | `testsuite/i15-hmmconvert.pl`, the `h2_nt_file` here-document | `ecori`: HMMER2.0, nucleic (DNA to HMMER 3). Plain, for the same reason as `XYPPX.hmm` |
+| `globins45.fa` | `tutorial/globins45.fa` | 45 globin sequences, FASTA: the targets the tutorial searches with `globins4` |
+| `7LESS_DROME.fa` | `tutorial/7LESS_DROME`, converted | `7LESS_DROME`, the Drosophila sevenless protein (UniProt P13368), 2554 residues: the target the tutorial searches with `fn3` and `Pkinase`. Converted from UniProt text to FASTA with the fork's `esl-reformat fasta` |
 
 `ecori.hmm2` was extracted with
 
