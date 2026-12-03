@@ -1596,7 +1596,7 @@ SELECT hmm_name, hmm_accession, hmm_length FROM read_hmm('models/*.hmm');
 | `hmm_accession` | VARCHAR | `ACC` |
 | `hmm_description` | VARCHAR | `DESC` |
 | `hmm_length` | BIGINT | `LENG`, the number of match states |
-| `alphabet` | VARCHAR | `ALPH`: `amino`, `DNA` or `RNA`, or HMMER's toy alphabets `coins` and `dice` (Easel 0.49 reports a `dice` model as `coins`) |
+| `alphabet` | VARCHAR | `ALPH`: `amino`, `DNA` or `RNA`, or HMMER's toy alphabets `coins` and `dice` |
 | `format` | VARCHAR | The format tag on the model's first line: `HMMER3/a` to `HMMER3/f`, or `HMMER2.0` |
 | `max_instance_length` | BIGINT | `MAXL`, the longest an instance of the model is expected to be, in residues (nhmmer uses it). From `HMMER3/c` on; HMMER skips the line in an older model |
 | `sequence_count` | BIGINT | `NSEQ` |
@@ -1648,7 +1648,7 @@ HMMER holds the cutoffs, `EFFN`, the statistics and the probabilities as 32-bit 
 - For a HMMER3 model, `checksum` is NULL only when the model has no `CKSUM` line; `CKSUM 0` gives 0.
 - Lines with no column are not output: `DATE`, `COM`, and HMMER2's `XT`, `NULT`, `NULE` and `EVD` lines and each node's `b->m` and `m->e` scores.
 - Blank lines and lines whose first word starts with `#` are skipped, as HMMER skips them. A file of nothing else returns no rows.
-- HMMER checks few of a model's numbers. It rejects a `LENG` outside 1 to 100000, an `EFFN` that is not positive, an `NSEQ` that reads as 0 (a `HMMER2.0` model's `NSEQ 0` itself is NULL), and from `HMMER3/c` on a `MAXL` that reads as 0. It reads each by its leading number (`LENG 5x` is 5). It reads the cutoffs, the statistics and the model's probabilities without checking them: a value there that does not start with a number reads as 0, in read_hmm as in HMMER's own programs. So `GA xx yy;` gives cutoffs of 0.0 and 0.0, and in a HMMER3 model a probability field written `xx` reads as a score of 0, which is a probability of 1.0. `nan` and `inf` are numbers to `atof`, which reads these: `GA nan inf;` gives NaN and infinity, and a HMMER3 probability field written `nan` reads as NaN, and `inf` as 0. A `HMMER2.0` model's scores are read with `atoi`, so `xx`, `nan` and `inf` there each read as a score of 0.
+- HMMER checks a model's cutoffs, statistics and probabilities. Each must be one finite number, a `HMMER2.0` score an integer, or in a probability field `*` (probability 0); otherwise the model is rejected with a message naming the field, such as `Invalid value on GA line: should be a real number, not xx` or `Invalid match emission on node 1: should be a real number or *, not nan`. A cutoff line may end in `;`, as Pfam writes it. Of the other header numbers, HMMER rejects a `LENG` outside 1 to 100000, an `EFFN` that is not positive, an `NSEQ` that reads as 0 (a `HMMER2.0` model's `NSEQ 0` itself is NULL), and from `HMMER3/c` on a `MAXL` that reads as 0. It reads each of those by its leading number (`LENG 5x` is 5).
 - gzip-compressed files (`.gz`) are decompressed transparently, including multi-member (bgzip) files. Remote paths (`s3://`, `https://`) are read through DuckDB's file system.
 - One thread reads each file; several files are read in parallel.
 - An empty file returns no rows.
@@ -1669,7 +1669,8 @@ Among the defects HMMER rejects:
 - no `NAME`, `LENG`, `ALPH` or `HMM` line; an alphabet HMMER doesn't know; a `GA`, `TC` or `NC` line before `ALPH`;
 - an `MM` line in a file older than `HMMER3/f`; a `HMMER2.0` model with no `NULE` line;
 - a model longer than 100000 match states;
-- a node line with too few fields.
+- a node line with too few fields;
+- a cutoff, statistic or probability that is not a finite number.
 
 read_hmm also rejects a single model of 1 GiB of text or more.
 
