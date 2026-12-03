@@ -6,6 +6,9 @@ HMMER 3.4 with Easel 0.49).
 Each test's expected header values are as written in these files. Where HMMER computes a value as it reads
 a model (the consensus of a model older than HMMER3/e, and every statistic of a HMMER2 model), the expected
 value is what the fork's `hmmconvert` prints for the same file.
+A search's expected values come from the fork's parity oracle, `ext/hmmer/miint/oracle_hmmsearch.c`, run on
+these files. It runs `hmmsearch`'s pipeline and prints every domain at full precision. The fork's
+`miint/README.md`, under "Building the parity oracle", says how to build it.
 
 ## Licence and attribution
 

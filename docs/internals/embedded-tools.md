@@ -166,6 +166,7 @@ Which ExternalProject sub-builds get a job count and this build's compilers or l
 - **Why forks.** Each patch, its reason and the test that fails without it are in `ext/hmmer/miint/README.md` (Easel's in `ext/hmmer/easel/miint/README.md`). In short:
   - a malformed model file must fail with `eslEFORMAT` and a message, never crash, exit or abort the process. The fork rejects a GA, TC or NC line before ALPH, `ALPH custom`, a missing LENG, a HMMER2 model with no NULE line, an MM line older than HMMER3/f, and a cutoff, statistic or probability that is not a finite number, besides upstream's own parser fixes;
   - process exits on in-process paths are error returns. `miint/check.sh fatal-audit` checks the functions of the read path;
+  - a failed allocation inside a search returns `eslEMEM` and leaves the pipeline reusable; upstream mostly crashed or corrupted the heap first. Under WebAssembly, `malloc` returns NULL once the heap can't grow. `miint/check.sh alloc-failure` fails each allocation of one search in turn, natively and under AddressSanitizer. Two of the fixes were sent upstream as [EddyRivasLab/hmmer#359](https://github.com/EddyRivasLab/hmmer/pull/359);
   - FTZ/DAZ are never set; the SSE code compiles under Emscripten;
   - Easel's SIMD headers compile as C++17 (no `register`), since duckdb-miint includes them from C++;
   - Easel's toy `dice` alphabet has its own type: upstream gives it the `coins` type, so a `dice` model read as `coins`.
