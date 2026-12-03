@@ -319,6 +319,46 @@ struct DecorateResult {
 // Throws std::invalid_argument when min_count is 0.
 DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store, uint32_t min_count);
 
+// A name sibling recovery replaced: at `rank` of `node`'s label, `from` became `to`.
+struct NameRecovery {
+	uint32_t node;
+	size_t rank;
+	NameId from;
+	NameId to;
+
+	bool operator==(const NameRecovery &) const = default;
+};
+
+struct Recovery {
+	// One label per node.
+	std::vector<NodeLabel> labels;
+	// By ascending node, then rank.
+	std::vector<NameRecovery> recovered;
+};
+
+// tax2tree's recover_from_polyphyletic_sibling over the labels promotion gave a tree's nodes: a name
+// takes a polyphyletic form of itself that a nearby label holds. A node's candidates are the
+// nearest labeled descendants of its nearest labeled ancestor (of the root, labeled or not, when it
+// has none), outside its own subtree. A name N at rank r of its label is replaced when a candidate
+// holds at r a name M other than N whose PolyphyleticBase in kLetters is N: with one such M among
+// them all, N becomes M; with two or more, the M of the candidate nearest by path length, then the
+// smallest. Every node reads the labels as they were before the stage, so no replacement depends on
+// the order nodes are visited in. The root has no candidates, so its names never change.
+//
+// `lengths` holds the length of the edge above each node, the root's ignored; the path between two
+// nodes is the edges above each up to their lowest common ancestor, negative lengths summed as
+// given. Paths are measured only to choose between two or more names, and a length on one that is
+// NULL, NaN or infinite throws std::invalid_argument: "choosing a name for <N> at node <v> (<M1> or
+// <M2>...) needs the branch_length of node <w>, which is NULL|NaN|infinite", names with their rank
+// letter, the M by name. `node_ids` (optional, as TreeIndex::Build's) names nodes in errors. Throws
+// std::invalid_argument when `labels`, `lengths` or `node_ids` differ in size from `tree`.
+// tax2tree measures every candidate, raises on any missing length on a measured path (scikit-bio's
+// NoLengthError), and fails on a root holding a name with a polyphyletic form elsewhere.
+// `labels` has one entry per node of `tree`, each a label of names in `store` by ascending rank.
+Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
+                                  const std::vector<std::optional<double>> &lengths,
+                                  const std::vector<int64_t> *node_ids = nullptr);
+
 // How a node's path disagrees, at one rank, with the lineage its label's deepest name has in the
 // taxonomy.
 enum class LabelConflict {
@@ -398,6 +438,65 @@ std::vector<LabelPart> ParseNodeLabel(std::string_view label);
 // its leading "<who>: ", for a caller that words the error in its own name. A message without that
 // prefix comes back whole.
 std::string ErrorReason(std::string_view message, std::string_view who);
+
+// A species name binomial correction rewrote on a node.
+struct BinomialCorrection {
+	uint32_t node;
+	std::string from;
+	std::string to;
+
+	bool operator==(const BinomialCorrection &) const = default;
+};
+
+struct Binomials {
+	// One label per node.
+	std::vector<std::vector<LabelPart>> labels;
+	// By ascending node.
+	std::vector<BinomialCorrection> corrected;
+};
+
+// tax2tree's correct_species_binomial over corrected labels: a species named after another
+// polyphyletic form of its genus takes the form its path holds. For a node whose label holds a
+// species, the genus is the nearest on its path from the root, its own label included. With a
+// genus G that has a suffix in kLetters, a species "<genus part> <epithet>" (split at the first
+// space) whose genus part differs from G but has G's PolyphyleticBase in kLetters becomes
+// "<G> <epithet>": "Bacillus_B subtilis" or "Bacillus subtilis" under "Bacillus_A" becomes "Bacillus_A
+// subtilis". Anything else is left as it is: no genus on the path, a genus with no such suffix
+// ("Bacillus", "Bacillus_1"), another base, or a species with no space. The root is included.
+// tax2tree reads the genus on the ancestors only, so a species beside its genus on one label is
+// never rewritten; matches bases by substring and by the first underscore, so "Baci_A" rewrites
+// "Bacillus subtilis"; raises on a species with no space; and skips the root.
+// `labels` has one entry per node of `tree`, each with at most one part per rank, by ascending
+// rank; a tip's label is ignored.
+Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, const TreeIndex &tree);
+
+// A name uniquing numbered: `node`'s name at `rank` was `name` and is now `name` + "_" + `number`.
+struct NameNumbering {
+	uint32_t node;
+	size_t rank;
+	std::string name;
+	uint32_t number;
+
+	bool operator==(const NameNumbering &) const = default;
+};
+
+struct UniqueNames {
+	// One label per node.
+	std::vector<std::vector<LabelPart>> labels;
+	// By ascending node, then rank.
+	std::vector<NameNumbering> numbered;
+};
+
+// tax2tree's make_names_unique: a name a label holds at one rank on two or more internal nodes, the
+// root included, is numbered on each, "_1", "_2", ... in preorder (children by ascending node, as
+// TreeIndex visits them), skipping a number whose name the taxonomy holds at that rank or a label
+// holds there before numbering, so no name it makes was already one. Ranks are numbered apart:
+// "f__X" and "g__X" are two names. tax2tree appends the node's id from assign_ids instead, so its
+// numbers depend on how the tree was numbered.
+// `labels` has one entry per node of `tree`, each with at most one part per rank; a tip's label is
+// ignored.
+UniqueNames MakeNamesUnique(std::vector<std::vector<LabelPart>> labels, const TaxonomyStore &store,
+                            const TreeIndex &tree);
 
 // A rank that a node's label holds and a label above it on its path already holds; the tips
 // below get the ancestor's name at that rank.

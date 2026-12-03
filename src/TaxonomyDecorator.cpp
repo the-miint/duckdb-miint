@@ -590,6 +590,11 @@ DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store
 	return {std::move(assignment), std::move(labels), std::move(backfill.inverted)};
 }
 
+Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyStore &, const TreeIndex &,
+                                  const std::vector<std::optional<double>> &, const std::vector<int64_t> *) {
+	return {std::move(labels), {}};
+}
+
 Correction CorrectLabels(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree) {
 	constexpr uint32_t kNone = LabelRemoval::kNone;
 	Correction out;
@@ -816,6 +821,14 @@ std::string ErrorReason(std::string_view message, std::string_view who) {
 		message.remove_prefix(prefix.size());
 	}
 	return std::string(message);
+}
+
+Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, const TreeIndex &) {
+	return {std::move(labels), {}};
+}
+
+UniqueNames MakeNamesUnique(std::vector<std::vector<LabelPart>> labels, const TaxonomyStore &, const TreeIndex &) {
+	return {std::move(labels), {}};
 }
 
 void PromoteToMultifurcation(const TreeIndex &tree, std::vector<std::optional<std::string>> &labels,
