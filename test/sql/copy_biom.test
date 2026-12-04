@@ -241,6 +241,31 @@ Feature1	Sample1	1.0
 Feature1	Sample2	2.0
 Feature2	Sample1	3.0
 
+# An empty ID or GENERATED_BY is written as an empty attribute (test_CopyBiomRootAttributes.cpp reads them),
+# and a NULL one is refused
+statement ok
+COPY (SELECT feature_id, sample_id, value FROM test_biom_basic)
+TO '{TEST_DIR}/empty_id.biom' (FORMAT BIOM, ID '', GENERATED_BY '');
+
+query TTR
+SELECT feature_id, sample_id, value FROM read_biom('{TEST_DIR}/empty_id.biom')
+ORDER BY feature_id, sample_id;
+----
+Feature1	Sample1	1.0
+Feature1	Sample2	2.0
+Feature2	Sample1	3.0
+
+statement error
+COPY (SELECT feature_id, sample_id, value FROM test_biom_basic) TO '{TEST_DIR}/null_id.biom' (FORMAT BIOM, ID NULL);
+----
+NULL is not supported as a valid option for COPY option "id"
+
+statement error
+COPY (SELECT feature_id, sample_id, value FROM test_biom_basic)
+TO '{TEST_DIR}/null_generated_by.biom' (FORMAT BIOM, GENERATED_BY NULL);
+----
+NULL is not supported as a valid option for COPY option "generated_by"
+
 # Test 10: Larger table with more features and samples
 statement ok
 CREATE TABLE test_biom_larger AS

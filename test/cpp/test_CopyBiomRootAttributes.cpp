@@ -43,19 +43,30 @@ std::string ReadStringAttribute(const std::filesystem::path &file, const std::st
 	return value;
 }
 
+// Writes a one-cell table to `target` with the given COPY options after FORMAT BIOM
+void CopyOneCell(const std::filesystem::path &target, const std::string &options = "") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto copied = con.Query("COPY (SELECT 'F1' AS feature_id, 'S1' AS sample_id, 1.0::DOUBLE AS value) TO '" +
+	                        target.string() + "' (FORMAT BIOM" + options + ")");
+	INFO((copied->HasError() ? copied->GetError() : std::string()));
+	REQUIRE_FALSE(copied->HasError());
+}
+
 } // namespace
 
 // Why this value: WriteRootAttributes, src/copy_biom.cpp
 TEST_CASE("COPY FORMAT BIOM writes 'OTU table' as the table type", "[biom][copy]") {
-	DuckDB db(nullptr);
-	Connection con(db);
 	ScratchDir dir;
 	auto target = dir.path / "table.biom";
-
-	auto copied = con.Query("COPY (SELECT 'F1' AS feature_id, 'S1' AS sample_id, 1.0::DOUBLE AS value) TO '" +
-	                        target.string() + "' (FORMAT BIOM)");
-	INFO((copied->HasError() ? copied->GetError() : std::string()));
-	REQUIRE_FALSE(copied->HasError());
-
+	CopyOneCell(target);
 	REQUIRE(ReadStringAttribute(target, "type") == "OTU table");
+}
+
+TEST_CASE("COPY FORMAT BIOM writes an empty ID and GENERATED_BY as empty attributes", "[biom][copy]") {
+	ScratchDir dir;
+	auto target = dir.path / "empty.biom";
+	CopyOneCell(target, ", ID '', GENERATED_BY ''");
+	REQUIRE(ReadStringAttribute(target, "id").empty());
+	REQUIRE(ReadStringAttribute(target, "generated-by").empty());
 }
