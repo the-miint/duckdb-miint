@@ -599,6 +599,25 @@ namespace {
 std::string RankedName(size_t rank, std::string_view name) {
 	return std::string(1, kLineageRanks[rank].letter) + "__" + std::string(name);
 }
+
+// A sum of doubles in the order they are added, as Python's sum() of floats is since 3.12, which
+// scikit-bio's TreeNode.distance uses: Neumaier's compensated summation, the compensation added once
+// at the end (CPython's builtin_sum_impl).
+class PythonSum {
+public:
+	void Add(double x) {
+		const double t = sum_ + x;
+		compensation_ += std::fabs(sum_) >= std::fabs(x) ? (sum_ - t) + x : (x - t) + sum_;
+		sum_ = t;
+	}
+	double Result() const {
+		return compensation_ != 0 && std::isfinite(compensation_) ? sum_ + compensation_ : sum_;
+	}
+
+private:
+	double sum_ = 0;
+	double compensation_ = 0;
+};
 } // namespace
 
 Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
@@ -643,12 +662,11 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 	}
 
 	// The length of the path between v and s: the edges above each up to their lowest common
-	// ancestor, summed from each node up, as scikit-bio's TreeNode.distance sums them.
+	// ancestor, v's from v up, then s's from s up, summed as scikit-bio's TreeNode.distance sums them.
 	const auto distance = [&](uint32_t v, uint32_t s, size_t rank, NameId name, const std::vector<NameId> &choices) {
 		const uint32_t lca = tree.lca(v, s);
-		double total = 0;
+		PythonSum total;
 		for (const uint32_t from : {v, s}) {
-			double sum = 0;
 			for (uint32_t x = from; x != lca; x = tree.parent(x)) {
 				const auto &length = lengths[x];
 				if (!length || !std::isfinite(*length)) {
@@ -664,11 +682,10 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 					                             : std::isnan(*length) ? "NaN"
 					                                                   : "infinite"));
 				}
-				sum += *length;
+				total.Add(*length);
 			}
-			total += sum;
 		}
-		return total;
+		return total.Result();
 	};
 
 	Recovery out;
@@ -1032,16 +1049,38 @@ UniqueNames MakeNamesUnique(std::vector<std::vector<LabelPart>> labels, const Ta
 	return out;
 }
 
-CorrectedDecoration CorrectDecoration(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &,
-                                      const CorrectionOptions &, const std::vector<std::optional<double>> &,
-                                      const std::vector<int64_t> *) {
+CorrectedDecoration CorrectDecoration(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
+                                      const CorrectionOptions &options,
+                                      const std::vector<std::optional<double>> &lengths,
+                                      const std::vector<int64_t> *node_ids) {
 	CorrectedDecoration out;
-	for (const auto &label : labels) {
-		auto &text = out.labels.emplace_back();
+	if (options.recover_polyphyletic) {
+		auto recovery = RecoverPolyphyleticNames(std::move(labels), store, tree, lengths, node_ids);
+		labels = std::move(recovery.labels);
+		out.recovered = std::move(recovery.recovered);
+	}
+	auto correction = CorrectLabels(std::move(labels), store, tree);
+	out.removals = std::move(correction.removals);
+	// From here on a stage can make a name the taxonomy lacks, so labels are text.
+	std::vector<std::vector<LabelPart>> text;
+	text.reserve(correction.labels.size());
+	for (const auto &label : correction.labels) {
+		auto &parts = text.emplace_back();
 		for (const auto &[rank, name] : label) {
-			text.push_back({rank, store.NameText(rank, name)});
+			parts.push_back({rank, store.NameText(rank, name)});
 		}
 	}
+	if (options.correct_binomials) {
+		auto binomials = CorrectSpeciesBinomials(std::move(text), tree);
+		text = std::move(binomials.labels);
+		out.binomials = std::move(binomials.corrected);
+	}
+	if (options.unique_names) {
+		auto unique = MakeNamesUnique(std::move(text), store, tree);
+		text = std::move(unique.labels);
+		out.numbered = std::move(unique.numbered);
+	}
+	out.labels = std::move(text);
 	return out;
 }
 
