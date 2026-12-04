@@ -2274,6 +2274,29 @@ TEST_CASE("MakeNamesUnique counts the root and names the taxonomy lacks", "[taxo
 	      std::vector<std::string> {"0 f F 1", "1 f F 2", "2 s Bacillus_A subtilis 1", "3 s Bacillus_A subtilis 2"});
 }
 
+// Each stage reads a node's label by its index, so labels made for another tree are an error, not
+// a read past their end. CorrectDecoration runs CorrectLabels whatever its options, so it rejects
+// them with recovery off too.
+TEST_CASE("The correction stages reject labels for another tree", "[taxonomy_decorator]") {
+	const auto store = StoreOf({UnderF1({"Foo"})});
+	const auto tree = TreeOf(kUvTree);
+	const auto check = [&](size_t n) {
+		const std::string count = std::to_string(n) + " labels for a tree of 11 nodes";
+		CHECK_THROWS_WITH(CorrectLabels(LabelsOf(store, n, {}), store, tree), "CorrectLabels: " + count);
+		CHECK_THROWS_WITH(CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>>(n), tree),
+		                  "CorrectSpeciesBinomials: " + count);
+		CHECK_THROWS_WITH(MakeNamesUnique(std::vector<std::vector<LabelPart>>(n), store, tree),
+		                  "MakeNamesUnique: " + count);
+		CHECK_THROWS_WITH(CorrectDecoration(LabelsOf(store, n, {}), store, tree, {}), "CorrectLabels: " + count);
+	};
+	SECTION("more labels than nodes") {
+		check(12);
+	}
+	SECTION("fewer labels than nodes") {
+		check(10);
+	}
+}
+
 // Correction judges the names recovery gave: a's Foo becomes b's Foo_A, a genus of F2, which a's
 // path, holding F1, contradicts. Corrected first, a's Foo would agree and stay, and b, removed,
 // would leave recovery no form to take.

@@ -262,7 +262,8 @@ Backfill BackfillNames(const NameAssignment &assignment, const TaxonomyStore &st
 //   - kLetters, capital letters, as GTDB writes "Bacillus_A": promotion, sibling recovery and
 //     binomial correction. Uniquing's numbers ("Foo_1") are no suffix to them.
 //   - kLettersAndDigits, capital letters and digits: correction against the taxonomy, which takes a
-//     number from an earlier decoration as a suffix too.
+//     number from an earlier decoration as a suffix too. So are a taxonomy's own numbers: to
+//     correction, SILVA's "Prevotella_7" and "Prevotella_9" are one taxon, as they are to tax2tree.
 enum class SuffixClass { kLetters, kLettersAndDigits };
 
 // A name without its polyphyletic suffix: a trailing underscore and one or more characters of
@@ -408,7 +409,8 @@ struct Correction {
 // a path that does not start at the domain is misaligned; it compares every node with the paths as
 // they were before any removal, so a node can survive under a removed label; it never judges the
 // root; and it has no ranks to find one held twice.
-// `labels` has one entry per node of `tree`, each a label of names in `store` by ascending rank.
+// `labels` has one entry per node of `tree`, each a label of names in `store` by ascending rank;
+// throws std::invalid_argument when the two differ in size.
 Correction CorrectLabels(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree);
 
 // A name of a label read from text, at a rank (a kLineageRanks index).
@@ -467,7 +469,7 @@ struct Binomials {
 // never rewritten; matches bases by substring and by the first underscore, so "Baci_A" rewrites
 // "Bacillus subtilis"; raises on a species with no space; and skips the root.
 // `labels` has one entry per node of `tree`, each with at most one part per rank, by ascending
-// rank; a tip's label is ignored.
+// rank; a tip's label is ignored. Throws std::invalid_argument when the two differ in size.
 Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, const TreeIndex &tree);
 
 // A name uniquing numbered: `node`'s name at `rank` was `name` and is now `name` + "_" + `number`.
@@ -494,7 +496,7 @@ struct UniqueNames {
 // "f__X" and "g__X" are two names. tax2tree appends the node's id from assign_ids instead, so its
 // numbers depend on how the tree was numbered.
 // `labels` has one entry per node of `tree`, each with at most one part per rank; a tip's label is
-// ignored.
+// ignored. Throws std::invalid_argument when the two differ in size.
 UniqueNames MakeNamesUnique(std::vector<std::vector<LabelPart>> labels, const TaxonomyStore &store,
                             const TreeIndex &tree);
 
@@ -523,7 +525,8 @@ struct CorrectedDecoration {
 // it corrects binomials, so a number can land inside a binomial ("s__Bacillus_A_12 subtilis"), and
 // a species a rewrite makes equal to another node's is left unnumbered. `lengths` and `node_ids`
 // are passed to RecoverPolyphyleticNames, and read only when it runs. `labels` has one entry per
-// node of `tree`, each a label of names in `store` by ascending rank.
+// node of `tree`, each a label of names in `store` by ascending rank; a stage throws
+// std::invalid_argument when the two differ in size, whatever the options.
 CorrectedDecoration CorrectDecoration(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
                                       const CorrectionOptions &options,
                                       const std::vector<std::optional<double>> &lengths = {},

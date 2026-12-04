@@ -28,6 +28,14 @@ void RequireMinCount(const char *caller, uint32_t min_count) {
 	}
 }
 
+// A stage reads a node's label by its index, so labels made for another tree must not reach it.
+void RequireLabelPerNode(const char *caller, size_t labels, const TreeIndex &tree) {
+	if (labels != tree.size()) {
+		throw std::invalid_argument(std::string(caller) + ": " + std::to_string(labels) + " labels for a tree of " +
+		                            std::to_string(tree.size()) + " nodes");
+	}
+}
+
 // ceil(total / 2): the fewest of a name's tips that give recall of at least one half.
 uint32_t CeilHalf(uint32_t total) {
 	return total / 2 + total % 2;
@@ -730,6 +738,7 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 }
 
 Correction CorrectLabels(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree) {
+	RequireLabelPerNode("CorrectLabels", labels.size(), tree);
 	constexpr uint32_t kNone = LabelRemoval::kNone;
 	Correction out;
 	// Per node, once visited, the nearest node on its path from the root, itself included, whose
@@ -887,11 +896,8 @@ std::vector<LabelPart> ParseNodeLabel(std::string_view label) {
 }
 
 EmittedLineages EmitLineages(const TreeIndex &tree, const std::vector<std::vector<LabelPart>> &labels) {
+	RequireLabelPerNode("EmitLineages", labels.size(), tree);
 	const uint32_t n = static_cast<uint32_t>(tree.size());
-	if (labels.size() != n) {
-		throw std::invalid_argument("EmitLineages: " + std::to_string(labels.size()) + " labels for a tree of " +
-		                            std::to_string(n) + " nodes");
-	}
 	constexpr uint32_t kNone = EmittedLineages::kNone;
 	EmittedLineages out;
 	// Each tip's position in `tips`, which lists them by ascending node.
@@ -967,6 +973,7 @@ LabelPart *PartAt(std::vector<LabelPart> &label, size_t rank) {
 } // namespace
 
 Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, const TreeIndex &tree) {
+	RequireLabelPerNode("CorrectSpeciesBinomials", labels.size(), tree);
 	constexpr uint32_t kNone = TreeIndex::NO_PARENT;
 	constexpr size_t kGenusRank = kSpeciesRank - 1;
 	// Per internal node, the nearest node on its path from the root, itself included, whose label
@@ -1005,6 +1012,7 @@ Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, co
 
 UniqueNames MakeNamesUnique(std::vector<std::vector<LabelPart>> labels, const TaxonomyStore &store,
                             const TreeIndex &tree) {
+	RequireLabelPerNode("MakeNamesUnique", labels.size(), tree);
 	// Per rank: how many internal nodes hold each name, and every name the taxonomy or a label holds.
 	std::array<std::unordered_map<std::string, uint32_t>, kRanks> holders;
 	std::array<std::unordered_set<std::string>, kRanks> taken;
