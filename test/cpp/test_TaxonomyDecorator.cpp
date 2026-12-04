@@ -1326,9 +1326,10 @@ TreeIndex TreeOf(const std::vector<uint32_t> &parent) {
 	return TreeIndex::Build(parent, std::vector<double>(parent.size(), 1.0));
 }
 
-// A label from text, "g__G1; s__S1", each name found at its rank in `store`.
-NodeLabel LabelFrom(const TaxonomyStore &store, std::string_view text) {
-	NodeLabel label;
+// A text label from "g__G1; s__S1", each name at its letter's rank. It and LabelFrom read the test's
+// text themselves, not through ParseNodeLabel.
+std::vector<LabelPart> PartsFrom(std::string_view text) {
+	std::vector<LabelPart> label;
 	while (!text.empty()) {
 		const size_t end = std::min(text.find("; "), text.size());
 		const std::string_view part = text.substr(0, end);
@@ -1336,14 +1337,26 @@ NodeLabel LabelFrom(const TaxonomyStore &store, std::string_view text) {
 		const auto rank = std::find_if(kLineageRanks.begin(), kLineageRanks.end(),
 		                               [&](const LineageRank &r) { return r.letter == part[0]; }) -
 		                  kLineageRanks.begin();
+		if (static_cast<size_t>(rank) == kLineageRanks.size() || part.substr(1, 2) != "__") {
+			throw std::logic_error("PartsFrom: no rank in " + std::string(part));
+		}
+		label.push_back({static_cast<size_t>(rank), std::string(part.substr(3))});
+	}
+	return label;
+}
+
+// A label from text, "g__G1; s__S1", each name found at its rank in `store`.
+NodeLabel LabelFrom(const TaxonomyStore &store, std::string_view text) {
+	NodeLabel label;
+	for (const auto &[rank, text_name] : PartsFrom(text)) {
 		NameId name = 0;
-		while (name < store.NameCount(rank) && store.NameText(rank, name) != part.substr(3)) {
+		while (name < store.NameCount(rank) && store.NameText(rank, name) != text_name) {
 			name++;
 		}
-		if (name == store.NameCount(rank) || part.substr(1, 2) != "__") {
-			throw std::logic_error("LabelFrom: no name " + std::string(part));
+		if (name == store.NameCount(rank)) {
+			throw std::logic_error("LabelFrom: no name " + PartText({{rank, text_name}}));
 		}
-		label.push_back({static_cast<size_t>(rank), name});
+		label.push_back({rank, name});
 	}
 	return label;
 }
@@ -2096,22 +2109,6 @@ TEST_CASE("CorrectLabels removes a label holding a rank its path already holds",
 }
 
 namespace {
-// A text label from "g__G1; s__S1", each name at its letter's rank. Like LabelFrom, it reads the
-// test's text itself, not through ParseNodeLabel.
-std::vector<LabelPart> PartsFrom(std::string_view text) {
-	std::vector<LabelPart> label;
-	while (!text.empty()) {
-		const size_t end = std::min(text.find("; "), text.size());
-		const std::string_view part = text.substr(0, end);
-		text.remove_prefix(std::min(end + 2, text.size()));
-		const auto rank = std::find_if(kLineageRanks.begin(), kLineageRanks.end(),
-		                               [&](const LineageRank &r) { return r.letter == part[0]; }) -
-		                  kLineageRanks.begin();
-		label.push_back({static_cast<size_t>(rank), std::string(part.substr(3))});
-	}
-	return label;
-}
-
 // Text labels of n nodes; unlisted nodes have empty labels.
 std::vector<std::vector<LabelPart>> PartLabelsOf(size_t n,
                                                  std::initializer_list<std::pair<uint32_t, std::string>> labels) {
@@ -2125,11 +2122,7 @@ std::vector<std::vector<LabelPart>> PartLabelsOf(size_t n,
 std::vector<std::string> PartTexts(const std::vector<std::vector<LabelPart>> &labels) {
 	std::vector<std::string> out;
 	for (const auto &label : labels) {
-		std::string text;
-		for (const auto &[rank, name] : label) {
-			text += (text.empty() ? "" : "; ") + std::string(1, kLineageRanks[rank].letter) + "__" + name;
-		}
-		out.push_back(text);
+		out.push_back(PartText(label));
 	}
 	return out;
 }

@@ -156,6 +156,37 @@ std::string Line(uint32_t node, size_t rank, const std::string &name) {
 	return std::to_string(node) + "\t" + kLineageRanks[rank].column + "\t" + name;
 }
 
+// Each row's fields joined by tabs: the lines of an expected file, its case field dropped.
+std::vector<std::string> Joined(const Rows &rows) {
+	std::vector<std::string> out;
+	for (const auto &fields : rows) {
+		std::string line = fields[0];
+		for (size_t i = 1; i < fields.size(); i++) {
+			line += "\t" + fields[i];
+		}
+		out.push_back(std::move(line));
+	}
+	return out;
+}
+
+// Every tip's lineage from `labels`, by node, as the generator writes them and EmitLineages lists
+// them: the tip's name, then the name at each rank. Checks that no rank is held twice on a path.
+std::vector<std::string> LineageLines(const TreeIndex &tree, const Rows &tree_rows,
+                                      const std::vector<std::vector<LabelPart>> &labels) {
+	const auto emitted = EmitLineages(tree, labels);
+	REQUIRE(emitted.tips.size() == emitted.holders.size());
+	CHECK(emitted.repeats.empty());
+	std::vector<std::string> out;
+	for (size_t i = 0; i < emitted.tips.size(); i++) {
+		std::string line = tree_rows[emitted.tips[i]][2];
+		for (size_t r = 0; r < kLineageRanks.size(); r++) {
+			line += "\t" + test::HolderName(labels, emitted.holders[i][r], r);
+		}
+		out.push_back(std::move(line));
+	}
+	return out;
+}
+
 // A case's taxonomy store, and the counting index over its tree with each named tip's row.
 struct FixtureCase {
 	TaxonomyStore store;
@@ -292,35 +323,15 @@ TEST_CASE("Decorate and EmitLineages match tax2tree on the committed fixture", "
 			}
 			parsed[v] = ParseNodeLabel(text);
 		}
-		std::vector<std::string> expected_labels;
+		const auto expected_labels = Joined(labels.at(name));
 		for (const auto &fields : labels.at(name)) {
-			expected_labels.push_back(fields[0] + "\t" + fields[1]);
 			multi_rank_labels += fields[1].find(';') != std::string::npos;
 		}
 		CHECK(observed_labels == expected_labels);
 		labels_compared += expected_labels.size();
 
-		// Every tip, by node, as the generator writes them and EmitLineages lists them.
-		const auto emitted = EmitLineages(index.Tree(), parsed);
-		REQUIRE(emitted.tips.size() == emitted.holders.size());
-		CHECK(emitted.repeats.empty());
-		std::vector<std::string> observed_lineages;
-		for (size_t i = 0; i < emitted.tips.size(); i++) {
-			std::string line = tree_rows[emitted.tips[i]][2];
-			for (size_t r = 0; r < kLineageRanks.size(); r++) {
-				line += "\t" + test::HolderName(parsed, emitted.holders[i][r], r);
-			}
-			observed_lineages.push_back(line);
-		}
-		std::vector<std::string> expected_lineages;
-		for (const auto &fields : lineages.at(name)) {
-			std::string line = fields[0];
-			for (size_t r = 1; r < fields.size(); r++) {
-				line += "\t" + fields[r];
-			}
-			expected_lineages.push_back(line);
-		}
-		CHECK(observed_lineages == expected_lineages);
+		const auto expected_lineages = Joined(lineages.at(name));
+		CHECK(LineageLines(index.Tree(), tree_rows, parsed) == expected_lineages);
 		lineages_compared += expected_lineages.size();
 	}
 	// The fixture must label nodes, many with several ranks, or agreement shows little.
@@ -390,52 +401,22 @@ TEST_CASE("CorrectDecoration matches tax2tree on the committed fixture", "[taxon
 			}
 			observed_numbered.push_back(Line(numbering.node, numbering.rank, numbering.name));
 		}
-		std::vector<std::string> expected_numbered;
-		if (numbered.count(name)) {
-			for (const auto &fields : numbered.at(name)) {
-				expected_numbered.push_back(fields[0] + "\t" + fields[1] + "\t" + fields[2]);
-			}
-		}
+		const auto expected_numbered = numbered.count(name) ? Joined(numbered.at(name)) : std::vector<std::string> {};
 		CHECK(observed_numbered == expected_numbered);
 		numbers_compared += expected_numbered.size();
 
 		std::vector<std::string> observed_labels;
 		for (uint32_t v = 0; v < n; v++) {
-			std::string text;
-			for (const auto &[rank, part] : unnumbered[v]) {
-				text += (text.empty() ? "" : "; ") + std::string(1, kLineageRanks[rank].letter) + "__" + part;
-			}
-			if (!text.empty()) {
-				observed_labels.push_back(std::to_string(v) + "\t" + text);
+			if (!unnumbered[v].empty()) {
+				observed_labels.push_back(std::to_string(v) + "\t" + test::PartText(unnumbered[v]));
 			}
 		}
-		std::vector<std::string> expected_labels;
-		for (const auto &fields : labels.at(name)) {
-			expected_labels.push_back(fields[0] + "\t" + fields[1]);
-		}
+		const auto expected_labels = Joined(labels.at(name));
 		CHECK(observed_labels == expected_labels);
 		labels_compared += expected_labels.size();
 
-		const auto emitted = EmitLineages(index.Tree(), unnumbered);
-		REQUIRE(emitted.tips.size() == emitted.holders.size());
-		CHECK(emitted.repeats.empty());
-		std::vector<std::string> observed_lineages;
-		for (size_t i = 0; i < emitted.tips.size(); i++) {
-			std::string line = tree_rows[emitted.tips[i]][2];
-			for (size_t r = 0; r < kLineageRanks.size(); r++) {
-				line += "\t" + test::HolderName(unnumbered, emitted.holders[i][r], r);
-			}
-			observed_lineages.push_back(line);
-		}
-		std::vector<std::string> expected_lineages;
-		for (const auto &fields : lineages.at(name)) {
-			std::string line = fields[0];
-			for (size_t r = 1; r < fields.size(); r++) {
-				line += "\t" + fields[r];
-			}
-			expected_lineages.push_back(line);
-		}
-		CHECK(observed_lineages == expected_lineages);
+		const auto expected_lineages = Joined(lineages.at(name));
+		CHECK(LineageLines(index.Tree(), tree_rows, unnumbered) == expected_lineages);
 		lineages_compared += expected_lineages.size();
 	}
 	// The fixture must exercise every stage, or agreement shows little.

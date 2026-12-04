@@ -623,7 +623,6 @@ private:
 Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
                                   const std::vector<std::optional<double>> &lengths,
                                   const std::vector<int64_t> *node_ids) {
-	constexpr uint32_t kNone = UINT32_MAX;
 	const size_t n = tree.size();
 	if (labels.size() != n || lengths.size() != n || (node_ids && node_ids->size() != n)) {
 		throw std::invalid_argument("RecoverPolyphyleticNames: " + std::to_string(labels.size()) + " labels, " +
@@ -639,19 +638,14 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 	// root when it has none, and its candidates are the rest of its group: no node of a group is
 	// below another. Per group, rank and base, the group's polyphyletic forms of that base and the
 	// nodes holding them, in preorder.
-	std::vector<uint32_t> group(n, kNone);
+	std::vector<uint32_t> group(n, tree.root());
 	std::map<std::tuple<uint32_t, size_t, std::string_view>, std::vector<std::pair<uint32_t, NameId>>> forms;
-	std::vector<uint32_t> labeled_above(n, kNone);
 	for (const uint32_t v : PreorderNodes(tree)) {
 		if (v == tree.root()) {
 			continue;
 		}
 		const uint32_t p = tree.parent(v);
-		labeled_above[v] = labels[p].empty() ? labeled_above[p] : p;
-		if (labels[v].empty()) {
-			continue;
-		}
-		group[v] = labeled_above[v] == kNone ? tree.root() : labeled_above[v];
+		group[v] = labels[p].empty() ? group[p] : p;
 		for (const auto &[rank, name] : labels[v]) {
 			const std::string &text = store.NameText(rank, name);
 			const std::string_view base = PolyphyleticBase(text, SuffixClass::kLetters);
@@ -661,6 +655,23 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 		}
 	}
 
+	// The error for the edge above x having no finite length, met choosing among `choices` for `name`
+	// at v; the choices are listed by name.
+	const auto bad_length = [&](uint32_t v, uint32_t x, size_t rank, NameId name, std::vector<NameId> choices) {
+		std::sort(choices.begin(), choices.end(),
+		          [&](NameId a, NameId b) { return store.NameText(rank, a) < store.NameText(rank, b); });
+		std::string listed;
+		for (const NameId choice : choices) {
+			listed += (listed.empty() ? "" : " or ") + RankedName(rank, store.NameText(rank, choice));
+		}
+		const auto &length = lengths[x];
+		return std::invalid_argument("RecoverPolyphyleticNames: choosing a name for " +
+		                             RankedName(rank, store.NameText(rank, name)) + " at node " + id_of(v) + " (" +
+		                             listed + ") needs the branch_length of node " + id_of(x) + ", which is " +
+		                             (!length               ? "NULL"
+		                              : std::isnan(*length) ? "NaN"
+		                                                    : "infinite"));
+	};
 	// The length of the path between v and s: the edges above each up to their lowest common
 	// ancestor, v's from v up, then s's from s up, summed as scikit-bio's TreeNode.distance sums them.
 	const auto distance = [&](uint32_t v, uint32_t s, size_t rank, NameId name, const std::vector<NameId> &choices) {
@@ -668,21 +679,10 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 		PythonSum total;
 		for (const uint32_t from : {v, s}) {
 			for (uint32_t x = from; x != lca; x = tree.parent(x)) {
-				const auto &length = lengths[x];
-				if (!length || !std::isfinite(*length)) {
-					std::string listed;
-					for (const NameId choice : choices) {
-						listed += (listed.empty() ? "" : " or ") + RankedName(rank, store.NameText(rank, choice));
-					}
-					throw std::invalid_argument("RecoverPolyphyleticNames: choosing a name for " +
-					                            RankedName(rank, store.NameText(rank, name)) + " at node " + id_of(v) +
-					                            " (" + listed + ") needs the branch_length of node " + id_of(x) +
-					                            ", which is " +
-					                            (!length               ? "NULL"
-					                             : std::isnan(*length) ? "NaN"
-					                                                   : "infinite"));
+				if (!lengths[x] || !std::isfinite(*lengths[x])) {
+					throw bad_length(v, x, rank, name, choices);
 				}
-				total.Add(*length);
+				total.Add(*lengths[x]);
 			}
 		}
 		return total.Result();
@@ -691,7 +691,8 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 	Recovery out;
 	out.labels = labels;
 	for (uint32_t v = 0; v < n; v++) {
-		if (group[v] == kNone) {
+		// The root has no candidates: every labeled node is below it.
+		if (v == tree.root()) {
 			continue;
 		}
 		for (size_t i = 0; i < labels[v].size(); i++) {
@@ -710,8 +711,6 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 			}
 			NameId best = choices.front();
 			if (choices.size() > 1) {
-				std::sort(choices.begin(), choices.end(),
-				          [&](NameId a, NameId b) { return store.NameText(rank, a) < store.NameText(rank, b); });
 				double best_distance = 0;
 				best = kMissingName;
 				for (const auto &[s, form] : candidates) {
@@ -968,7 +967,7 @@ LabelPart *PartAt(std::vector<LabelPart> &label, size_t rank) {
 } // namespace
 
 Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, const TreeIndex &tree) {
-	constexpr uint32_t kNone = UINT32_MAX;
+	constexpr uint32_t kNone = TreeIndex::NO_PARENT;
 	constexpr size_t kGenusRank = kSpeciesRank - 1;
 	// Per internal node, the nearest node on its path from the root, itself included, whose label
 	// holds a genus.
