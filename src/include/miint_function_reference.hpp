@@ -8,6 +8,17 @@ namespace miint::reference {
 // clang-format off
 inline constexpr char documentation_root[] = "https://the-miint.github.io/duckdb-miint";
 
+inline duckdb::FunctionDescription ena_accession_kind() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Classify an accession as a study, sample, run or experiment, as the ENA read functions do, without a request. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/insdc_ena/#ena-accession-kind";
+	doc.examples = {
+	    "SELECT ena_accession_kind('PRJEB11419');\n-- study"
+	};
+	return doc;
+}
+
 inline duckdb::FunctionDescription parse_gff_attributes() {
 	duckdb::FunctionDescription doc;
 	doc.description = "Parse a GFF3 attribute string into a map of keys to values. Full documentation: ";

@@ -24,6 +24,9 @@ struct ENATSVResult {
 // ResolvePortalBaseFromEnv(), so they depend on MIINT_ENA_PORTAL_URL_BASE.
 class ENAParser {
 public:
+	// The kind of a whole accession, following ENA's accession guide: a study, run or
+	// experiment prefix then digits, or SAMN/SAME/SAMD, an optional letter, then digits
+	// for a sample. Anything else, a bare prefix included, is UNKNOWN.
 	static ENAAccessionType DetectAccessionType(const std::string &accession);
 	static std::string QueryParamForAccessionType(ENAAccessionType type);
 

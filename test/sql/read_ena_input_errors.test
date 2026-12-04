@@ -19,6 +19,13 @@ SELECT * FROM read_ena('ERR1074767', result='invalid_type');
 ----
 read_ena: result must be one of: read_run, sample, study
 
+# An accession is spliced into the request's URL, so one holding a character that
+# could change the query is refused rather than sent.
+statement error
+SELECT * FROM read_ena('PRJEB11419,PRJNA1');
+----
+Invalid character in accession: 'PRJEB11419,PRJNA1'
+
 statement error
 SELECT * FROM read_ena_sequences('');
 ----

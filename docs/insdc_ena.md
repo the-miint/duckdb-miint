@@ -14,6 +14,7 @@ Both surfaces share the same accession types, the same authentication model (Web
     - [Attributes](#read-ena-attributes) - Submitter-defined sample attributes.
     - [Sequences](#read-ena-sequences) - Stream FASTA / FASTQ / SFF data into a `read_fastx` compatible schema.
     - [Searchable fields](#ena-searchable-fields) - List the fields ENA's Portal API can return for a result type.
+    - [Accession kind](#ena-accession-kind) - Classify an accession as a study, sample, run or experiment.
 - [Writing](#writing) - Detail on submitting data to ENA.
     - [Register](#register-secret) - Register your submission credentials.
     - [Attach](#attach-the-catalog) - Attach the ENA catalog.
@@ -67,7 +68,7 @@ SELECT * FROM read_ena('ERR1074767');
 
 **Parameters:**
 
-- `accession` (VARCHAR or VARCHAR[]): ENA/SRA accession(s). Supports study (PRJNA\*, PRJEB\*, ERP\*, SRP\*), sample (SAMN\*, SAME\*), run (SRR\*, ERR\*), and experiment (SRX\*, ERX\*) accessions.
+- `accession` (VARCHAR or VARCHAR[]): ENA/SRA/DDBJ accession(s). Supports study, sample, run, and experiment accessions, in the forms [ENA Accession Kind](#ena-accession-kind) lists.
 - `result` (VARCHAR, optional, default 'read_run'): ENA result type. One of: `read_run`, `sample`, `study`. When the accession type doesn't match the result type (e.g., run accession with `result='study'`), the accession is automatically resolved.
 - `fields` (VARCHAR, optional): Comma-separated list of ENA field names to return. If omitted, a sensible default set is used per result type.
 
@@ -81,7 +82,7 @@ SELECT * FROM read_ena('ERR1074767');
 **Behavior:**
 
 - Queries the ENA Portal API (`/search` endpoint) with `format=tsv`
-- Accession type is auto-detected from prefix and mapped to the appropriate query parameter
+- Each accession is searched for as the kind `ena_accession_kind` returns for it ([ENA Accession Kind](#ena-accession-kind)); a string it returns NULL for is still searched for, as an accession of any kind. A string holding a character other than a letter, digit, `_`, `-` or `.` is refused before any request
 - Cross-type resolution: e.g., a run accession with `result='study'` first resolves to the study accession, then queries the study
 - Rate-limited to ~3 requests/second per call, with retry on 429/500/502/503/504 (see [Reading](#reading) for the limit's scope and for an HTTP 200 that is retried too)
 - A list of run accessions with `result='read_run'` is searched up to 50 runs per request, so 11,000 runs take about 220 requests rather than 11,000. Rows come back in list order, the same rows as searching each accession alone; any other accession in the list is searched on its own
@@ -124,7 +125,7 @@ SELECT * FROM read_ena_attributes('ERR1074767');
 
 | Column | Type | Description |
 | --- | --- | --- |
-| `sample_accession` | VARCHAR | BioSample accession (SAMN\*/SAME\*) |
+| `sample_accession` | VARCHAR | BioSample accession (SAMN\*/SAME\*/SAMD\*) |
 | `tag` | VARCHAR | Attribute name as it appears in the sample XML (e.g., 'collection date', 'geographic location (country and/or sea)', custom fields, 'ENA-LAST-UPDATE') |
 | `value` | VARCHAR | Attribute value |
 
@@ -201,6 +202,36 @@ FROM ena_searchable_fields('sample')
 WHERE field_name = 'host_body_site';
 ```
 
+<!-- BEGIN REFERENCE: ena_accession_kind -->
+### ENA Accession Kind
+
+Classify an accession as a study, sample, run or experiment, as the ENA read functions do, without a request.
+
+The read functions classify each accession this way to choose how they query ENA's Portal; an accession passed as an argument has surrounding whitespace trimmed first. Call it first to check input before sending anything to ENA.
+
+```sql
+SELECT ena_accession_kind('PRJEB11419');
+-- study
+```
+
+**Parameters:**
+
+- `accession` (VARCHAR): The accession to classify.
+
+**Returns:** `VARCHAR`: `study`, `sample`, `run` or `experiment`, or NULL when the string is not an accession of one of these kinds.
+
+| Kind | Accepted form | Examples |
+| --- | --- | --- |
+| `study` | `PRJEB`, `PRJNA`, `PRJDB`, `ERP`, `SRP` or `DRP`, then digits | `PRJEB11419`, `PRJDB40364`, `SRP228341` |
+| `sample` | `SAME`, `SAMN` or `SAMD`, an optional upper-case letter, then digits | `SAMEA3610311`, `SAMN12329471`, `SAMD01818724` |
+| `run` | `ERR`, `SRR` or `DRR`, then digits | `ERR1074767`, `DRR274142` |
+| `experiment` | `ERX`, `SRX` or `DRX`, then digits | `ERX1154891`, `DRX000001` |
+
+The prefixes are ENA's (`E`), NCBI's (`S`, `N`) and DDBJ's (`D`), following ENA's [accession guide](https://ena-docs.readthedocs.io/en/latest/submit/general-guide/accessions.html). The whole string has to match, with the prefix in upper case: a bare prefix (`PRJEB`), a body that is not all digits (`PRJEBxyz`), two accessions in one string (`PRJEB11419,PRJNA1`) and an accession with surrounding whitespace each return NULL.
+
+NULL means the string is none of these four kinds, not that ENA has no record of it: other accession forms, such as a secondary sample accession (`ERS`, `SRS`, `DRS`), also return NULL, and `read_ena` still searches for them as accessions of any kind.
+<!-- END REFERENCE: ena_accession_kind -->
+
 ### Read ENA Sequences
 
 Stream FASTA/FASTQ sequence data from EBI/ENA with run, sample, and experiment accession columns. Returns data in the same schema as `read_fastx` plus accession metadata columns, enabling direct association of sequence data with project metadata. Supports mixed FASTA/FASTQ paired-end data (unlike `read_fastx` which rejects format mismatches).
@@ -242,9 +273,9 @@ Pass named parameters with arrow syntax (`name => value`). Because `read_ena_seq
 | `sequence2` | VARCHAR | Reverse read sequence (NULL for single-end) |
 | `qual1` | UTINYINT[] | Forward quality scores |
 | `qual2` | UTINYINT[] | Reverse quality scores (NULL for single-end) |
-| `run_accession` | VARCHAR | SRR/ERR run accession |
-| `sample_accession` | VARCHAR | SAMN/SAME BioSample accession |
-| `experiment_accession` | VARCHAR | SRX/ERX experiment accession |
+| `run_accession` | VARCHAR | SRR/ERR/DRR run accession |
+| `sample_accession` | VARCHAR | SAMN/SAME/SAMD BioSample accession |
+| `experiment_accession` | VARCHAR | SRX/ERX/DRX experiment accession |
 | `filepath` | VARCHAR, optional | HTTPS URL(s), or Aspera `host:/path`(s), the run was read from |
 
 **Behavior:**
