@@ -185,10 +185,6 @@ idx_t AutoWindowFeatures(Connection &conn, const std::string &table_quoted, cons
 unique_ptr<FunctionData> RypeIndexCreateTableFunction::Bind(ClientContext &context, TableFunctionBindInput &input,
                                                             vector<LogicalType> &return_types,
                                                             vector<Identifier> &names) {
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-	// RYpe sorts the index on a thread pool; without threads it panics, which aborts the process.
-	throw NotImplementedException("rype_index_create needs threads, which this WASM build does not have");
-#endif
 	auto data = make_uniq<Data>();
 
 	// Required positional parameters: chunk_table, output_path

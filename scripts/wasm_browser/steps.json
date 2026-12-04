@@ -173,6 +173,63 @@
     "expect": "query_a:subject_a,query_b:subject_b"
   },
   {
+    "name": "setup_rype_indexes",
+    "register": {
+      "test.ryxdi/manifest.toml": "rype/test.ryxdi/manifest.toml",
+      "test.ryxdi/buckets.parquet": "rype/test.ryxdi/buckets.parquet",
+      "test.ryxdi/inverted/shard.0.parquet": "rype/test.ryxdi/inverted/shard.0.parquet",
+      "test_numerator.ryxdi/manifest.toml": "rype/test_numerator.ryxdi/manifest.toml",
+      "test_numerator.ryxdi/buckets.parquet": "rype/test_numerator.ryxdi/buckets.parquet",
+      "test_numerator.ryxdi/inverted/shard.0.parquet": "rype/test_numerator.ryxdi/inverted/shard.0.parquet",
+      "test_denominator.ryxdi/manifest.toml": "rype/test_denominator.ryxdi/manifest.toml",
+      "test_denominator.ryxdi/buckets.parquet": "rype/test_denominator.ryxdi/buckets.parquet",
+      "test_denominator.ryxdi/inverted/shard.0.parquet": "rype/test_denominator.ryxdi/inverted/shard.0.parquet"
+    },
+    "sql": "SELECT count(*)::VARCHAR FROM glob('test*.ryxdi/**')",
+    "expect": "9"
+  },
+  {
+    "name": "setup_rype_queries",
+    "sql": "CREATE TABLE rype_queries AS SELECT read_id, sequence1 FROM read_fastx('{DATA}/rype/test_refs.fasta')"
+  },
+  {
+    "name": "rype_classify_registered",
+    "sql": "SELECT count(*) || ' hits, md5=' || md5(string_agg(read_id || ':' || bucket_name || '=' || score, ',' ORDER BY read_id, bucket_name)) FROM rype_classify('test.ryxdi', 'rype_queries', threshold := 0.05)",
+    "expect": "9 hits, md5=6d11199562a3c9efb9e35cff894d0208"
+  },
+  {
+    "name": "rype_log_ratio_registered",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(read_id || '=' || log_ratio, ',' ORDER BY read_id)) FROM rype_log_ratio('test_numerator.ryxdi', 'test_denominator.ryxdi', 'rype_queries')",
+    "expect": "3 rows, md5=a1d80c0eb4529284d9b217fae452b5a1"
+  },
+  {
+    "name": "setup_rype_short_reads",
+    "sql": "CREATE TABLE rype_short_reads AS SELECT read_id || '_' || i AS read_id, substr(sequence1, 1 + i * 100, 150) AS sequence1 FROM rype_queries, range(5) r(i)"
+  },
+  {
+    "name": "rype_filter_registered",
+    "sql": "SELECT count(*)::VARCHAR FROM rype_filter('rype_short_reads', 'test.ryxdi', 'miint_browser_check.mmi', threshold := 0.5)",
+    "expect": "9"
+  },
+  {
+    "name": "setup_rype_chunks",
+    "sql": "CREATE TABLE rype_chunks AS SELECT row_number() OVER ()::BIGINT AS feature_idx, 0::INTEGER AS chunk_index, sequence1 AS chunk_data FROM rype_queries"
+  },
+  {
+    "name": "setup_rype_mapping",
+    "sql": "CREATE TABLE rype_mapping AS SELECT row_number() OVER ()::BIGINT AS feature_idx, read_id AS bucket_name FROM rype_queries"
+  },
+  {
+    "name": "rype_index_create",
+    "sql": "SELECT status FROM rype_index_create('rype_chunks', 'miint_browser_check.ryxdi', mapping_table := 'rype_mapping', k := 16, w := 8)",
+    "expect": "ok"
+  },
+  {
+    "name": "rype_classify_created",
+    "sql": "SELECT count(*) || ' hits, md5=' || md5(string_agg(read_id || ':' || bucket_name || '=' || score, ',' ORDER BY read_id, bucket_name)) FROM rype_classify('miint_browser_check.ryxdi', 'rype_queries', threshold := 0.05)",
+    "expect": "9 hits, md5=6d11199562a3c9efb9e35cff894d0208"
+  },
+  {
     "name": "setup_ena_password_file",
     "sql": "COPY (SELECT 'not-a-real-password') TO 'miint_browser_check.pw' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\\x01')"
   },

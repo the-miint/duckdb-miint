@@ -1,5 +1,6 @@
 #include "remote_file_helper.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <random>
@@ -135,7 +136,10 @@ static std::string GenerateTempFileName() {
 	            (std::hash<std::thread::id> {}(std::this_thread::get_id()) * 2654435761ULL);
 	std::mt19937_64 rng(seed);
 	auto rand_val = rng();
-	return duckdb::StringUtil::Format("miint_%016llx.tmp", static_cast<unsigned long long>(rand_val));
+	// The clock alone repeats within a query in WASM, whose clock is coarse and which has one thread.
+	static std::atomic<uint64_t> calls {0};
+	return duckdb::StringUtil::Format("miint_%016llx_%llu.tmp", static_cast<unsigned long long>(rand_val),
+	                                  static_cast<unsigned long long>(calls++));
 }
 
 // A new temp path, for a file or a directory, on the file system the C library sees (`local_fs`).
