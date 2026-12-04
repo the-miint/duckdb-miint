@@ -338,6 +338,34 @@ TEST_CASE("TaxonomyStore reports the problem count and the first 10", "[taxonomy
 	CHECK(b12 < b11);
 }
 
+// Every problem a pass counts is a TaxonomyProblemsError, and no other error is. A caller points
+// the problems at taxonomy_violations, which lists them; it has no row for the store's other
+// errors, such as an empty bad-name token.
+TEST_CASE("TaxonomyStore throws its problems, and only them, as TaxonomyProblemsError", "[taxonomy_store]") {
+	SECTION("a row problem") {
+		const std::vector<TaxonomyRow> rows {Row("G1", {"A", " B"})};
+		CHECK_THROWS_AS(TaxonomyStore(rows), TaxonomyProblemsError);
+	}
+	SECTION("a name under two parents") {
+		const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B1", "C"}), Row("G2", {"A", "B2", "C"})};
+		CHECK_THROWS_AS(TaxonomyStore(rows), TaxonomyProblemsError);
+	}
+	SECTION("an empty bad-name token is another error") {
+		const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B"})};
+		bool problems = false;
+		bool other = false;
+		try {
+			TaxonomyStore store(rows, {""});
+		} catch (const TaxonomyProblemsError &) {
+			problems = true;
+		} catch (const std::invalid_argument &) {
+			other = true;
+		}
+		CHECK_FALSE(problems);
+		CHECK(other);
+	}
+}
+
 // --- FindRowViolations and FindMultipleParents --------------------------------------------
 //
 // The checks behind both TaxonomyStore's errors and taxonomy_violations' rows. A caller that

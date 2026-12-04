@@ -431,7 +431,7 @@ SELECT node_index, name, CASE WHEN node_index = 9 THEN NULL ELSE parent_index EN
 statement error
 SELECT * FROM tree_lineages('lt_two_roots');
 ----
-<REGEX>:.*tree_lineages: the tree 'lt_two_roots' cannot be.*
+<REGEX>:.*tree_lineages: the tree 'lt_two_roots' cannot be read: the tree has 2 roots; a tree has exactly one.*
 
 statement error
 SELECT * FROM tree_lineages(NULL);
