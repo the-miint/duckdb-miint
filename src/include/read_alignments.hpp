@@ -115,7 +115,7 @@ public:
 			}
 			const auto &path = filepaths[file_idx];
 			try {
-				if (miint::RemoteFileHelper::IsRemotePath(path)) {
+				if (miint::RemoteFileHelper::ReadThroughFileSystem(path)) {
 					auto hf = miint::hfile_duckdb_open(fs, path);
 					if (ref_lengths.has_value()) {
 						readers[file_idx] = std::make_unique<miint::SAMReader>(std::move(hf), path, ref_lengths.value(),

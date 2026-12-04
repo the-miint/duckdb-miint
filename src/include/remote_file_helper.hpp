@@ -43,12 +43,19 @@ public:
 	// DuckDB's file systems or refuses it. Plain paths and file:// URIs are local.
 	static bool IsRemotePath(const std::string &path);
 
+	// Whether a reader opens `path` through DuckDB's FileSystem because the C library (fopen, zlib,
+	// htslib, HDF5) cannot: a remote path, or in WASM any path. duckdb-wasm keeps its files (registered
+	// buffers, File handles, OPFS, COPY output) in its own file table, which Emscripten's C library
+	// file system does not see.
+	static bool ReadThroughFileSystem(const std::string &path);
+
 	// For local files only — returns path as-is with is_temp=false.
 	// Use the overload with FileSystem for remote paths.
 	static ResolvedFile ResolveToLocal(const std::string &path);
 
 #ifdef MIINT_STATIC_BUILD
-	// Download remote file to temp, return local path. Local paths returned as-is.
+	// Copy a file the C library cannot open (ReadThroughFileSystem) to a temp file it can, and return
+	// that path. Other paths are returned as-is.
 	static ResolvedFile ResolveToLocal(duckdb::FileSystem &fs, duckdb::ClientContext &context, const std::string &path);
 
 	// Resolve multiple paths

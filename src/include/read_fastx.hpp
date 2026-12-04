@@ -98,9 +98,9 @@ public:
 			if (readers[file_idx]) {
 				return; // Already opened
 			}
-			bool r1_remote = miint::RemoteFileHelper::IsRemotePath(sequence1_filepaths[file_idx]);
-			bool r2_remote =
-			    !sequence2_filepaths.empty() && miint::RemoteFileHelper::IsRemotePath(sequence2_filepaths[file_idx]);
+			bool r1_remote = miint::RemoteFileHelper::ReadThroughFileSystem(sequence1_filepaths[file_idx]);
+			bool r2_remote = !sequence2_filepaths.empty() &&
+			                 miint::RemoteFileHelper::ReadThroughFileSystem(sequence2_filepaths[file_idx]);
 
 			if (r1_remote || r2_remote) {
 				miint::DuckDBSeqStreamHandle s1(CreateDuckDBSeqStream(fs, sequence1_filepaths[file_idx]),

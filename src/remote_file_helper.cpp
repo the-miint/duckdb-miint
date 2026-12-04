@@ -80,6 +80,14 @@ bool RemoteFileHelper::IsRemotePath(const std::string &path) {
 	return false;
 }
 
+bool RemoteFileHelper::ReadThroughFileSystem(const std::string &path) {
+#ifdef __EMSCRIPTEN__
+	return true;
+#else
+	return IsRemotePath(path);
+#endif
+}
+
 ResolvedFile RemoteFileHelper::ResolveToLocal(const std::string &path) {
 	if (IsRemotePath(path)) {
 		throw std::runtime_error(
@@ -123,23 +131,32 @@ static std::string GenerateTempFileName() {
 
 ResolvedFile RemoteFileHelper::ResolveToLocal(duckdb::FileSystem &fs, duckdb::ClientContext &context,
                                               const std::string &path) {
-	if (!IsRemotePath(path)) {
+	if (!ReadThroughFileSystem(path)) {
 		return {path, false};
 	}
 
 	using duckdb::FileOpenFlags;
 	auto source = fs.OpenFile(path, FileOpenFlags(FileOpenFlags::FILE_FLAGS_READ));
 
+#ifdef __EMSCRIPTEN__
+	// The copy is for the C library, which sees the local file system (Emscripten's MEMFS), not `fs` or
+	// the temp_directory duckdb-wasm sets (js_buffer://tmp), both of which are duckdb-wasm's own.
+	auto local_fs = duckdb::FileSystem::CreateLocal();
+	auto &dest_fs = *local_fs;
+	const std::string temp_dir = "/tmp";
+#else
+	auto &dest_fs = fs;
 	auto temp_dir = GetTempDirectory(context);
+#endif
 	// DuckDB creates the temp directory lazily when the buffer manager spills;
 	// a pure-read workload may never trigger that path, so ensure it exists
 	// before we try to write. Recursive form handles user-configured nested
 	// paths (e.g. SET temp_directory = '/var/run/myapp/nested/tmp').
-	fs.CreateDirectoriesRecursive(temp_dir);
-	auto temp_path = fs.JoinPath(temp_dir, GenerateTempFileName());
+	dest_fs.CreateDirectoriesRecursive(temp_dir);
+	auto temp_path = dest_fs.JoinPath(temp_dir, GenerateTempFileName());
 
 	try {
-		auto dest = fs.OpenFile(
+		auto dest = dest_fs.OpenFile(
 		    temp_path, FileOpenFlags(FileOpenFlags::FILE_FLAGS_WRITE | FileOpenFlags::FILE_FLAGS_FILE_CREATE_NEW));
 
 		auto buffer = duckdb::unique_ptr<char[]>(new char[DOWNLOAD_BUFFER_SIZE]);

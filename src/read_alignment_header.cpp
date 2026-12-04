@@ -1,5 +1,6 @@
 #include "read_alignment_header.hpp"
 #include "SAMReader.hpp"
+#include "hfile_duckdb.hpp"
 #include "remote_file_helper.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -57,7 +58,16 @@ unique_ptr<GlobalTableFunctionState> ReadAlignmentHeaderTableFunction::InitGloba
 	// Raw htslib rather than SAMReader: SAMReader keeps its sam_hdr_t private with
 	// no accessor, and its require_references modes would reject a zero-@SQ header.
 	// This mirrors the header probe already in read_alignments.cpp.
-	miint::SAMFilePtr fp(sam_open(data.path.c_str(), "r"));
+	miint::SAMFilePtr fp;
+	if (miint::RemoteFileHelper::ReadThroughFileSystem(data.path)) {
+		auto hf = miint::hfile_duckdb_open(FileSystem::GetFileSystem(context), data.path);
+		fp.reset(hts_hopen(hf.get(), data.path.c_str(), "r"));
+		if (fp) {
+			(void)hf.release();
+		}
+	} else {
+		fp.reset(sam_open(data.path.c_str(), "r"));
+	}
 	if (!fp) {
 		throw IOException("Failed to open alignment file: " + data.path);
 	}
