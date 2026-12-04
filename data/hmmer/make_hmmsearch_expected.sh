@@ -1,0 +1,88 @@
+#!/bin/bash
+# Writes the expected values of test/sql/search_sequences_hmmsearch.test and
+# test/cpp/test_HmmerSearch.cpp: HMMER's own results for the tutorial's searches, run
+# on this directory's files.
+#
+# Usage: data/hmmer/make_hmmsearch_expected.sh <oracle_hmmsearch> <hmmsearch>
+#   <oracle_hmmsearch>  the parity oracle, built from ext/hmmer/miint/oracle_hmmsearch.c as
+#                       ext/hmmer/miint/README.md says
+#   <hmmsearch>         HMMER's hmmsearch, built from ext/hmmer
+# Run from the repository's root. Writes, in data/hmmer/:
+#   hmmsearch_oracle.tsv.gz   every run's rows from the oracle, at full precision: one row per
+#                             domain of each reported sequence, with the run's pair, name and
+#                             hmmsearch options in front. gzip -n, so the bytes depend only on
+#                             the rows.
+#   hmmsearch_<model>_<targets>.domtbl, .tbl
+#                             hmmsearch's --domtblout and --tblout for each pair's default
+#                             run, without the comment lines (which name paths and the date).
+#
+# The runs: each pair by default and once per search parameter, with the hmmsearch option
+# the parameter stands for. Then, on Pkinase against globins45 (where nothing passes the
+# filters by default), the three filter thresholds and the bias filter, from "loose" (all
+# three thresholds 0.5), with one threshold put back to its default, or the bias filter
+# off. A run hmmsearch refuses (a cutoff the model lacks) has no rows.
+set -euo pipefail
+ORACLE=$1
+HMMSEARCH=$2
+D=data/hmmer
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+for m in globins4 fn3 Pkinase; do gzip -dc "$D/$m.hmm.gz" > "$TMP/$m.hmm"; done
+
+PARAMETERS=(
+	"default|"
+	"z|-Z 1000"
+	"domain_z|--domZ 50"
+	"seed|--seed 7"
+	"max_evalue|-E 1e-60"
+	"min_bit_score|-T 200"
+	"include_max_evalue|--incE 1e-64"
+	"include_min_bit_score|--incT 210"
+	"cutoff_gathering|--cut_ga"
+	"cutoff_trusted|--cut_tc"
+	"cutoff_noise|--cut_nc"
+	"max_sensitivity|--max"
+	"msv_threshold|--F1 0.001"
+	"viterbi_threshold|--F2 1e-30"
+	"forward_threshold|--F3 1e-60"
+	"bias_filter|--nobias"
+	"null2|--nonull2"
+)
+FILTERS=(
+	"default|"
+	"max_sensitivity|--max"
+	"loose|--F1 0.5 --F2 0.5 --F3 0.5"
+	"loose_msv_default|--F2 0.5 --F3 0.5"
+	"loose_viterbi_default|--F1 0.5 --F3 0.5"
+	"loose_forward_default|--F1 0.5 --F2 0.5"
+	"loose_no_bias_filter|--F1 0.5 --F2 0.5 --F3 0.5 --nobias"
+)
+
+HEADER=""
+: > "$TMP/rows.tsv"
+run() { # <model> <targets> <run name> <options>
+	local model=$1 targets=$2 name=$3 options=$4 out
+	out="$TMP/run.tsv"
+	# shellcheck disable=SC2086 # the options are words
+	if "$ORACLE" $options "$TMP/$model.hmm" "$D/$targets.fa" > "$out" 2> "$TMP/run.err"; then
+		if [ -z "$HEADER" ]; then HEADER=$(head -1 "$out"); fi
+		tail -n +2 "$out" | awk -v p="$model-$targets" -v r="$name" -v o="$options" \
+			'BEGIN { OFS = "\t" } { print p, r, o, $0 }' >> "$TMP/rows.tsv"
+	else
+		grep -q 'unavailable on model' "$TMP/run.err" # the only refusal expected
+	fi
+}
+for pair in globins4:globins45 fn3:7LESS_DROME Pkinase:7LESS_DROME; do
+	for p in "${PARAMETERS[@]}"; do run "${pair%%:*}" "${pair#*:}" "${p%%|*}" "${p#*|}"; done
+done
+for p in "${FILTERS[@]}"; do run Pkinase globins45 "${p%%|*}" "${p#*|}"; done
+
+{ printf 'pair\trun\toptions\t%s\n' "$HEADER"; cat "$TMP/rows.tsv"; } | gzip -n -9 > "$D/hmmsearch_oracle.tsv.gz"
+
+for pair in globins4:globins45 fn3:7LESS_DROME Pkinase:7LESS_DROME; do
+	model=${pair%%:*} targets=${pair#*:}
+	"$HMMSEARCH" --noali -o /dev/null --tblout "$TMP/tbl" --domtblout "$TMP/domtbl" "$TMP/$model.hmm" "$D/$targets.fa"
+	grep -v '^#' "$TMP/domtbl" > "$D/hmmsearch_${model}_${targets}.domtbl"
+	grep -v '^#' "$TMP/tbl" > "$D/hmmsearch_${model}_${targets}.tbl"
+done

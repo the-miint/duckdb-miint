@@ -9,6 +9,8 @@ value is what the fork's `hmmconvert` prints for the same file.
 A search's expected values come from the fork's parity oracle, `ext/hmmer/miint/oracle_hmmsearch.c`, run on
 these files. It runs `hmmsearch`'s pipeline and prints every domain at full precision. The fork's
 `miint/README.md`, under "Building the parity oracle", says how to build it.
+`make_hmmsearch_expected.sh` writes the search's expected-value files below from the oracle and the fork's
+`hmmsearch`; its header says how to run it.
 
 ## Licence and attribution
 
@@ -40,6 +42,8 @@ source byte for byte.
 | `ecori.hmm2` | `testsuite/i15-hmmconvert.pl`, the `h2_nt_file` here-document | `ecori`: HMMER2.0, nucleic (DNA to HMMER 3). Plain, for the same reason as `XYPPX.hmm` |
 | `globins45.fa` | `tutorial/globins45.fa` | 45 globin sequences, FASTA: the targets the tutorial searches with `globins4` |
 | `7LESS_DROME.fa` | `tutorial/7LESS_DROME`, converted | `7LESS_DROME`, the Drosophila sevenless protein (UniProt P13368), 2554 residues: the target the tutorial searches with `fn3` and `Pkinase`. Converted from UniProt text to FASTA with the fork's `esl-reformat fasta` |
+| `hmmsearch_oracle.tsv.gz` | written by `make_hmmsearch_expected.sh` | The oracle's rows for the tutorial's searches (globins4 against `globins45.fa`; fn3 and Pkinase against `7LESS_DROME.fa`), by default and once per `hmmsearch` option a search parameter stands for, and Pkinase against `globins45.fa` with the filter options. Each row is a domain of a reported sequence, after the run's pair, name and options |
+| `hmmsearch_globins4_globins45.domtbl`, `.tbl`; `hmmsearch_fn3_7LESS_DROME.domtbl`, `.tbl`; `hmmsearch_Pkinase_7LESS_DROME.domtbl`, `.tbl` | written by `make_hmmsearch_expected.sh` | The fork's `hmmsearch --domtblout` and `--tblout` for each tutorial pair, by default, without their comment lines (which name paths and the date) |
 
 `ecori.hmm2` was extracted with
 
