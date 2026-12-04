@@ -14,7 +14,7 @@ Five embedding categories:
 | Flag | Default | Auto-disabled when |
 |---|---|---|
 | `MIINT_ENABLE_CURL` | ON | Apple (vsearch/OpenSSL `MD5_*`/`SHA1_*` symbol clash), Emscripten (no network stack, and a loadable extension is a wasm *side module*, so undefined `curl_*` symbols become imports duckdb-wasm cannot supply — they trap when **called**, not at load). Also soft-disabled when neither the vcpkg CONFIG package nor the system `FindCURL` module locates libcurl, so the no-vcpkg tidy lane still configures. |
-| `MIINT_ENABLE_HDF5` | ON | Emscripten (C++ static class members become unresolvable GOT.mem imports in WASM) |
+| `MIINT_ENABLE_HDF5` | ON | — (zlib-only under Emscripten) |
 | `MIINT_ENABLE_MAFFT` | ON | Windows (uses `mkdtemp` and other POSIX APIs; segfaults on MinGW), Emscripten (local arrays sized by `M` = 500000 give 2–4 MB stack frames; duckdb-wasm's stack is 1 MB with no guard page, so they corrupt the heap) |
 | `MIINT_ENABLE_ABPOA` | ON | Windows (POSIX APIs) |
 | `MIINT_ENABLE_VSEARCH` | ON | Windows (autotools build not supported) |
