@@ -81,7 +81,7 @@ Float tags (`f`) accept `nan`, `inf`, and `infinity` in any case with an optiona
 
 #### PAF paths, compression, and parallel reads
 
-A glob's matches are sorted alphabetically. Lists contain literal paths. The reader decompresses gzip files, including multi-member (bgzip) files, and opens remote paths such as `s3://` and `https://` through DuckDB's file system. Files can be read in parallel, with one thread per file. Empty files return zero rows. PAF input must be a file path, glob, or list of paths.
+A glob's matches are sorted alphabetically. Lists contain literal paths. The reader decompresses gzip files, including multi-member (bgzip) files, and opens remote paths such as `s3://` and `https://` through DuckDB's file system. Files are read in parallel, one thread per file, up to DuckDB's `threads` setting. Rows come out in groups of up to 2,048 records, closed early once a group's lines reach 16 MiB. Under the default `preserve_insertion_order`, the output order, file by file and each file's records in line order, and the memory it costs to keep that order while reading several files, are as for `read_fastx` ([Memory and parallel reads](#memory-and-parallel-reads)), with this fixed cap in place of `max_batch_bytes`. Empty files return zero rows. PAF input must be a file path, glob, or list of paths.
 
 #### Malformed PAF records
 

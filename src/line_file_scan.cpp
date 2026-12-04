@@ -24,6 +24,7 @@ unique_ptr<FunctionData> BindLineScan(ClientContext &context, TableFunctionBindI
 		}
 	}
 	RequireLocalFilesExist(fs, data->file_paths);
+	ScanBatchIndex::KeepForSeveralFiles(input.table_function, data->file_paths.size());
 	data->include_filepath = ParseIncludeFilepathParameter(input.named_parameters);
 	if (data->include_filepath) {
 		names.emplace_back("filepath");
@@ -35,9 +36,7 @@ unique_ptr<FunctionData> BindLineScan(ClientContext &context, TableFunctionBindI
 namespace {
 
 unique_ptr<GlobalTableFunctionState> InitLineScanGlobal(ClientContext &context, TableFunctionInitInput &input) {
-	auto &data = input.bind_data->Cast<LineScanData>();
-	idx_t threads = std::max<idx_t>(1, data.file_paths.size());
-	return make_uniq<LineScanGlobalState>(threads);
+	return make_uniq<LineScanGlobalState>(input.bind_data->Cast<LineScanData>().file_paths.size());
 }
 
 // 50 bytes a line is shorter than typical PAF and GFA records, so the estimate errs high, as
@@ -54,6 +53,7 @@ TableFunction MakeLineScanFunction(const std::string &name, table_function_t exe
 	TableFunction tf(Identifier(name), {LogicalType::ANY}, execute, bind, InitLineScanGlobal, init_local);
 	AddNamedParameter(tf, "include_filepath", LogicalType::BOOLEAN);
 	tf.cardinality = LineScanCardinality;
+	tf.get_partition_data = GetLineScanPartitionData;
 	return tf;
 }
 
@@ -80,7 +80,24 @@ bool ClaimNextFile(ClientContext &context, const LineScanData &data, LineScanGlo
 		idx = global.next_file_idx++;
 	}
 	local.file = make_uniq<LineFile>(FileSystem::GetFileSystem(context), data.file_paths[idx], data.function_name);
+	local.current_file_idx = idx;
+	local.file_chunks = 0;
 	return true;
+}
+
+void FinishLineScanChunk(const LineScanData &data, const LineScanGlobalState &global, LineScanLocalState &local,
+                         DataChunk &output, idx_t rows) {
+	if (rows > 0) {
+		local.batch_index = ScanBatchIndex::Index(local.current_file_idx, local.file_chunks++, global.batch_stride);
+		if (data.include_filepath) {
+			SetResultVectorFilepath(output.data[output.ColumnCount() - 1], data.file_paths[local.current_file_idx]);
+		}
+	}
+	output.SetChildCardinality(rows);
+}
+
+OperatorPartitionData GetLineScanPartitionData(ClientContext &context, TableFunctionGetPartitionInput &input) {
+	return ScanBatchIndex::PartitionData(input, input.local_state->Cast<LineScanLocalState>().batch_index);
 }
 
 void SetString(Vector &vec, idx_t row, const std::string &value) {
