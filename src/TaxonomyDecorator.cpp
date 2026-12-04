@@ -629,7 +629,8 @@ DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store
 namespace {
 // A sum of doubles in the order they are added, as Python's sum() of floats is since 3.12, which
 // scikit-bio's TreeNode.distance uses: Neumaier's compensated summation, the compensation added once
-// at the end (CPython's builtin_sum_impl).
+// at the end when it is finite. It follows CPython's builtin_sum_impl (Python/bltinmodule.c at
+// v3.12.0, PSF License; see THIRD_PARTY_LICENSES.md, "CPython").
 class PythonSum {
 public:
 	void Add(double x) {
