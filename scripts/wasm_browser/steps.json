@@ -45,6 +45,62 @@
     "expect": "67 cells, sum=454.0, md5=9d31aa4883fa8570921e614042e8c3f7"
   },
   {
+    "name": "biom_write",
+    "sql": "COPY counts TO 'miint_browser_check.biom' (FORMAT BIOM)"
+  },
+  {
+    "name": "biom_read_back",
+    "sql": "SELECT count(*) || ' cells, sum=' || sum(value) || ', md5=' || md5(string_agg(sample_id || '|' || feature_id || '|' || value::VARCHAR, ',' ORDER BY sample_id, feature_id)) FROM read_biom('miint_browser_check.biom')",
+    "expect": "67 cells, sum=454.0, md5=9d31aa4883fa8570921e614042e8c3f7"
+  },
+  {
+    "name": "biom_read_http",
+    "sql": "SELECT count(*) || ' cells, sum=' || sum(value) || ', md5=' || md5(string_agg(sample_id || '|' || feature_id || '|' || value::VARCHAR, ',' ORDER BY sample_id, feature_id)) FROM read_biom('{DATA}/biom/test.biom')",
+    "expect": "15 cells, sum=27.0, md5=64e0721e1b58e5dacb647381210aea06"
+  },
+  {
+    "name": "sff_read_http",
+    "sql": "SELECT count(*) || ' reads, md5=' || md5(string_agg(read_id || '|' || sequence1, ',' ORDER BY read_id)) FROM read_sequences_sff('{DATA}/sff/basic_2reads.sff')",
+    "expect": "2 reads, md5=f00e11eedfac18d16ceac39fe84457af"
+  },
+  {
+    "name": "setup_sam",
+    "sql": "COPY (SELECT rtrim(content, chr(10)) FROM read_text('{DATA}/sam/foo_with_seqqual.sam')) TO 'miint_browser_check.sam' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\\x01')"
+  },
+  {
+    "name": "read_alignments_local",
+    "sql": "SELECT count(*) || ' records, md5=' || md5(string_agg(read_id || '|' || reference || '|' || position, ',' ORDER BY read_id, reference, position)) FROM read_alignments('miint_browser_check.sam')",
+    "expect": "5 records, md5=ea3e59828acb40c81a9b43fe4713d373"
+  },
+  {
+    "name": "read_sequences_sam_local",
+    "sql": "SELECT count(*) || ' reads, md5=' || md5(string_agg(read_id || '|' || sequence1, ',' ORDER BY read_id, sequence1)) FROM read_sequences_sam('miint_browser_check.sam')",
+    "expect": "5 reads, md5=751bdd4143375187f793080ef31a6cfd"
+  },
+  {
+    "name": "read_alignment_header_local",
+    "sql": "SELECT string_agg(reference || ':' || length, ',' ORDER BY tid) FROM read_alignment_header('miint_browser_check.sam')",
+    "expect": "chr1:100,chr2:200"
+  },
+  {
+    "name": "fastq_write",
+    "sql": "COPY (SELECT read_id, sequence1, qual1 FROM read_fastx('{DATA}/fastq/ela_mixed_anchors.fq')) TO 'miint_browser_check.fq' (FORMAT FASTQ)"
+  },
+  {
+    "name": "fastq_read_back",
+    "sql": "SELECT count(*) || ' reads, md5=' || md5(string_agg(read_id || '|' || sequence1 || '|' || qual1::VARCHAR, ',' ORDER BY read_id)) FROM read_fastx('miint_browser_check.fq')",
+    "expect": "5 reads, md5=c616c2ebdc20c85a684ea9149a66cebf"
+  },
+  {
+    "name": "fastq_gz_write",
+    "sql": "COPY (SELECT read_id, sequence1, qual1 FROM read_fastx('{DATA}/fastq/ela_mixed_anchors.fq')) TO 'miint_browser_check.fq.gz' (FORMAT FASTQ, COMPRESSION GZIP)"
+  },
+  {
+    "name": "fastq_gz_read_back",
+    "sql": "SELECT count(*) || ' reads, md5=' || md5(string_agg(read_id || '|' || sequence1 || '|' || qual1::VARCHAR, ',' ORDER BY read_id)) FROM read_fastx('miint_browser_check.fq.gz')",
+    "expect": "5 reads, md5=c616c2ebdc20c85a684ea9149a66cebf"
+  },
+  {
     "name": "fit_classifier",
     "sql": "CREATE TABLE m AS SELECT * FROM fit_classifier('counts', 'meta', n_estimators := 25, random_state := 7, name := 'm')"
   },
