@@ -36,6 +36,8 @@ Every metadata request miint sends to ENA's Portal, Browser XML and Reports APIs
 
 The waits between those retries, 1, 2 and 4 s, and between a Webin submission's, end at Ctrl-C or `max_execution_time`, and the query fails, in the two cases above as well. DuckDB retries a GET answered 429 or 503 itself before miint sees it, for about a minute with its default settings, and Ctrl-C does not end that wait; [Working with NCBI](insdc_ncbi.md#requests-waits-and-where-they-go) says how to change it.
 
+Each function call paces its own Portal and Browser XML requests to about 3 per second. The limit is per call, not per process: calls running at the same time, in one query or in several, each send up to about 3 requests per second, so a caller running N of them at once can reach about 3N against ENA.
+
 A an example read pattern joins a study's metadata with its sequence data:
 
 ```sql
@@ -81,7 +83,7 @@ SELECT * FROM read_ena('ERR1074767');
 - Queries the ENA Portal API (`/search` endpoint) with `format=tsv`
 - Accession type is auto-detected from prefix and mapped to the appropriate query parameter
 - Cross-type resolution: e.g., a run accession with `result='study'` first resolves to the study accession, then queries the study
-- Rate-limited to ~3 requests/second with retry on 429/500/502/503/504 (see [Reading](#reading) for an HTTP 200 that is retried too)
+- Rate-limited to ~3 requests/second per call, with retry on 429/500/502/503/504 (see [Reading](#reading) for the limit's scope and for an HTTP 200 that is retried too)
 - A list of run accessions with `result='read_run'` is searched up to 50 runs per request, so 11,000 runs take about 220 requests rather than 11,000. Rows come back in list order, the same rows as searching each accession alone; any other accession in the list is searched on its own
 
 **Examples:**

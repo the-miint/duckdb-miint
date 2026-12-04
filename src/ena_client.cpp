@@ -30,7 +30,7 @@ void ENAClient::RespectRateLimit() {
 // Shared GET retry loop. Caller supplies a pre-built HTTPHeaders (empty for
 // the unauthenticated path, with an Authorization: Basic header for the
 // authenticated path). Caller also handles rate-limiting — the public read
-// path needs the global 3 req/s cap, but the authenticated submission path
+// path needs the 3 req/s cap, but the authenticated submission path
 // is bursty and runs against the user's own account, so it bypasses.
 std::string ENAClient::ExecuteGet(const std::string &url, duckdb::HTTPHeaders &headers, const char *failure_label) {
 	auto &http_util = duckdb::HTTPUtil::Get(db);

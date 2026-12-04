@@ -183,7 +183,7 @@ unique_ptr<FunctionData> ReadENASequencesTableFunction::Bind(ClientContext &cont
 	data->verify_md5 = verify_md5;
 	if (deferred) {
 		// Per-bind cache + ENAClient: metadata lookups across outer rows dedupe
-		// and the ENAClient's rate limiter (~3 req/sec) throttles globally.
+		// and the ENAClient's rate limiter (~3 req/sec) throttles across this call's outer rows.
 		// Capacity 256 matches the eager-resolve ResolveRuns helper.
 		data->resolver_cache = std::make_unique<miint::ENAResolverCache>(256);
 		data->lateral_client = std::make_unique<miint::ENAClient>(context);
@@ -635,7 +635,7 @@ OperatorResultType ReadENASequencesTableFunction::ExecuteInOut(ExecutionContext 
 
 		// Resolve against the bind-owned cache using the bind-owned ENAClient.
 		// Sharing the client across outer rows means its ~3 req/sec rate
-		// limiter actually throttles globally (not per-row), and parallel
+		// limiter throttles across this call's outer rows (not per row), and parallel
 		// LocalStates serialize on the client's internal mutex.
 		miint::ENAFetcher fetcher = [&bind_data](const std::string &url) {
 			return bind_data.lateral_client->FetchURL(url);
