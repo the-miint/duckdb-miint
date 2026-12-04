@@ -120,42 +120,71 @@ add_library(
   ${HMMER_DIR}/src/emit.c
   ${HMMER_DIR}/src/errors.c
   ${HMMER_DIR}/src/evalues.c
+  ${HMMER_DIR}/src/fm_alphabet.c
+  ${HMMER_DIR}/src/fm_general.c
+  ${HMMER_DIR}/src/fm_sse.c
+  ${HMMER_DIR}/src/fm_ssv.c
+  ${HMMER_DIR}/src/generic_decoding.c
   ${HMMER_DIR}/src/generic_fwdback.c
+  ${HMMER_DIR}/src/generic_optacc.c
   ${HMMER_DIR}/src/hmmer.c
   ${HMMER_DIR}/src/logsum.c
   ${HMMER_DIR}/src/modelconfig.c
   ${HMMER_DIR}/src/modelstats.c
+  ${HMMER_DIR}/src/p7_alidisplay.c
   ${HMMER_DIR}/src/p7_bg.c
+  ${HMMER_DIR}/src/p7_domain.c
+  ${HMMER_DIR}/src/p7_domaindef.c
   ${HMMER_DIR}/src/p7_gmx.c
+  ${HMMER_DIR}/src/p7_hit.c
   ${HMMER_DIR}/src/p7_hmm.c
   ${HMMER_DIR}/src/p7_hmmfile.c
   ${HMMER_DIR}/src/p7_hmmwindow.c
+  ${HMMER_DIR}/src/p7_pipeline.c
   ${HMMER_DIR}/src/p7_profile.c
+  ${HMMER_DIR}/src/p7_scoredata.c
+  ${HMMER_DIR}/src/p7_spensemble.c
+  ${HMMER_DIR}/src/p7_tophits.c
   ${HMMER_DIR}/src/p7_trace.c
+  ${HMMER_DIR}/src/tracealign.c
+  ${HMMER_IMPL_DIR}/decoding.c
   ${HMMER_IMPL_DIR}/fwdback.c
+  ${HMMER_IMPL_DIR}/io.c
   ${HMMER_IMPL_DIR}/msvfilter.c
+  ${HMMER_IMPL_DIR}/null2.c
+  ${HMMER_IMPL_DIR}/optacc.c
   ${HMMER_IMPL_DIR}/p7_omx.c
   ${HMMER_IMPL_DIR}/p7_oprofile.c
   ${HMMER_IMPL_DIR}/ssvfilter.c
+  ${HMMER_IMPL_DIR}/stotrace.c
   ${HMMER_IMPL_DIR}/vitfilter.c
   ${EASEL_DIR}/easel.c
   ${EASEL_DIR}/esl_alphabet.c
   ${EASEL_DIR}/esl_arr2.c
+  ${EASEL_DIR}/esl_arr3.c
+  ${EASEL_DIR}/esl_bitfield.c
+  ${EASEL_DIR}/esl_cluster.c
   ${EASEL_DIR}/esl_dirichlet.c
+  ${EASEL_DIR}/esl_exponential.c
   ${EASEL_DIR}/esl_fileparser.c
   ${EASEL_DIR}/esl_getopts.c
   ${EASEL_DIR}/esl_gumbel.c
   ${EASEL_DIR}/esl_hmm.c
+  ${EASEL_DIR}/esl_keyhash.c
   ${EASEL_DIR}/esl_mem.c
   ${EASEL_DIR}/esl_minimizer.c
+  ${EASEL_DIR}/esl_msa.c
   ${EASEL_DIR}/esl_rand64.c
   ${EASEL_DIR}/esl_random.c
   ${EASEL_DIR}/esl_randomseq.c
   ${EASEL_DIR}/esl_sq.c
   ${EASEL_DIR}/esl_${HMMER_SIMD}.c
   ${EASEL_DIR}/esl_ssi.c
+  ${EASEL_DIR}/esl_stack.c
   ${EASEL_DIR}/esl_stats.c
-  ${EASEL_DIR}/esl_vectorops.c)
+  ${EASEL_DIR}/esl_stopwatch.c
+  ${EASEL_DIR}/esl_vectorops.c
+  ${EASEL_DIR}/esl_wuss.c)
 set_target_properties(hmmer PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # The generated headers first. HMMER's headers include <p7_config.h> with angle
 # brackets, so the include path decides which copy they get.
@@ -189,8 +218,8 @@ endif()
 miint_git_version(HMMER ext/hmmer)
 miint_git_version(EASEL ext/hmmer/easel)
 list(APPEND MIINT_DEFINITIONS MIINT_HAS_HMMER)
-list(APPEND MIINT_EXTENSION_SOURCES src/HmmerProfile.cpp src/read_hmm.cpp
-     src/search_sequences_hmmsearch.cpp)
+list(APPEND MIINT_EXTENSION_SOURCES src/HmmerProfile.cpp src/HmmerModel.cpp src/HmmerSearch.cpp
+     src/read_hmm.cpp src/search_sequences_hmmsearch.cpp)
 list(APPEND MIINT_TEST_SOURCES src/HmmerProfile.cpp src/HmmerModel.cpp src/HmmerSearch.cpp
      test/cpp/test_HmmerConfig.cpp test/cpp/test_HmmerProfile.cpp
      test/cpp/test_HmmerModel.cpp test/cpp/test_HmmerSearch.cpp)

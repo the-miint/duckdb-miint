@@ -60,7 +60,8 @@ void CheckSearchOptions(const SearchOptions &options);
 // One row of a search: a domain of a sequence the search reports, with that
 // sequence's values (repeated on each of its domains). Every interval is
 // 1-based and half-open; hmm_ marks one on the model, the rest are on the
-// sequence.
+// sequence. A domain whose alignment duplicates another's (HMMER's bug h74),
+// which HMMER leaves out of its reports, has no row.
 struct DomainHit {
 	size_t model; // the model's index in its SearchModels
 	double sequence_bit_score;
@@ -69,7 +70,7 @@ struct DomainHit {
 	double sequence_pvalue;
 	double sequence_evalue; // the P-value times Z
 	bool sequence_included;
-	int32_t domain_count; // the domains HMMER defined in the sequence
+	int32_t domain_count; // the domains HMMER defined in the sequence, less any duplicate (below)
 	int32_t domain_index; // 1..domain_count, in HMMER's order
 	double domain_bit_score;
 	double domain_bias; // in bits
@@ -112,15 +113,21 @@ private:
 };
 
 // A sequence a search can't take. what() continues "sequence '<read_id>' ...":
-// "is empty", or "has '1' at position 4, not a residue of alphabet amino".
+// "is empty", "has '1' at position 4, not a residue of alphabet amino", or, past
+// the 100000 residues HMMER's search takes, "has 100001 residues; ...".
+//
+// The residues are those hmmsearch's FASTA reader takes: each symbol of the
+// alphabet or a synonym of one, in either case, and '*', but not the gap '-'.
+// Whitespace, which that reader skips, is refused, so that every position of a
+// hit is a position in the sequence given.
 class SequenceError : public std::runtime_error {
 public:
 	explicit SequenceError(const std::string &message) : std::runtime_error(message) {
 	}
 };
 
-// One thread's search: its own copies of the models' profiles, and a HMMER
-// pipeline for each.
+// One thread's search: its own copies of the models' profiles (each a clone,
+// which shares the model's scores), and one HMMER pipeline.
 class Searcher {
 public:
 	explicit Searcher(const SearchModels &models);
@@ -130,9 +137,9 @@ public:
 
 	// Searches one sequence against every model. Appends a DomainHit for each
 	// domain of each model that reports the sequence, model by model, in HMMER's
-	// order of the domains. Throws SequenceError for an empty sequence, or a
-	// character that isn't a residue of the models' alphabet, and std::bad_alloc
-	// when HMMER runs out of memory.
+	// order of the domains. Throws SequenceError for a sequence it can't take,
+	// std::bad_alloc when HMMER runs out of memory, and std::runtime_error when
+	// HMMER's search fails otherwise. With no models, it does nothing.
 	void Search(std::string_view sequence, std::vector<DomainHit> &hits);
 
 private:

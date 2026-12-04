@@ -29,6 +29,9 @@ public:
 	                                                     GlobalTableFunctionState *global_state);
 	static void Execute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 
+	// The type of read_hmm's column <name>. Throws InternalException if it has none.
+	static LogicalType ColumnType(const std::string &name);
+
 	static void Register(ExtensionLoader &loader);
 };
 
