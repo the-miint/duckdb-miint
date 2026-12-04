@@ -318,8 +318,7 @@ static string GetCurrentTimestamp() {
 	return oss.str();
 }
 
-// A fixed-length string type needs a size of at least 1, so an empty value (an ID '' or GENERATED_BY '') gets 1
-// byte and reads back empty.
+// A fixed-length string type needs a size of at least 1, so an empty value gets 1 byte and reads back empty.
 static void WriteScalarStringAttribute(H5::Group &group, const string &name, const string &value) {
 	H5::StrType type(H5::PredType::C_S1, std::max<size_t>(value.size(), 1));
 	H5::Attribute attribute = group.createAttribute(name, type, H5::DataSpace(H5S_SCALAR));

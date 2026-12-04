@@ -241,8 +241,8 @@ Feature1	Sample1	1.0
 Feature1	Sample2	2.0
 Feature2	Sample1	3.0
 
-# An empty ID or GENERATED_BY is written as an empty attribute (test_CopyBiomRootAttributes.cpp reads them),
-# and a NULL one is refused
+# An empty ID or GENERATED_BY is written, as an empty attribute (read_biom does not return root attributes; a C++
+# test reads them with HDF5), and a NULL one is refused
 statement ok
 COPY (SELECT feature_id, sample_id, value FROM test_biom_basic)
 TO '{TEST_DIR}/empty_id.biom' (FORMAT BIOM, ID '', GENERATED_BY '');

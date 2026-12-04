@@ -520,7 +520,7 @@ A target file that already exists is refused, and so is one made between `PREPAR
 - `ID` (default: 'No Table ID'): Custom table identifier for BIOM metadata
 - `GENERATED_BY` (default: 'miint'): Tool/version string for provenance tracking
 
-`ID` and `GENERATED_BY` may be empty (`ID ''`), which writes an empty attribute. `biom validate-table` accepts an empty `ID` but refuses a file whose `GENERATED_BY` is empty. A NULL one is refused, as for every option.
+`ID` and `GENERATED_BY` may be empty (`ID ''`), which writes an empty attribute.
 
 **Behavior:**
 
