@@ -264,6 +264,7 @@ list(
   src/deblur.cpp
   src/deblur_table_function.cpp
   src/duckdb_seq_stream.cpp
+  src/ena_accession_kind.cpp
   src/ena_alias_check.cpp
   src/ena_checklist.cpp
   src/ena_client.cpp

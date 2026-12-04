@@ -77,7 +77,9 @@ inline std::string BuildBasicAuthHeader(const std::string &user, const std::stri
 // HTTP client for EBI/ENA APIs.
 // For parsing utilities, use ENAParser directly (ena_parser.hpp).
 //
-// Rate Limiting: ~3 requests/second (no API key required)
+// Rate Limiting: ~3 requests/second (no API key required), per instance, not per
+// process: each function call constructs its own client, so calls running at the
+// same time each get the full rate.
 // Retry: HTTP 429, 500, 502, 503, 504 with exponential backoff; GETs also retry
 // an HTTP 200 that IsIncompleteResult flags
 class ENAClient {

@@ -14,6 +14,7 @@ Both surfaces share the same accession types, the same authentication model (Web
     - [Attributes](#read-ena-attributes) - Submitter-defined sample attributes.
     - [Sequences](#read-ena-sequences) - Stream FASTA / FASTQ / SFF data into a `read_fastx` compatible schema.
     - [Searchable fields](#ena-searchable-fields) - List the fields ENA's Portal API can return for a result type.
+    - [Accession kind](#ena-accession-kind) - Classify an accession as a study, sample, run or experiment.
 - [Writing](#writing) - Detail on submitting data to ENA.
     - [Register](#register-secret) - Register your submission credentials.
     - [Attach](#attach-the-catalog) - Attach the ENA catalog.
@@ -35,6 +36,8 @@ Read paths target ENA's [Portal API](https://www.ebi.ac.uk/ena/portal/api/), [Br
 Every metadata request miint sends to ENA's Portal, Browser XML and Reports APIs, whether from a read or from the checks an `INSERT` makes first, is retried with backoff on HTTP 429, 500, 502, 503 and 504. The Portal API sometimes answers HTTP 200 with `ERROR occurred. Not all results may have been written.` in place of the results; that response is retried the same way. If the last retry gets it too, the query fails instead of returning a partial result, with two exceptions: a `LATERAL` call to `read_ena_sequences` skips that accession with a warning in `miint_warnings()`, and `INSERT INTO ena.samples` skips its client-side checklist check, leaving validation to Webin.
 
 The waits between those retries, 1, 2 and 4 s, and between a Webin submission's, end at Ctrl-C or `max_execution_time`, and the query fails, in the two cases above as well. DuckDB retries a GET answered 429 or 503 itself before miint sees it, for about a minute with its default settings, and Ctrl-C does not end that wait; [Working with NCBI](insdc_ncbi.md#requests-waits-and-where-they-go) says how to change it.
+
+Each function call paces its own Portal and Browser XML requests to about 3 per second. The limit is per call, not per process: calls running at the same time, in one query or in several, each send up to about 3 requests per second, so a caller running N of them at once can reach about 3N against ENA.
 
 A an example read pattern joins a study's metadata with its sequence data:
 
@@ -65,7 +68,7 @@ SELECT * FROM read_ena('ERR1074767');
 
 **Parameters:**
 
-- `accession` (VARCHAR or VARCHAR[]): ENA/SRA accession(s). Supports study (PRJNA\*, PRJEB\*, ERP\*, SRP\*), sample (SAMN\*, SAME\*), run (SRR\*, ERR\*), and experiment (SRX\*, ERX\*) accessions.
+- `accession` (VARCHAR or VARCHAR[]): ENA/SRA/DDBJ accession(s). Supports study, sample, run, and experiment accessions, in the forms [ENA Accession Kind](#ena-accession-kind) lists.
 - `result` (VARCHAR, optional, default 'read_run'): ENA result type. One of: `read_run`, `sample`, `study`. When the accession type doesn't match the result type (e.g., run accession with `result='study'`), the accession is automatically resolved.
 - `fields` (VARCHAR, optional): Comma-separated list of ENA field names to return. If omitted, a sensible default set is used per result type.
 
@@ -79,9 +82,9 @@ SELECT * FROM read_ena('ERR1074767');
 **Behavior:**
 
 - Queries the ENA Portal API (`/search` endpoint) with `format=tsv`
-- Accession type is auto-detected from prefix and mapped to the appropriate query parameter
+- Each accession is searched for as the kind `ena_accession_kind` returns for it ([ENA Accession Kind](#ena-accession-kind)); a string it returns NULL for is still searched for, as an accession of any kind. A string holding a character other than a letter, digit, `_`, `-` or `.` is refused before any request
 - Cross-type resolution: e.g., a run accession with `result='study'` first resolves to the study accession, then queries the study
-- Rate-limited to ~3 requests/second with retry on 429/500/502/503/504 (see [Reading](#reading) for an HTTP 200 that is retried too)
+- Rate-limited to ~3 requests/second per call, with retry on 429/500/502/503/504 (see [Reading](#reading) for the limit's scope and for an HTTP 200 that is retried too)
 - A list of run accessions with `result='read_run'` is searched up to 50 runs per request, so 11,000 runs take about 220 requests rather than 11,000. Rows come back in list order, the same rows as searching each accession alone; any other accession in the list is searched on its own
 
 **Examples:**
@@ -122,7 +125,7 @@ SELECT * FROM read_ena_attributes('ERR1074767');
 
 | Column | Type | Description |
 | --- | --- | --- |
-| `sample_accession` | VARCHAR | BioSample accession (SAMN\*/SAME\*) |
+| `sample_accession` | VARCHAR | BioSample accession (SAMN\*/SAME\*/SAMD\*) |
 | `tag` | VARCHAR | Attribute name as it appears in the sample XML (e.g., 'collection date', 'geographic location (country and/or sea)', custom fields, 'ENA-LAST-UPDATE') |
 | `value` | VARCHAR | Attribute value |
 
@@ -199,6 +202,36 @@ FROM ena_searchable_fields('sample')
 WHERE field_name = 'host_body_site';
 ```
 
+<!-- BEGIN REFERENCE: ena_accession_kind -->
+### ENA Accession Kind
+
+Classify an accession as a study, sample, run or experiment, as the ENA read functions do, without a request.
+
+The read functions classify each accession this way to choose how they query ENA's Portal; an accession passed as an argument has surrounding whitespace trimmed first. Call it first to check input before sending anything to ENA.
+
+```sql
+SELECT ena_accession_kind('PRJEB11419');
+-- study
+```
+
+**Parameters:**
+
+- `accession` (VARCHAR): The accession to classify.
+
+**Returns:** `VARCHAR`: `study`, `sample`, `run` or `experiment`, or NULL when the string is not an accession of one of these kinds.
+
+| Kind | Accepted form | Examples |
+| --- | --- | --- |
+| `study` | `PRJEB`, `PRJNA`, `PRJDB`, `ERP`, `SRP` or `DRP`, then digits | `PRJEB11419`, `PRJDB40364`, `SRP228341` |
+| `sample` | `SAME`, `SAMN` or `SAMD`, an optional upper-case letter, then digits | `SAMEA3610311`, `SAMN12329471`, `SAMD01818724` |
+| `run` | `ERR`, `SRR` or `DRR`, then digits | `ERR1074767`, `DRR274142` |
+| `experiment` | `ERX`, `SRX` or `DRX`, then digits | `ERX1154891`, `DRX000001` |
+
+The prefixes are ENA's (`E`), NCBI's (`S`, `N`) and DDBJ's (`D`), following ENA's [accession guide](https://ena-docs.readthedocs.io/en/latest/submit/general-guide/accessions.html). The whole string has to match, with the prefix in upper case: a bare prefix (`PRJEB`), a body that is not all digits (`PRJEBxyz`), two accessions in one string (`PRJEB11419,PRJNA1`) and an accession with surrounding whitespace each return NULL.
+
+NULL means the string is none of these four kinds, not that ENA has no record of it: other accession forms, such as a secondary sample accession (`ERS`, `SRS`, `DRS`), also return NULL, and `read_ena` still searches for them as accessions of any kind.
+<!-- END REFERENCE: ena_accession_kind -->
+
 ### Read ENA Sequences
 
 Stream FASTA/FASTQ sequence data from EBI/ENA with run, sample, and experiment accession columns. Returns data in the same schema as `read_fastx` plus accession metadata columns, enabling direct association of sequence data with project metadata. Supports mixed FASTA/FASTQ paired-end data (unlike `read_fastx` which rejects format mismatches).
@@ -222,7 +255,7 @@ SELECT * FROM read_ena_sequences('ERR1074767') LIMIT 100;
 - `trim_sff` (BOOLEAN, optional, default true): For SFF runs, apply the quality and adapter clip positions from the SFF header to trim sequences and quality scores. Ignored for FASTQ runs. Named `trim_sff` rather than `trim` because `TRIM` is a SQL function keyword and this function is dual-path (supports both scalar and lateral invocation), which together prevent DuckDB's binder from accepting `trim=...`.
 - `download_method` (VARCHAR, optional, default `'auto'`): `'http'`, `'aspera'` or `'auto'`. `'auto'` uses Aspera when `ascp` is on `PATH`, an Aspera key is found or downloaded, and every FASTQ run has Aspera paths; otherwise HTTP. When `ascp` exits before sending any data (a rejected key, an unreachable host), `'auto'` warns and reads that run over HTTP, and runs of the scan that start after it go straight to HTTP; `'aspera'` raises the error with `ascp`'s message. Lateral calls always use HTTP.
 - `verify_md5` (BOOLEAN, optional, default **true**): Verify each downloaded FASTQ file's bytes against ENA's reported `fastq_md5` once the file has been read to completion, raising a hard error (`IOException`) on mismatch. On by default — it's cheap (the digest is computed incrementally over bytes already in flight) and catches silent truncation/corruption that byte- or row-count checks miss. Verification is automatically skipped (with a loud warning, never silently) when it doesn't apply:
-    - ENA reported no `fastq_md5` for a given file.
+    - ENA reported no `fastq_md5` for a given file. When the run's `fastq_md5` does not list one digest per file, none of its files is checked.
     - The file is not gzip-compressed (verification hashes the raw pre-decompression bytes, matching the basis of ENA's reported digest; a non-gzip file has no such basis here).
     - The run routes through SFF (`OpenSFF`) or Aspera (`download_method => 'aspera'`) — neither transport is wired to the verification tap.
     - `max_sequences` capped the run before it reached the file's true end — verification requires having seen every byte, so a deliberately partial read is never treated as a failure.
@@ -240,9 +273,9 @@ Pass named parameters with arrow syntax (`name => value`). Because `read_ena_seq
 | `sequence2` | VARCHAR | Reverse read sequence (NULL for single-end) |
 | `qual1` | UTINYINT[] | Forward quality scores |
 | `qual2` | UTINYINT[] | Reverse quality scores (NULL for single-end) |
-| `run_accession` | VARCHAR | SRR/ERR run accession |
-| `sample_accession` | VARCHAR | SAMN/SAME BioSample accession |
-| `experiment_accession` | VARCHAR | SRX/ERX experiment accession |
+| `run_accession` | VARCHAR | SRR/ERR/DRR run accession |
+| `sample_accession` | VARCHAR | SAMN/SAME/SAMD BioSample accession |
+| `experiment_accession` | VARCHAR | SRX/ERX/DRX experiment accession |
 | `filepath` | VARCHAR, optional | HTTPS URL(s), or Aspera `host:/path`(s), the run was read from |
 
 **Behavior:**
@@ -250,7 +283,14 @@ Pass named parameters with arrow syntax (`name => value`). Because `read_ena_seq
 - At bind time, queries ENA Portal API to discover runs, FASTQ URLs, and library layout (paired vs single-end)
 - Constructs HTTPS URLs from ENA's FTP paths
 - Streams FASTQ data through the same `SequenceReader`/`DuckDBSeqStream` infrastructure as `read_fastx`
-- Paired-end detection is automatic from the `library_layout` field
+- Paired-end detection is automatic from the `library_layout` field, which also decides which of the run's `fastq_ftp` files are read:
+    - A run whose layout is not `PAIRED`: the first file only.
+    - A `PAIRED` run with one file: that file, as single-end reads (`sequence2` NULL).
+    - A `PAIRED` run with two files: the first as read 1 and the second as read 2.
+    - A `PAIRED` run with more files: the two whose names hold `_1.fast` and `_2.fast`, as read 1 and read 2 in the order `fastq_ftp` lists them. ENA's third file, `<run>.fastq.gz`, holds the run's unpaired reads; it is not read, and no warning says so, so the result can have fewer rows than the run's `read_count`. `read_sra` with `split_3` returns those reads as well, with `sequence2` NULL ([SRA](reading.md#sra)). When the names do not single out two files, the first two are read.
+    - A `PAIRED` run whose second file turns out to be empty: the first file, as single-end reads.
+
+  Over Aspera, the files come from `fastq_aspera`, chosen the same way, except that a `PAIRED` run with one Aspera path fails, and only HTTP reopens a run whose second file is empty as single-end.
 - Supports parallel streaming across multiple runs (up to 8 concurrent)
 
 **Examples:**
