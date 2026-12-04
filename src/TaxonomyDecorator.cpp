@@ -1032,6 +1032,19 @@ UniqueNames MakeNamesUnique(std::vector<std::vector<LabelPart>> labels, const Ta
 	return out;
 }
 
+CorrectedDecoration CorrectDecoration(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &,
+                                      const CorrectionOptions &, const std::vector<std::optional<double>> &,
+                                      const std::vector<int64_t> *) {
+	CorrectedDecoration out;
+	for (const auto &label : labels) {
+		auto &text = out.labels.emplace_back();
+		for (const auto &[rank, name] : label) {
+			text.push_back({rank, store.NameText(rank, name)});
+		}
+	}
+	return out;
+}
+
 void PromoteToMultifurcation(const TreeIndex &tree, std::vector<std::optional<std::string>> &labels,
                              const std::vector<bool> &is_fragment, const std::vector<int64_t> *node_ids) {
 	const size_t n = tree.size();

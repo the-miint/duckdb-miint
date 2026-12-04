@@ -69,6 +69,36 @@ Outputs, under data/tax2tree/decorate/, in the same form:
   provenance.txt            the versions, the cases left out and why, the extra draws rejected,
                             what the cases exercise, the command
 
+A third fixture, for the stages after promotion (CorrectDecoration;
+test/cpp/test_TaxonomyDecoratorParity.cpp again), runs tax2tree's next stages on random cases and
+a hand-built one, unchanged and in `t2t decorate` order, with recovery on:
+
+  recover_from_polyphyletic_sibling, correct_decorated, make_names_unique,
+  correct_species_binomial, pull_consensus_strings
+
+Its random cases are drawn as above, with a length on every edge and the names renamed
+(correct_lineage): no underscore, so that no name has a polyphyletic suffix by accident; families
+and genera in threes, a base and its _A and _B forms, so that recovery and binomial correction act;
+and each species a binomial of its genus. make_names_unique appends node ids, which miint does not
+use, so the expected labels and lineages have its numbers taken off, and numbered.tsv.gz lists
+the names it numbered. A case is left out when it hits a difference the parity test's header
+lists, from 5 on; provenance.txt lists them. The hand-built case must hit none, and the fixture
+must recover, remove, rewrite and number at least once each.
+
+Outputs, under data/tax2tree/correct/, in the same form:
+  cases.tsv.gz              case, min_count
+  trees.tsv.gz              case, node_index, parent_index, name (tips only), branch_length
+                            (empty for the root)
+  taxonomy.tsv.gz           case, feature_id, then the eight rank columns (empty for NULL)
+  expected_labels.tsv.gz    case, node_index, label: each labeled internal node's final label,
+                            numbers taken off, by node
+  expected_lineages.tsv.gz  case, feature_id, then the eight rank columns: every tip's lineage,
+                            numbers taken off, by node
+  numbered.tsv.gz           case, node_index, rank, name: each name make_names_unique numbered,
+                            as the final label holds it without its number, by node, then rank
+  provenance.txt            the versions, the cases left out and why, what each stage did, the
+                            command
+
 Usage, from the repository root:
   conda run -n miint-beta-oracle python -I test/scripts/gen_tax2tree_assign_names_oracle.py \\
       --tax2tree PATH_TO_TAX2TREE_CHECKOUT
@@ -89,11 +119,14 @@ from fractions import Fraction
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUTDIR = os.path.normpath(os.path.join(HERE, "..", "..", "data", "tax2tree", "assign_names"))
 DECORATE_OUTDIR = os.path.normpath(os.path.join(HERE, "..", "..", "data", "tax2tree", "decorate"))
+CORRECT_OUTDIR = os.path.normpath(os.path.join(HERE, "..", "..", "data", "tax2tree", "correct"))
 SEED = 20261117
 N_CASES = 20
 # Random cases in the decoration fixture: the assign_names cases that keep clear of every difference, then
 # more drawn under their own names. The hand-built golden case comes on top.
 N_DECORATE = 20
+# Random cases in the correction fixture; the hand-built case comes on top.
+N_CORRECT = 20
 MAX_ATTEMPTS = 1000
 RANK_LETTERS = "dpcofgs"
 COLUMNS = ["domain", "phylum", "class", "order", "family", "genus", "species", "strain"]
@@ -218,8 +251,9 @@ def tip_name(names, idx):
     return f"T{idx}" if names is None else names[idx]
 
 
-def build_skbio_tree(tree_rows, expected_postorder, names=None):
-    """An skbio TreeNode with each node's index in attribute `idx`, tips named by tip_name.
+def build_skbio_tree(tree_rows, expected_postorder, names=None, lengths=None):
+    """An skbio TreeNode with each node's index in attribute `idx`, tips named by tip_name, and
+    each node's edge length from `lengths` (by index) when given.
 
     Internal nodes stay unnamed: load_tree would read a numeric internal name, such as an index,
     as a support value and drop it.
@@ -228,7 +262,9 @@ def build_skbio_tree(tree_rows, expected_postorder, names=None):
 
     nodes = {}
     for idx, _, is_tip in tree_rows:
-        node = TreeNode(name=tip_name(names, idx) if is_tip else None)
+        node = TreeNode(
+            name=tip_name(names, idx) if is_tip else None, length=None if lengths is None else lengths.get(idx)
+        )
         node.idx = idx
         nodes[idx] = node
     # Siblings ascend left to right, so appending each node to its parent in index order keeps
@@ -303,7 +339,7 @@ def score_names(nl, tree, counts):
     return False, decided, postorder_ties
 
 
-def run_tax2tree(nl, tree_rows, lineage_of, expected_postorder, min_count, names=None):
+def run_tax2tree(nl, tree_rows, lineage_of, expected_postorder, min_count, names=None, lengths=None):
     """The names each internal node keeps, or None for a draw to reject; the tie-break counts,
     with the names postorder decided counted by whether a smaller or a larger index won (a
     winner between two tied nodes counts as both); and the tree and consensus map, for
@@ -311,7 +347,7 @@ def run_tax2tree(nl, tree_rows, lineage_of, expected_postorder, min_count, names
     lines = consensus_lines(lineage_of, names)
     nl.determine_rank_order(lines[0].split("\t")[1])
     tipname_map = nl.load_consensus_map(lines, False)
-    tree = nl.load_tree(build_skbio_tree(tree_rows, expected_postorder, names), tipname_map)
+    tree = nl.load_tree(build_skbio_tree(tree_rows, expected_postorder, names, lengths), tipname_map)
     counts = nl.collect_names_at_ranks_counts(tree)
     nl.decorate_ntips(tree)
     nl.decorate_name_relative_freqs(tree, counts, min_count)
@@ -425,6 +461,399 @@ def run_decorate(nl, tree, tipname_map):
         "polyphyletic merges": merges,
     }
     return labels, lineages, sorted(differences), stats
+
+
+def correct_name(side, rank, name):
+    """A drawn name N<rank>_<k> as the correction fixture writes it, <side><rank>x<k>: a side letter
+    so that the two halves of a tree (draw_correct_case) have their own names, and no underscore,
+    since correction reads "_<digits>" as a polyphyletic suffix and every N<rank>_<k> would be one
+    name. At the family and the genus, names come in threes, a base and its _A and _B forms: k = 3j,
+    3j + 1 and 3j + 2 are <side><rank>x<3j>, <side><rank>x<3j>_A and <side><rank>x<3j>_B.
+    """
+    r, k = (int(x) for x in name[1:].split("_"))
+    if r in (4, 5):
+        return f"{side}{r}x{3 * (k // 3)}" + ("", "_A", "_B")[k % 3]
+    return f"{side}{r}x{k}"
+
+
+def correct_lineage(side, lineage):
+    """A drawn lineage with correct_name's names, one domain for the side, so that each half of a
+    tree has a named root and every node below one a named ancestor (difference 6), and its species,
+    k, named as a binomial of its genus, "<genus> s<k>": tax2tree's binomial correction raises on a
+    species with no space."""
+    names = [None if name is None else correct_name(side, r, name) for r, name in enumerate(lineage)]
+    names[0] = f"{side}0x0"
+    if names[6] is not None:
+        names[6] = f"{names[5]} s{lineage[6].split('_')[1]}"
+    return names
+
+
+def draw_correct_case(rng):
+    """A case for the correction fixture: two cases drawn as draw_case does, side by side under a new
+    root, the left's names renamed with side L and the right's with side R, so each half has its own
+    domain and the root, holding two, is unlabeled (a labeled root is difference 10). Returned as
+    draw_case returns one: the left's indices, then the right's, then the root's."""
+    left_rows, left_lineages, left_post = draw_case(rng)
+    right_rows, right_lineages, right_post = draw_case(rng)
+    shift = len(left_rows)
+    root = shift + len(right_rows)
+    rows = [(idx, root if parent is None else parent, is_tip) for idx, parent, is_tip in left_rows]
+    rows += [(idx + shift, root if parent is None else parent + shift, is_tip) for idx, parent, is_tip in right_rows]
+    rows.append((root, None, False))
+    lineage_of = {idx: correct_lineage("L", lineage) for idx, lineage in left_lineages.items()}
+    lineage_of.update({idx + shift: correct_lineage("R", lineage) for idx, lineage in right_lineages.items()})
+    return rows, lineage_of, left_post + [idx + shift for idx in right_post] + [root]
+
+
+def draw_lengths(rng, tree_rows):
+    """A length on every edge, k / 1000 for k in 1..1000: Python and C++ read its shortest decimal
+    form back as the same double."""
+    return {idx: rng.randint(1, 1000) / 1000 for idx, parent, _ in tree_rows if parent is not None}
+
+
+def general_base(name):
+    """PolyphyleticBase in kLettersAndDigits: a bare name without a trailing underscore and capital
+    letters or digits, when what precedes them is not empty."""
+    head, sep, tail = name.rpartition("_")
+    if sep and head and tail and all("A" <= ch <= "Z" or "0" <= ch <= "9" for ch in tail):
+        return head
+    return name
+
+
+def parsed_alike(nl, rank, name):
+    """Whether tax2tree's suffix patterns read a bare name at `rank` as miint's parser does: the
+    letters suffix promotion, recovery and binomial correction look for, and the base and, for a
+    species, the epithet correction compares (difference 13)."""
+    prefixed = f"{RANK_LETTERS[rank]}__{name}"
+    letters = nl.POLY_RE.match(prefixed)
+    base = letters.group(1)[3:] if letters else name
+    # In a species, tax2tree's letters pattern can find the genus part's suffix ("s__Foo_A bar" has the
+    # base "s__Foo"), where miint reads none. Recovery would then take the species as a form of a
+    # species named the base, which has no space; every species here has one, so none is.
+    if base != poly_base(name) and not (rank == 6 and " " not in base):
+        return False
+    general = nl.GENERAL_POLY_RE.match(prefixed)
+    if general is None:
+        return False
+    if rank != 6:
+        return general.group(1)[3:] == general_base(name)
+    genus_part, _, epithet = name.partition(" ")
+    species = nl.SPECIES_POLY_RE.match(prefixed)
+    return (
+        species is not None
+        and " " not in epithet
+        and general.group(1)[3:] == general_base(genus_part)
+        and species.group(2) == general_base(epithet)
+    )
+
+
+def removals_in_preorder(nl, tree, contree):
+    """The nodes correct_decorated would empty if it compared each with its path as the removals
+    before it, in preorder, left it, as miint does (difference 11); the comparison otherwise
+    tax2tree's own."""
+    from skbio.tree import MissingNodeError
+
+    nl.lineage_cache(contree)
+    removed = set()
+    path = {}
+    for node in tree.preorder(include_self=True):
+        above = [] if node.is_root() else path[id(node.parent)]
+        cache = list(above)
+        if not node.is_root() and node.name is not None and node.name[1:3] == "__":
+            cache.extend(node.name.split("; "))
+            try:
+                expected = contree.find(cache[-1]).lineage_cache
+            except MissingNodeError:
+                expected = None
+            if (
+                expected is not None
+                and cache != expected
+                and any(not nl.equal_ignoring_polyphyletic(o, e) for o, e in zip(cache, expected))
+            ):
+                removed.add(node.idx)
+                cache = list(above)
+        path[id(node)] = cache
+    return removed
+
+
+def miint_binomial(genus, species):
+    """CorrectSpeciesBinomials's rewrite of a bare species under a bare genus, or the species."""
+    genus_part, space, epithet = species.partition(" ")
+    if genus is None or not space or poly_base(genus) == genus or genus_part == genus:
+        return species
+    return f"{genus} {epithet}" if poly_base(genus_part) == poly_base(genus) else species
+
+
+def run_correct(nl, tree, tipname_map):
+    """tax2tree's stages after promotion, unchanged and in `t2t decorate` order, recovery on:
+    recover_from_polyphyletic_sibling, correct_decorated, make_names_unique,
+    correct_species_binomial, pull_consensus_strings.
+
+    Returns each internal node's final label by index and each tip's names by tip name, both with
+    make_names_unique's numbers taken off; the (index, rank, name) it numbered, the name as the
+    final label holds it without its number; the differences from miint the case hits (empty for a
+    case the fixture can use); and counts of what each stage did."""
+    stats = {"recoveries": 0, "removals": 0, "binomial rewrites": 0, "numbered names": 0}
+    if tree.name:
+        return (None, None, None, ["10. a labeled root (miint compares rank by rank and corrects the root)"], stats)
+    differences = set()
+    names = {(r, part[3:]) for lineage in tipname_map.values() for r, part in enumerate(lineage) if part and part[3:]}
+    if not all(parsed_alike(nl, r, name) for r, name in names):
+        differences.add("13. a name the suffix patterns read otherwise (miint parses one suffix, at the end)")
+    nodes = {node.idx: node for node in tree.non_tips(include_self=True)}
+
+    def labels():
+        return {idx: node.name.split("; ") for idx, node in nodes.items() if node.name}
+
+    promoted = labels()
+    nl.recover_from_polyphyletic_sibling(tree)
+    recovered = labels()
+    stats["recoveries"] = sum(a != b for idx in promoted for a, b in zip(promoted[idx], recovered[idx]))
+
+    contree, _ = nl.make_consensus_tree(tipname_map.values())
+    in_preorder = removals_in_preorder(nl, tree, contree)
+    nl.correct_decorated(tree, contree)
+    corrected = labels()
+    removed = set(recovered) - set(corrected)
+    stats["removals"] = len(removed)
+    if removed != in_preorder:
+        differences.add(
+            "11. a node compared with its path before the removals above it (miint compares with the path as corrected)"
+        )
+
+    nl.make_names_unique(tree)
+    numbered = labels()
+    suffixes = {}
+    for idx, label in corrected.items():
+        for old, new in zip(label, numbered[idx]):
+            if old != new:
+                suffix = f"_{nodes[idx].id}"
+                if new != old + suffix:
+                    raise RuntimeError(f"make_names_unique wrote {new} for {old}")
+                suffixes[(idx, RANK_LETTERS.index(old[0]))] = suffix
+    stats["numbered names"] = len(suffixes)
+
+    nl.correct_species_binomial(tree)
+    final = labels()
+
+    def bare(idx, part):
+        """A label part without its number and its rank prefix."""
+        suffix = suffixes.get((idx, RANK_LETTERS.index(part[0])), "")
+        if not part.endswith(suffix):
+            raise RuntimeError(f"{part} lost its number {suffix}")
+        return part[3 : len(part) - len(suffix)]
+
+    def shared(label_map, numbered):
+        """The (index, rank) of each name, numbers off when `numbered`, that two or more internal
+        nodes hold."""
+        holders = {}
+        for idx, label in label_map.items():
+            for part in label:
+                name = bare(idx, part) if numbered else part[3:]
+                holders.setdefault((part[0], name), []).append((idx, RANK_LETTERS.index(part[0])))
+        return {holder for held in holders.values() if len(held) > 1 for holder in held}
+
+    if shared(corrected, False) != set(suffixes):
+        raise RuntimeError("make_names_unique numbered names other than those two or more nodes hold")
+    if shared(final, True) != set(suffixes):
+        differences.add(
+            "16. binomial correction changes which names are shared (miint corrects binomials before uniquing)"
+        )
+    # The genus each internal node reads, its own included, as miint's binomial correction does,
+    # from the corrected labels it reads.
+    genus_of = {}
+    for node in tree.preorder(include_self=True):
+        if node.is_tip():
+            continue
+        own = [part[3:] for part in corrected.get(node.idx, []) if part.startswith("g__")]
+        genus_of[node.idx] = own[0] if own else (None if node.is_root() else genus_of[node.parent.idx])
+    for idx, label in corrected.items():
+        species = [part[3:] for part in label if part.startswith("s__")]
+        if not species:
+            continue
+        theirs = next(bare(idx, part) for part in final[idx] if part.startswith("s__"))
+        stats["binomial rewrites"] += theirs != species[0]
+        if miint_binomial(genus_of[idx], species[0]) == theirs:
+            continue
+        if any(part.startswith("g__") for part in label):
+            differences.add("17. a species beside its genus on one label (miint corrects its binomial)")
+        elif any(
+            (other, 5) in suffixes and genus == theirs.partition(" ")[0]
+            for other, olabel in numbered.items()
+            for genus in [p[3:] for p in olabel if p.startswith("g__")]
+        ):
+            differences.add("16. a number inside a binomial (miint corrects binomials before uniquing)")
+        else:
+            differences.add("18. a binomial rewrite miint does not make, or the reverse (exact bases)")
+
+    final_labels = {idx: "; ".join(part[:3] + bare(idx, part) for part in label) for idx, label in final.items()}
+    unnumbered = {}
+    for idx, label in final.items():
+        for part in label:
+            unnumbered[part] = part[:3] + bare(idx, part)
+    lineages = {}
+    for line in nl.pull_consensus_strings(tree):
+        tip, consensus = line.split("\t")
+        lineages[tip] = [unnumbered.get(part, part).split("__", 1)[1] or None for part in consensus.split("; ")]
+    numbered_names = sorted(
+        (idx, rank, bare(idx, next(p for p in final[idx] if RANK_LETTERS.index(p[0]) == rank)))
+        for idx, rank in suffixes
+    )
+    return final_labels, lineages, numbered_names, sorted(differences), stats
+
+
+# The hand-built correction case: GTDB-shaped, two domains, so the root is unlabeled. Bacillales'
+# node holds Bacillaceae's clade (B. subtilis, B. velezensis), 0.09 from Bacillaceae_G's and 0.35
+# from Bacillaceae_H's, so recovery gives it the nearer form, Bacillaceae_G, which uniquing then
+# numbers on both nodes; Bacillaceae_H's Bacillus_A clade holds a B. cereus clade, which binomial
+# correction names Bacillus_A cereus; and a Lactobacillus clade, of the order Lactobacillales, sits
+# under Bacillales, so correction removes its label. Streptococcus keeps Lactobacillales from being
+# eligible at Bacillales' node. One genome carries no taxonomy.
+CORRECT_BACILLALES = ["Bacteria", "Bacillota", "Bacilli", "Bacillales"]
+CORRECT_LINEAGES = {
+    "subtilis": [*CORRECT_BACILLALES, "Bacillaceae", "Bacillus", "Bacillus subtilis"],
+    "velezensis": [*CORRECT_BACILLALES, "Bacillaceae", "Bacillus", "Bacillus velezensis"],
+    "cereus": [*CORRECT_BACILLALES, "Bacillaceae", "Bacillus", "Bacillus cereus"],
+    "simplex": [*CORRECT_BACILLALES, "Bacillaceae_G", "Peribacillus", "Peribacillus simplex"],
+    "frigoritolerans": [*CORRECT_BACILLALES, "Bacillaceae_G", "Peribacillus", "Peribacillus frigoritolerans"],
+    "anthracis": [*CORRECT_BACILLALES, "Bacillaceae_H", "Bacillus_A", "Bacillus_A anthracis"],
+    "megaterium": [*CORRECT_BACILLALES, "Bacillaceae_H", "Priestia", "Priestia megaterium"],
+    "acidophilus": [
+        *CORRECT_BACILLALES[:3],
+        "Lactobacillales",
+        "Lactobacillaceae",
+        "Lactobacillus",
+        "Lactobacillus acidophilus",
+    ],
+    "pyogenes": [
+        *CORRECT_BACILLALES[:3],
+        "Lactobacillales",
+        "Streptococcaceae",
+        "Streptococcus",
+        "Streptococcus pyogenes",
+    ],
+    "aeruginosa": [
+        "Bacteria",
+        "Pseudomonadota",
+        "Gammaproteobacteria",
+        "Pseudomonadales",
+        "Pseudomonadaceae",
+        "Pseudomonas",
+        "Pseudomonas aeruginosa",
+    ],
+    "coli": [
+        "Bacteria",
+        "Pseudomonadota",
+        "Gammaproteobacteria",
+        "Enterobacterales",
+        "Enterobacteriaceae",
+        "Escherichia",
+        "Escherichia coli",
+    ],
+    "smithii": [
+        "Archaea",
+        "Methanobacteriota",
+        "Methanobacteria",
+        "Methanobacteriales",
+        "Methanobacteriaceae",
+        "Methanobrevibacter",
+        "Methanobrevibacter smithii",
+    ],
+    "maritimus": [
+        "Archaea",
+        "Thermoproteota",
+        "Nitrososphaeria",
+        "Nitrososphaerales",
+        "Nitrosopumilaceae",
+        "Nitrosopumilus",
+        "Nitrosopumilus maritimus",
+    ],
+}
+
+
+def correct_tips(key, first, count):
+    """`count` tips of lineage `key`, each 0.01 from its parent, with synthetic genome ids."""
+    return [(0.01, f"G9{first + i:08d}", key) for i in range(count)]
+
+
+# Each node is (length, children) or, for a tip, (length, genome id, lineage key or None).
+CORRECT_TREE = (
+    None,
+    [
+        (  # Bacteria
+            0.1,
+            [
+                (  # Bacillota
+                    0.1,
+                    [
+                        (  # Bacillales
+                            0.1,
+                            [
+                                (  # Bacillaceae: B. subtilis, B. velezensis
+                                    0.05,
+                                    [(0.02, correct_tips("subtilis", 1, 2)), (0.03, correct_tips("velezensis", 3, 2))],
+                                ),
+                                (  # Bacillaceae_G: Peribacillus
+                                    0.04,
+                                    [
+                                        (0.02, correct_tips("simplex", 5, 2)),
+                                        (0.02, correct_tips("frigoritolerans", 7, 2)),
+                                    ],
+                                ),
+                                (  # Bacillaceae_H: Bacillus_A, with a B. cereus clade inside, and Priestia
+                                    0.3,
+                                    [
+                                        (
+                                            0.05,
+                                            [
+                                                (0.02, correct_tips("anthracis", 9, 3)),
+                                                (0.02, correct_tips("cereus", 12, 2)),
+                                            ],
+                                        ),
+                                        (0.05, correct_tips("megaterium", 14, 2)),
+                                    ],
+                                ),
+                                (0.2, correct_tips("acidophilus", 16, 2)),  # misplaced Lactobacillus
+                            ],
+                        ),
+                        (0.1, correct_tips("pyogenes", 18, 3)),  # Lactobacillales
+                    ],
+                ),
+                (  # Pseudomonadota
+                    0.1,
+                    [(0.05, correct_tips("aeruginosa", 21, 2)), (0.05, correct_tips("coli", 23, 2))],
+                ),
+            ],
+        ),
+        (0.1, [(0.05, correct_tips("smithii", 25, 2)), (0.05, correct_tips("maritimus", 27, 2))]),  # Archaea
+        (0.1, "G900000029", None),
+    ],
+)
+
+
+def correct_case():
+    """The hand-built correction case as draw_case gives a random one, numbered in preorder, plus its
+    tip names and lengths."""
+    tree_rows, lineage_of, names, lengths, post = [], {}, {}, {}, []
+
+    def visit(node, parent):
+        idx = len(tree_rows)
+        is_tip = len(node) == 3
+        tree_rows.append((idx, parent, is_tip))
+        if node[0] is not None:
+            lengths[idx] = node[0]
+        if is_tip:
+            _, genome, key = node
+            names[idx] = genome
+            if key is not None:
+                lineage_of[idx] = CORRECT_LINEAGES[key]
+        else:
+            for child in node[1]:
+                visit(child, idx)
+        post.append(idx)
+
+    visit(CORRECT_TREE, None)
+    return tree_rows, lineage_of, names, lengths, post
 
 
 # The golden case: Greengenes-shaped, with GTDB-style names and genome ids. Two domains, so the
@@ -646,6 +1075,7 @@ def main():
             f.write(line + "\n")
 
     write_decorate_fixture(nl, skbio, numpy, tax2tree, decorated)
+    write_correct_fixture(nl, skbio, numpy, tax2tree)
 
 
 def write_decorate_fixture(nl, skbio, numpy, tax2tree, decorated):
@@ -758,6 +1188,124 @@ def write_decorate_fixture(nl, skbio, numpy, tax2tree, decorated):
                 f"{name}: {len(tree_rows)} nodes, {tips} tips, {len(lineage_of)} with a lineage, min_count {min_count}, "
                 f"{len(labels)} labels; {counts['gap fills']} gap fills, {counts['promotions']} promotions, "
                 f"{counts['polyphyletic merges']} polyphyletic merges\n"
+            )
+
+
+def write_correct_fixture(nl, skbio, numpy, tax2tree):
+    """The correction fixture: N_CORRECT random cases drawn under their own names (cor00, ...),
+    each the first draw that hits no difference from miint, and the hand-built case."""
+    kept = []
+    rejected = {}
+    for k in range(N_CORRECT):
+        name = f"cor{k:02d}"
+        for attempt in range(MAX_ATTEMPTS):
+            rng = case_rng(name, attempt)
+            tree_rows, lineage_of, expected_postorder = draw_correct_case(rng)
+            min_count = rng.choice([1, 2])
+            lengths = draw_lengths(rng, tree_rows)
+            tax2tree_names, _, tree, tipname_map = run_tax2tree(
+                nl, tree_rows, lineage_of, expected_postorder, min_count, lengths=lengths
+            )
+            if tax2tree_names is None:
+                differences = ["1. equal F1 from different counts"]
+            else:
+                differences = run_decorate(nl, tree, tipname_map)[2]
+            if not differences:
+                labels, lineages, numbered, differences, stats = run_correct(nl, tree, tipname_map)
+            if not differences:
+                kept.append((name, min_count, tree_rows, lineage_of, None, lengths, labels, lineages, numbered, stats))
+                break
+            for difference in differences:
+                rejected[difference] = rejected.get(difference, 0) + 1
+        else:
+            sys.exit(f"{name}: no draw in {MAX_ATTEMPTS} keeps clear of every difference")
+
+    tree_rows, lineage_of, names, lengths, expected_postorder = correct_case()
+    tax2tree_names, _, tree, tipname_map = run_tax2tree(
+        nl, tree_rows, lineage_of, expected_postorder, 2, names, lengths
+    )
+    if tax2tree_names is None:
+        sys.exit("gtdb: two candidates tie on F1 from different counts; change the hand-built tree")
+    differences = run_decorate(nl, tree, tipname_map)[2]
+    if differences:
+        sys.exit(f"gtdb: hits {differences} before correction; change the hand-built tree")
+    labels, lineages, numbered, differences, stats = run_correct(nl, tree, tipname_map)
+    if differences or not all(stats.values()):
+        sys.exit(f"gtdb: hits {differences} or lacks a stage ({stats}); change the hand-built tree")
+    kept.append(("gtdb", 2, tree_rows, lineage_of, names, lengths, labels, lineages, numbered, stats))
+
+    totals = {}
+    for *_, stats in kept:
+        for what, count in stats.items():
+            totals[what] = totals.get(what, 0) + count
+
+    os.makedirs(CORRECT_OUTDIR, exist_ok=True)
+    write_tsv_gz(os.path.join(CORRECT_OUTDIR, "cases.tsv.gz"), ["case", "min_count"], [(c[0], c[1]) for c in kept])
+    write_tsv_gz(
+        os.path.join(CORRECT_OUTDIR, "trees.tsv.gz"),
+        ["case", "node_index", "parent_index", "name", "branch_length"],
+        [
+            (name, idx, parent, tip_name(names, idx) if is_tip else None, lengths.get(idx))
+            for name, _, tree_rows, _, names, lengths, *_ in kept
+            for idx, parent, is_tip in tree_rows
+        ],
+    )
+    write_tsv_gz(
+        os.path.join(CORRECT_OUTDIR, "taxonomy.tsv.gz"),
+        ["case", "feature_id", *COLUMNS],
+        [
+            (name, tip_name(names, idx), *lineage_of[idx], None)
+            for name, _, _, lineage_of, names, *_ in kept
+            for idx in sorted(lineage_of)
+        ],
+    )
+    write_tsv_gz(
+        os.path.join(CORRECT_OUTDIR, "expected_labels.tsv.gz"),
+        ["case", "node_index", "label"],
+        [(name, idx, labels[idx]) for name, _, _, _, _, _, labels, *_ in kept for idx in sorted(labels)],
+    )
+    write_tsv_gz(
+        os.path.join(CORRECT_OUTDIR, "expected_lineages.tsv.gz"),
+        ["case", "feature_id", *COLUMNS],
+        [
+            (name, tip_name(names, idx), *lineages[tip_name(names, idx)], None)
+            for name, _, tree_rows, _, names, _, _, lineages, *_ in kept
+            for idx, _, is_tip in tree_rows
+            if is_tip
+        ],
+    )
+    write_tsv_gz(
+        os.path.join(CORRECT_OUTDIR, "numbered.tsv.gz"),
+        ["case", "node_index", "rank", "name"],
+        [(name, idx, COLUMNS[rank], text) for name, *_, numbered, _ in kept for idx, rank, text in numbered],
+    )
+
+    with open(os.path.join(CORRECT_OUTDIR, "provenance.txt"), "w", newline="\n") as f:
+        f.write("Generated by test/scripts/gen_tax2tree_assign_names_oracle.py.\n")
+        f.write(f"tax2tree: commit {git(['rev-parse', 'HEAD'], tax2tree)}, no tracked changes\n")
+        f.write(f"scikit-bio {skbio.__version__}, numpy {numpy.__version__}, Python {platform.python_version()}\n")
+        f.write(f"seed {SEED}, {len(kept) - 1} random cases and the hand-built case gtdb\n")
+        f.write(
+            f"exercised: {totals['recoveries']} recoveries, {totals['removals']} removals, "
+            f"{totals['binomial rewrites']} binomial rewrites, {totals['numbered names']} numbered names\n"
+        )
+        f.write(
+            "command: conda run -n miint-beta-oracle python -I test/scripts/gen_tax2tree_assign_names_oracle.py "
+            "--tax2tree PATH_TO_TAX2TREE_CHECKOUT\n"
+        )
+        f.write(
+            "\nDraws rejected, by the difference from miint each hits (a draw can hit several), numbered as "
+            "in the header of test/cpp/test_TaxonomyDecoratorParity.cpp:\n"
+        )
+        for difference in sorted(rejected, key=lambda d: (int(d.split(".")[0]), d)):
+            f.write(f"{difference}: {rejected[difference]}\n")
+        f.write("\n")
+        for name, min_count, tree_rows, lineage_of, _, _, labels, _, numbered, stats in kept:
+            tips = sum(1 for row in tree_rows if row[2])
+            f.write(
+                f"{name}: {len(tree_rows)} nodes, {tips} tips, {len(lineage_of)} with a lineage, min_count {min_count}, "
+                f"{len(labels)} labels; {stats['recoveries']} recoveries, {stats['removals']} removals, "
+                f"{stats['binomial rewrites']} binomial rewrites, {stats['numbered names']} numbered names\n"
             )
 
 

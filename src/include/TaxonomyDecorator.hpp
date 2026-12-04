@@ -498,6 +498,37 @@ struct UniqueNames {
 UniqueNames MakeNamesUnique(std::vector<std::vector<LabelPart>> labels, const TaxonomyStore &store,
                             const TreeIndex &tree);
 
+// CorrectDecoration's optional stages. Recovery is off by default, as in tax2tree's command line:
+// with a GTDB taxonomy it renames a clade of g__Bacillus to g__Bacillus_A, another genus.
+struct CorrectionOptions {
+	bool recover_polyphyletic = false;
+	bool correct_binomials = true;
+	bool unique_names = true;
+};
+
+// Each node's label after correction, as text, and each stage's record; a stage that did not run
+// leaves its record empty.
+struct CorrectedDecoration {
+	// One label per node.
+	std::vector<std::vector<LabelPart>> labels;
+	std::vector<NameRecovery> recovered;
+	std::vector<LabelRemoval> removals;
+	std::vector<BinomialCorrection> binomials;
+	std::vector<NameNumbering> numbered;
+};
+
+// The stages after promotion, in order: RecoverPolyphyleticNames (with recover_polyphyletic) and
+// CorrectLabels on the labels Decorate gave, then, on the labels as text, CorrectSpeciesBinomials
+// (with correct_binomials) and MakeNamesUnique (with unique_names). tax2tree numbers names before
+// it corrects binomials, so a number can land inside a binomial ("s__Bacillus_A_12 subtilis"), and
+// a species a rewrite makes equal to another node's is left unnumbered. `lengths` and `node_ids`
+// are passed to RecoverPolyphyleticNames, and read only when it runs. `labels` has one entry per
+// node of `tree`, each a label of names in `store` by ascending rank.
+CorrectedDecoration CorrectDecoration(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
+                                      const CorrectionOptions &options,
+                                      const std::vector<std::optional<double>> &lengths = {},
+                                      const std::vector<int64_t> *node_ids = nullptr);
+
 // A rank that a node's label holds and a label above it on its path already holds; the tips
 // below get the ancestor's name at that rank.
 struct RankRepeat {

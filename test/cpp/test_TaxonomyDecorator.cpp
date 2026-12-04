@@ -1659,9 +1659,9 @@ TEST_CASE("PromoteCommonNames leaves an inverted name where it was placed", "[ta
 namespace {
 // A recovery as text, "3 g Bacillus -> Bacillus_A": the node, the rank's letter, the name and what
 // it became.
-std::vector<std::string> RecoveryTexts(const Recovery &recovery, const TaxonomyStore &store) {
+std::vector<std::string> RecoveryTexts(const std::vector<NameRecovery> &recovered, const TaxonomyStore &store) {
 	std::vector<std::string> out;
-	for (const auto &r : recovery.recovered) {
+	for (const auto &r : recovered) {
 		out.push_back(std::to_string(r.node) + " " + kLineageRanks[r.rank].letter + " " +
 		              store.NameText(r.rank, r.from) + " -> " + store.NameText(r.rank, r.to));
 	}
@@ -1720,7 +1720,7 @@ TEST_CASE("RecoverPolyphyleticNames takes the one polyphyletic form a nearby lab
 		auto expected = LabelTexts(labels, store);
 		expected[kA] = "g__Bacillus_A; s__Bacillus subtilis";
 		CHECK(LabelTexts(recovered.labels, store) == expected);
-		CHECK(RecoveryTexts(recovered, store) == std::vector<std::string> {"3 g Bacillus -> Bacillus_A"});
+		CHECK(RecoveryTexts(recovered.recovered, store) == std::vector<std::string> {"3 g Bacillus -> Bacillus_A"});
 	}
 	SECTION("with no labeled ancestor, below the root") {
 		const auto store = StoreOf({UnderF1({"Foo"}), UnderF1({"Foo_A"}), UnderF1({"Other"})});
@@ -1729,7 +1729,7 @@ TEST_CASE("RecoverPolyphyleticNames takes the one polyphyletic form a nearby lab
 		                             TreeOf(kUvTree), std::vector<std::optional<double>>(11, 1.0));
 		CHECK(LabelTexts(recovered.labels, store) ==
 		      TextsOf(11, {{kA, "g__Foo_A"}, {kB, "g__Foo_A"}, {kC, "g__Other"}}));
-		CHECK(RecoveryTexts(recovered, store) == std::vector<std::string> {"3 g Foo -> Foo_A"});
+		CHECK(RecoveryTexts(recovered.recovered, store) == std::vector<std::string> {"3 g Foo -> Foo_A"});
 	}
 }
 
@@ -1748,13 +1748,13 @@ TEST_CASE("RecoverPolyphyleticNames chooses the nearest candidate, then the smal
 		const auto recovered =
 		    RecoverPolyphyleticNames(labels, store, TreeOf(kNxTree), LengthsOf(11, {{1, 1}, {2, 1}, {3, 1}, {4, 2}}));
 		CHECK(LabelTexts(recovered.labels, store) == with_n("g__Foo_B"));
-		CHECK(RecoveryTexts(recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_B"});
+		CHECK(RecoveryTexts(recovered.recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_B"});
 	}
 	SECTION("at equal distances, the smaller name") {
 		const auto recovered =
 		    RecoverPolyphyleticNames(labels, store, TreeOf(kNxTree), LengthsOf(11, {{1, 1}, {2, 1}, {3, 1}, {4, 1}}));
 		CHECK(LabelTexts(recovered.labels, store) == with_n("g__Foo_A"));
-		CHECK(RecoveryTexts(recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_A"});
+		CHECK(RecoveryTexts(recovered.recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_A"});
 	}
 	SECTION("negative lengths summed as given") {
 		// u(0) +-- n(1), y(2) +-- b(3), a(4); y is unlabeled.
@@ -1764,7 +1764,31 @@ TEST_CASE("RecoverPolyphyleticNames chooses the nearest candidate, then the smal
 		    RecoverPolyphyleticNames(labels, store, TreeOf({kNoParent, 0, 0, 2, 0, 1, 1, 3, 3, 4, 4}),
 		                             LengthsOf(11, {{1, 1}, {2, -2}, {3, 3}, {4, 2}}));
 		CHECK(LabelTexts(recovered.labels, store) == with_n("g__Foo_B"));
-		CHECK(RecoveryTexts(recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_B"});
+		CHECK(RecoveryTexts(recovered.recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_B"});
+	}
+}
+
+// tax2tree measures with scikit-bio's TreeNode.distance: Python's sum over the edges from the node
+// up, then from the candidate up, which since Python 3.12 is compensated (Neumaier), so a tie on
+// paper is a tie in floating point more often than a plain running sum makes it. In both sections
+// each candidate is at 0.31 or 0.17 to the oracle (Python 3.12.13, the fixture's provenance), and
+// the name decides; summed plainly, or as two partial sums added, rounding puts one nearer.
+TEST_CASE("RecoverPolyphyleticNames sums a path as scikit-bio does", "[taxonomy_decorator]") {
+	// u(0) +-- n(1) [g__Foo], y(2) [] +-- b(3); a(4) is u's child. To b: n's edge, then b's and y's.
+	const auto store = StoreOf({UnderF1({"Foo"}), UnderF1({"Foo_A"}), UnderF1({"Foo_B"})});
+	const auto tree = TreeOf({kNoParent, 0, 0, 2, 0, 1, 1, 3, 3, 4, 4});
+	const std::string u = "d__D1; p__P1; c__C1; o__O1; f__F1";
+	SECTION("0.1 + 0.2 + 0.01 against 0.1 + 0.21") {
+		const auto recovered =
+		    RecoverPolyphyleticNames(LabelsOf(store, 11, {{0, u}, {1, "g__Foo"}, {3, "g__Foo_A"}, {4, "g__Foo_B"}}),
+		                             store, tree, LengthsOf(11, {{1, 0.1}, {2, 0.01}, {3, 0.2}, {4, 0.21}}));
+		CHECK(RecoveryTexts(recovered.recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_A"});
+	}
+	SECTION("0.1 + 0.01 + 0.06 against 0.1 + 0.07") {
+		const auto recovered =
+		    RecoverPolyphyleticNames(LabelsOf(store, 11, {{0, u}, {1, "g__Foo"}, {3, "g__Foo_B"}, {4, "g__Foo_A"}}),
+		                             store, tree, LengthsOf(11, {{1, 0.1}, {2, 0.06}, {3, 0.01}, {4, 0.07}}));
+		CHECK(RecoveryTexts(recovered.recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_A"});
 	}
 }
 
@@ -1781,12 +1805,12 @@ TEST_CASE("RecoverPolyphyleticNames reads lengths only to choose between forms",
 		const auto one = LabelsOf(
 		    store, 11, {{0, "d__D1; p__P1; c__C1; o__O1; f__F1"}, {1, "g__Foo"}, {3, "g__Foo_A"}, {4, "g__Foo_A"}});
 		const auto recovered = RecoverPolyphyleticNames(one, store, tree, LengthsOf(11, {}));
-		CHECK(RecoveryTexts(recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_A"});
+		CHECK(RecoveryTexts(recovered.recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_A"});
 	}
 	SECTION("a missing length off the measured paths is not read") {
 		const auto recovered =
 		    RecoverPolyphyleticNames(labels, store, tree, LengthsOf(11, {{1, 1}, {2, 1}, {3, 1}, {4, 2}}));
-		CHECK(RecoveryTexts(recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_B"});
+		CHECK(RecoveryTexts(recovered.recovered, store) == std::vector<std::string> {"1 g Foo -> Foo_B"});
 	}
 	SECTION("a NULL length on a measured path, nodes named by their ids") {
 		const std::vector<int64_t> ids {10, 13, 16, 19, 22, 25, 28, 31, 34, 37, 40};
@@ -1836,7 +1860,8 @@ TEST_CASE("RecoverPolyphyleticNames reads the labels as they were before the sta
 	expected[3] = "g__Foo_B";
 	expected[5] = "g__Foo_C";
 	CHECK(LabelTexts(recovered.labels, store) == expected);
-	CHECK(RecoveryTexts(recovered, store) == std::vector<std::string> {"3 g Foo -> Foo_B", "5 g Foo -> Foo_C"});
+	CHECK(RecoveryTexts(recovered.recovered, store) ==
+	      std::vector<std::string> {"3 g Foo -> Foo_B", "5 g Foo -> Foo_C"});
 }
 
 // A form is a name with a letters suffix (PolyphyleticBase in kLetters), at the same rank, whose base
@@ -1895,9 +1920,9 @@ std::string RemovalText(const LabelRemoval &removal, const TaxonomyStore &store)
 	return out;
 }
 
-std::vector<std::string> RemovalTexts(const Correction &correction, const TaxonomyStore &store) {
+std::vector<std::string> RemovalTexts(const std::vector<LabelRemoval> &removals, const TaxonomyStore &store) {
 	std::vector<std::string> out;
-	for (const auto &removal : correction.removals) {
+	for (const auto &removal : removals) {
 		out.push_back(RemovalText(removal, store));
 	}
 	return out;
@@ -1937,7 +1962,7 @@ TEST_CASE("CorrectLabels removes a promoted name's whole label, and every label 
 	                                     store, tree);
 	CHECK(LabelTexts(corrected.labels, store) ==
 	      TextsOf(11, {{kU, "d__D1; p__P1; c__C1"}, {kC, "o__O1; f__F1; g__G1"}}));
-	CHECK(RemovalTexts(corrected, store) ==
+	CHECK(RemovalTexts(corrected.removals, store) ==
 	      std::vector<std::string> {"1 [o__O1; f__F1; g__G2] f different: expected F2, held F1 at 1",
 	                                "3 [s__S2] o none: expected O1", "4 [s__S3] o none: expected O1"});
 }
@@ -1964,7 +1989,7 @@ TEST_CASE("CorrectLabels removes an inverted label at its first conflicting rank
 	auto expected = LabelTexts(labels, store);
 	expected[2] = "";
 	CHECK(LabelTexts(corrected.labels, store) == expected);
-	CHECK(RemovalTexts(corrected, store) ==
+	CHECK(RemovalTexts(corrected.removals, store) ==
 	      std::vector<std::string> {"2 [c__C2] p different: expected P2, held P1 at 6"});
 }
 
@@ -1992,7 +2017,7 @@ TEST_CASE("CorrectLabels judges each node against its path after the removals ab
 		                                     store, tree);
 		CHECK(LabelTexts(corrected.labels, store) ==
 		      TextsOf(9, {{0, "d__D1; p__P1; c__C1; o__O1; f__F1"}, {3, "g__Other"}}));
-		CHECK(RemovalTexts(corrected, store) ==
+		CHECK(RemovalTexts(corrected.removals, store) ==
 		      std::vector<std::string> {"1 [s__Bacillus subtilis] g none: expected Bacillus",
 		                                "2 [g__Bacillus_A] f different: expected F2, held F1 at 0"});
 	}
@@ -2010,7 +2035,7 @@ TEST_CASE("CorrectLabels judges each node against its path after the removals ab
 		    tree);
 		CHECK(LabelTexts(corrected.labels, store) ==
 		      TextsOf(9, {{0, "d__D1; p__P1; c__C1; o__O1"}, {3, "f__F1"}, {2, "f__F9"}}));
-		CHECK(RemovalTexts(corrected, store) ==
+		CHECK(RemovalTexts(corrected.removals, store) ==
 		      std::vector<std::string> {"1 [f__F2] o different: expected O2, held O1 at 0"});
 	}
 }
@@ -2021,7 +2046,7 @@ TEST_CASE("CorrectLabels judges the root's own label", "[taxonomy_decorator]") {
 	const auto store = StoreOf({{"D1", "P1", "C1"}, {"D2", "P2"}});
 	const auto corrected = CorrectLabels(LabelsOf(store, 11, {{kU, "d__D1; p__P2"}}), store, TreeOf(kUvTree));
 	CHECK(LabelTexts(corrected.labels, store) == TextsOf(11, {}));
-	CHECK(RemovalTexts(corrected, store) ==
+	CHECK(RemovalTexts(corrected.removals, store) ==
 	      std::vector<std::string> {"0 [d__D1; p__P2] d different: expected D2, held D1 at 0"});
 }
 
@@ -2050,7 +2075,7 @@ TEST_CASE("CorrectLabels matches names whatever their suffixes, and nothing else
 		    store, TreeOf(kUvTree));
 		CHECK(LabelTexts(corrected.labels, store) ==
 		      TextsOf(11, {{kU, "d__D1; p__P1; c__C1; o__O1; f__F1"}, {kV, "g__Candidatus_Foo"}}));
-		CHECK(RemovalTexts(corrected, store) ==
+		CHECK(RemovalTexts(corrected.removals, store) ==
 		      std::vector<std::string> {
 		          "3 [s__Candidatus_Bar x] g different: expected Candidatus_Bar, held Candidatus_Foo at 1"});
 	}
@@ -2065,8 +2090,9 @@ TEST_CASE("CorrectLabels removes a label holding a rank its path already holds",
 	    LabelsOf(store, 11, {{kU, "d__D1; p__P1; c__C1; o__O1"}, {kA, "c__C1"}, {kB, "c__C2"}, {kC, "f__F9"}}), store,
 	    TreeOf(kUvTree));
 	CHECK(LabelTexts(corrected.labels, store) == TextsOf(11, {{kU, "d__D1; p__P1; c__C1; o__O1"}, {kC, "f__F9"}}));
-	CHECK(RemovalTexts(corrected, store) == std::vector<std::string> {"3 [c__C1] c twice: expected C1, held C1 at 0",
-	                                                                  "4 [c__C2] c twice: expected C2, held C1 at 0"});
+	CHECK(RemovalTexts(corrected.removals, store) ==
+	      std::vector<std::string> {"3 [c__C1] c twice: expected C1, held C1 at 0",
+	                                "4 [c__C2] c twice: expected C2, held C1 at 0"});
 }
 
 namespace {
@@ -2109,18 +2135,18 @@ std::vector<std::string> PartTexts(const std::vector<std::vector<LabelPart>> &la
 }
 
 // "3 Bacillus subtilis -> Bacillus_A subtilis"
-std::vector<std::string> BinomialTexts(const Binomials &binomials) {
+std::vector<std::string> BinomialTexts(const std::vector<BinomialCorrection> &corrected) {
 	std::vector<std::string> out;
-	for (const auto &c : binomials.corrected) {
+	for (const auto &c : corrected) {
 		out.push_back(std::to_string(c.node) + " " + c.from + " -> " + c.to);
 	}
 	return out;
 }
 
 // "2 f F 3": the node, the rank's letter, the name and its number.
-std::vector<std::string> NumberingTexts(const UniqueNames &unique) {
+std::vector<std::string> NumberingTexts(const std::vector<NameNumbering> &numbered) {
 	std::vector<std::string> out;
-	for (const auto &n : unique.numbered) {
+	for (const auto &n : numbered) {
 		out.push_back(std::to_string(n.node) + " " + kLineageRanks[n.rank].letter + " " + n.name + " " +
 		              std::to_string(n.number));
 	}
@@ -2146,7 +2172,8 @@ TEST_CASE("CorrectSpeciesBinomials reads the genus on the node's own label", "[t
 	auto expected = PartTexts(labels);
 	expected[kA] = "g__Bacillus_A; s__Bacillus_A subtilis";
 	CHECK(PartTexts(corrected.labels) == expected);
-	CHECK(BinomialTexts(corrected) == std::vector<std::string> {"3 Bacillus subtilis -> Bacillus_A subtilis"});
+	CHECK(BinomialTexts(corrected.corrected) ==
+	      std::vector<std::string> {"3 Bacillus subtilis -> Bacillus_A subtilis"});
 }
 
 // The species s below the genus Bacillus_A (the plan's probe P3, as tax2tree does it). A species
@@ -2185,7 +2212,7 @@ TEST_CASE("CorrectSpeciesBinomials gives a species the polyphyletic form of its 
 		if (after == species) {
 			CHECK(corrected.corrected.empty());
 		} else {
-			CHECK(BinomialTexts(corrected) == std::vector<std::string> {"3 " + species + " -> " + after});
+			CHECK(BinomialTexts(corrected.corrected) == std::vector<std::string> {"3 " + species + " -> " + after});
 		}
 	}
 }
@@ -2197,7 +2224,8 @@ TEST_CASE("CorrectSpeciesBinomials corrects the root's species too", "[taxonomy_
 	    TreeOf(kUvTree));
 	CHECK(PartTexts(corrected.labels) ==
 	      TextsOf(11, {{kU, "d__D1; p__P1; c__C1; o__O1; f__F1; g__Bacillus_A; s__Bacillus_A subtilis"}}));
-	CHECK(BinomialTexts(corrected) == std::vector<std::string> {"0 Bacillus subtilis -> Bacillus_A subtilis"});
+	CHECK(BinomialTexts(corrected.corrected) ==
+	      std::vector<std::string> {"0 Bacillus subtilis -> Bacillus_A subtilis"});
 }
 
 // The numbers follow preorder, children by ascending node, which is how the tree reads, not how its
@@ -2209,7 +2237,7 @@ TEST_CASE("MakeNamesUnique numbers a name held on several nodes, in preorder", "
 	const auto unique = MakeNamesUnique(PartLabelsOf(11, {{kU, u}, {kA, "f__F; g__G"}, {kB, "f__F"}, {kC, "f__F"}}),
 	                                    store, TreeOf(kUvTree));
 	CHECK(PartTexts(unique.labels) == TextsOf(11, {{kU, u}, {kA, "f__F_1; g__G"}, {kB, "f__F_2"}, {kC, "f__F_3"}}));
-	CHECK(NumberingTexts(unique) == std::vector<std::string> {"2 f F 3", "3 f F 1", "4 f F 2"});
+	CHECK(NumberingTexts(unique.numbered) == std::vector<std::string> {"2 f F 3", "3 f F 1", "4 f F 2"});
 }
 
 // A number is skipped when its name is already a name at that rank, in the taxonomy (F_1) or on a
@@ -2221,7 +2249,7 @@ TEST_CASE("MakeNamesUnique skips a number whose name is taken", "[taxonomy_decor
 	    PartLabelsOf(13, {{0, u}, {1, "f__F"}, {2, "f__F_2"}, {3, "f__F"}, {4, "f__F"}}), store, TreeOf(kStarTree));
 	CHECK(PartTexts(unique.labels) ==
 	      TextsOf(13, {{0, u}, {1, "f__F_3"}, {2, "f__F_2"}, {3, "f__F_4"}, {4, "f__F_5"}}));
-	CHECK(NumberingTexts(unique) == std::vector<std::string> {"1 f F 3", "3 f F 4", "4 f F 5"});
+	CHECK(NumberingTexts(unique.numbered) == std::vector<std::string> {"1 f F 3", "3 f F 4", "4 f F 5"});
 }
 
 // A family X and a genus X are two names: each is numbered on its own, and the taxonomy's genus X_1
@@ -2233,7 +2261,7 @@ TEST_CASE("MakeNamesUnique numbers each rank apart", "[taxonomy_decorator]") {
 	                                    store, TreeOf(kStarTree));
 	CHECK(PartTexts(unique.labels) ==
 	      TextsOf(13, {{0, u}, {1, "f__X_1"}, {2, "f__X_2"}, {3, "g__X_2"}, {4, "g__X_3"}}));
-	CHECK(NumberingTexts(unique) == std::vector<std::string> {"1 f X 1", "2 f X 2", "3 g X 2", "4 g X 3"});
+	CHECK(NumberingTexts(unique.numbered) == std::vector<std::string> {"1 f X 1", "2 f X 2", "3 g X 2", "4 g X 3"});
 }
 
 // The root is one of the nodes, first in preorder; and a name the taxonomy lacks, as binomial
@@ -2249,8 +2277,75 @@ TEST_CASE("MakeNamesUnique counts the root and names the taxonomy lacks", "[taxo
 	                                               {1, "f__F_2"},
 	                                               {2, "s__Bacillus_A subtilis_1"},
 	                                               {3, "s__Bacillus_A subtilis_2"}}));
-	CHECK(NumberingTexts(unique) ==
+	CHECK(NumberingTexts(unique.numbered) ==
 	      std::vector<std::string> {"0 f F 1", "1 f F 2", "2 s Bacillus_A subtilis 1", "3 s Bacillus_A subtilis 2"});
+}
+
+// Correction judges the names recovery gave: a's Foo becomes b's Foo_A, a genus of F2, which a's
+// path, holding F1, contradicts. Corrected first, a's Foo would agree and stay, and b, removed,
+// would leave recovery no form to take.
+TEST_CASE("CorrectDecoration corrects the names recovery gave", "[taxonomy_decorator]") {
+	const auto store = StoreOf({UnderF1({"Foo"}), {"D1", "P1", "C1", "O1", "F2", "Foo_A"}, UnderF1({"Other"})});
+	const std::string u = "d__D1; p__P1; c__C1; o__O1; f__F1";
+	const auto labels = LabelsOf(store, 11, {{kU, u}, {kA, "g__Foo"}, {kB, "g__Foo_A"}, {kC, "g__Other"}});
+	const auto tree = TreeOf(kUvTree);
+	const std::vector<std::optional<double>> lengths(11, 1.0);
+	SECTION("with recovery") {
+		const auto corrected = CorrectDecoration(labels, store, tree, {true, true, true}, lengths);
+		CHECK(PartTexts(corrected.labels) == TextsOf(11, {{kU, u}, {kC, "g__Other"}}));
+		CHECK(RecoveryTexts(corrected.recovered, store) == std::vector<std::string> {"3 g Foo -> Foo_A"});
+		CHECK(RemovalTexts(corrected.removals, store) ==
+		      std::vector<std::string> {"3 [g__Foo_A] f different: expected F2, held F1 at 0",
+		                                "4 [g__Foo_A] f different: expected F2, held F1 at 0"});
+	}
+	SECTION("without recovery, the default") {
+		const auto corrected = CorrectDecoration(labels, store, tree, CorrectionOptions {});
+		CHECK(PartTexts(corrected.labels) == TextsOf(11, {{kU, u}, {kA, "g__Foo"}, {kC, "g__Other"}}));
+		CHECK(corrected.recovered.empty());
+		CHECK(RemovalTexts(corrected.removals, store) ==
+		      std::vector<std::string> {"4 [g__Foo_A] f different: expected F2, held F1 at 0"});
+	}
+}
+
+// Binomial correction comes before uniquing: a's species becomes Bacillus_A subtilis, b's name,
+// and the two are then numbered. tax2tree numbers first, when the two names still differ, and
+// leaves two nodes named Bacillus_A subtilis. Each option turned off skips its stage alone.
+TEST_CASE("CorrectDecoration numbers the species binomial correction gave", "[taxonomy_decorator]") {
+	const auto store = StoreOf({UnderF1({"Bacillus", "Bacillus subtilis"}),
+	                            UnderF1({"Bacillus_A", "Bacillus_A subtilis"}), UnderF1({"Other"})});
+	const std::string u = "d__D1; p__P1; c__C1; o__O1; f__F1";
+	const auto labels = LabelsOf(store, 11,
+	                             {{kU, u},
+	                              {kV, "g__Bacillus_A"},
+	                              {kA, "s__Bacillus subtilis"},
+	                              {kB, "s__Bacillus_A subtilis"},
+	                              {kC, "g__Other"}});
+	const auto tree = TreeOf(kUvTree);
+	const auto with = [&](const std::string &a, const std::string &b) {
+		return TextsOf(11, {{kU, u}, {kV, "g__Bacillus_A"}, {kA, a}, {kB, b}, {kC, "g__Other"}});
+	};
+	SECTION("both stages, the default") {
+		const auto corrected = CorrectDecoration(labels, store, tree, CorrectionOptions {});
+		CHECK(PartTexts(corrected.labels) == with("s__Bacillus_A subtilis_1", "s__Bacillus_A subtilis_2"));
+		CHECK(corrected.removals.empty());
+		CHECK(BinomialTexts(corrected.binomials) ==
+		      std::vector<std::string> {"3 Bacillus subtilis -> Bacillus_A subtilis"});
+		CHECK(NumberingTexts(corrected.numbered) ==
+		      std::vector<std::string> {"3 s Bacillus_A subtilis 1", "4 s Bacillus_A subtilis 2"});
+	}
+	SECTION("without binomial correction") {
+		const auto corrected = CorrectDecoration(labels, store, tree, {false, false, true});
+		CHECK(PartTexts(corrected.labels) == with("s__Bacillus subtilis", "s__Bacillus_A subtilis"));
+		CHECK(corrected.binomials.empty());
+		CHECK(corrected.numbered.empty());
+	}
+	SECTION("without uniquing") {
+		const auto corrected = CorrectDecoration(labels, store, tree, {false, true, false});
+		CHECK(PartTexts(corrected.labels) == with("s__Bacillus_A subtilis", "s__Bacillus_A subtilis"));
+		CHECK(BinomialTexts(corrected.binomials) ==
+		      std::vector<std::string> {"3 Bacillus subtilis -> Bacillus_A subtilis"});
+		CHECK(corrected.numbered.empty());
+	}
 }
 
 namespace {
