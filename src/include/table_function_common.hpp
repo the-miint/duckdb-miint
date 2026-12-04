@@ -70,6 +70,22 @@ GlobExpansionResult ExpandGlobPatternWithInfo(FileSystem &fs, ClientContext &con
 GlobExpansionResult ExpandPathArgument(FileSystem &fs, ClientContext &context, const Value &arg,
                                        const std::string &function_name);
 
+// The messages ParseAccessionList raises, after "<function_name>: ". The defaults are the ENA
+// query functions' wording.
+struct AccessionListMessages {
+	const char *null_argument = "accession cannot be NULL";
+	const char *wrong_type = "first argument must be VARCHAR or VARCHAR[]";
+	const char *null_element = "accession list cannot contain NULL";
+	const char *empty_accession = "accession cannot be empty";
+};
+
+// The accessions of a VARCHAR or VARCHAR[] argument, each with the spaces, tabs, newlines and carriage
+// returns around it trimmed. Throws InvalidInputException, in this order: for a NULL argument; for
+// another type; for a NULL element anywhere in the list; for an empty list ("at least one accession
+// must be provided"); for the first accession left empty by trimming.
+std::vector<std::string> ParseAccessionList(const Value &arg, const std::string &function_name,
+                                            const AccessionListMessages &messages = {});
+
 // Throws IOException("File not found: <path>") for the first local path that does not exist. Stdin
 // and remote paths are not checked: they are opened when the scan starts.
 void RequireLocalFilesExist(FileSystem &fs, const std::vector<std::string> &paths);

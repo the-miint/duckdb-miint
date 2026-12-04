@@ -1,0 +1,39 @@
+# name: test/sql/read_ena_accession_list_mock.test
+# description: read_ena and read_ena_sequences trim the whitespace around each accession before asking a mock Portal API
+# group: [sql]
+
+require httpfs
+
+require miint
+
+require-env ENA_WEBIN_MOCK_URL
+
+require-env MIINT_ENA_PORTAL_URL_BASE
+
+# run_tests.sh points the Portal API at test/scripts/ena_webin_mock.py, which
+# answers a fixed set of runs, ERR1074767 and ERR9999999 among them. An accession
+# sent with the whitespace around it would be refused before any request (it holds characters
+# an accession cannot), so a row back shows the accession was trimmed first.
+# The errors these functions raise at bind: read_ena_input_errors.test.
+
+query I
+SELECT run_accession FROM read_ena(E' ERR1074767\t', fields='run_accession');
+----
+ERR1074767
+
+query I
+SELECT run_accession FROM read_ena([E'\nERR1074767\r', '  ERR9999999  '], fields='run_accession') ORDER BY ALL;
+----
+ERR1074767
+ERR9999999
+
+query II
+SELECT run_accession, read_id FROM read_ena_sequences(E'\n ERR1074767 \r', max_sequences => 1);
+----
+ERR1074767	ERR1074767.1
+
+query I
+SELECT DISTINCT run_accession FROM read_ena_sequences([E'\tERR1074767', 'ERR9999999 '], verify_md5 => false, max_sequences => 1) ORDER BY ALL;
+----
+ERR1074767
+ERR9999999

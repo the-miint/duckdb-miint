@@ -34,6 +34,106 @@ SELECT * FROM read_ena_attributes('');
 ----
 read_ena_attributes: accession cannot be empty
 
+# The accession argument of read_ena, read_ena_sequences and read_ena_attributes, checked at
+# bind: one VARCHAR or a VARCHAR[] list, no NULL, and no accession that is empty once the
+# whitespace around it (space, tab, newline, carriage return) is trimmed. An accession that
+# slipped through blank would be sent to ENA as a query for nothing.
+# NULL and NULL elements of read_ena and read_ena_attributes: null_input_guards.test.
+
+statement error
+SELECT * FROM read_ena(42);
+----
+read_ena: first argument must be VARCHAR or VARCHAR[]
+
+statement error
+SELECT * FROM read_ena(E' \t\n\r');
+----
+read_ena: accession cannot be empty
+
+statement error
+SELECT * FROM read_ena(['ERR1074767', '  ']);
+----
+read_ena: accession cannot be empty
+
+# NULL elements are refused before any accession is trimmed.
+statement error
+SELECT * FROM read_ena(['  ', NULL]);
+----
+read_ena: accession list cannot contain NULL
+
+statement error
+SELECT * FROM read_ena_sequences(NULL);
+----
+read_ena_sequences: accession cannot be NULL (use a VARCHAR literal, VARCHAR[] list, or a correlated column / subquery for lateral mode)
+
+statement error
+SELECT * FROM read_ena_sequences(NULL::VARCHAR[]);
+----
+read_ena_sequences: accession cannot be NULL (use a VARCHAR literal, VARCHAR[] list, or a correlated column / subquery for lateral mode)
+
+# Like read_ena and read_ena_attributes, read_ena_sequences refuses a NULL element
+# rather than sending it as the text 'NULL': with other runs beside it the NULL would
+# be dropped silently, and alone it would fail only as "no sequence data found".
+statement error
+SELECT * FROM read_ena_sequences(['ERR1074767', NULL]);
+----
+read_ena_sequences: accession list cannot contain NULL
+
+statement error
+SELECT * FROM read_ena_sequences([NULL]::VARCHAR[]);
+----
+read_ena_sequences: accession list cannot contain NULL
+
+statement error
+SELECT * FROM read_ena_sequences(['  ', NULL]);
+----
+read_ena_sequences: accession list cannot contain NULL
+
+statement error
+SELECT * FROM read_ena_sequences([]::VARCHAR[]);
+----
+read_ena_sequences: at least one accession must be provided
+
+statement error
+SELECT * FROM read_ena_sequences(42);
+----
+read_ena_sequences: first argument must be VARCHAR or VARCHAR[]
+
+statement error
+SELECT * FROM read_ena_sequences(E' \t\n\r');
+----
+read_ena_sequences: accession cannot be empty
+
+statement error
+SELECT * FROM read_ena_sequences(['ERR1074767', '  ']);
+----
+read_ena_sequences: accession cannot be empty
+
+statement error
+SELECT * FROM read_ena_attributes([]::VARCHAR[]);
+----
+read_ena_attributes: at least one accession must be provided
+
+statement error
+SELECT * FROM read_ena_attributes(42);
+----
+read_ena_attributes: first argument must be VARCHAR or VARCHAR[]
+
+statement error
+SELECT * FROM read_ena_attributes(E' \t\n\r');
+----
+read_ena_attributes: accession cannot be empty
+
+statement error
+SELECT * FROM read_ena_attributes(['ERR1074767', '  ']);
+----
+read_ena_attributes: accession cannot be empty
+
+statement error
+SELECT * FROM read_ena_attributes(['  ', NULL]);
+----
+read_ena_attributes: accession list cannot contain NULL
+
 statement error
 SELECT * FROM ena_searchable_fields('');
 ----

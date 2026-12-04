@@ -25,8 +25,19 @@ GETs included, with HTTP CODE (4xx or 5xx) and a short HTML page, as a server th
 down (503) or refuses the object (403) does from the first request on.
 /getstatus/CODE/<path> serves HEADs as usual and answers every GET with CODE, as a
 server that fails once the file is open and its reads begin. Neither is counted.
+Either goes before any other prefix, which then applies to the requests it lets through
+(/getstatus/503/track/t/50/<path> serves HEADs of <path>); after one it reads as part of
+the file's path.
 The downloads are counted for as long as the server runs, so a test that counts them
 needs a server of its own run, as run_tests.sh starts one.
+
+Two paths measure how a client fetches by range, as remote readers that fetch in parallel do:
+- /track/<tag>/<ms>/<path>: each range GET of <path> is held <ms> ms before it is answered, as
+  a distant server's latency holds it, and counted under <tag> while it is in flight. HEADs and
+  downloads are served as usual.
+- /stats/<tag>: a CSV of the range GETs under <tag>: the most in flight at once
+  (max_in_flight) and how many there were (range_gets). Use a tag no other test uses, and read
+  its stats once the reads are done.
 
 Usage: range_http_server.py PORT DIRECTORY   (listens on 127.0.0.1 only)
 """
@@ -47,7 +58,9 @@ from http import HTTPStatus
 RANGE = re.compile(r"bytes=(\d+)-(\d+)")
 CUT = re.compile(r"/cut/(\d+)(/.*)")
 FAIL = re.compile(r"/fail/(\d+)(/.*)")
-FAULT = re.compile(r"/(?:(?:cut|fail|empty)/\d+|slow)(/.*)")
+FAULT = re.compile(r"/(?:(?:cut|fail|empty)/\d+|slow|track/[\w-]+/\d+)(/.*)")
+TRACK = re.compile(r"/track/([\w-]+)/(\d+)(/.*)")
+STATS = re.compile(r"/stats/([\w-]+)")
 EMPTY = re.compile(r"/empty/(\d+)(/.*)")
 STATUS = re.compile(r"/(status|getstatus)/([45]\d\d)(/.*)")
 FAIL_PAGE = b"<!DOCTYPE HTML>\n<html><body>Internal Server Error</body></html>\n"
@@ -57,6 +70,10 @@ SLOW_INTERVAL_SECONDS = 0.1
 
 _gets = collections.Counter()
 _gets_lock = threading.Lock()
+
+# Per tag: [range GETs in flight now, the most in flight at once, range GETs in all].
+_tracked = collections.defaultdict(lambda: [0, 0, 0])
+_tracked_lock = threading.Lock()
 
 
 def _count_get(path):
@@ -92,15 +109,27 @@ class RangeRequestHandler(http.server.SimpleHTTPRequestHandler):
         return True
 
     def do_HEAD(self):
+        stats = STATS.fullmatch(self.path)
+        if stats:
+            self._send_stats(stats[1])
+            return
         if self._send_status():
             return
         self._drop_fault_prefix()
         super().do_HEAD()
 
     def do_GET(self):
+        stats = STATS.fullmatch(self.path)
+        if stats:
+            self._send_stats(stats[1])
+            return
         if self._send_status():
             return
         if "Range" in self.headers:
+            track = TRACK.fullmatch(self.path)
+            if track:
+                self._serve_tracked(track[1], int(track[2]) / 1000.0, track[3])
+                return
             self._drop_fault_prefix()
             super().do_GET()
             return
@@ -136,6 +165,42 @@ class RangeRequestHandler(http.server.SimpleHTTPRequestHandler):
             self._send_slow()
             return
         super().do_GET()
+
+    def _serve_tracked(self, tag, delay_seconds, path):
+        with _tracked_lock:
+            t = _tracked[tag]
+            t[0] += 1
+            t[1] = max(t[1], t[0])
+            t[2] += 1
+        try:
+            time.sleep(delay_seconds)
+            self.path = path
+            super().do_GET()
+        finally:
+            with _tracked_lock:
+                _tracked[tag][0] -= 1
+
+    def _send_stats(self, tag):
+        with _tracked_lock:
+            _, most, total = _tracked[tag]
+        body = f"max_in_flight,range_gets\n{most},{total}\n".encode()
+        size = len(body)
+        m = RANGE.fullmatch(self.headers.get("Range", ""))
+        if m and int(m[1]) <= int(m[2]) and int(m[1]) < size:
+            # httpfs reads a small file by range too.
+            first, last = int(m[1]), min(int(m[2]), size - 1)
+            body = body[first : last + 1]
+            self.send_response(HTTPStatus.PARTIAL_CONTENT)
+            self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+        else:
+            self.send_response(HTTPStatus.OK)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Type", "text/csv")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def _send_cut(self):
         body = self.send_head()
