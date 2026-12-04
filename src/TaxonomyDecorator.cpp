@@ -17,7 +17,7 @@ namespace miint {
 namespace {
 constexpr size_t kRanks = kLineageRanks.size();
 static_assert(kRanks <= 8, "a rank mask is one byte");
-// The rank whose names are a genus part and an epithet.
+// The rank whose names are a genus part, then the rest of the name after a space.
 constexpr size_t kSpeciesRank = 6;
 static_assert(kLineageRanks[kSpeciesRank].letter == 's', "kSpeciesRank is the species");
 
@@ -34,6 +34,37 @@ void RequireLabelPerNode(const char *caller, size_t labels, const TreeIndex &tre
 		throw std::invalid_argument(std::string(caller) + ": " + std::to_string(labels) + " labels for a tree of " +
 		                            std::to_string(tree.size()) + " nodes");
 	}
+}
+
+// As RequireLabelPerNode, for a stage that also reads one `what` per node and, when given, node ids.
+void RequireValuesPerNode(const char *caller, size_t labels, size_t values, const char *what,
+                          const std::vector<int64_t> *node_ids, const TreeIndex &tree) {
+	if (labels != tree.size() || values != tree.size() || (node_ids && node_ids->size() != tree.size())) {
+		throw std::invalid_argument(std::string(caller) + ": " + std::to_string(labels) + " labels, " +
+		                            std::to_string(values) + " " + what + " and " +
+		                            (node_ids ? std::to_string(node_ids->size()) : std::string("no")) +
+		                            " node ids for a tree of " + std::to_string(tree.size()) + " nodes");
+	}
+}
+
+// How an error names node v: by its id when the caller gave ids, else by its index.
+std::string NodeName(const std::vector<int64_t> *node_ids, uint32_t v) {
+	return std::to_string(node_ids ? (*node_ids)[v] : static_cast<int64_t>(v));
+}
+
+// A name with its rank's letter, "g__Foo".
+std::string RankedName(size_t rank, std::string_view name) {
+	return std::string(1, kLineageRanks[rank].letter) + "__" + std::string(name);
+}
+
+// A species name split at its first space: the genus part, and the rest of the name; nullopt
+// when it has no space.
+std::optional<std::pair<std::string_view, std::string_view>> SplitSpecies(std::string_view name) {
+	const size_t space = name.find(' ');
+	if (space == std::string_view::npos) {
+		return std::nullopt;
+	}
+	return std::pair {name.substr(0, space), name.substr(space + 1)};
 }
 
 // ceil(total / 2): the fewest of a name's tips that give recall of at least one half.
@@ -466,6 +497,7 @@ std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix) {
 	}
 	const std::string_view tail = name.substr(underscore + 1);
 	const bool digits = suffix == SuffixClass::kLettersAndDigits;
+	// ASCII ranges rather than std::isupper and std::isdigit, whose answers depend on the locale.
 	const bool in_class = std::all_of(tail.begin(), tail.end(), [digits](char c) {
 		return (c >= 'A' && c <= 'Z') || (digits && c >= '0' && c <= '9');
 	});
@@ -479,16 +511,10 @@ bool EqualIgnoringPolyphyly(size_t rank, std::string_view a, std::string_view b)
 	if (rank != kSpeciesRank) {
 		return base(a) == base(b);
 	}
-	// A species name's genus part, up to its first space, and its epithet, after it.
-	const auto split = [](std::string_view name) {
-		const size_t space = name.find(' ');
-		return space == std::string_view::npos
-		           ? std::pair<std::string_view, std::string_view> {name, {}}
-		           : std::pair<std::string_view, std::string_view> {name.substr(0, space), name.substr(space + 1)};
-	};
-	const auto [genus_a, epithet_a] = split(a);
-	const auto [genus_b, epithet_b] = split(b);
-	return base(genus_a) == base(genus_b) && base(epithet_a) == base(epithet_b);
+	// A name with no space is all genus part, with an empty rest.
+	const auto [genus_a, rest_a] = SplitSpecies(a).value_or(std::pair {a, std::string_view {}});
+	const auto [genus_b, rest_b] = SplitSpecies(b).value_or(std::pair {b, std::string_view {}});
+	return base(genus_a) == base(genus_b) && base(rest_a) == base(rest_b);
 }
 
 namespace {
@@ -588,9 +614,7 @@ std::string FormatLabel(const NodeLabel &label, const TaxonomyStore &store) {
 		if (!out.empty()) {
 			out += "; ";
 		}
-		out += kLineageRanks[rank].letter;
-		out += "__";
-		out += store.NameText(rank, name);
+		out += RankedName(rank, store.NameText(rank, name));
 	}
 	return out;
 }
@@ -603,11 +627,6 @@ DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store
 }
 
 namespace {
-// A name with its rank's letter, "g__Foo".
-std::string RankedName(size_t rank, std::string_view name) {
-	return std::string(1, kLineageRanks[rank].letter) + "__" + std::string(name);
-}
-
 // A sum of doubles in the order they are added, as Python's sum() of floats is since 3.12, which
 // scikit-bio's TreeNode.distance uses: Neumaier's compensated summation, the compensation added once
 // at the end (CPython's builtin_sum_impl).
@@ -631,16 +650,8 @@ private:
 Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
                                   const std::vector<std::optional<double>> &lengths,
                                   const std::vector<int64_t> *node_ids) {
+	RequireValuesPerNode("RecoverPolyphyleticNames", labels.size(), lengths.size(), "lengths", node_ids, tree);
 	const size_t n = tree.size();
-	if (labels.size() != n || lengths.size() != n || (node_ids && node_ids->size() != n)) {
-		throw std::invalid_argument("RecoverPolyphyleticNames: " + std::to_string(labels.size()) + " labels, " +
-		                            std::to_string(lengths.size()) + " lengths and " +
-		                            (node_ids ? std::to_string(node_ids->size()) : std::string("no")) +
-		                            " node ids for a tree of " + std::to_string(n) + " nodes");
-	}
-	const auto id_of = [&](uint32_t v) {
-		return std::to_string(node_ids ? (*node_ids)[v] : static_cast<int64_t>(v));
-	};
 
 	// Each labeled node but the root belongs to the group of its nearest labeled ancestor, or of the
 	// root when it has none, and its candidates are the rest of its group: no node of a group is
@@ -674,14 +685,17 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 		}
 		const auto &length = lengths[x];
 		return std::invalid_argument("RecoverPolyphyleticNames: choosing a name for " +
-		                             RankedName(rank, store.NameText(rank, name)) + " at node " + id_of(v) + " (" +
-		                             listed + ") needs the branch_length of node " + id_of(x) + ", which is " +
+		                             RankedName(rank, store.NameText(rank, name)) + " at node " +
+		                             NodeName(node_ids, v) + " (" + listed + ") needs the branch_length of node " +
+		                             NodeName(node_ids, x) + ", which is " +
 		                             (!length               ? "NULL"
 		                              : std::isnan(*length) ? "NaN"
 		                                                    : "infinite"));
 	};
 	// The length of the path between v and s: the edges above each up to their lowest common
 	// ancestor, v's from v up, then s's from s up, summed as scikit-bio's TreeNode.distance sums them.
+	// Not TreeIndex::path_length: it subtracts distances from the root, which rounds differently, so
+	// ties tax2tree has can fall apart, and it keeps no NULL length to name in an error.
 	const auto distance = [&](uint32_t v, uint32_t s, size_t rank, NameId name, const std::vector<NameId> &choices) {
 		const uint32_t lca = tree.lca(v, s);
 		PythonSum total;
@@ -696,8 +710,9 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 		return total.Result();
 	};
 
+	// What the loop reads of another node's label is in `forms`, so v's label is rewritten in place
+	// and every node still sees the labels as they were before the stage.
 	Recovery out;
-	out.labels = labels;
 	for (uint32_t v = 0; v < n; v++) {
 		// The root has no candidates: every labeled node is below it.
 		if (v == tree.root()) {
@@ -730,10 +745,11 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 					}
 				}
 			}
-			out.labels[v][i].name = best;
+			labels[v][i].name = best;
 			out.recovered.push_back({v, rank, name, best});
 		}
 	}
+	out.labels = std::move(labels);
 	return out;
 }
 
@@ -994,15 +1010,15 @@ Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, co
 		}
 		const std::string &genus = PartAt(labels[genus_holder[v]], kGenusRank)->name;
 		const std::string_view base = PolyphyleticBase(genus, SuffixClass::kLetters);
-		const size_t space = species->name.find(' ');
-		if (base.size() == genus.size() || space == std::string::npos) {
+		const auto split = SplitSpecies(species->name);
+		if (base.size() == genus.size() || !split) {
 			continue;
 		}
-		const std::string_view genus_part = std::string_view(species->name).substr(0, space);
+		const auto [genus_part, rest] = *split;
 		if (genus_part == genus || PolyphyleticBase(genus_part, SuffixClass::kLetters) != base) {
 			continue;
 		}
-		std::string corrected = genus + species->name.substr(space);
+		std::string corrected = genus + " " + std::string(rest);
 		out.corrected.push_back({v, species->name, corrected});
 		species->name = std::move(corrected);
 	}
@@ -1093,13 +1109,9 @@ CorrectedDecoration CorrectDecoration(std::vector<NodeLabel> labels, const Taxon
 
 void PromoteToMultifurcation(const TreeIndex &tree, std::vector<std::optional<std::string>> &labels,
                              const std::vector<bool> &is_fragment, const std::vector<int64_t> *node_ids) {
+	RequireValuesPerNode("PromoteToMultifurcation", labels.size(), is_fragment.size(), "fragment flags", node_ids,
+	                     tree);
 	const size_t n = tree.size();
-	if (labels.size() != n || is_fragment.size() != n || (node_ids && node_ids->size() != n)) {
-		throw std::invalid_argument("PromoteToMultifurcation: " + std::to_string(labels.size()) + " labels, " +
-		                            std::to_string(is_fragment.size()) + " fragment flags and " +
-		                            (node_ids ? std::to_string(node_ids->size()) : std::string("no")) +
-		                            " node ids for a tree of " + std::to_string(n) + " nodes");
-	}
 	const auto labeled = [&](uint32_t v) {
 		return labels[v] && !labels[v]->empty();
 	};
@@ -1112,8 +1124,7 @@ void PromoteToMultifurcation(const TreeIndex &tree, std::vector<std::optional<st
 		try {
 			ParseNodeLabel(*labels[v]);
 		} catch (const std::invalid_argument &e) {
-			throw std::invalid_argument("PromoteToMultifurcation: the label of node " +
-			                            std::to_string(node_ids ? (*node_ids)[v] : static_cast<int64_t>(v)) +
+			throw std::invalid_argument("PromoteToMultifurcation: the label of node " + NodeName(node_ids, v) +
 			                            " cannot be read: " + ErrorReason(e.what(), "ParseNodeLabel"));
 		}
 	}

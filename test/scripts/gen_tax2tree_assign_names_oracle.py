@@ -1,5 +1,6 @@
 #!/usr/bin/env python
-"""Generate the tax2tree parity fixtures for AssignNames and Decorate (src/TaxonomyDecorator.cpp).
+"""Generate the tax2tree parity fixtures for AssignNames, Decorate and CorrectDecoration
+(src/TaxonomyDecorator.cpp).
 
 AssignNames ports how tax2tree gives a tree's internal nodes names: its pick_names and
 name_node_score_fold (tax2tree, BSD-3-Clause; Copyright (c) 2011, The tax2tree project;
@@ -81,9 +82,10 @@ Its random cases are drawn as above, with a length on every edge and the names r
 and genera in threes, a base and its _A and _B forms, so that recovery and binomial correction act;
 and each species a binomial of its genus. make_names_unique appends node ids, which miint does not
 use, so the expected labels and lineages have its numbers taken off, and numbered.tsv.gz lists
-the names it numbered. A case is left out when it hits a difference the parity test's header
-lists, from 5 on; provenance.txt lists them. The hand-built case must hit none, and the fixture
-must recover, remove, rewrite and number at least once each.
+the names it numbered. A draw is drawn again when it hits a difference the parity test's header
+lists: equal F1 from different counts, as above, or one from 5 on; provenance.txt counts them. A
+binomial disagreement no listed difference explains stops the script. The hand-built case must hit
+none, and the fixture must recover, remove, rewrite and number at least once each.
 
 Outputs, under data/tax2tree/correct/, in the same form:
   cases.tsv.gz              case, min_count
@@ -683,8 +685,17 @@ def run_correct(nl, tree, tipname_map):
             for genus in [p[3:] for p in olabel if p.startswith("g__")]
         ):
             differences.add("16. a number inside a binomial (miint corrects binomials before uniquing)")
-        else:
+        elif (
+            genus_of[idx] is not None
+            and nl.normalize_species_binomial("g__" + genus_of[idx], "s__" + species[0]) == "s__" + theirs
+        ):
+            # tax2tree's own rule, given the genus miint reads, gives tax2tree's result: the rules differ.
             differences.add("18. a binomial rewrite miint does not make, or the reverse (exact bases)")
+        else:
+            sys.exit(
+                f"node {idx}: {species[0]!r} under the genus {genus_of[idx]!r} is {theirs!r} to tax2tree and "
+                f"{miint_binomial(genus_of[idx], species[0])!r} to miint, which no listed difference explains"
+            )
 
     final_labels = {idx: "; ".join(part[:3] + bare(idx, part) for part in label) for idx, label in final.items()}
     unnumbered = {}
@@ -987,6 +998,10 @@ def main():
     parser.add_argument("--tax2tree", required=True, help="a checkout of tax2tree")
     args = parser.parse_args()
     tax2tree = os.path.abspath(os.path.expanduser(args.tax2tree))
+    if sys.version_info < (3, 12):
+        # Before 3.12, sum() of floats is not compensated, so scikit-bio's path lengths, and with them
+        # recovery's ties, would not be what the parity test reproduces.
+        sys.exit(f"Python {platform.python_version()}: the fixtures need Python 3.12 or later")
     if git(["status", "--porcelain", "--untracked-files=no"], tax2tree):
         sys.exit(f"{tax2tree} has tracked changes; generate from a clean checkout")
     sys.path.insert(0, tax2tree)

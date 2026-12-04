@@ -1875,6 +1875,11 @@ in scikit-bio's own test data. No scikit-bio code is vendored, translated
 line-by-line, or executed by miint at any point — see `data/mmvec/README.md` for
 the full derivation.
 
+`RecoverPolyphyleticNames` (`src/TaxonomyDecorator.cpp`) sums a path's edges in
+the order `TreeNode.distance` does, so that it chooses between polyphyletic
+names as tax2tree, which measures with it, does. scikit-bio 0.7.3 was executed
+under tax2tree to generate `data/tax2tree/correct/`.
+
 - Repository: https://github.com/scikit-bio/scikit-bio
 - Version referenced: 0.7.3
 - License: `BSD-3-Clause` — Copyright (c) 2013--, scikit-bio development team
@@ -1929,8 +1934,8 @@ community-wide culture-independent microbial source tracking", Nature Methods,
 ### tax2tree (biocore/tax2tree)
 
 The reference for miint's taxonomy decoration. `src/TaxonomyDecorator.cpp`
-reimplements its algorithms from `t2t/nlevel.py` (name placement, backfill,
-promotion, lineage emission, and `promote_to_multifurcation`);
+reimplements the stages of its decoration from `t2t/nlevel.py`, from name
+placement to lineage emission, and its `promote_to_multifurcation`;
 `NewickTree::insert_name_holders` (`src/NewickTree.cpp`) follows its
 `_add_nameholders` (`scripts/t2t`); `NewickTree::reroot` (`src/NewickTree.cpp`)
 follows its `reroot` (`t2t/util.py`); and the default bad-name tokens in

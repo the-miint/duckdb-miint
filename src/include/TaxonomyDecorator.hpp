@@ -279,9 +279,10 @@ std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix);
 
 // Whether two names at `rank` (a kLineageRanks index) are one taxon, polyphyletic suffixes aside
 // (tax2tree's equal_ignoring_polyphyletic): their PolyphyleticBase in kLettersAndDigits are equal,
-// so "Foo_A", "Foo_B", "Foo_1" and "Foo" all match. A species name is a genus part, up to its first
-// space, and an epithet after it, empty when it has no space; the two names match when their genus
-// parts and their epithets each match without their suffixes. Never throws.
+// so "Foo_A", "Foo_B", "Foo_1" and "Foo" all match. A species name is split at its first space into
+// a genus part and the rest of the name: the epithet and any infraspecific parts after it, empty
+// when it has no space. The two names match when their genus parts match and their rests match,
+// each without its suffix. Never throws.
 bool EqualIgnoringPolyphyly(size_t rank, std::string_view a, std::string_view b);
 
 // tax2tree's commonname_promotion over the labels BackfillNames gave a tree's nodes. In preorder,
@@ -353,8 +354,9 @@ struct Recovery {
 // <M2>...) needs the branch_length of node <w>, which is NULL|NaN|infinite", names with their rank
 // letter, the M by name. `node_ids` (optional, as TreeIndex::Build's) names nodes in errors. Throws
 // std::invalid_argument when `labels`, `lengths` or `node_ids` differ in size from `tree`.
-// tax2tree measures every candidate, raises on any missing length on a measured path (scikit-bio's
-// NoLengthError), and fails on a root holding a name with a polyphyletic form elsewhere.
+// tax2tree measures the path to every candidate holding a form of N, even when they all hold the
+// same one, raises on any missing length on a measured path (scikit-bio's NoLengthError), and fails
+// on a root holding a name with a polyphyletic form elsewhere.
 // `labels` has one entry per node of `tree`, each a label of names in `store` by ascending rank.
 Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
                                   const std::vector<std::optional<double>> &lengths,
@@ -460,9 +462,9 @@ struct Binomials {
 // tax2tree's correct_species_binomial over corrected labels: a species named after another
 // polyphyletic form of its genus takes the form its path holds. For a node whose label holds a
 // species, the genus is the nearest on its path from the root, its own label included. With a
-// genus G that has a suffix in kLetters, a species "<genus part> <epithet>" (split at the first
-// space) whose genus part differs from G but has G's PolyphyleticBase in kLetters becomes
-// "<G> <epithet>": "Bacillus_B subtilis" or "Bacillus subtilis" under "Bacillus_A" becomes "Bacillus_A
+// genus G that has a suffix in kLetters, a species "<genus part> <rest>" (split at the first space)
+// whose genus part differs from G but has G's PolyphyleticBase in kLetters becomes "<G> <rest>":
+// "Bacillus_B subtilis" or "Bacillus subtilis" under "Bacillus_A" becomes "Bacillus_A
 // subtilis". Anything else is left as it is: no genus on the path, a genus with no such suffix
 // ("Bacillus", "Bacillus_1"), another base, or a species with no space. The root is included.
 // tax2tree reads the genus on the ancestors only, so a species beside its genus on one label is
@@ -501,7 +503,9 @@ UniqueNames MakeNamesUnique(std::vector<std::vector<LabelPart>> labels, const Ta
                             const TreeIndex &tree);
 
 // CorrectDecoration's optional stages. Recovery is off by default, as in tax2tree's command line:
-// with a GTDB taxonomy it renames a clade of g__Bacillus to g__Bacillus_A, another genus.
+// with a GTDB taxonomy it renames a clade of g__Bacillus to g__Bacillus_A, another genus. Binomial
+// correction is on, though tax2tree's --correct-binomials is off by default, and uniquing is on, as
+// tax2tree's is without --no-suffix.
 struct CorrectionOptions {
 	bool recover_polyphyletic = false;
 	bool correct_binomials = true;

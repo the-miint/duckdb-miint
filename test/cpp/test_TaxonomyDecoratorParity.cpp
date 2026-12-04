@@ -47,7 +47,7 @@
 //
 // 10. A labeled root. Correction compares rank by rank, the root's label included, and judges the
 //     root's own label; tax2tree leaves the root's label out of every path, compares by position and
-//     never judges the root, so under a root named d__X it removes every label below (DESIGN A.16).
+//     never judges the root, so under a root named d__X it removes every label below.
 //     Its recovery also fails on a root holding a name with a polyphyletic form elsewhere. Each tree
 //     joins two halves, each with its own domain, under an unlabeled root.
 // 11. Paths as corrected. Correction judges each node against its path as the removals above it left
@@ -61,7 +61,8 @@
 //     names have no underscore but their own letters suffix (L5x0_A), and the generator leaves out a
 //     draw with a name the two read otherwise.
 // 14. Recovery measures paths only to choose between two or more forms, and a missing length on one
-//     is an error; tax2tree measures every candidate, and scikit-bio raises on any missing length.
+//     is an error; tax2tree measures every candidate holding a form, and scikit-bio raises on any
+//     missing length.
 //     Every edge has a length. A path is summed as scikit-bio sums it, the node's edges up and then
 //     the candidate's, compensated as Python's sum is since 3.12, so ties fall alike.
 // 15. Uniquing appends 1, 2, ... in preorder, skipping a name already taken; tax2tree appends node
