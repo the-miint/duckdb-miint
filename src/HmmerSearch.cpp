@@ -2,14 +2,11 @@
 
 #include <cmath>
 #include <cstdio>
-#include <new>
 #include <utility>
 
-#include "HmmerProfile.hpp"
+#include "HmmerInternal.hpp"
 
 extern "C" {
-#include "hmmer.h"
-
 // Defined in src/p7_tophits.c, but hmmer.h doesn't declare it. It frees each
 // hit's strings and domains and empties the list, which keeps its arrays;
 // p7_tophits_CreateNextHit() then sets every field of a hit it hands out.
@@ -56,19 +53,6 @@ using OptimizedProfile = std::unique_ptr<P7_OPROFILE, OptimizedProfileDestroyer>
 // The longest target HMMER's search pipeline takes (p7_Pipeline() refuses a
 // longer one).
 constexpr int64_t MAX_SEQUENCE_LENGTH = 100000;
-
-// A HMMER call that can fail only for want of memory has failed. Its exception
-// message is taken, so that it cannot be blamed on a later call.
-[[noreturn]] void ThrowOutOfMemory() {
-	TakeExceptionMessage();
-	throw std::bad_alloc();
-}
-
-std::string Number(double value) {
-	char text[32];
-	std::snprintf(text, sizeof(text), "%g", value);
-	return text;
-}
 
 void RequirePositive(const std::optional<double> &value, const char *name) {
 	if (value && !(*value > 0)) {
@@ -201,6 +185,51 @@ void Digitize(std::string_view sequence, const ESL_ALPHABET *abc, ESL_SQ *sq) {
 	}
 	sq->dsq[n + 1] = eslDSQ_SENTINEL;
 	sq->n = n;
+}
+
+// Appends a row for each domain of <hit>, a sequence model <model> reports. A
+// duplicate of another domain's alignment (HMMER's bug h74) is left out, as
+// p7_tophits_Threshold() leaves it out of HMMER's reports, and the count and
+// numbering are of the rest.
+void AppendRows(const P7_PIPELINE &pli, const P7_HIT &hit, size_t model, std::vector<DomainHit> &hits) {
+	std::vector<int> domains;
+	for (int d = 0; d < hit.ndom; d++) {
+		if (!p7_hit_IsDuplicateDomain(&hit, d)) {
+			domains.push_back(d);
+		}
+	}
+	for (size_t i = 0; i < domains.size(); i++) {
+		const P7_DOMAIN &dom = hit.dcl[domains[i]];
+		DomainHit row;
+		row.model = model;
+		// The values as hmmsearch's --tblout and --domtblout compute them
+		// (p7_tophits_TabularTargets(), _TabularDomains()), with each interval's
+		// stop one past HMMER's.
+		row.sequence_bit_score = hit.score;
+		row.sequence_bias = hit.pre_score - hit.score;
+		row.sequence_log_pvalue = hit.lnP;
+		row.sequence_pvalue = std::exp(hit.lnP);
+		row.sequence_evalue = std::exp(hit.lnP) * pli.Z;
+		row.sequence_included = (hit.flags & p7_IS_INCLUDED) != 0;
+		row.domain_count = static_cast<int32_t>(domains.size());
+		row.domain_index = static_cast<int32_t>(i + 1);
+		row.domain_bit_score = dom.bitscore;
+		row.domain_bias = dom.dombias * eslCONST_LOG2R; // nats to bits
+		row.domain_log_pvalue = dom.lnP;
+		row.domain_pvalue = std::exp(dom.lnP);
+		row.domain_i_evalue = std::exp(dom.lnP) * pli.Z;
+		if (pli.domZ_setby == p7_ZSETBY_OPTION) {
+			row.domain_c_evalue = std::exp(dom.lnP) * pli.domZ;
+		}
+		row.domain_mean_posterior = dom.oasc / (1.0 + std::fabs(static_cast<float>(dom.jenv - dom.ienv)));
+		row.hmm_start = dom.ad->hmmfrom;
+		row.hmm_stop = static_cast<int64_t>(dom.ad->hmmto) + 1;
+		row.position = dom.ad->sqfrom;
+		row.stop_position = dom.ad->sqto + 1;
+		row.envelope_position = dom.ienv;
+		row.envelope_stop_position = dom.jenv + 1;
+		hits.push_back(row);
+	}
 }
 
 } // namespace
@@ -413,49 +442,8 @@ void Searcher::Search(std::string_view sequence, std::vector<DomainHit> &hits) {
 					hit->flags |= p7_IS_INCLUDED;
 				}
 			}
-			if (!(hit->flags & p7_IS_REPORTED)) {
-				continue;
-			}
-			// A duplicate of another domain's alignment (HMMER's bug h74) is
-			// left out, as p7_tophits_Threshold() leaves it out of HMMER's
-			// reports, and the count and numbering are of the rest.
-			std::vector<int> domains;
-			for (int d = 0; d < hit->ndom; d++) {
-				if (!p7_hit_IsDuplicateDomain(hit, d)) {
-					domains.push_back(d);
-				}
-			}
-			for (size_t i = 0; i < domains.size(); i++) {
-				const P7_DOMAIN &dom = hit->dcl[domains[i]];
-				DomainHit row;
-				row.model = m;
-				// The values as hmmsearch's --tblout and --domtblout compute
-				// them (p7_tophits_TabularTargets(), _TabularDomains()), with
-				// each interval's stop one past HMMER's.
-				row.sequence_bit_score = hit->score;
-				row.sequence_bias = hit->pre_score - hit->score;
-				row.sequence_log_pvalue = hit->lnP;
-				row.sequence_pvalue = std::exp(hit->lnP);
-				row.sequence_evalue = std::exp(hit->lnP) * pli->Z;
-				row.sequence_included = (hit->flags & p7_IS_INCLUDED) != 0;
-				row.domain_count = static_cast<int32_t>(domains.size());
-				row.domain_index = static_cast<int32_t>(i + 1);
-				row.domain_bit_score = dom.bitscore;
-				row.domain_bias = dom.dombias * eslCONST_LOG2R; // nats to bits
-				row.domain_log_pvalue = dom.lnP;
-				row.domain_pvalue = std::exp(dom.lnP);
-				row.domain_i_evalue = std::exp(dom.lnP) * pli->Z;
-				if (pli->domZ_setby == p7_ZSETBY_OPTION) {
-					row.domain_c_evalue = std::exp(dom.lnP) * pli->domZ;
-				}
-				row.domain_mean_posterior = dom.oasc / (1.0 + std::fabs(static_cast<float>(dom.jenv - dom.ienv)));
-				row.hmm_start = dom.ad->hmmfrom;
-				row.hmm_stop = static_cast<int64_t>(dom.ad->hmmto) + 1;
-				row.position = dom.ad->sqfrom;
-				row.stop_position = dom.ad->sqto + 1;
-				row.envelope_position = dom.ienv;
-				row.envelope_stop_position = dom.jenv + 1;
-				hits.push_back(row);
+			if (hit->flags & p7_IS_REPORTED) {
+				AppendRows(*pli, *hit, m, hits);
 			}
 		}
 	}

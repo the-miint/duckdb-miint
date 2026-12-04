@@ -6,9 +6,7 @@
 #include <mutex>
 #include <new>
 
-extern "C" {
-#include "hmmer.h"
-}
+#include "HmmerInternal.hpp"
 
 namespace miint {
 namespace hmmer {
@@ -33,22 +31,6 @@ void RecordException(int code, int, char *, int, char *format, va_list argp) {
 		              "Easel exception with an unprintable message");
 	}
 }
-
-struct HmmFileCloser {
-	void operator()(P7_HMMFILE *hfp) const {
-		p7_hmmfile_Close(hfp);
-	}
-};
-struct AlphabetDestroyer {
-	void operator()(ESL_ALPHABET *abc) const {
-		esl_alphabet_Destroy(abc);
-	}
-};
-struct ModelDestroyer {
-	void operator()(P7_HMM *hmm) const {
-		p7_hmm_Destroy(hmm);
-	}
-};
 
 // Every format p7_hmmfile_OpenBuffer reads from text, each named by its tag.
 constexpr int TEXT_FORMATS[] = {p7_HMMFILE_20, p7_HMMFILE_3a, p7_HMMFILE_3b, p7_HMMFILE_3c,

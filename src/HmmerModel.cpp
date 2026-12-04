@@ -1,48 +1,18 @@
 #include "HmmerModel.hpp"
 
 #include <cmath>
-#include <cstdio>
 #include <cstring>
-#include <new>
 #include <utility>
 
-#include "HmmerProfile.hpp"
-
-extern "C" {
-#include "hmmer.h"
-}
+#include "HmmerInternal.hpp"
 
 namespace miint {
 namespace hmmer {
 
 namespace {
 
-struct AlphabetDestroyer {
-	void operator()(ESL_ALPHABET *abc) const {
-		esl_alphabet_Destroy(abc);
-	}
-};
-struct ModelDestroyer {
-	void operator()(P7_HMM *hmm) const {
-		p7_hmm_Destroy(hmm);
-	}
-};
-
 // The tolerance HMMER's own tests give p7_hmm_Validate().
 constexpr float TOLERANCE = 0.0001f;
-
-// A HMMER call that can fail only for want of memory has failed. Its exception
-// message is taken, so that it cannot be blamed on a later call.
-[[noreturn]] void ThrowOutOfMemory() {
-	TakeExceptionMessage();
-	throw std::bad_alloc();
-}
-
-std::string Number(double value) {
-	char text[32];
-	std::snprintf(text, sizeof(text), "%g", value);
-	return text;
-}
 
 // Where a value is in a row: a column and, for a list of nodes, the node
 // (1-based, as SQL indexes it; 0 for a column that isn't one). Spelled out only

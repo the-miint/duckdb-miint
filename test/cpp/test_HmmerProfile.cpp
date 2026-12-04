@@ -26,24 +26,26 @@
 #include <utility>
 #include <vector>
 
-#ifndef __EMSCRIPTEN__
-#include <zlib.h>
-#endif
-
+#include "HmmerInternal.hpp"
 #include "HmmerProfile.hpp"
-
-extern "C" {
-#include "hmmer.h"
-}
+#include "hmmer_test_helpers.hpp"
 
 using Catch::Matchers::WithinAbs;
+using miint::hmmer::AlphabetDestroyer;
+using miint::hmmer::HmmFileCloser;
 using miint::hmmer::Initialize;
+using miint::hmmer::ModelDestroyer;
 using miint::hmmer::NodeTransitions;
 using miint::hmmer::ParseProfile;
 using miint::hmmer::ProfileHmm;
 using miint::hmmer::ProfileParseError;
 using miint::hmmer::TakeExceptionMessage;
 using miint::hmmer::detail::ThrowIfReadFailed;
+using miint_test::Nodes;
+#ifndef __EMSCRIPTEN__
+using miint_test::ReadFile;
+using miint_test::Records;
+#endif
 
 namespace {
 
@@ -421,24 +423,6 @@ void CheckNoCutoffs(const ProfileHmm &h) {
 	CHECK_FALSE(h.noise_cutoff_domain.has_value());
 }
 
-// HmmerProfile.hpp exposes no HMMER type, so src/HmmerProfile.cpp's deleters
-// can't be shared through it; these are copies.
-struct HmmFileCloser {
-	void operator()(P7_HMMFILE *hfp) const {
-		p7_hmmfile_Close(hfp);
-	}
-};
-struct AlphabetDestroyer {
-	void operator()(ESL_ALPHABET *abc) const {
-		esl_alphabet_Destroy(abc);
-	}
-};
-struct ModelDestroyer {
-	void operator()(P7_HMM *hmm) const {
-		p7_hmm_Destroy(hmm);
-	}
-};
-
 // HMMER's own read of one record, as p7_hmmfile_Read returns it: what the
 // layer's values must equal.
 class HmmerRead {
@@ -463,15 +447,6 @@ private:
 	std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> abc; // the model borrows it: declared first, destroyed last
 	std::unique_ptr<P7_HMM, ModelDestroyer> hmm;
 };
-
-// HMMER's rows <first>..<last> of a [node][residue] array, node after node.
-std::vector<float> Nodes(float *const *rows, int first, int last, int residues) {
-	std::vector<float> values;
-	for (int k = first; k <= last; k++) {
-		values.insert(values.end(), rows[k], rows[k] + residues);
-	}
-	return values;
-}
 
 NodeTransitions TransitionsOf(const float *t) {
 	NodeTransitions n;
@@ -565,43 +540,6 @@ void CheckModelValues(const std::string &record) {
 	CHECK(h.model_mask == NodeLine(e, p7H_MMASK, e.mm));
 	CHECK(h.consensus_structure == NodeLine(e, p7H_CS, e.cs));
 }
-
-#ifndef __EMSCRIPTEN__
-// The whole of a file, gzipped or not: zlib reads both. gzread returns what it
-// could of a file cut short, and gzclose then fails, so its result is checked.
-std::string ReadFile(const std::string &path) {
-	gzFile in = gzopen(path.c_str(), "rb");
-	REQUIRE(in != nullptr);
-	std::string text;
-	char buffer[1 << 16];
-	int read;
-	while ((read = gzread(in, buffer, sizeof(buffer))) > 0) {
-		text.append(buffer, static_cast<size_t>(read));
-	}
-	const int closed = gzclose(in);
-	REQUIRE(read == 0);
-	REQUIRE(closed == Z_OK);
-	return text;
-}
-
-// A file split at its // lines: each model with the lines before it, through
-// its //. Text after the last // is dropped.
-std::vector<std::string> Records(const std::string &text) {
-	std::vector<std::string> records;
-	size_t start = 0;
-	size_t at = 0;
-	while (at < text.size()) {
-		size_t end = text.find('\n', at);
-		end = end == std::string::npos ? text.size() : end + 1;
-		if (miint::hmmer::IsModelEnd(miint::hmmer::FirstWord(std::string_view(text).substr(at, end - at)))) {
-			records.push_back(text.substr(start, end - start));
-			start = end;
-		}
-		at = end;
-	}
-	return records;
-}
-#endif
 
 } // namespace
 

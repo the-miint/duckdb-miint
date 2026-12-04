@@ -21,42 +21,34 @@
 #include <utility>
 #include <vector>
 
-#ifndef __EMSCRIPTEN__
-#include <zlib.h>
-#endif
-
+#include "HmmerInternal.hpp"
 #include "HmmerModel.hpp"
 #include "HmmerProfile.hpp"
+#include "hmmer_test_helpers.hpp"
 
-extern "C" {
-#include "hmmer.h"
-}
-
+using miint::hmmer::AlphabetDestroyer;
 using miint::hmmer::BuildModel;
 using miint::hmmer::FloatList;
 using miint::hmmer::FloatLists;
+using miint::hmmer::HmmFileCloser;
 using miint::hmmer::Initialize;
 using miint::hmmer::Model;
+using miint::hmmer::ModelDestroyer;
 using miint::hmmer::ModelRow;
 using miint::hmmer::ModelRowError;
 using miint::hmmer::TransitionsRow;
+using miint_test::Nodes;
+using miint_test::RowOf;
+using miint_test::Transitions;
+#ifndef __EMSCRIPTEN__
+using miint_test::ReadFile;
+using miint_test::Records;
+#endif
 
 namespace {
 
 constexpr float INF = std::numeric_limits<float>::infinity();
 constexpr float NOT_A_NUMBER = std::numeric_limits<float>::quiet_NaN();
-
-TransitionsRow Transitions(float mm, float mi, float md, float im, float ii, float dm, float dd) {
-	TransitionsRow t;
-	t.mm = mm;
-	t.mi = mi;
-	t.md = md;
-	t.im = im;
-	t.ii = ii;
-	t.dm = dm;
-	t.dd = dd;
-	return t;
-}
 
 // A valid DNA model of three nodes, with every column a search reads set.
 ModelRow ValidRow() {
@@ -143,15 +135,6 @@ std::vector<float> Flat(const std::vector<std::optional<TransitionsRow>> &nodes)
 		values.insert(values.end(), t.begin(), t.end());
 	}
 	return values;
-}
-
-// HMMER's rows <first>..<last> of a [node][value] array, node after node.
-std::vector<float> Nodes(float *const *rows, int first, int last, int values) {
-	std::vector<float> flat;
-	for (int k = first; k <= last; k++) {
-		flat.insert(flat.end(), rows[k], rows[k] + values);
-	}
-	return flat;
 }
 
 // The flags of the fields a row carries: BuildModel sets no other.
@@ -245,22 +228,6 @@ std::string ModelDifference(const P7_HMM &built, const P7_HMM &expected) {
 	return "";
 }
 
-struct HmmFileCloser {
-	void operator()(P7_HMMFILE *hfp) const {
-		p7_hmmfile_Close(hfp);
-	}
-};
-struct AlphabetDestroyer {
-	void operator()(ESL_ALPHABET *abc) const {
-		esl_alphabet_Destroy(abc);
-	}
-};
-struct ModelDestroyer {
-	void operator()(P7_HMM *hmm) const {
-		p7_hmm_Destroy(hmm);
-	}
-};
-
 // HMMER's own read of one record, with the consensus computed where the model
 // has none, as ParseProfile computes it: what a model built from read_hmm's
 // values must equal.
@@ -290,88 +257,6 @@ private:
 	std::unique_ptr<P7_HMM, ModelDestroyer> hmm;
 };
 
-// The row read_hmm returns for <h>: its values, with each list of nodes nested
-// by node.
-ModelRow RowOf(const miint::hmmer::ProfileHmm &h) {
-	const auto K = static_cast<size_t>(h.alphabet_size);
-	const auto nodes = [K](const std::vector<float> &flat) {
-		FloatLists lists;
-		for (size_t at = 0; at < flat.size(); at += K) {
-			lists.emplace_back(FloatList(flat.begin() + at, flat.begin() + at + K));
-		}
-		return lists;
-	};
-	const auto transitions = [](const miint::hmmer::NodeTransitions &n) {
-		return Transitions(n.mm, n.mi, n.md, n.im, n.ii, n.dm, n.dd);
-	};
-	ModelRow row;
-	row.hmm_name = h.name;
-	row.hmm_accession = h.accession;
-	row.hmm_length = h.length;
-	row.alphabet = h.alphabet;
-	row.gathering_threshold_sequence = h.gathering_threshold_sequence;
-	row.gathering_threshold_domain = h.gathering_threshold_domain;
-	row.trusted_cutoff_sequence = h.trusted_cutoff_sequence;
-	row.trusted_cutoff_domain = h.trusted_cutoff_domain;
-	row.noise_cutoff_sequence = h.noise_cutoff_sequence;
-	row.noise_cutoff_domain = h.noise_cutoff_domain;
-	row.consensus = h.consensus;
-	row.msv_mu = h.msv_mu;
-	row.msv_lambda = h.msv_lambda;
-	row.viterbi_mu = h.viterbi_mu;
-	row.viterbi_lambda = h.viterbi_lambda;
-	row.forward_tau = h.forward_tau;
-	row.forward_lambda = h.forward_lambda;
-	row.match_emissions = nodes(h.match_emissions);
-	row.insert_emissions = nodes(h.insert_emissions);
-	std::vector<std::optional<TransitionsRow>> node_transitions;
-	for (const auto &n : h.transitions) {
-		node_transitions.emplace_back(transitions(n));
-	}
-	row.transitions = std::move(node_transitions);
-	row.node0_insert_emissions = FloatList(h.node0_insert_emissions.begin(), h.node0_insert_emissions.end());
-	row.node0_transitions = transitions(h.node0_transitions);
-	if (h.composition) {
-		row.composition = FloatList(h.composition->begin(), h.composition->end());
-	}
-	row.model_mask = h.model_mask;
-	return row;
-}
-
-// The whole of a file, gzipped or not: zlib reads both. gzread returns what it
-// could of a file cut short, and gzclose then fails, so its result is checked.
-std::string ReadFile(const std::string &path) {
-	gzFile in = gzopen(path.c_str(), "rb");
-	REQUIRE(in != nullptr);
-	std::string text;
-	char buffer[1 << 16];
-	int read;
-	while ((read = gzread(in, buffer, sizeof(buffer))) > 0) {
-		text.append(buffer, static_cast<size_t>(read));
-	}
-	const int closed = gzclose(in);
-	REQUIRE(read == 0);
-	REQUIRE(closed == Z_OK);
-	return text;
-}
-
-// A file split at its // lines: each model with the lines before it, through
-// its //. Text after the last // is dropped.
-std::vector<std::string> Records(const std::string &text) {
-	std::vector<std::string> records;
-	size_t start = 0;
-	size_t at = 0;
-	while (at < text.size()) {
-		size_t end = text.find('\n', at);
-		end = end == std::string::npos ? text.size() : end + 1;
-		if (miint::hmmer::IsModelEnd(miint::hmmer::FirstWord(std::string_view(text).substr(at, end - at)))) {
-			records.push_back(text.substr(start, end - start));
-			start = end;
-		}
-		at = end;
-	}
-	return records;
-}
 #endif
 
 } // namespace
