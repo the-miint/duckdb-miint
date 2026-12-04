@@ -241,11 +241,11 @@ Feature1	Sample1	1.0
 Feature1	Sample2	2.0
 Feature2	Sample1	3.0
 
-# An empty ID or GENERATED_BY is written, as an empty attribute (read_biom does not return root attributes; a C++
-# test reads them with HDF5), and a NULL one is refused
+# An empty ID is written, as an empty attribute (read_biom does not return root attributes; a C++ test reads it
+# with HDF5). An empty GENERATED_BY is refused, and so is a NULL ID or GENERATED_BY.
 statement ok
 COPY (SELECT feature_id, sample_id, value FROM test_biom_basic)
-TO '{TEST_DIR}/empty_id.biom' (FORMAT BIOM, ID '', GENERATED_BY '');
+TO '{TEST_DIR}/empty_id.biom' (FORMAT BIOM, ID '');
 
 query TTR
 SELECT feature_id, sample_id, value FROM read_biom('{TEST_DIR}/empty_id.biom')
@@ -254,6 +254,12 @@ ORDER BY feature_id, sample_id;
 Feature1	Sample1	1.0
 Feature1	Sample2	2.0
 Feature2	Sample1	3.0
+
+statement error
+COPY (SELECT feature_id, sample_id, value FROM test_biom_basic)
+TO '{TEST_DIR}/empty_generated_by.biom' (FORMAT BIOM, GENERATED_BY '');
+----
+Binder Error: COPY FORMAT BIOM: GENERATED_BY must not be empty; biom-format rejects a file without it
 
 statement error
 COPY (SELECT feature_id, sample_id, value FROM test_biom_basic) TO '{TEST_DIR}/null_id.biom' (FORMAT BIOM, ID NULL);

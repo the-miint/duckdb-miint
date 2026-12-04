@@ -63,10 +63,9 @@ TEST_CASE("COPY FORMAT BIOM writes 'OTU table' as the table type", "[biom][copy]
 	REQUIRE(ReadStringAttribute(target, "type") == "OTU table");
 }
 
-TEST_CASE("COPY FORMAT BIOM writes an empty ID and GENERATED_BY as empty attributes", "[biom][copy]") {
+TEST_CASE("COPY FORMAT BIOM writes an empty ID as an empty attribute", "[biom][copy]") {
 	ScratchDir dir;
 	auto target = dir.path / "empty.biom";
-	CopyOneCell(target, ", ID '', GENERATED_BY ''");
+	CopyOneCell(target, ", ID ''");
 	REQUIRE(ReadStringAttribute(target, "id").empty());
-	REQUIRE(ReadStringAttribute(target, "generated-by").empty());
 }
