@@ -9,6 +9,7 @@
 // bumps it with DuckDB.
 import * as duckdb from 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.33.1-dev118.0/+esm';
 
+let db = null;
 let conn = null;
 
 const withTimeout = (p, ms, what) => Promise.race([
@@ -23,7 +24,7 @@ async function boot(expectedVersion) {
   if (!/\/duckdb-base\.wasm$/.test(bundle.mainModule)) throw new Error(`expected base bundle, got ${bundle.mainModule}`);
   const workerUrl = URL.createObjectURL(
     new Blob([`importScripts("${bundle.mainWorker}");`], { type: 'text/javascript' }));
-  const db = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING), new Worker(workerUrl));
+  db = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING), new Worker(workerUrl));
   await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
   URL.revokeObjectURL(workerUrl);
   await db.open({ allowUnsignedExtensions: true });
@@ -83,6 +84,10 @@ window.__step = async sql => {
     r = { ok: false, error: String(e && e.message || e) };
   }
   return { ...r, alive: await alive() };
+};
+// A file the page hands duckdb-wasm, as a user's file input would.
+window.__register = async (name, url) => {
+  await db.registerFileBuffer(name, new Uint8Array(await (await fetch(url)).arrayBuffer()));
 };
 window.__ready = true;
 </script>

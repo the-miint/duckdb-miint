@@ -25,7 +25,9 @@
 // run passes only when every step ran and passed.
 //
 // {DATA} in a step's SQL is the repository's data/ directory: an http URL in
-// --wasm mode, its path in --native mode.
+// --wasm mode, its path in --native mode. A step's `register`, {name: path under
+// data/}, puts those files at those names before its SQL runs: registered
+// buffers in --wasm mode (as a page's own files are), copies in --native mode.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -56,6 +58,10 @@ for (const s of steps) {
   }
   if (s.expect_error !== undefined && (typeof s.expect_error !== 'string' || s.expect_error === '')) {
     console.error(`steps.json: step '${s.name}' needs a non-empty string expect_error`);
+    process.exit(2);
+  }
+  if (s.register !== undefined && (typeof s.register !== 'object' || Object.values(s.register).some(v => typeof v !== 'string'))) {
+    console.error(`steps.json: step '${s.name}' needs register to map names to paths under data/`);
     process.exit(2);
   }
   if (names.has(s.name)) {
@@ -149,6 +155,10 @@ function runNative(duckdb) {
   // A fresh working directory, so a step's relative path starts out absent, as
   // in a new duckdb-wasm database.
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'miint-browser-check-'));
+  for (const [name, file] of steps.flatMap(s => Object.entries(s.register ?? {}))) {
+    fs.mkdirSync(path.dirname(path.join(cwd, name)), { recursive: true });
+    fs.copyFileSync(path.join(dataDir, file), path.join(cwd, name));
+  }
   const r = spawnSync(duckdb, ['-no-agent', '-no-init', ':memory:'], { input: script, encoding: 'utf8', cwd,
                                               timeout: NATIVE_TIMEOUT_MS, maxBuffer: NATIVE_MAX_BUFFER });
   fs.rmSync(cwd, { recursive: true, force: true });
@@ -259,6 +269,9 @@ async function runWasm(wasmFile, chrome, duckdbVersion) {
     console.log(`miint ${load.version}`);
     for (const s of steps) {
       const before = log.length;
+      for (const [name, file] of Object.entries(s.register ?? {})) {
+        await page.evaluate((n, u) => window.__register(n, u), name, `${base}/data/${file}`);
+      }
       const r = await page.evaluate(q => window.__step(q), withData(s.sql, `${base}/data`));
       report(s, r);
       if ((!r.ok && s.expect_error === undefined) || !r.alive) {

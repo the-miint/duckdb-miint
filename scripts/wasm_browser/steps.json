@@ -110,6 +110,77 @@
     "expect": "5 reads, md5=c616c2ebdc20c85a684ea9149a66cebf"
   },
   {
+    "name": "setup_ref_lens",
+    "sql": "CREATE TABLE ref_lens AS SELECT * FROM (VALUES ('chr1', 100), ('chr2', 200)) AS t(reference, length)"
+  },
+  {
+    "name": "bam_write",
+    "sql": "COPY (SELECT * FROM read_alignments('miint_browser_check.sam')) TO 'miint_browser_check.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens')"
+  },
+  {
+    "name": "bam_read_back",
+    "sql": "SELECT count(*) || ' records, md5=' || md5(string_agg(read_id || '|' || reference || '|' || position, ',' ORDER BY read_id, reference, position)) FROM read_alignments('miint_browser_check.bam')",
+    "expect": "5 records, md5=ea3e59828acb40c81a9b43fe4713d373"
+  },
+  {
+    "name": "ubam_write",
+    "sql": "COPY (SELECT read_id, sequence1, qual1 FROM read_fastx('miint_browser_check.fq')) TO 'miint_browser_check_unaligned.bam' (FORMAT UBAM)"
+  },
+  {
+    "name": "ubam_read_back",
+    "sql": "SELECT count(*) || ' reads, md5=' || md5(string_agg(read_id || '|' || sequence1, ',' ORDER BY read_id)) FROM read_sequences_sam('miint_browser_check_unaligned.bam')",
+    "expect": "5 reads, md5=a9ccd7c66e0d6b6d26ed89b3a6754e02"
+  },
+  {
+    "name": "setup_mm2_subjects",
+    "sql": "CREATE TABLE mm2_subjects AS SELECT * FROM (VALUES ('subject_a', 'ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCC'), ('subject_b', 'TGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCAAATTAATTAATTAATTAATTAATTAATTAATTAATTAATTAATTAATTAA')) AS t(read_id, sequence1)"
+  },
+  {
+    "name": "setup_mm2_queries",
+    "sql": "CREATE TABLE mm2_queries AS SELECT * FROM (VALUES ('query_a', 'ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTGGCCTTAAGGCC'), ('query_b', 'TGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCAAATTAATTAATT')) AS t(read_id, sequence1)"
+  },
+  {
+    "name": "minimap2_index_save",
+    "sql": "SELECT success::VARCHAR FROM save_minimap2_index('mm2_subjects', 'miint_browser_check.mmi', k := 5)",
+    "expect": "true"
+  },
+  {
+    "name": "minimap2_index_align",
+    "sql": "SELECT string_agg(read_id || ':' || reference, ',' ORDER BY read_id) FROM align_minimap2('mm2_queries', index_path := 'miint_browser_check.mmi', max_secondary := 0) WHERE flags & 4 = 0",
+    "expect": "query_a:subject_a,query_b:subject_b"
+  },
+  {
+    "name": "minimap2_index_not_an_index",
+    "sql": "SELECT count(*) FROM align_minimap2('mm2_queries', index_path := 'miint_browser_check.fq')",
+    "expect_error": "not a valid minimap2 index"
+  },
+  {
+    "name": "setup_shard_directory",
+    "sql": "COPY (SELECT 1 AS x, 1 AS p) TO 'miint_browser_check_shards' (FORMAT csv, PARTITION_BY (p))"
+  },
+  {
+    "name": "minimap2_shard_save",
+    "sql": "SELECT success::VARCHAR FROM save_minimap2_index('mm2_subjects', 'miint_browser_check_shards/shard_a.mmi', k := 5)",
+    "expect": "true"
+  },
+  {
+    "name": "setup_read_to_shard",
+    "sql": "CREATE TABLE mm2_read_to_shard AS SELECT * FROM (VALUES ('query_a', 'shard_a'), ('query_b', 'shard_a')) AS t(read_id, shard_name)"
+  },
+  {
+    "name": "minimap2_sharded_align",
+    "sql": "SELECT string_agg(read_id || ':' || reference, ',' ORDER BY read_id) FROM align_minimap2_sharded('mm2_queries', shard_directory := 'miint_browser_check_shards', read_to_shard := 'mm2_read_to_shard', max_secondary := 0) WHERE flags & 4 = 0",
+    "expect": "query_a:subject_a,query_b:subject_b"
+  },
+  {
+    "name": "setup_ena_password_file",
+    "sql": "COPY (SELECT 'not-a-real-password') TO 'miint_browser_check.pw' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\\x01')"
+  },
+  {
+    "name": "ena_secret_password_file",
+    "sql": "CREATE SECRET miint_browser_check_ena (TYPE ENA, USER 'Webin-0', PASSWORD_FILE 'miint_browser_check.pw')"
+  },
+  {
     "name": "fit_classifier",
     "sql": "CREATE TABLE m AS SELECT * FROM fit_classifier('counts', 'meta', n_estimators := 25, random_state := 7, name := 'm')"
   },
