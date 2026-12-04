@@ -42,8 +42,9 @@ source byte for byte.
 | `ecori.hmm2` | `testsuite/i15-hmmconvert.pl`, the `h2_nt_file` here-document | `ecori`: HMMER2.0, nucleic (DNA to HMMER 3). Plain, for the same reason as `XYPPX.hmm` |
 | `globins45.fa` | `tutorial/globins45.fa` | 45 globin sequences, FASTA: the targets the tutorial searches with `globins4` |
 | `7LESS_DROME.fa` | `tutorial/7LESS_DROME`, converted | `7LESS_DROME`, the Drosophila sevenless protein (UniProt P13368), 2554 residues: the target the tutorial searches with `fn3` and `Pkinase`. Converted from UniProt text to FASTA with the fork's `esl-reformat fasta` |
+| `residues.fa` | written by `make_hmmsearch_expected.sh` from `globins45.fa` | 13 records of `globins45.fa`'s first sequence, `MYG_ESCGI`: as is, in lower case, with `*` at its end, and with each other character hmmsearch's FASTA reader takes inserted after residue 70 (the gap synonyms `.` and `_`, `*`, `~`, and `X B Z J U O`), each record named for its change |
 | `hmmsearch_oracle.tsv.gz` | written by `make_hmmsearch_expected.sh` | The oracle's rows for the tutorial's searches (globins4 against `globins45.fa`; fn3 and Pkinase against `7LESS_DROME.fa`), by default and once per `hmmsearch` option a search parameter stands for, and Pkinase against `globins45.fa` with the filter options. Each row is a domain of a reported sequence, after the run's pair, name and options |
-| `hmmsearch_globins4_globins45.domtbl`, `.tbl`; `hmmsearch_fn3_7LESS_DROME.domtbl`, `.tbl`; `hmmsearch_Pkinase_7LESS_DROME.domtbl`, `.tbl` | written by `make_hmmsearch_expected.sh` | The fork's `hmmsearch --domtblout` and `--tblout` for each tutorial pair, by default, without their comment lines (which name paths and the date) |
+| `hmmsearch_globins4_globins45.domtbl`, `.tbl`; `hmmsearch_fn3_7LESS_DROME.domtbl`, `.tbl`; `hmmsearch_Pkinase_7LESS_DROME.domtbl`, `.tbl`; `hmmsearch_globins4_residues.domtbl`, `.tbl` | written by `make_hmmsearch_expected.sh` | The fork's `hmmsearch --domtblout` and `--tblout` for each tutorial pair, and for globins4 against `residues.fa`, by default, without their comment lines (which name paths and the date) |
 
 `ecori.hmm2` was extracted with
 

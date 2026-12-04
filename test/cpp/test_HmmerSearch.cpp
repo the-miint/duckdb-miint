@@ -581,6 +581,44 @@ TEST_CASE("HMMER search - an empty sequence, or a character outside the alphabet
 	                            "has 'E' at position 5, not a residue of alphabet DNA");
 }
 
+// The characters hmmsearch's FASTA reader takes, and no whitespace: that reader skips
+// whitespace between lines, but a skipped character would shift every position after it.
+TEST_CASE("HMMER search - a sequence takes the characters hmmsearch's FASTA reader takes", "[hmmer]") {
+	Initialize();
+	const SearchModels models(Models({SmallModel("small", "DNA")}), WithZ(1));
+	Searcher searcher(models);
+	std::vector<DomainHit> hits;
+	// The gap synonyms '.' and '_', the nonresidue '*' and the missing-data '~'.
+	for (const char *sequence : {"AC.GT", "AC_GT", "AC*GT", "AC~GT", "ACGT*"}) {
+		INFO(sequence);
+		CHECK_NOTHROW(searcher.Search(sequence, hits));
+	}
+	// The gap itself, which the reader refuses.
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACG-T", hits); },
+	                            "has '-' at position 4, not a residue of alphabet DNA");
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACG T", hits); },
+	                            "has ' ' at position 4, not a residue of alphabet DNA");
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACG\tT", hits); },
+	                            "has byte 0x09 at position 4, not a residue of alphabet DNA");
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACGT\r", hits); },
+	                            "has byte 0x0D at position 5, not a residue of alphabet DNA");
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACGT\n", hits); },
+	                            "has byte 0x0A at position 5, not a residue of alphabet DNA");
+	// A byte outside ASCII: the first of UTF-8's e acute.
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACG\xc3\xa9T", hits); },
+	                            "has byte 0xC3 at position 4, not a residue of alphabet DNA");
+}
+
+TEST_CASE("HMMER search - a sequence of at most 100000 residues is searched, as HMMER's pipeline takes", "[hmmer]") {
+	Initialize();
+	const SearchModels models(Models({SmallModel("small", "DNA")}), WithZ(1));
+	Searcher searcher(models);
+	std::vector<DomainHit> hits;
+	CHECK_NOTHROW(searcher.Search(std::string(100000, 'A'), hits));
+	ExpectThrows<SequenceError>([&] { searcher.Search(std::string(100001, 'A'), hits); },
+	                            "has 100001 residues; HMMER's search takes at most 100000");
+}
+
 TEST_CASE("HMMER search - models of two alphabets are refused, naming one of each", "[hmmer]") {
 	Initialize();
 	ExpectThrows<std::invalid_argument>(
@@ -720,6 +758,27 @@ TEST_CASE("HMMER search - two models in one search: each gives HMMER's rows", "[
 	CHECK(Describe(search.Accession(1)) == "PF00069.17");
 	CheckOracleRows(SearchAll(search, ReadFasta("data/hmmer/7LESS_DROME.fa")),
 	                {{"fn3-7LESS_DROME", "default"}, {"Pkinase-7LESS_DROME", "default"}}, false);
+}
+
+// Each model's own cutoffs in one search: fn3, a copy of fn3 whose gathering cutoffs are
+// above its scores, and Pkinase. fn3's and Pkinase's rows are their own runs', and the copy
+// has none. (fn3 and Pkinase alone would not show it: their hits are far above either
+// model's cutoffs.)
+TEST_CASE("HMMER search - each model in one search has its own cutoffs", "[hmmer]") {
+	Initialize();
+	ModelRow strict = RowOf(miint::hmmer::ParseProfile(ReadFile("data/hmmer/fn3.hmm.gz")));
+	strict.hmm_name = "fn3_strict";
+	strict.gathering_threshold_sequence = 1000.0f;
+	strict.gathering_threshold_domain = 1000.0f;
+	std::vector<Model> models;
+	models.push_back(FixtureModel("fn3"));
+	models.push_back(BuildModel(strict));
+	models.push_back(FixtureModel("Pkinase"));
+	SearchOptions options = WithZ(1);
+	options.cutoff = Cutoff::GATHERING;
+	const SearchModels search(std::move(models), options);
+	CheckOracleRows(SearchAll(search, ReadFasta("data/hmmer/7LESS_DROME.fa")),
+	                {{"fn3-7LESS_DROME", "cutoff_gathering"}, {"Pkinase-7LESS_DROME", "cutoff_gathering"}}, false);
 }
 
 TEST_CASE("HMMER search - a model without an accession has none", "[hmmer]") {

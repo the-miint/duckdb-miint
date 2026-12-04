@@ -1,0 +1,13 @@
+MYG_ESCGI            -          globins4             -            2.5e-67  215.6   2.9   2.8e-67  215.4   2.9   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_lowercase  -          globins4             -            2.5e-67  215.6   2.9   2.8e-67  215.4   2.9   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_stop       -          globins4             -            2.6e-67  215.5   2.9   2.9e-67  215.4   2.9   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_B          -          globins4             -            1.1e-65  210.2   2.9   1.2e-65  210.1   2.9   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_U          -          globins4             -            1.6e-65  209.7   2.5   1.8e-65  209.6   2.5   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_Z          -          globins4             -            1.6e-65  209.7   2.9   1.8e-65  209.6   2.9   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_X          -          globins4             -            1.9e-65  209.5   2.9   2.1e-65  209.4   2.9   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_O          -          globins4             -            2.1e-65  209.4   3.2   2.3e-65  209.2   3.2   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_J          -          globins4             -            2.3e-65  209.2   2.8   2.6e-65  209.0   2.8   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_dot        -          globins4             -            3.2e-65  208.7   2.9   3.6e-65  208.6   2.9   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_star       -          globins4             -            3.2e-65  208.7   2.9   3.6e-65  208.6   2.9   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_tilde      -          globins4             -            3.2e-65  208.7   2.9   3.6e-65  208.6   2.9   1.0   1   0   0   1   1   1   1 -
+MYG_ESCGI_underscore -          globins4             -            3.2e-65  208.7   2.9   3.6e-65  208.6   2.9   1.0   1   0   0   1   1   1   1 -

@@ -617,6 +617,40 @@ SELECT count(*) FILTER (WHERE hmm_name = 'fn3'), count(*) FILTER (WHERE hmm_name
 ----
 9	1
 
+# Each model's own cutoffs in one search: fn3, a copy of fn3 whose gathering cutoffs are above its scores, and
+# Pkinase. fn3's and Pkinase's rows are their own runs', and the copy has none. (fn3 and Pkinase alone would not
+# show it: their hits are far above either model's cutoffs.)
+statement ok
+CREATE TABLE strict_copy_models AS
+SELECT * FROM fn3_model
+UNION ALL
+SELECT * REPLACE ('fn3_strict' AS hmm_name, 1000::FLOAT AS gathering_threshold_sequence,
+                  1000::FLOAT AS gathering_threshold_domain)
+FROM fn3_model
+UNION ALL
+SELECT * FROM pkinase_model;
+
+statement ok
+CREATE OR REPLACE TABLE result AS
+SELECT * FROM search_sequences_hmmsearch('sevenless', 'strict_copy_models', cutoff := 'gathering');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_gathering', false)
+WHERE hmm_name = 'fn3';
+----
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_gathering', false)
+WHERE hmm_name = 'Pkinase';
+----
+
+query III
+SELECT count(*) FILTER (WHERE hmm_name = 'fn3'), count(*) FILTER (WHERE hmm_name = 'Pkinase'),
+       count(*) FILTER (WHERE hmm_name = 'fn3_strict')
+FROM result;
+----
+9	1	0
+
 # --- hmmsearch's own tables ---
 
 # hmmsearch's --domtblout and --tblout, split at whitespace: the last field, the sequence's
@@ -722,6 +756,24 @@ query II
 SELECT (SELECT count(*) FROM as_domtblout('result')), (SELECT count(*) FROM as_tblout('result'));
 ----
 1	1
+
+# A sequence takes the characters hmmsearch's FASTA reader takes: residues.fa holds a globin with each of them
+# (the gap synonyms '.' and '_', '*', '~', the ambiguity codes and rare residues, lower case, a final '*';
+# data/hmmer/README.md), and every one gives hmmsearch's values.
+statement ok
+CREATE TABLE residues AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/residues.fa');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('residues', 'globins4_model');
+
+query TT
+SELECT * FROM cli_mismatches('result', 'globins4', 'residues');
+----
+
+query II
+SELECT (SELECT count(*) FROM as_domtblout('result')), (SELECT count(*) FROM as_tblout('result'));
+----
+13	13
 
 # --- Z: the number of sequences searched ---
 
@@ -1251,3 +1303,31 @@ statement error
 SELECT * FROM search_sequences_hmmsearch('bad_residue_bigint', 'globins4_model');
 ----
 search_sequences_hmmsearch: sequence '7' has '1' at position 4, not a residue of alphabet amino
+
+# The gap '-' is refused, as hmmsearch's FASTA reader refuses it (read_fastx keeps it).
+statement ok
+CREATE TABLE gap_residue AS SELECT 'gap_one' AS read_id, 'MVL-SPADKTNVKAAW' AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('gap_residue', 'globins4_model');
+----
+search_sequences_hmmsearch: sequence 'gap_one' has '-' at position 4, not a residue of alphabet amino
+
+# Whitespace, which that reader skips between lines (and read_fastx removes), is refused, so that every
+# position of a hit is a position in sequence1.
+statement ok
+CREATE TABLE space_residue AS SELECT 'space_one' AS read_id, 'MVL SPADKTNVKAAW' AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('space_residue', 'globins4_model');
+----
+search_sequences_hmmsearch: sequence 'space_one' has ' ' at position 4, not a residue of alphabet amino
+
+# HMMER's search takes at most 100000 residues.
+statement ok
+CREATE TABLE long_sequence AS SELECT 'long_one' AS read_id, repeat('A', 100001) AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('long_sequence', 'globins4_model');
+----
+search_sequences_hmmsearch: sequence 'long_one' has 100001 residues; HMMER's search takes at most 100000

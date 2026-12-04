@@ -8,13 +8,18 @@
 #                       ext/hmmer/miint/README.md says
 #   <hmmsearch>         HMMER's hmmsearch, built from ext/hmmer
 # Run from the repository's root. Writes, in data/hmmer/:
+#   residues.fa               globins45.fa's first sequence as is, in lower case, with '*' at its end,
+#                             and with each other character hmmsearch's FASTA reader takes inserted
+#                             after its residue 70: the gap synonyms '.' and '_', '*', '~', and the
+#                             ambiguity codes and rare residues X B Z J U O.
 #   hmmsearch_oracle.tsv.gz   every run's rows from the oracle, at full precision: one row per
 #                             domain of each reported sequence, with the run's pair, name and
 #                             hmmsearch options in front. gzip -n, so the bytes depend only on
 #                             the rows.
 #   hmmsearch_<model>_<targets>.domtbl, .tbl
 #                             hmmsearch's --domtblout and --tblout for each pair's default
-#                             run, without the comment lines (which name paths and the date).
+#                             run, and for globins4 against residues.fa, without the comment
+#                             lines (which name paths and the date).
 #
 # The runs: each pair by default and once per search parameter, with the hmmsearch option
 # the parameter stands for. Then, on Pkinase against globins45 (where nothing passes the
@@ -80,7 +85,19 @@ for p in "${FILTERS[@]}"; do run Pkinase globins45 "${p%%|*}" "${p#*|}"; done
 
 { printf 'pair\trun\toptions\t%s\n' "$HEADER"; cat "$TMP/rows.tsv"; } | gzip -n -9 > "$D/hmmsearch_oracle.tsv.gz"
 
-for pair in globins4:globins45 fn3:7LESS_DROME Pkinase:7LESS_DROME; do
+awk -v chars='. _ * ~ X B Z J U O' -v labels='dot underscore star tilde X B Z J U O' '
+	NR == 1 { name = substr($1, 2); next }
+	/^>/ { exit }
+	{ seq = seq $0 }
+	END {
+		print ">" name; print seq
+		print ">" name "_lowercase"; print tolower(seq)
+		print ">" name "_stop"; print seq "*"
+		n = split(chars, c, " "); split(labels, l, " ")
+		for (i = 1; i <= n; i++) { print ">" name "_" l[i]; print substr(seq, 1, 70) c[i] substr(seq, 71) }
+	}' "$D/globins45.fa" > "$D/residues.fa"
+
+for pair in globins4:globins45 fn3:7LESS_DROME Pkinase:7LESS_DROME globins4:residues; do
 	model=${pair%%:*} targets=${pair#*:}
 	"$HMMSEARCH" --noali -o /dev/null --tblout "$TMP/tbl" --domtblout "$TMP/domtbl" "$TMP/$model.hmm" "$D/$targets.fa"
 	grep -v '^#' "$TMP/domtbl" > "$D/hmmsearch_${model}_${targets}.domtbl"
