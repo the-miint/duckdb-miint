@@ -98,8 +98,8 @@ Outputs, under data/tax2tree/correct/, in the same form:
                             numbers taken off, by node
   numbered.tsv.gz           case, node_index, rank, name: each name make_names_unique numbered,
                             as the final label holds it without its number, by node, then rank
-  provenance.txt            the versions, the cases left out and why, what each stage did, the
-                            command
+  provenance.txt            the versions, what each stage did, the draws rejected by the
+                            difference each hit, and the command
 
 Usage, from the repository root:
   conda run -n miint-beta-oracle python -I test/scripts/gen_tax2tree_assign_names_oracle.py \\

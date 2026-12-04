@@ -1878,7 +1878,7 @@ the full derivation.
 `RecoverPolyphyleticNames` (`src/TaxonomyDecorator.cpp`) sums a path's edges in
 the order `TreeNode.distance` does, so that it chooses between polyphyletic
 names as tax2tree, which measures with it, does. scikit-bio 0.7.3 was executed
-under tax2tree to generate `data/tax2tree/correct/`.
+under tax2tree to generate the goldens under `data/tax2tree/`.
 
 - Repository: https://github.com/scikit-bio/scikit-bio
 - Version referenced: 0.7.3
@@ -1934,8 +1934,8 @@ community-wide culture-independent microbial source tracking", Nature Methods,
 ### tax2tree (biocore/tax2tree)
 
 The reference for miint's taxonomy decoration. `src/TaxonomyDecorator.cpp`
-reimplements the stages of its decoration from `t2t/nlevel.py`, from name
-placement to lineage emission, and its `promote_to_multifurcation`;
+reimplements the stages `t2t decorate` runs, from `t2t/nlevel.py`, all but
+`backfill_from_secondary`, and its `promote_to_multifurcation`;
 `NewickTree::insert_name_holders` (`src/NewickTree.cpp`) follows its
 `_add_nameholders` (`scripts/t2t`); `NewickTree::reroot` (`src/NewickTree.cpp`)
 follows its `reroot` (`t2t/util.py`); and the default bad-name tokens in

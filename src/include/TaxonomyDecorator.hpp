@@ -280,9 +280,9 @@ std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix);
 // Whether two names at `rank` (a kLineageRanks index) are one taxon, polyphyletic suffixes aside
 // (tax2tree's equal_ignoring_polyphyletic): their PolyphyleticBase in kLettersAndDigits are equal,
 // so "Foo_A", "Foo_B", "Foo_1" and "Foo" all match. A species name is split at its first space into
-// a genus part and the rest of the name: the epithet and any infraspecific parts after it, empty
-// when it has no space. The two names match when their genus parts match and their rests match,
-// each without its suffix. Never throws.
+// a genus part and the rest of the name, everything after that space; a name with no space is all
+// genus part, its rest empty. The two names match when their genus parts match and their rests
+// match, each without its suffix. Never throws.
 bool EqualIgnoringPolyphyly(size_t rank, std::string_view a, std::string_view b);
 
 // tax2tree's commonname_promotion over the labels BackfillNames gave a tree's nodes. In preorder,

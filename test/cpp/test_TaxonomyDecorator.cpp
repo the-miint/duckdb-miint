@@ -2022,10 +2022,9 @@ TEST_CASE("CorrectLabels removes a promoted name's whole label, and every label 
 	                                "3 [s__S2] o none: expected O1", "4 [s__S3] o none: expected O1"});
 }
 
-// An inversion: C2 was placed on x, inside u's clade, named down to
-// the order O1. C2 is a class of P2, and x's path holds P1 at the phylum (from u), so x's label goes,
-// the phylum being the first rank that conflicts; the class held twice comes after it. u, y and z
-// agree with the taxonomy.
+// An inversion: C2 was placed on x, inside u's clade, named down to the order O1. C2 is a class of
+// P2, and x's path holds P1 at the phylum (from u), so x's label goes, the phylum being the first
+// rank that conflicts; the class held twice comes after it. u, y and z agree with the taxonomy.
 TEST_CASE("CorrectLabels removes an inverted label at its first conflicting rank", "[taxonomy_decorator]") {
 	// Nodes: b1 0, b2 1, x 2, a1-a3 3-5, u 6, y1-y6 7-12, y 13, z1-z3 14-16, z 17, root 18.
 	const std::vector<uint32_t> parent {2, 2, 6, 6, 6, 6, 18, 13, 13, 13, 13, 13, 13, 18, 17, 17, 17, 18, kNoParent};
@@ -2211,11 +2210,11 @@ TEST_CASE("CorrectSpeciesBinomials reads the genus on the node's own label", "[t
 	      std::vector<std::string> {"3 Bacillus subtilis -> Bacillus_A subtilis"});
 }
 
-// The species s below the genus Bacillus_A, as tax2tree has it. A species
-// takes the genus only when its genus part is another form of it: the same base in kLetters,
-// compared exactly. tax2tree compares by substring and splits at the first underscore, so there
-// "Baci_A" rewrites "Bacillus subtilis" and "Bacillus_A" rewrites "Bacillus_1 subtilis"; and it
-// raises on a species with no space.
+// The species s below the genus Bacillus_A, as tax2tree has it. A species takes the genus only when
+// its genus part is another form of it: the same base in kLetters, compared exactly. tax2tree
+// compares by substring and splits at the first underscore, so there "Baci_A" rewrites "Bacillus
+// subtilis" and "Bacillus_A" rewrites "Bacillus_1 subtilis"; and it raises on a species with no
+// space.
 TEST_CASE("CorrectSpeciesBinomials gives a species the polyphyletic form of its genus", "[taxonomy_decorator]") {
 	// u(0) [d..f] +-- g(1) [g__<genus>] +-- s(3) [s__<species>] +-- t4, t5
 	//             |                     +-- t6
@@ -2328,13 +2327,21 @@ TEST_CASE("MakeNamesUnique numbers each rank apart", "[taxonomy_decorator]") {
 	CHECK(NumberingTexts(unique.numbered) == std::vector<std::string> {"1 f X 1", "2 f X 2", "3 g X 2", "4 g X 3"});
 }
 
-// A tip's label is its id: a name there is neither counted nor numbered, so G, on one internal node
-// and two tips, is held once.
+// A tip's label is its id: a name there is neither counted nor numbered.
 TEST_CASE("MakeNamesUnique ignores a tip's label", "[taxonomy_decorator]") {
-	const auto labels = PartLabelsOf(13, {{1, "g__G"}, {5, "g__G"}, {7, "g__G"}});
-	const auto unique = MakeNamesUnique(labels, StoreOf({UnderF1({"G"})}), TreeOf(kStarTree));
-	CHECK(PartTexts(unique.labels) == PartTexts(labels));
-	CHECK(unique.numbered.empty());
+	const auto store = StoreOf({UnderF1({"G"})});
+	SECTION("not counted: G on one internal node and two tips is held once") {
+		const auto labels = PartLabelsOf(13, {{1, "g__G"}, {5, "g__G"}, {7, "g__G"}});
+		const auto unique = MakeNamesUnique(labels, store, TreeOf(kStarTree));
+		CHECK(PartTexts(unique.labels) == PartTexts(labels));
+		CHECK(unique.numbered.empty());
+	}
+	SECTION("not numbered: G on two internal nodes is numbered there, and the tip between them keeps G") {
+		const auto unique =
+		    MakeNamesUnique(PartLabelsOf(13, {{1, "g__G"}, {5, "g__G"}, {2, "g__G"}}), store, TreeOf(kStarTree));
+		CHECK(PartTexts(unique.labels) == TextsOf(13, {{1, "g__G_1"}, {5, "g__G"}, {2, "g__G_2"}}));
+		CHECK(NumberingTexts(unique.numbered) == std::vector<std::string> {"1 g G 1", "2 g G 2"});
+	}
 }
 
 // The root is one of the nodes, first in preorder; and a name the taxonomy lacks, as binomial
