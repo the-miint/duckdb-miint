@@ -123,6 +123,11 @@ static unique_ptr<FunctionData> BiomCopyBind(ClientContext &context, CopyFunctio
 			result->id = values[0].ToString();
 		} else if (key == "generated_by") {
 			result->generated_by = values[0].ToString();
+			// biom-format's validate-table rejects a file whose generated-by is empty; an empty ID it accepts
+			if (result->generated_by.empty()) {
+				throw BinderException(
+				    "COPY FORMAT BIOM: GENERATED_BY must not be empty; biom-format rejects a file without it");
+			}
 		} else {
 			ThrowUnreadCopyOption("BIOM", key);
 		}
