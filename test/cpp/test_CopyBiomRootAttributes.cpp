@@ -18,6 +18,23 @@ namespace {
 
 using namespace duckdb;
 
+// A directory of its own, removed when the test ends, failed or not
+struct ScratchDir {
+	std::filesystem::path path;
+
+	ScratchDir() {
+		path = std::filesystem::temp_directory_path() /
+		       ("miint_copy_biom_root_attributes_" +
+		        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+		std::filesystem::create_directories(path);
+	}
+
+	~ScratchDir() {
+		std::error_code ignored;
+		std::filesystem::remove_all(path, ignored);
+	}
+};
+
 std::string ReadStringAttribute(const std::filesystem::path &file, const std::string &name) {
 	H5::H5File h5(file.string(), H5F_ACC_RDONLY);
 	H5::Attribute attribute = h5.openGroup("/").openAttribute(name);
@@ -28,22 +45,17 @@ std::string ReadStringAttribute(const std::filesystem::path &file, const std::st
 
 } // namespace
 
-TEST_CASE("COPY FORMAT BIOM writes the table type biom-format validates", "[biom][copy]") {
+// Why this value: WriteRootAttributes, src/copy_biom.cpp
+TEST_CASE("COPY FORMAT BIOM writes 'OTU table' as the table type", "[biom][copy]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	auto dir = std::filesystem::temp_directory_path() /
-	           ("miint_copy_biom_root_attributes_" +
-	            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-	std::filesystem::create_directories(dir);
-	auto target = dir / "table.biom";
+	ScratchDir dir;
+	auto target = dir.path / "table.biom";
 
 	auto copied = con.Query("COPY (SELECT 'F1' AS feature_id, 'S1' AS sample_id, 1.0::DOUBLE AS value) TO '" +
 	                        target.string() + "' (FORMAT BIOM)");
+	INFO((copied->HasError() ? copied->GetError() : std::string()));
 	REQUIRE_FALSE(copied->HasError());
 
-	// `biom validate-table` refuses an empty type, and any not in the BIOM spec's list
 	REQUIRE(ReadStringAttribute(target, "type") == "OTU table");
-
-	std::error_code ignored;
-	std::filesystem::remove_all(dir, ignored);
 }
