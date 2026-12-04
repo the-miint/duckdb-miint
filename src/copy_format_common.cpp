@@ -283,9 +283,9 @@ int GzipCompressionLevel(const vector<Value> &values, FileCompressionType compre
 	if (compression != FileCompressionType::GZIP) {
 		throw BinderException("COMPRESSION_LEVEL applies only to gzip output");
 	}
-	if (miint::RemoteFileHelper::IsRemotePath(file_path)) {
-		throw BinderException("COMPRESSION_LEVEL applies only to local gzip output; remote targets are written "
-		                      "with DuckDB's gzip writer, which takes no level");
+	if (miint::RemoteFileHelper::ReadThroughFileSystem(file_path)) {
+		throw BinderException("COMPRESSION_LEVEL applies only to local gzip output; remote targets, and every "
+		                      "target in WASM, are written with DuckDB's gzip writer, which takes no level");
 	}
 	return level;
 }

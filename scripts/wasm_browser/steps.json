@@ -83,6 +83,15 @@
     "expect": "chr1:100,chr2:200"
   },
   {
+    "name": "setup_sam_headerless",
+    "sql": "COPY (SELECT rtrim(content, chr(10)) FROM read_text('{DATA}/sam/foo_no_header.sam')) TO 'miint_browser_check_no_header.sam' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\\x01')"
+  },
+  {
+    "name": "read_alignments_local_header_check",
+    "sql": "SELECT count(*) FROM read_alignments(['miint_browser_check.sam', 'miint_browser_check_no_header.sam'])",
+    "expect_error": "Inconsistent headers across files"
+  },
+  {
     "name": "fastq_write",
     "sql": "COPY (SELECT read_id, sequence1, qual1 FROM read_fastx('{DATA}/fastq/ela_mixed_anchors.fq')) TO 'miint_browser_check.fq' (FORMAT FASTQ)"
   },

@@ -128,17 +128,17 @@ unique_ptr<GlobalTableFunctionState> ReadAlignmentsTableFunction::InitGlobal(Cli
 	bool reading_from_stdin = (data.sam_paths.size() == 1 && IsStdinPath(data.sam_paths[0]));
 
 	// For local files, pre-check header consistency (cheap — kernel caches the file).
-	// For files read through DuckDB's file system (remote, or any in WASM), skip the probe to
-	// avoid a double HTTP request; they are validated during SAMReader construction instead.
+	// For remote files, skip the probe to avoid a double HTTP request.
+	// Remote files are validated during SAMReader construction instead.
 	if (!reading_from_stdin) {
 		bool first_file_has_header = false;
 		for (size_t i = 0; i < data.sam_paths.size(); i++) {
 			const auto &path = data.sam_paths[i];
-			if (miint::RemoteFileHelper::ReadThroughFileSystem(path)) {
+			if (miint::RemoteFileHelper::IsRemotePath(path)) {
 				continue; // Validated at SAMReader construction time
 			}
 
-			miint::SAMFilePtr test_fp(sam_open(path.c_str(), "r"));
+			auto test_fp = miint::sam_open_through(fs, path);
 			if (!test_fp) {
 				throw IOException("Failed to open SAM file: " + path);
 			}

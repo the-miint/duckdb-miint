@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include "SAMReader.hpp"
 #include "hfile_ptr.hpp"
 
 #ifdef MIINT_STATIC_BUILD
@@ -20,6 +21,11 @@ namespace miint {
 // missing extension, a missing object, credentials) reaches the user, and an IOException when htslib
 // cannot allocate the hFILE.
 HFilePtr hfile_duckdb_open(duckdb::FileSystem &fs, const std::string &path);
+
+// Open `path` with htslib for reading: through DuckDB's FileSystem (hfile_duckdb_open) when
+// RemoteFileHelper::ReadThroughFileSystem says so, else with sam_open. Returns nullptr when htslib cannot
+// open it, as sam_open does.
+SAMFilePtr sam_open_through(duckdb::FileSystem &fs, const std::string &path);
 
 } // namespace miint
 

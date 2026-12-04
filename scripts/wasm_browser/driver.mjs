@@ -227,8 +227,9 @@ async function runWasm(wasmFile, chrome, duckdbVersion) {
                   '/miint.duckdb_extension.wasm': [wasmFile, 'application/wasm'] };
   const server = http.createServer((req, res) => {
     const p = new URL(req.url, 'http://localhost').pathname;
-    const d = p.startsWith('/data/') && path.join(dataDir, path.normalize(p.slice('/data/'.length)));
-    const f = files[p] ?? (d && d.startsWith(dataDir + path.sep) && fs.existsSync(d) && [d, 'application/octet-stream']);
+    const d = p.startsWith('/data/') && path.join(dataDir, path.normalize(decodeURIComponent(p.slice('/data/'.length))));
+    const f = files[p] ?? (d && d.startsWith(dataDir + path.sep) && fs.statSync(d, { throwIfNoEntry: false })?.isFile()
+                           && [d, 'application/octet-stream']);
     if (!f) { res.writeHead(404); return res.end(); }
     res.writeHead(200, { 'content-type': f[1], 'content-length': fs.statSync(f[0]).size, 'cache-control': 'no-store' });
     if (req.method === 'HEAD') return res.end();
