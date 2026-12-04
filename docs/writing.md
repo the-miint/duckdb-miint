@@ -520,7 +520,7 @@ A target file that already exists is refused, and so is one made between `PREPAR
 - `ID` (default: 'No Table ID'): Custom table identifier for BIOM metadata
 - `GENERATED_BY` (default: 'miint'): Tool/version string for provenance tracking
 
-`ID` may be empty (`ID ''`), which writes an empty attribute. An empty `GENERATED_BY` is refused, because biom-format rejects a file without it.
+`ID` may be empty (`ID ''`), which writes an empty attribute. An empty `GENERATED_BY` is refused, because biom-format rejects a file whose generated-by is empty.
 
 **Behavior:**
 

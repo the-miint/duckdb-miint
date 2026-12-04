@@ -259,7 +259,7 @@ statement error
 COPY (SELECT feature_id, sample_id, value FROM test_biom_basic)
 TO '{TEST_DIR}/empty_generated_by.biom' (FORMAT BIOM, GENERATED_BY '');
 ----
-Binder Error: COPY FORMAT BIOM: GENERATED_BY must not be empty; biom-format rejects a file without it
+Binder Error: COPY FORMAT BIOM: GENERATED_BY must not be empty; biom-format rejects a file whose generated-by is empty
 
 statement error
 COPY (SELECT feature_id, sample_id, value FROM test_biom_basic) TO '{TEST_DIR}/null_id.biom' (FORMAT BIOM, ID NULL);
