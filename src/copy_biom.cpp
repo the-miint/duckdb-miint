@@ -362,9 +362,10 @@ static void WriteRootAttributes(H5::H5File &file, size_t nnz, size_t n_features,
 	int64_t shape[2] = {static_cast<int64_t>(n_features), static_cast<int64_t>(n_samples)};
 	attr_shape.write(H5::PredType::NATIVE_INT64, shape);
 
-	// type (empty string)
-	string type_str = "";
-	H5::StrType type_type(H5::PredType::C_S1, 1);
+	// type: a label, not a claim about what the table holds. `biom validate-table` refuses an empty type and any
+	// outside the BIOM spec's list, generic "Table" included.
+	string type_str = "OTU table";
+	H5::StrType type_type(H5::PredType::C_S1, type_str.size());
 	H5::Attribute attr_type = root.createAttribute("type", type_type, scalar_space);
 	attr_type.write(type_type, type_str);
 }
