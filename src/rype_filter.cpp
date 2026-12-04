@@ -395,7 +395,7 @@ void RunIndexLoad(const shared_ptr<Schedule> &schedule, TaskExecutor *executor) 
 	std::shared_ptr<miint::SharedMinimap2Index> loaded;
 	bool multi_part = false;
 	try {
-		miint::Minimap2IndexReader reader(s.minimap2_path, FilterMinimap2Config(), s.index_load_threads);
+		miint::Minimap2IndexReader reader(s.minimap2_local_path, FilterMinimap2Config(), s.index_load_threads);
 		loaded = reader.ReadNextPart();
 		if (!loaded) {
 			throw std::runtime_error("it holds no index");
@@ -795,7 +795,10 @@ unique_ptr<GlobalTableFunctionState> RypeFilterTableFunction::InitGlobal(ClientC
 		// Whether it has more parts than one is known once the first has loaded.
 		bool is_index = false;
 		try {
-			is_index = miint::Minimap2Aligner::is_index_file(minimap2_path);
+			s.local_indexes.Add(
+			    miint::RemoteFileHelper::ResolveToLocal(FileSystem::GetFileSystem(context), context, minimap2_path));
+			s.minimap2_local_path = s.local_indexes.Files().back().local_path;
+			is_index = miint::Minimap2Aligner::is_index_file(s.minimap2_local_path);
 			minimap2_index_bytes =
 			    FileSystem::GetFileSystem(context).OpenFile(minimap2_path, FileFlags::FILE_FLAGS_READ)->GetFileSize();
 		} catch (const std::exception &e) {
@@ -806,7 +809,9 @@ unique_ptr<GlobalTableFunctionState> RypeFilterTableFunction::InitGlobal(ClientC
 		}
 	}
 
-	s.index = rype_index_load(bind_data.index_path.c_str());
+	s.local_indexes.Add(
+	    miint::RemoteFileHelper::ResolveToLocal(FileSystem::GetFileSystem(context), context, bind_data.index_path));
+	s.index = rype_index_load(s.local_indexes.Files().back().local_path.c_str());
 	if (!s.index) {
 		throw IOException("Failed to load RYpe index '%s': %s", bind_data.index_path,
 		                  RypeErrorText(rype_get_last_error()));

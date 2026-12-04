@@ -3,6 +3,7 @@
 // ENA Webin secret type. See src/include/ena_secret.hpp.
 
 #include "ena_secret.hpp"
+#include "remote_file_helper.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -25,7 +26,8 @@ std::string GetOption(const duckdb::CreateSecretInput &input, const std::string 
 	return it->second.ToString();
 }
 
-duckdb::unique_ptr<duckdb::BaseSecret> CreateENASecret(duckdb::ClientContext &, duckdb::CreateSecretInput &input) {
+duckdb::unique_ptr<duckdb::BaseSecret> CreateENASecret(duckdb::ClientContext &context,
+                                                       duckdb::CreateSecretInput &input) {
 	const auto user = GetOption(input, "user");
 	if (user.empty()) {
 		throw duckdb::InvalidInputException("ENA secret requires 'user' (your Webin-XXXXX account id)");
@@ -36,7 +38,14 @@ duckdb::unique_ptr<duckdb::BaseSecret> CreateENASecret(duckdb::ClientContext &, 
 	const auto password_file = GetOption(input, "password_file");
 	std::string password_resolved;
 	try {
-		password_resolved = ResolvePasswordIndirection(password_literal, password_env, password_file);
+		// Read where the C library can open it (ResolveToLocal).
+		miint::ResolvedFileSet local_file;
+		if (!password_file.empty()) {
+			local_file = miint::RemoteFileHelper::ResolveAllToLocal(duckdb::FileSystem::GetFileSystem(context), context,
+			                                                        {password_file});
+		}
+		password_resolved = ResolvePasswordIndirection(
+		    password_literal, password_env, password_file.empty() ? password_file : local_file.Files()[0].local_path);
 	} catch (const std::exception &e) {
 		throw duckdb::InvalidInputException(e.what());
 	}

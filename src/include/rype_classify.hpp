@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rype.h"
+#include "remote_file_helper.hpp"
 #include "rype_common.hpp"
 #include "rype_id_map.hpp"
 #include "rype_input_stream.hpp"
@@ -53,6 +54,8 @@ public:
 	struct GlobalState : public GlobalTableFunctionState {
 		// RYpe index (opaque pointer from C API)
 		RypeIndex *index = nullptr;
+		// The indexes where RYpe opens them (ResolveToLocal), kept until the indexes are freed.
+		miint::ResolvedFileSet local_indexes;
 
 		// Optional negative set for filtering
 		RypeNegativeSet *negative_set = nullptr;

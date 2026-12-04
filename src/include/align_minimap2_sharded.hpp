@@ -1,5 +1,6 @@
 #pragma once
 #include "Minimap2Aligner.hpp"
+#include "remote_file_helper.hpp"
 #include "SAMRecord.hpp"
 #include "SequenceRecord.hpp"
 #include "align_common.hpp"
@@ -76,6 +77,7 @@ struct QuerySnapshots {
 struct ActiveShard {
 	idx_t shard_idx;                                  // Index into Data::shards
 	std::shared_ptr<QuerySequenceStream> stream;      // Current part's reads; read via parts->WithCurrentPart
+	miint::ResolvedFileSet local_index;               // The index where minimap2 opens it (ResolveToLocal)
 	std::unique_ptr<miint::Minimap2PartCursor> parts; // Index parts; set once ready
 	std::atomic<idx_t> active_workers {0};            // Threads currently on this shard
 	std::atomic<bool> exhausted {false};              // Set when no more batches to read

@@ -124,7 +124,9 @@ unique_ptr<GlobalTableFunctionState> RypeClassifyTableFunction::InitGlobal(Clien
 	auto gstate = make_uniq<GlobalState>();
 
 	// Step 1: Load RYpe index
-	gstate->index = rype_index_load(bind_data.index_path.c_str());
+	gstate->local_indexes.Add(
+	    miint::RemoteFileHelper::ResolveToLocal(FileSystem::GetFileSystem(context), context, bind_data.index_path));
+	gstate->index = rype_index_load(gstate->local_indexes.Files().back().local_path.c_str());
 	if (!gstate->index) {
 		throw IOException("Failed to load RYpe index '%s': %s", bind_data.index_path,
 		                  RypeErrorText(rype_get_last_error()));
@@ -132,7 +134,9 @@ unique_ptr<GlobalTableFunctionState> RypeClassifyTableFunction::InitGlobal(Clien
 
 	// Step 2: Load negative set if specified
 	if (!bind_data.negative_index_path.empty()) {
-		RypeIndex *neg_index = rype_index_load(bind_data.negative_index_path.c_str());
+		gstate->local_indexes.Add(miint::RemoteFileHelper::ResolveToLocal(FileSystem::GetFileSystem(context), context,
+		                                                                  bind_data.negative_index_path));
+		RypeIndex *neg_index = rype_index_load(gstate->local_indexes.Files().back().local_path.c_str());
 		if (!neg_index) {
 			throw IOException("Failed to load negative index '%s': %s", bind_data.negative_index_path,
 			                  RypeErrorText(rype_get_last_error()));

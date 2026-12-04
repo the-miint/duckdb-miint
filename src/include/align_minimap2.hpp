@@ -1,5 +1,6 @@
 #pragma once
 #include "Minimap2Aligner.hpp"
+#include "remote_file_helper.hpp"
 #include "SAMRecord.hpp"
 #include "SequenceRecord.hpp"
 #include "align_common.hpp"
@@ -71,6 +72,8 @@ public:
 	// just before a swap can keep draining it safely instead of racing the
 	// object's destruction.
 	struct StandardModeState {
+		// The prebuilt index where minimap2 opens it (ResolveToLocal); declared first, so removed last.
+		miint::ResolvedFileSet local_index;
 		std::shared_ptr<miint::SharedMinimap2Index> shared_index;
 		std::shared_ptr<QuerySequenceStream> query_stream;
 		std::unique_ptr<miint::Minimap2PartCursor> parts; // multi-part prebuilt index only

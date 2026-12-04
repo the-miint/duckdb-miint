@@ -107,8 +107,10 @@ unique_ptr<FunctionData> AlignMinimap2TableFunction::Bind(ClientContext &context
 		}
 
 		// Validate it's a valid minimap2 index
-		// NOTE: This is advisory only (TOCTOU) - actual load may still fail
-		if (!miint::Minimap2Aligner::is_index_file(data->index_path)) {
+		// NOTE: This is advisory only (TOCTOU) - actual load may still fail. A file the C library cannot
+		// open is checked when InitGlobal loads it.
+		if (!miint::RemoteFileHelper::ReadThroughFileSystem(data->index_path) &&
+		    !miint::Minimap2Aligner::is_index_file(data->index_path)) {
 			throw BinderException("File is not a valid minimap2 index: %s", data->index_path);
 		}
 
@@ -167,7 +169,14 @@ unique_ptr<GlobalTableFunctionState> AlignMinimap2TableFunction::InitGlobal(Clie
 		gstate->num_threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
 		auto flush_freed_memory = MakeFreedMemoryFlusher(context);
 		try {
-			st->parts = std::make_unique<miint::Minimap2PartCursor>(data.index_path, data.config, flush_freed_memory);
+			st->local_index = miint::RemoteFileHelper::ResolveAllToLocal(FileSystem::GetFileSystem(context), context,
+			                                                             {data.index_path});
+			// Bind could not check a file the C library cannot open; minimap2 would index any other file.
+			if (!miint::Minimap2Aligner::is_index_file(st->local_index.Files()[0].local_path)) {
+				throw std::runtime_error("File is not a valid minimap2 index");
+			}
+			st->parts = std::make_unique<miint::Minimap2PartCursor>(st->local_index.Files()[0].local_path, data.config,
+			                                                        flush_freed_memory);
 		} catch (const std::exception &e) {
 			throw IOException("Failed to load minimap2 index from '%s': %s", data.index_path, e.what());
 		}

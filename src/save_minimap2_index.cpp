@@ -1,4 +1,5 @@
 #include "save_minimap2_index.hpp"
+#include "remote_file_helper.hpp"
 #include "catalog_utils.hpp"
 #include "sequence_table_reader.hpp"
 #include "duckdb/common/exception.hpp"
@@ -77,7 +78,9 @@ unique_ptr<GlobalTableFunctionState> SaveMinimap2IndexTableFunction::InitGlobal(
 
 	// Save index to file
 	try {
-		aligner->save_index(data.output_path);
+		miint::LocalOutput output(FileSystem::GetFileSystem(context), context, data.output_path);
+		aligner->save_index(output.Path());
+		output.Commit();
 	} catch (const std::exception &e) {
 		throw IOException("Failed to save minimap2 index to '%s': %s", data.output_path, e.what());
 	}

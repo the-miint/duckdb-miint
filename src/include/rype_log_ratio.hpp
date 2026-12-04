@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rype.h"
+#include "remote_file_helper.hpp"
 #include "rype_common.hpp"
 #include "rype_id_map.hpp"
 #include "rype_input_stream.hpp"
@@ -55,6 +56,8 @@ public:
 		// RYpe indices (opaque pointers from C API)
 		RypeIndex *numerator_index = nullptr;
 		RypeIndex *denominator_index = nullptr;
+		// The indexes where RYpe opens them (ResolveToLocal), kept until the indexes are freed.
+		miint::ResolvedFileSet local_indexes;
 
 		// Caller identifiers indexed by the surrogate id miint hands RYpe. Filled
 		// incrementally by RypeInputStream as RYpe pulls input batches, so it must

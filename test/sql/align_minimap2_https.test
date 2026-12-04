@@ -1,0 +1,42 @@
+# name: test/sql/align_minimap2_https.test
+# description: align_minimap2 with a prebuilt index at an HTTP URL
+# group: [sql]
+
+# `make test` skips this file because httpfs is not linked into unittest;
+# run_tests.sh runs it in its httpfs pass.
+
+require miint
+
+require httpfs
+
+require-env MIINT_HTTPS_TEST_URL
+
+statement ok
+CREATE TABLE subjects AS SELECT * FROM (VALUES
+    ('subject_a', 'ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCC')
+) AS t(read_id, sequence1);
+
+statement ok
+CREATE TABLE queries AS SELECT * FROM (VALUES
+    ('query_a', 'ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTGGCCTTAAGGCC')
+) AS t(read_id, sequence1);
+
+# The test server serves data/, so the index is written there.
+query I
+SELECT success FROM save_minimap2_index('subjects', 'data/minimap2/https_test_index.mmi', k := 5);
+----
+true
+
+# minimap2 opens an index with the C library, which cannot open a URL: the index is downloaded first.
+query II
+SELECT read_id, reference
+FROM align_minimap2('queries', index_path := '{MIINT_HTTPS_TEST_URL}/minimap2/https_test_index.mmi', max_secondary := 0)
+WHERE flags & 4 = 0;
+----
+query_a	subject_a
+
+# A file at a URL that is not an index is refused once it is downloaded, not indexed as FASTA.
+statement error
+SELECT * FROM align_minimap2('queries', index_path := '{MIINT_HTTPS_TEST_URL}/minimap2/subject.fasta');
+----
+not a valid minimap2 index
