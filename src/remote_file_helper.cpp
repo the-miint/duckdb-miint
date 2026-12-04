@@ -131,12 +131,12 @@ std::string RemoteFileHelper::GetTempDirectory(duckdb::ClientContext &context) {
 }
 
 static std::string GenerateTempFileName() {
-	// Seed from real entropy to avoid collisions across concurrent threads
+	// The call count keeps names unique within the process (WASM's clock is coarse, and it has one
+	// thread); the clock and thread seed only tell apart processes sharing the temp directory.
 	auto seed = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) ^
 	            (std::hash<std::thread::id> {}(std::this_thread::get_id()) * 2654435761ULL);
 	std::mt19937_64 rng(seed);
 	auto rand_val = rng();
-	// The clock alone repeats within a query in WASM, whose clock is coarse and which has one thread.
 	static std::atomic<uint64_t> calls {0};
 	return duckdb::StringUtil::Format("miint_%016llx_%llu.tmp", static_cast<unsigned long long>(rand_val),
 	                                  static_cast<unsigned long long>(calls++));
