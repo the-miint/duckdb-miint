@@ -572,9 +572,9 @@ TO 'counts.biom' (FORMAT BIOM, COMPRESSION 'gzip');
 -- Process multiple BAM files and export
 CREATE VIEW all_samples AS
     SELECT *, 'sample1' AS sample_id FROM read_alignments('sample1.bam')
-    UNION ALL
+    UNION ALL BY NAME
     SELECT *, 'sample2' AS sample_id FROM read_alignments('sample2.bam')
-    UNION ALL
+    UNION ALL BY NAME
     SELECT *, 'sample3' AS sample_id FROM read_alignments('sample3.bam');
 
 COPY (
