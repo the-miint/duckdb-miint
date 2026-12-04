@@ -131,6 +131,9 @@ private:
 	// a given file (no fastq_md5, non-gzip, single-end R2, etc).
 	std::shared_ptr<miint::StreamMd5> md5_r1_;
 	std::shared_ptr<miint::StreamMd5> md5_r2_;
+	// Per file (R1, R2): whether MakeMd5Tap has warned that it is not verified,
+	// so the empty-R2 retry's reopen of R1 does not warn a second time.
+	bool md5_skip_warned_[2] = {false, false};
 
 	void OpenHTTP();
 	void OpenSFF();
