@@ -12,28 +12,17 @@ require httpfs
 require-env MIINT_HTTPS_TEST_URL
 
 statement ok
-CREATE TABLE subjects AS SELECT * FROM (VALUES
-    ('subject_a', 'ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCC')
-) AS t(read_id, sequence1);
-
-statement ok
 CREATE TABLE queries AS SELECT * FROM (VALUES
-    ('query_a', 'ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTGGCCTTAAGGCC')
+    ('query1', 'ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGT')
 ) AS t(read_id, sequence1);
-
-# The test server serves data/, so the index is written there.
-query I
-SELECT success FROM save_minimap2_index('subjects', 'data/minimap2/https_test_index.mmi', k := 5);
-----
-true
 
 # minimap2 opens an index with the C library, which cannot open a URL: the index is downloaded first.
 query II
 SELECT read_id, reference
-FROM align_minimap2('queries', index_path := '{MIINT_HTTPS_TEST_URL}/minimap2/https_test_index.mmi', max_secondary := 0)
+FROM align_minimap2('queries', index_path := '{MIINT_HTTPS_TEST_URL}/shards/shard_a.mmi', max_secondary := 0)
 WHERE flags & 4 = 0;
 ----
-query_a	subject_a
+query1	ref1
 
 # A file at a URL that is not an index is refused once it is downloaded, not indexed as FASTA.
 statement error

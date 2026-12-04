@@ -2,6 +2,7 @@
 #include "catalog_utils.hpp"
 #include "align_common.hpp"
 #include "shard_debug.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/printer.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/main/connection.hpp"
@@ -178,7 +179,8 @@ unique_ptr<GlobalTableFunctionState> AlignMinimap2TableFunction::InitGlobal(Clie
 			st->parts = std::make_unique<miint::Minimap2PartCursor>(st->local_index.Files()[0].local_path, data.config,
 			                                                        flush_freed_memory);
 		} catch (const std::exception &e) {
-			throw IOException("Failed to load minimap2 index from '%s': %s", data.index_path, e.what());
+			throw IOException("Failed to load minimap2 index from '%s': %s", data.index_path,
+			                  ErrorData(e).RawMessage());
 		}
 
 		if (!st->parts->IsMultiPart()) {

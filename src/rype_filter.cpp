@@ -402,7 +402,8 @@ void RunIndexLoad(const shared_ptr<Schedule> &schedule, TaskExecutor *executor) 
 		}
 		multi_part = !reader.AtEof();
 	} catch (std::exception &e) {
-		Fail(s, ErrorData(IOException("Failed to load minimap2 index '%s': %s", s.minimap2_path, e.what())));
+		Fail(s, ErrorData(
+		            IOException("Failed to load minimap2 index '%s': %s", s.minimap2_path, ErrorData(e).RawMessage())));
 		return;
 	}
 	// Each part would be loaded and mapped against in turn, and the reads held
@@ -802,7 +803,7 @@ unique_ptr<GlobalTableFunctionState> RypeFilterTableFunction::InitGlobal(ClientC
 			minimap2_index_bytes =
 			    FileSystem::GetFileSystem(context).OpenFile(minimap2_path, FileFlags::FILE_FLAGS_READ)->GetFileSize();
 		} catch (const std::exception &e) {
-			throw IOException("Failed to load minimap2 index '%s': %s", minimap2_path, e.what());
+			throw IOException("Failed to load minimap2 index '%s': %s", minimap2_path, ErrorData(e).RawMessage());
 		}
 		if (!is_index) {
 			throw IOException("Failed to load minimap2 index '%s': it is not a minimap2 index", minimap2_path);

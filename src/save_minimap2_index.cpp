@@ -2,6 +2,7 @@
 #include "remote_file_helper.hpp"
 #include "catalog_utils.hpp"
 #include "sequence_table_reader.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "miint_named_parameter.hpp"
@@ -82,7 +83,7 @@ unique_ptr<GlobalTableFunctionState> SaveMinimap2IndexTableFunction::InitGlobal(
 		aligner->save_index(output.Path());
 		output.Commit();
 	} catch (const std::exception &e) {
-		throw IOException("Failed to save minimap2 index to '%s': %s", data.output_path, e.what());
+		throw IOException("Failed to save minimap2 index to '%s': %s", data.output_path, ErrorData(e).RawMessage());
 	}
 
 	return gstate;

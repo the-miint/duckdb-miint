@@ -72,8 +72,10 @@ public:
 // The write-side mirror of ResolveToLocal: the path a C-library writer creates its output at. When the
 // C library can write `target` (ReadThroughFileSystem is false), that is `target` and Commit does
 // nothing. Otherwise it is a temp path in the C library's file system, and Commit copies what was
-// written there, one file or a directory of them, to `target` through `fs`, replacing what is there.
-// The temp path is removed whether or not Commit ran.
+// written there, one file or a directory of them, to `target` through `fs`: each file replaces the one
+// at its path, and a file already under a target directory that the output lacks is left there. A
+// Commit that fails partway leaves what it copied so far. The temp path is removed whether or not
+// Commit ran.
 class LocalOutput {
 public:
 	LocalOutput(duckdb::FileSystem &fs, duckdb::ClientContext &context, std::string target);

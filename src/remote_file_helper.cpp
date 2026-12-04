@@ -177,7 +177,13 @@ static void CopyTree(duckdb::FileSystem &src_fs, const std::string &src, duckdb:
                      const std::string &dest) {
 	if (!src_fs.FileExists(src)) {
 		const auto prefix = duckdb::StringUtil::EndsWith(src, "/") ? src : src + "/";
-		auto files = src_fs.Glob(prefix + "**");
+		// A file system that cannot list (httpfs refuses a glob over plain http) has no tree here: the
+		// copy below then fails naming `src`.
+		duckdb::vector<duckdb::OpenFileInfo> files;
+		try {
+			files = src_fs.Glob(prefix + "**");
+		} catch (const std::exception &) {
+		}
 		if (!files.empty()) {
 			for (const auto &file : files) {
 				if (src_fs.DirectoryExists(file.path)) {
