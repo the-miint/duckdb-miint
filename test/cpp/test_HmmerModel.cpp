@@ -443,8 +443,10 @@ TEST_CASE("HMMER model - the optional columns NULL: the model has no such field"
 	for (int i = 0; i < p7_NCUTOFFS; i++) {
 		CHECK(hmm.cutoff[i] == p7_CUTOFF_UNSET);
 	}
+	// Not p7_COMPO_UNSET: p7_hmm_CreateBody() zeroes the composition
+	// (p7_hmm_Zero()), and HMMER's reader leaves it so for a file without COMPO.
 	for (int x = 0; x < p7_MAXABET; x++) {
-		CHECK(hmm.compo[x] == p7_COMPO_UNSET);
+		CHECK(hmm.compo[x] == 0.0f);
 	}
 	CheckFieldsNotCarried(hmm);
 	CheckHmmerValidates(hmm);
@@ -697,8 +699,8 @@ TEST_CASE("HMMER model - half a cutoff pair is an error naming the NULL one", "[
 // read_hmm's values for every model of every model file in data/hmmer/, built
 // back into a model, equal HMMER's own read of the file: the three HMMER3
 // formats and the two HMMER2 files among them, amino, DNA and dice. The HMMER2
-// models have no composition, so they show that a NULL composition gives
-// HMMER's unset value. The Emscripten test binary cannot open the source
+// models have no composition, so they show that a NULL composition gives what
+// HMMER's reader leaves. The Emscripten test binary cannot open the source
 // tree's files.
 TEST_CASE("HMMER model - a model built from read_hmm's values equals HMMER's read of the file", "[hmmer]") {
 	Initialize();
