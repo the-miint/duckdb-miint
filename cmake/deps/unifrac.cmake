@@ -57,7 +57,7 @@ set -e
 if grep -q '^WASM_CXXFLAGS := -fPIC' \"$1\"; then
   exit 0
 fi
-sed -i 's|^WASM_CXXFLAGS := |WASM_CXXFLAGS := -fPIC |' \"$1\"
+sed -i.bak 's|^WASM_CXXFLAGS := |WASM_CXXFLAGS := -fPIC |' \"$1\" && rm -f \"$1.bak\"
 if ! grep -q '^WASM_CXXFLAGS := -fPIC' \"$1\"; then
   echo \"ERROR: WASM -fPIC patch did not take in $1 — submodule advanced past the patch's assumptions; update cmake/deps/unifrac.cmake or land the fix upstream\" >&2
   exit 1

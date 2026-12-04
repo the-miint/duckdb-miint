@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <sstream>
 #include <limits>
+#include <vector>
 
 namespace duckdb {
 
@@ -470,8 +471,22 @@ static void BiomCopyFinalize(ClientContext &context, FunctionData &bind_data, Gl
 	// HDF5 throws H5::Exception, which is not a std::exception, so it is rethrown naming the file and why
 	// rather than reaching DuckDB as an unknown exception.
 	try {
-		// Create HDF5 file
+#ifdef __EMSCRIPTEN__
+		// In the browser, files belong to DuckDB (duckdb-wasm serves them), not to the C library HDF5 writes
+		// through: the file is built in memory and its bytes are written through DuckDB's file system below.
+		// duckdb-wasm cannot open a file exclusively (it makes a new file one byte long, and an exclusive open
+		// keeps that byte), so a target made since bind is refused here, as native H5F_ACC_EXCL refuses it, though
+		// not atomically.
+		auto &fs = FileSystem::GetFileSystem(context);
+		if (!gstate.replace_existing && fs.FileExists(gstate.file_path)) {
+			throw IOException("COPY FORMAT BIOM: cannot write '%s': File exists", gstate.file_path);
+		}
+		H5::FileAccPropList in_memory;
+		in_memory.setCore(1 << 20, false);
+		H5::H5File file(gstate.file_path, H5F_ACC_TRUNC, H5::FileCreatPropList::DEFAULT, in_memory);
+#else
 		H5::H5File file(gstate.file_path, gstate.replace_existing ? H5F_ACC_TRUNC : H5F_ACC_EXCL);
+#endif
 
 		// Write root attributes
 		WriteRootAttributes(file, nnz, n_features, n_samples, fdata.id, fdata.generated_by);
@@ -500,9 +515,26 @@ static void BiomCopyFinalize(ClientContext &context, FunctionData &bind_data, Gl
 		                    fdata.use_compression);
 		WriteNumericDataset(file, miint::SAMPLE_INDPTR, csc.indptr, H5::PredType::NATIVE_INT32, fdata.use_compression);
 
+#ifdef __EMSCRIPTEN__
+		// The in-memory file's bytes, once HDF5 has written everything it holds
+		file.flush(H5F_SCOPE_GLOBAL);
+		auto size = H5Fget_file_image(file.getId(), nullptr, 0);
+		if (size < 0) {
+			throw H5::FileIException("H5Fget_file_image", "H5Fget_file_image failed");
+		}
+		std::vector<char> image(static_cast<size_t>(size));
+		if (H5Fget_file_image(file.getId(), image.data(), image.size()) != size) {
+			throw H5::FileIException("H5Fget_file_image", "H5Fget_file_image failed");
+		}
+		file.close();
+		auto out = fs.OpenFile(gstate.file_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		out->Write(image.data(), image.size());
+		out->Close();
+#else
 		// Every object in the file is closed by now, so this close writes what HDF5 still holds, and a failure
 		// throws here; with an object open, HDF5 would put the write off until that object's destructor.
 		file.close();
+#endif
 	} catch (const H5::Exception &e) {
 		// The call the exception names, and the cause the recorder took as the first HDF5 call failed
 		throw IOException("COPY FORMAT BIOM: cannot write '%s': %s", gstate.file_path,

@@ -3,6 +3,7 @@
 #include "ena_resolver_cache.hpp"
 #include "miint_log.hpp"
 #include "read_ena_sequences_policy.hpp"
+#include "table_function_common.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include <cerrno>
@@ -86,37 +87,10 @@ unique_ptr<FunctionData> ReadENASequencesTableFunction::Bind(ClientContext &cont
 
 	std::vector<std::string> accessions;
 	if (!deferred) {
-		if (input.inputs[0].IsNull()) {
-			throw InvalidInputException(
-			    "read_ena_sequences: accession cannot be NULL (use a VARCHAR literal, VARCHAR[] list, "
-			    "or a correlated column / subquery for lateral mode)");
-		}
-		if (input.inputs[0].type().id() == LogicalTypeId::VARCHAR) {
-			accessions.push_back(input.inputs[0].ToString());
-		} else if (input.inputs[0].type().id() == LogicalTypeId::LIST) {
-			auto &list_children = ListValue::GetChildren(input.inputs[0]);
-			for (const auto &child : list_children) {
-				accessions.push_back(child.ToString());
-			}
-		} else {
-			throw InvalidInputException("read_ena_sequences: first argument must be VARCHAR or VARCHAR[]");
-		}
-
-		if (accessions.empty()) {
-			throw InvalidInputException("read_ena_sequences: at least one accession must be provided");
-		}
-		for (auto &acc : accessions) {
-			// Trim whitespace
-			auto start = acc.find_first_not_of(" \t\n\r");
-			if (start == std::string::npos) {
-				acc.clear();
-			} else {
-				acc = acc.substr(start, acc.find_last_not_of(" \t\n\r") - start + 1);
-			}
-			if (acc.empty()) {
-				throw InvalidInputException("read_ena_sequences: accession cannot be empty");
-			}
-		}
+		AccessionListMessages messages;
+		messages.null_argument = "accession cannot be NULL (use a VARCHAR literal, VARCHAR[] list, or a correlated "
+		                         "column / subquery for lateral mode)";
+		accessions = ParseAccessionList(input.inputs[0], "read_ena_sequences", messages);
 	}
 
 	bool include_filepath = false;
@@ -390,7 +364,8 @@ void ReadENASequencesTableFunction::Execute(ClientContext &context, TableFunctio
 						const auto &skipped = global_state.skipped_runs;
 						every_run_failed = miint::EveryRunFailed(skipped.size(), global_state.total_runs);
 						if (every_run_failed) {
-							msg = miint::BuildEveryRunFailedMessage(skipped, global_state.first_skip_error);
+							msg = miint::BuildEveryRunFailedMessage("read_ena_sequences", skipped,
+							                                        global_state.first_skip_error);
 						} else if (!skipped.empty()) {
 							msg = "read_ena_sequences: WARNING: " + std::to_string(skipped.size()) +
 							      " run(s) skipped due to download errors:";
