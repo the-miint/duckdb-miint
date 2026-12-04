@@ -29,7 +29,8 @@ FASTQ, FASTA and NEWICK write a path with a URI scheme other than `file://` (`s3
 - [NEWICK](#newick) - Write Newick phylogenetic trees
 - [GFF](#gff) - Write GFF3 annotations, and Prodigal's GFF from `predict_genes`, as lines for `FORMAT CSV`
 
-### FASTQ 
+<!-- BEGIN REFERENCE: copy_fastq -->
+### FASTQ
 
 Write query results to FASTQ format files. Requires `read_id`, `sequence1`, and `qual1` columns from `read_fastx` output.
 
@@ -134,6 +135,7 @@ TO 'sorted.fastq' (FORMAT FASTQ);
 COPY (SELECT * FROM read_fastx('run_*.fastq.gz'))
 TO 'all_runs.fastq.gz' (FORMAT FASTQ, PRESERVE_ORDER true);
 ```
+<!-- END REFERENCE: copy_fastq -->
 
 <!-- BEGIN REFERENCE: copy_fasta -->
 ### FASTA
@@ -216,6 +218,7 @@ TO 'genomes_sorted.fasta.gz' (FORMAT FASTA);
 Prodigal's `-a` (proteins) and `-d` (gene nucleotides) FASTA, from `predict_genes`, are written with this format and the [`prodigal_proteins` and `prodigal_genes`](gene_prediction.md#writing-prodigals-fasta) macros.
 <!-- END REFERENCE: copy_fasta -->
 
+<!-- BEGIN REFERENCE: copy_sam -->
 ###  SAM and BAM
 
 Write query results to SAM or BAM format files. Requires all mandatory SAM columns from `read_alignments` output.
@@ -425,7 +428,9 @@ TO 'output.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_table', SEQUENCE_DATA 'seque
 - Reference lengths must be provided explicitly when writing headers - they cannot be inferred from the data
 - All optional tags present in the input are preserved in the output
 - BAM files always require headers (binary format specification)
+<!-- END REFERENCE: copy_sam -->
 
+<!-- BEGIN REFERENCE: copy_ubam -->
 ### UBAM
 
 Write query results to an **unaligned reads BAM** (uBAM): reads with SEQ/QUAL and no reference alignment. This is the BAM counterpart of `FORMAT FASTQ` — it takes the same `read_id`/`sequence1`/`qual1` columns — and exists for tools that require a BAM (rather than FASTQ) input for unaligned reads, e.g. PacBio's `lima`, which selects CCS-vs-CLR demultiplexing from the input **format**.
@@ -488,7 +493,9 @@ TO 'by_zmw.bam' (FORMAT UBAM, READ_GROUP {ID: 'qiita', PL: 'PACBIO'}, TAGS {zm: 
 ```
 
 Round-trip via `read_sequences_sam('out.bam')` returns `read_id`/`sequence1`/`qual1` (with `read_id` as VARCHAR, as for the FASTQ writer).
+<!-- END REFERENCE: copy_ubam -->
 
+<!-- BEGIN REFERENCE: copy_biom -->
 ### BIOM
 
 Write query results to BIOM (Biological Observation Matrix) format files. BIOM is an HDF5-based format commonly used for representing OGU/OTU/ASV tables in microbiome analyses.
@@ -565,9 +572,9 @@ TO 'counts.biom' (FORMAT BIOM, COMPRESSION 'gzip');
 -- Process multiple BAM files and export
 CREATE VIEW all_samples AS
     SELECT *, 'sample1' AS sample_id FROM read_alignments('sample1.bam')
-    UNION ALL
+    UNION ALL BY NAME
     SELECT *, 'sample2' AS sample_id FROM read_alignments('sample2.bam')
-    UNION ALL
+    UNION ALL BY NAME
     SELECT *, 'sample3' AS sample_id FROM read_alignments('sample3.bam');
 
 COPY (
@@ -624,7 +631,9 @@ TO 'sparse.biom' (FORMAT BIOM);
 - The format automatically handles very large feature/sample counts
 - Feature and sample metadata columns are not currently supported (data only)
 - The output follows BIOM format specification v2.1
+<!-- END REFERENCE: copy_biom -->
 
+<!-- BEGIN REFERENCE: copy_newick -->
 ## Newick
 
 Write query results to Newick phylogenetic tree format. Reconstructs a tree from tabular node data and serializes to standard Newick format.
@@ -790,7 +799,9 @@ SELECT * FROM read_newick('copy.nwk');
 - Branch lengths are included after colon (`:0.123`)
 - Edge IDs are included in braces when EDGE_IDS=true (`{0}`)
 - Tree is terminated with semicolon (`;`)
+<!-- END REFERENCE: copy_newick -->
 
+<!-- BEGIN REFERENCE: copy_gff -->
 ## GFF
 
 `COPY ... TO 'out.gff' (FORMAT GFF)` writes GFF, a line per row. A path ending in `.gff` is FORMAT GFF without saying so. The rows are made into lines in SQL and DuckDB's CSV writer writes them (as DuckDB's own `FORMAT JSON` does), so `COMPRESSION` (and gzip for a path ending in `.gz`), `PARTITION_BY`, `FILE_EXTENSION`, `OVERWRITE`, `OVERWRITE_OR_IGNORE`, `FILENAME_PATTERN`, `USE_TMP_FILE` and `RETURN_FILES` are the CSV writer's. Options that would break the file (`APPEND`, `PER_THREAD_OUTPUT`, `FILE_SIZE_BYTES`, `WRITE_PARTITION_COLUMNS`, `PRESERVE_ORDER`, and CSV's own) are refused, and so is `PARTITION_PATH`. The lines come out in the query's order, and the count COPY returns is the lines written, the version and header lines included.
@@ -826,3 +837,4 @@ COPY genes TO 'genes.gff' (FORMAT GFF, DIALECT 'prodigal');
 -- A file per genome, each as the Prodigal CLI would write it for that genome alone
 COPY genes TO 'gff_by_bin' (FORMAT GFF, DIALECT 'prodigal', PARTITION_BY (genome_id));
 ```
+<!-- END REFERENCE: copy_gff -->
