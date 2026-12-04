@@ -147,11 +147,11 @@ ResolvedFile RemoteFileHelper::ResolveToLocal(duckdb::FileSystem &fs, duckdb::Cl
 #else
 	auto &dest_fs = fs;
 	auto temp_dir = GetTempDirectory(context);
-#endif
 	// DuckDB creates the temp directory lazily when the buffer manager spills;
 	// a pure-read workload may never trigger that path, so ensure it exists
 	// before we try to write. Recursive form handles user-configured nested
 	// paths (e.g. SET temp_directory = '/var/run/myapp/nested/tmp').
+#endif
 	dest_fs.CreateDirectoriesRecursive(temp_dir);
 	auto temp_path = dest_fs.JoinPath(temp_dir, GenerateTempFileName());
 

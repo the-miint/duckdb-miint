@@ -24,7 +24,7 @@ HFilePtr hfile_duckdb_open(duckdb::FileSystem &fs, const std::string &path);
 
 // Open `path` with htslib for reading: through DuckDB's FileSystem (hfile_duckdb_open) when
 // RemoteFileHelper::ReadThroughFileSystem says so, else with sam_open. Returns nullptr when htslib cannot
-// open it, as sam_open does.
+// open it, as sam_open does; through DuckDB's FileSystem, a file it cannot open throws (hfile_duckdb_open).
 SAMFilePtr sam_open_through(duckdb::FileSystem &fs, const std::string &path);
 
 } // namespace miint

@@ -48,9 +48,8 @@ TEST_CASE("IsRemotePath keeps file:// URIs, drive letters and colons in names lo
 
 // ===== ReadThroughFileSystem =====
 
-// Natively the C library opens every local file DuckDB's FileSystem does, so only a remote path goes through
-// DuckDB. Under Emscripten every path does (duckdb-wasm's files are not the C library's); no CI job runs that
-// build, so the browser check (scripts/wasm_browser/steps.json) covers it.
+// Natively only a remote path goes through DuckDB's FileSystem; the Emscripten branch (remote_file_helper.hpp)
+// is covered by the browser check, since no CI job builds WASM.
 TEST_CASE("ReadThroughFileSystem natively: remote paths only", "[remote]") {
 	CHECK(miint::RemoteFileHelper::ReadThroughFileSystem("https://example.com/file.fq"));
 	CHECK(miint::RemoteFileHelper::ReadThroughFileSystem("s3://bucket/file.fq"));
