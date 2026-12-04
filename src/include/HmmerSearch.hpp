@@ -1,0 +1,144 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "HmmerModel.hpp"
+
+// HMMER's hmmsearch, in process: sequences searched against profile HMMs built
+// from rows (HmmerModel.hpp). Nothing here exposes a HMMER or Easel type.
+namespace miint {
+namespace hmmer {
+
+// A model's own score cutoffs, which take the place of the reporting and
+// inclusion thresholds: HMMER's --cut_ga, --cut_tc and --cut_nc.
+enum class Cutoff { NONE, GATHERING, TRUSTED, NOISE };
+
+// A search's settings, each named for the search_sequences_hmmsearch parameter
+// it comes from. An optional left empty takes HMMER's default (hmmsearch's
+// options table); one that is set was given, which matters for the options
+// that exclude each other, as HMMER's do.
+struct SearchOptions {
+	std::optional<double> z;                     // -Z. A search needs it: the caller sets the number of sequences
+	std::optional<double> domain_z;              // --domZ: domain_c_evalue is NULL without it
+	std::optional<int64_t> seed;                 // --seed, 42
+	std::optional<double> max_evalue;            // -E, 10
+	std::optional<double> min_bit_score;         // -T
+	std::optional<double> include_max_evalue;    // --incE, 0.01
+	std::optional<double> include_min_bit_score; // --incT
+	Cutoff cutoff = Cutoff::NONE;                // --cut_ga, --cut_tc, --cut_nc
+	std::optional<bool> max_sensitivity;         // --max, false
+	std::optional<double> msv_threshold;         // --F1, 0.02
+	std::optional<double> viterbi_threshold;     // --F2, 0.001
+	std::optional<double> forward_threshold;     // --F3, 1e-5
+	std::optional<bool> bias_filter;             // true; false is --nobias
+	std::optional<bool> null2;                   // true; false is --nonull2
+};
+
+// Checks a search's settings as HMMER checks its options, and more strictly
+// where noted:
+// - z, domain_z, max_evalue and include_max_evalue are > 0;
+// - seed is > 0 (HMMER takes 0 to mean an arbitrary seed, so results would vary
+//   between runs);
+// - each filter threshold is in (0, 1] (HMMER takes any real, and filters
+//   everything at 0 or below);
+// - max_evalue excludes min_bit_score, and include_max_evalue excludes
+//   include_min_bit_score;
+// - a cutoff excludes all four of those;
+// - max_sensitivity, when true, excludes the three filter thresholds and
+//   bias_filter.
+// Throws std::invalid_argument naming the parameter. A NULL parameter is the
+// caller's to refuse: an option here is given or not.
+void CheckSearchOptions(const SearchOptions &options);
+
+// One row of a search: a domain of a sequence the search reports, with that
+// sequence's values (repeated on each of its domains). Every interval is
+// 1-based and half-open; hmm_ marks one on the model, the rest are on the
+// sequence.
+struct DomainHit {
+	size_t model; // the model's index in its SearchModels
+	double sequence_bit_score;
+	double sequence_bias;
+	double sequence_log_pvalue; // natural log
+	double sequence_pvalue;
+	double sequence_evalue; // the P-value times Z
+	bool sequence_included;
+	int32_t domain_count; // the domains HMMER defined in the sequence
+	int32_t domain_index; // 1..domain_count, in HMMER's order
+	double domain_bit_score;
+	double domain_bias; // in bits
+	double domain_log_pvalue;
+	double domain_pvalue;
+	double domain_i_evalue;                // the P-value times Z
+	std::optional<double> domain_c_evalue; // the P-value times domain_z, when it is given
+	double domain_mean_posterior;
+	int64_t hmm_start;
+	int64_t hmm_stop;
+	int64_t position;
+	int64_t stop_position;
+	int64_t envelope_position;
+	int64_t envelope_stop_position;
+};
+
+// A search's models, set up once and shared by every thread's Searcher, which
+// only reads them: each model's profile, configured as hmmsearch configures it,
+// with the settings checked and applied.
+class SearchModels {
+public:
+	// Throws std::invalid_argument when the models mix alphabets (naming the
+	// first model and the first of another alphabet), or when the cutoff a
+	// search uses is one a model lacks (naming the model). Each message starts
+	// "Model '<name>'", as BuildModel's do. options.z must be set.
+	SearchModels(std::vector<Model> models, const SearchOptions &options);
+	SearchModels(SearchModels &&other) noexcept;
+	SearchModels &operator=(SearchModels &&other) noexcept;
+	~SearchModels();
+
+	size_t Size() const;
+	const char *Name(size_t model) const;
+	const char *Accession(size_t model) const; // nullptr when the model has none
+
+private:
+	struct Parts; // defined in HmmerSearch.cpp
+	std::unique_ptr<Parts> parts;
+
+	friend class Searcher;
+};
+
+// A sequence a search can't take. what() continues "sequence '<read_id>' ...":
+// "is empty", or "has '1' at position 4, not a residue of alphabet amino".
+class SequenceError : public std::runtime_error {
+public:
+	explicit SequenceError(const std::string &message) : std::runtime_error(message) {
+	}
+};
+
+// One thread's search: its own copies of the models' profiles, and a HMMER
+// pipeline for each.
+class Searcher {
+public:
+	explicit Searcher(const SearchModels &models);
+	Searcher(Searcher &&other) noexcept;
+	Searcher &operator=(Searcher &&other) noexcept;
+	~Searcher();
+
+	// Searches one sequence against every model. Appends a DomainHit for each
+	// domain of each model that reports the sequence, model by model, in HMMER's
+	// order of the domains. Throws SequenceError for an empty sequence, or a
+	// character that isn't a residue of the models' alphabet, and std::bad_alloc
+	// when HMMER runs out of memory.
+	void Search(std::string_view sequence, std::vector<DomainHit> &hits);
+
+private:
+	struct Parts; // defined in HmmerSearch.cpp
+	std::unique_ptr<Parts> parts;
+};
+
+} // namespace hmmer
+} // namespace miint
