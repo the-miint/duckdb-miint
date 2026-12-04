@@ -283,7 +283,14 @@ Pass named parameters with arrow syntax (`name => value`). Because `read_ena_seq
 - At bind time, queries ENA Portal API to discover runs, FASTQ URLs, and library layout (paired vs single-end)
 - Constructs HTTPS URLs from ENA's FTP paths
 - Streams FASTQ data through the same `SequenceReader`/`DuckDBSeqStream` infrastructure as `read_fastx`
-- Paired-end detection is automatic from the `library_layout` field
+- Paired-end detection is automatic from the `library_layout` field, which also decides which of the run's `fastq_ftp` files are read:
+    - A run whose layout is not `PAIRED`: the first file only.
+    - A `PAIRED` run with one file: that file, as single-end reads (`sequence2` NULL).
+    - A `PAIRED` run with two files: the first as read 1 and the second as read 2.
+    - A `PAIRED` run with more files: the two whose names hold `_1.fast` and `_2.fast`, as read 1 and read 2 in the order `fastq_ftp` lists them. ENA's third file, `<run>.fastq.gz`, holds the run's unpaired reads; it is not read, and no warning says so, so the result can have fewer rows than the run's `read_count`. `read_sra` with `split_3` returns those reads as well, with `sequence2` NULL ([SRA](reading.md#sra)). When the names do not single out two files, the first two are read.
+    - A `PAIRED` run whose second file turns out to be empty: the first file, as single-end reads.
+
+  Over Aspera, the files come from `fastq_aspera`, chosen the same way, except that a `PAIRED` run with one Aspera path fails, and only HTTP reopens a run whose second file is empty as single-end.
 - Supports parallel streaming across multiple runs (up to 8 concurrent)
 
 **Examples:**
