@@ -1,0 +1,219 @@
+# name: test/sql/read_hmm_batch_index.test
+# description: With insertion order kept, what read_hmm feeds an order-keeping consumer comes out in file order, then model order, at 1 and at 8 threads: a CREATE TABLE AS and a query's result keep it, and an order-kept COPY CSV of a glob writes the models in that order; at 8 threads, a LIMIT above a filter, a materialized CTE, an order-kept COPY to Parquet and a row-level sample keep it too, with md5s pinned at commit de8fc74f. The source spans more files than threads, files of two chunks, and an empty file in the middle. A multi-file scan feeds DuckDB's batch sinks and a one-file scan declares no batch index. read_hmm shares its scan with read_paf and read_gfa but fills chunks in its own loop, so it is tested on its own.
+# group: [sql]
+
+require miint
+
+require-env HMMER_AVAILABLE
+
+require parquet
+
+# 12 files, 10 to 21: two-digit numbers sort as the files are claimed. Each holds copies of one small model, renamed
+# for its file and place. Files 12, 16 and 20 hold 2,100 to 2,300 models, so each spans two chunks of 2,048 rows; the
+# others 9 to 42, and file 15 none, so a thread that claims it claims the next file for the same chunk.
+statement ok
+CREATE TABLE hmm_model AS SELECT rtrim(content, E'\n') AS t FROM read_text('data/hmmer/XYPPX.hmm');
+
+statement ok
+CREATE TABLE hmm_src AS
+SELECT k, j, 'h' || k || '_' || j AS hmm_name, replace(t, 'NAME  XYPPX', 'NAME  h' || k || '_' || j) AS model
+FROM hmm_model, range(10, 22) a(k), range(0, 2300) b(j)
+WHERE j < CASE WHEN k = 15 THEN 0 WHEN k % 4 = 0 THEN 2100 + 100 * (k % 3) ELSE 3 + (k * 7) % 40 END;
+
+loop k 10 22
+
+statement ok
+COPY (SELECT model FROM hmm_src WHERE k = {k} ORDER BY j)
+TO '{TEST_DIR}/lsb_hmm_{k}.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+endloop
+
+query I
+SELECT count(*) FROM hmm_src;
+----
+6805
+
+# The bytes each order-kept COPY CSV below must write: the same models sorted into file order, then model order. The
+# ORDER BY fixes that order whatever the reader's batch index does, so the unsorted COPYs below match this file only
+# if the scan keeps the order.
+statement ok
+COPY (SELECT hmm_name, hmm_accession, hmm_length, checksum, consensus
+      FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm', include_filepath = true)
+      ORDER BY filepath, split_part(hmm_name, '_', 2)::INTEGER)
+TO '{TEST_DIR}/lsb_hmm_expected.csv' (FORMAT CSV);
+
+foreach thr 1 8
+
+statement ok
+SET threads={thr};
+
+# --- CREATE TABLE AS keeps file order, then model order ---
+# rowid follows insertion order, so row n of the table must be model n of the source in (file, model) order, and each
+# row's filepath must name the file its model came from.
+
+statement ok
+CREATE OR REPLACE TABLE hmm_ctas AS
+SELECT filepath, hmm_name FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm', include_filepath = true);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE c.hmm_name IS DISTINCT FROM s.hmm_name)
+FROM hmm_ctas c FULL JOIN (SELECT hmm_name, row_number() OVER (ORDER BY k, j) - 1 AS pos FROM hmm_src) s
+ON c.rowid = s.pos;
+----
+6805	0
+
+query I
+SELECT count(*) FROM hmm_ctas
+WHERE split_part(hmm_name, '_', 1) IS DISTINCT FROM 'h' || regexp_extract(filepath, 'lsb_hmm_(\d+)\.hmm$', 1);
+----
+0
+
+# --- A query's result keeps the order ---
+# At 8 threads DuckDB collects a query's result by batch index, so this catches a wrong index; a missing one would
+# still keep the order, on one thread. The source's (file, model) order hashes the same, below the loop.
+
+query I
+SELECT hmm_name FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm')
+----
+6805 values hashing to c51284ba6f04d27924f31a3bf91663ac
+
+# --- COPY CSV writes the same order ---
+
+statement ok
+COPY (SELECT hmm_name, hmm_accession, hmm_length, checksum, consensus FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm'))
+TO '{TEST_DIR}/lsb_hmm_{thr}.csv' (FORMAT CSV);
+
+query II
+SELECT md5(content), md5(content) = (SELECT md5(content) FROM read_text('{TEST_DIR}/lsb_hmm_expected.csv'))
+FROM read_text('{TEST_DIR}/lsb_hmm_{thr}.csv');
+----
+0f4b61896c43d35352f16748e1b14e24	true
+
+endloop
+
+query I
+SELECT hmm_name FROM hmm_src ORDER BY k, j
+----
+6805 values hashing to c51284ba6f04d27924f31a3bf91663ac
+
+# --- With order kept, several files feed DuckDB's batch sinks ---
+# DuckDB uses them only over a source with a batch index (docs/internals/duckdb-engine-notes.md, "Output order costs
+# threads and memory").
+
+statement ok
+SET threads=8;
+
+query II
+EXPLAIN CREATE TABLE ex AS FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm');
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+statement ok
+CREATE TABLE hmm_ins AS SELECT * FROM read_hmm('{TEST_DIR}/lsb_hmm_10.hmm') LIMIT 0;
+
+query II
+EXPLAIN INSERT INTO hmm_ins SELECT * FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm');
+----
+physical_plan	<REGEX>:.*Batch Insert.*
+
+query II
+EXPLAIN COPY (FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm')) TO '{TEST_DIR}/lsb_ex.csv' (FORMAT CSV);
+----
+physical_plan	<REGEX>:.*Batch Copy To File.*
+
+query II
+EXPLAIN COPY (FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm')) TO '{TEST_DIR}/lsb_ex.parquet' (FORMAT PARQUET);
+----
+physical_plan	<REGEX>:.*Batch Copy To File.*
+
+# Two files keep it.
+query II
+EXPLAIN CREATE TABLE ex AS FROM read_hmm(['{TEST_DIR}/lsb_hmm_10.hmm', '{TEST_DIR}/lsb_hmm_11.hmm']);
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+# --- Other consumers that keep order by the batch index ---
+# Over several files, a LIMIT above a filter (read_hmm takes no filter pushdown) plans DuckDB's batch limit, not the
+# streaming one a one-file scan gets, and a materialized CTE keeps the order by batch index too; each result hashes as
+# the source's models in (file, model) order do. The first 3,000 models span files 10 to 16, past the empty file 15.
+
+query II
+EXPLAIN SELECT hmm_name FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm') WHERE hmm_length = 5 LIMIT 3000;
+----
+physical_plan	<REGEX>:.*Limit.*
+
+query II
+EXPLAIN SELECT hmm_name FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm') WHERE hmm_length = 5 LIMIT 3000;
+----
+physical_plan	<!REGEX>:.*Streaming Limit.*
+
+query I
+SELECT hmm_name FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm') WHERE hmm_length = 5 LIMIT 3000
+----
+3000 values hashing to e0c07445e381486800e863079fe0af24
+
+query I
+SELECT hmm_name FROM hmm_src ORDER BY k, j LIMIT 3000
+----
+3000 values hashing to e0c07445e381486800e863079fe0af24
+
+query I
+WITH x AS MATERIALIZED (SELECT hmm_name FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm')) SELECT hmm_name FROM x
+----
+6805 values hashing to c51284ba6f04d27924f31a3bf91663ac
+
+# An order-kept COPY to Parquet writes the source's (file, model) order.
+statement ok
+COPY (SELECT hmm_name FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm')) TO '{TEST_DIR}/lsb_hmm.parquet' (FORMAT PARQUET);
+
+query I
+SELECT hmm_name FROM read_parquet('{TEST_DIR}/lsb_hmm.parquet', file_row_number = true) ORDER BY file_row_number
+----
+6805 values hashing to c51284ba6f04d27924f31a3bf91663ac
+
+# A sample keeps the order of the rows it keeps. Which rows a row-level sample keeps varies from run to run, so the
+# sample is stored (rowid follows insertion order) and checked for rows that come before the row stored ahead of them in
+# the source's (file, model) order. The small files may give the sample no row, so only the three large files, which
+# span two chunks each, are counted on.
+
+statement ok
+CREATE TABLE hmm_sample AS
+SELECT hmm_name FROM read_hmm('{TEST_DIR}/lsb_hmm_*.hmm') USING SAMPLE 10 PERCENT (bernoulli);
+
+query II
+SELECT count(*) > 400, count(DISTINCT s.k) >= 3 FROM hmm_sample JOIN hmm_src s USING (hmm_name);
+----
+true	true
+
+query I
+SELECT count(*) FROM (
+    SELECT s.k * 100000 + s.j AS pos, lag(s.k * 100000 + s.j) OVER (ORDER BY t.rowid) AS prev
+    FROM hmm_sample t JOIN hmm_src s USING (hmm_name))
+WHERE pos < prev;
+----
+0
+
+# --- A one-file scan declares no batch index ---
+# ScanBatchIndex::KeepForSeveralFiles says why: a file, a list of one file, and a glob that matches one file. The first
+# query keeps the <!REGEX> ones below from passing on a plan that is empty or has no CREATE TABLE AS. read_hmm refuses
+# stdin, so it is not a case here.
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_hmm('{TEST_DIR}/lsb_hmm_12.hmm');
+----
+physical_plan	<REGEX>:.*Create Table As.*
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_hmm('{TEST_DIR}/lsb_hmm_12.hmm');
+----
+physical_plan	<!REGEX>:.*Batch.*
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_hmm(['{TEST_DIR}/lsb_hmm_12.hmm']);
+----
+physical_plan	<!REGEX>:.*Batch.*
+
+query II
+EXPLAIN COPY (FROM read_hmm('{TEST_DIR}/lsb_hmm_21*.hmm')) TO '{TEST_DIR}/lsb_ex1.csv' (FORMAT CSV);
+----
+physical_plan	<!REGEX>:.*Batch.*

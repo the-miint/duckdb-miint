@@ -755,14 +755,17 @@ if(BUILD_UNITTESTS)
     test/cpp/test_ReadFastxBatchIndex.cpp
     test/cpp/test_ReadSequencesSamBatchIndex.cpp
     test/cpp/test_ReadAlignmentsBatchIndex.cpp
+    test/cpp/test_LineScanBatchIndex.cpp
     test/cpp/test_ReadSraHttpStatus.cpp)
-  # They include SequenceReader.hpp or hfile_duckdb.hpp, whose declarations
-  # depend on MIINT_STATIC_BUILD: compiled as the miint they link was, or the
-  # two disagree on the classes.
+  # They include SequenceReader.hpp, hfile_duckdb.hpp or duckdb_seq_stream.hpp
+  # (through line_file_scan.hpp), whose declarations depend on
+  # MIINT_STATIC_BUILD: compiled as the miint they link was, or the two disagree
+  # on the classes.
   set_source_files_properties(
     test/cpp/test_ReadFastxBatchIndex.cpp
     test/cpp/test_ReadSequencesSamBatchIndex.cpp
     test/cpp/test_ReadAlignmentsBatchIndex.cpp
+    test/cpp/test_LineScanBatchIndex.cpp
     PROPERTIES COMPILE_DEFINITIONS MIINT_STATIC_BUILD)
   target_link_libraries(tests_duckdb Catch2::Catch2WithMain duckdb_static)
   link_extension_libraries(tests_duckdb "")
@@ -776,6 +779,13 @@ if(BUILD_UNITTESTS)
   if(MIINT_ENABLE_KREPP)
     target_sources(tests_duckdb
                    PRIVATE test/cpp/test_PlaceKreppParallelSink.cpp)
+  endif()
+  if(MIINT_ENABLE_HMMER)
+    # MIINT_STATIC_BUILD, as for the batch-index tests above.
+    target_sources(tests_duckdb PRIVATE test/cpp/test_ReadHmmBatchIndex.cpp)
+    set_source_files_properties(
+      test/cpp/test_ReadHmmBatchIndex.cpp PROPERTIES COMPILE_DEFINITIONS
+                                                     MIINT_STATIC_BUILD)
   endif()
   # Only where libomp is linked statically, the one runtime that can fail it. It
   # compiles its own `omp critical`, so it needs the flag Apple Clang accepts.
