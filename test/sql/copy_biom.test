@@ -113,10 +113,8 @@ ORDER BY feature_id, sample_id;
 ----
 F2	S2	5.0
 
-# Every non-zero cell is written exactly, whatever its sign or size: a CLR-transformed
-# or relative-abundance table holds negative and tiny values, and dropping one
-# changes the table. Only an exact zero (here 0.0, -0.0 and the cancelling pair) is left
-# out, as the sparse format leaves it implicit.
+# Every non-zero cell is written exactly, whatever its sign or size; only an exact zero
+# (here 0.0, -0.0 and the cancelling pair) is left out. See "Zeros" in docs/writing.md.
 statement ok
 CREATE TABLE test_biom_signed AS
 SELECT * FROM (VALUES

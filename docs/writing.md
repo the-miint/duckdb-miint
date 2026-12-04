@@ -523,7 +523,7 @@ A target file that already exists is refused, and so is one made between `PREPAR
 **Behavior:**
 
 - **Automatic deduplication**: Duplicate (feature_id, sample_id) pairs are automatically summed
-- **Zeros**: A cell whose value, after duplicates are summed, is exactly zero (`0.0` or `-0.0`) is left out, as the sparse format leaves it implicit. Every other value is written, as biom-format writes it: negative, tiny (such as `1e-12`), NaN and infinite values alike. Duplicates are summed in no fixed order with no tolerance, so the last bits of a sum can differ between runs, and duplicates that cancel only in exact arithmetic, such as `0.1`, `0.2` and `-0.3`, leave a rounding residue (here about `1e-17`) that is written
+- **Zeros**: A cell whose value, after duplicates are summed, is exactly zero (`0.0` or `-0.0`) is left out, as the sparse format leaves it implicit. Every other value is written, as biom-format writes it: negative, tiny (such as `1e-12`), NaN and infinite values alike. Duplicates are summed in no fixed order with no tolerance, so the last bits of a sum can differ between runs, and duplicates that cancel only in exact arithmetic, such as `0.1`, `0.2` and `-0.3`, leave a rounding residue (here of order `1e-17`) that is written
 - **Ordering**: Feature and sample IDs appear in order of first occurrence in the input data
 - **NULL handling**: NULL values in any required column cause an error
 
