@@ -257,14 +257,33 @@ struct Backfill {
 // `assignment` must come from AssignNames over an index built on `tree` and `store`.
 Backfill BackfillNames(const NameAssignment &assignment, const TaxonomyStore &store, const TreeIndex &tree);
 
-// A name without its polyphyletic suffix, a trailing underscore and one or more capital letters:
-// "Bacillus_A" and "Bacillus_AB" give "Bacillus". A name without one is returned whole, as is a
-// name that is nothing but one ("_A"). Digits and lower-case letters are no suffix, so "Foo_1",
-// as tax2tree's make_names_unique numbers a name it finds on several nodes, "Foo_A1" and
-// "Candidatus_Foo" are returned whole. This is the suffix tax2tree's promotion looks for, but
-// anchored at the end of the name; tax2tree's pattern is anchored only at the start, so it finds
-// a suffix in "Foo_A1" and "Candidatus_Foo".
-std::string_view PolyphyleticBase(std::string_view name);
+// The characters a polyphyletic suffix is made of, after its underscore. tax2tree uses two classes
+// (t2t/nlevel.py:860-861 at b737947), and so does each stage here that reads suffixes:
+//   - kLetters, capital letters, as GTDB writes "Bacillus_A": promotion, sibling recovery and
+//     binomial correction. Uniquing's numbers ("Foo_1") are no suffix to them.
+//   - kLettersAndDigits, capital letters and digits: correction against the taxonomy, which takes a
+//     number from an earlier decoration as a suffix too. So are a taxonomy's own numbers: to
+//     correction, SILVA's "Prevotella_7" and "Prevotella_9" are one taxon, as they are to tax2tree.
+enum class SuffixClass { kLetters, kLettersAndDigits };
+
+// A name without its polyphyletic suffix: a trailing underscore and one or more characters of
+// `suffix`'s class. "Bacillus_A" and "Bacillus_AB" give "Bacillus" in both classes, and "Foo_1" and
+// "Foo_A1" give "Foo" in kLettersAndDigits only. A name without one is returned whole, as is a name
+// that is nothing but one ("_A"); lower-case letters are no suffix, so "Candidatus_Foo" is returned
+// whole. Only the last underscore is looked at, so "A_B_C" gives "A_B". tax2tree's patterns are
+// anchored only at the start: its letters pattern finds a suffix in "Foo_A1" and
+// "Candidatus_Foo", and its letters-and-digits pattern takes the base up to the first character
+// outside [a-zA-Z0-9-], so "Candidatus_Foo" has the base "Candidatus" there, and raises on a name
+// that starts with another one, such as "[Eubacterium]".
+std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix);
+
+// Whether two names at `rank` (a kLineageRanks index) are one taxon, polyphyletic suffixes aside
+// (tax2tree's equal_ignoring_polyphyletic): their PolyphyleticBase in kLettersAndDigits are equal,
+// so "Foo_A", "Foo_B", "Foo_1" and "Foo" all match. A species name is split at its first space into
+// a genus part and the rest of the name, everything after that space; a name with no space is all
+// genus part, its rest empty. The two names match when their genus parts match and their rests
+// match, each without its suffix. Never throws.
+bool EqualIgnoringPolyphyly(size_t rank, std::string_view a, std::string_view b);
 
 // tax2tree's commonname_promotion over the labels BackfillNames gave a tree's nodes. In preorder,
 // each internal node finds its nearest descendants with a non-empty label, searching below the
@@ -302,6 +321,100 @@ struct DecorateResult {
 // Throws std::invalid_argument when min_count is 0.
 DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store, uint32_t min_count);
 
+// A name sibling recovery replaced: at `rank` of `node`'s label, `from` became `to`.
+struct NameRecovery {
+	uint32_t node;
+	size_t rank;
+	NameId from;
+	NameId to;
+
+	bool operator==(const NameRecovery &) const = default;
+};
+
+struct Recovery {
+	// One label per node.
+	std::vector<NodeLabel> labels;
+	// By ascending node, then rank.
+	std::vector<NameRecovery> recovered;
+};
+
+// tax2tree's recover_from_polyphyletic_sibling over the labels promotion gave a tree's nodes: a name
+// takes a polyphyletic form of itself that a nearby label holds. A node's candidates are the
+// nearest labeled descendants of its nearest labeled ancestor (of the root, labeled or not, when it
+// has none), outside its own subtree. A name N at rank r of its label is replaced when a candidate
+// holds at r a name M other than N whose PolyphyleticBase in kLetters is N: with one such M among
+// them all, N becomes M; with two or more, the M of the candidate nearest by path length, then the
+// smallest. Every node reads the labels as they were before the stage, so no replacement depends on
+// the order nodes are visited in. The root has no candidates, so its names never change.
+//
+// `lengths` holds the length of the edge above each node, the root's ignored; the path between two
+// nodes is the edges above each up to their lowest common ancestor, negative lengths summed as
+// given. Paths are measured only to choose between two or more names, and a length on one that is
+// NULL, NaN or infinite throws std::invalid_argument: "choosing a name for <N> at node <v> (<M1> or
+// <M2>...) needs the branch_length of node <w>, which is NULL|NaN|infinite", names with their rank
+// letter, the M by name. `node_ids` (optional, as TreeIndex::Build's) names nodes in errors. Throws
+// std::invalid_argument when `labels`, `lengths` or `node_ids` differ in size from `tree`.
+// tax2tree measures the path to every candidate holding a form of N, even when they all hold the
+// same one, raises on any missing length on a measured path (scikit-bio's NoLengthError), and fails
+// on a root holding a name with a polyphyletic form elsewhere.
+// `labels` has one entry per node of `tree`, each a label of names in `store` by ascending rank.
+Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
+                                  const std::vector<std::optional<double>> &lengths,
+                                  const std::vector<int64_t> *node_ids = nullptr);
+
+// How a node's path disagrees, at one rank, with the lineage its label's deepest name has in the
+// taxonomy.
+enum class LabelConflict {
+	// The one label on the path holding the rank holds another name there (EqualIgnoringPolyphyly).
+	kDifferentName,
+	// No label on the path holds the rank.
+	kNoName,
+	// Two labels on the path hold the rank.
+	kRankTwice,
+};
+
+// A label CorrectLabels removed, and why: the first rank, from the domain down, at which the
+// node's path disagreed with the lineage of the label's deepest name.
+struct LabelRemoval {
+	static constexpr uint32_t kNone = UINT32_MAX;
+	uint32_t node;
+	// The label as it was.
+	NodeLabel label;
+	size_t rank;
+	LabelConflict conflict;
+	// The lineage's name at `rank`.
+	NameId expected;
+	// The shallowest node on the path whose label holds `rank`, and its name there; kNone and
+	// kMissingName for kNoName. For kRankTwice, the other holder is `node` itself.
+	uint32_t holder;
+	NameId held;
+
+	bool operator==(const LabelRemoval &) const = default;
+};
+
+struct Correction {
+	// One label per node.
+	std::vector<NodeLabel> labels;
+	// By ascending node.
+	std::vector<LabelRemoval> removals;
+};
+
+// tax2tree's correct_decorated over the labels promotion gave a tree's nodes: removes each label
+// that disagrees with the taxonomy. Nodes are judged in preorder, the root included, each against
+// its path from the root, its own label included, with the labels removed before it gone. At each
+// rank from the domain to the label's deepest, the path must hold one name, the one the deepest
+// name's lineage holds there (TaxonomyStore::Parent), suffixes aside (EqualIgnoringPolyphyly). At
+// the first rank that fails, the whole label is removed, its names that agree too, as tax2tree
+// does: the conflict usually means a name was paired with the wrong ones. A removal leaves a hole
+// in the path of every labeled node below that relied on it, which is then removed in turn.
+// tax2tree differs: it compares lineages by position, not rank, and leaves out the root's label, so
+// a path that does not start at the domain is misaligned; it compares every node with the paths as
+// they were before any removal, so a node can survive under a removed label; it never judges the
+// root; and it has no ranks to find one held twice.
+// `labels` has one entry per node of `tree`, each a label of names in `store` by ascending rank;
+// throws std::invalid_argument when the two differ in size.
+Correction CorrectLabels(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree);
+
 // A name of a label read from text, at a rank (a kLineageRanks index).
 struct LabelPart {
 	size_t rank;
@@ -329,6 +442,99 @@ std::vector<LabelPart> ParseNodeLabel(std::string_view label);
 // its leading "<who>: ", for a caller that words the error in its own name. A message without that
 // prefix comes back whole.
 std::string ErrorReason(std::string_view message, std::string_view who);
+
+// A species name binomial correction rewrote on a node.
+struct BinomialCorrection {
+	uint32_t node;
+	std::string from;
+	std::string to;
+
+	bool operator==(const BinomialCorrection &) const = default;
+};
+
+struct Binomials {
+	// One label per node.
+	std::vector<std::vector<LabelPart>> labels;
+	// By ascending node.
+	std::vector<BinomialCorrection> corrected;
+};
+
+// tax2tree's correct_species_binomial over corrected labels: a species named after another
+// polyphyletic form of its genus takes the form its path holds. For a node whose label holds a
+// species, the genus is the nearest on its path from the root, its own label included. With a
+// genus G that has a suffix in kLetters, a species "<genus part> <rest>" (split at the first space)
+// whose genus part differs from G but has G's PolyphyleticBase in kLetters becomes "<G> <rest>":
+// "Bacillus_B subtilis" or "Bacillus subtilis" under "Bacillus_A" becomes "Bacillus_A
+// subtilis". Anything else is left as it is: no genus on the path, a genus with no such suffix
+// ("Bacillus", "Bacillus_1"), another base, or a species with no space. The root is included.
+// tax2tree reads the genus on the ancestors only, so a species beside its genus on one label is
+// never rewritten; matches bases by substring and by the first underscore, so "Baci_A" rewrites
+// "Bacillus subtilis"; raises on a species with no space; and skips the root.
+// `labels` has one entry per node of `tree`, each with at most one part per rank, by ascending
+// rank; a tip's label is ignored. Throws std::invalid_argument when the two differ in size.
+Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, const TreeIndex &tree);
+
+// A name uniquing numbered: `node`'s name at `rank` was `name` and is now `name` + "_" + `number`.
+struct NameNumbering {
+	uint32_t node;
+	size_t rank;
+	std::string name;
+	uint32_t number;
+
+	bool operator==(const NameNumbering &) const = default;
+};
+
+struct UniqueNames {
+	// One label per node.
+	std::vector<std::vector<LabelPart>> labels;
+	// By ascending node, then rank.
+	std::vector<NameNumbering> numbered;
+};
+
+// tax2tree's make_names_unique: a name a label holds at one rank on two or more internal nodes, the
+// root included, is numbered on each, "_1", "_2", ... in preorder (children by ascending node, as
+// TreeIndex visits them), skipping a number whose name the taxonomy holds at that rank or a label
+// holds there before numbering, so no name it makes was already one. Ranks are numbered apart:
+// "f__X" and "g__X" are two names. tax2tree appends the node's id from assign_ids instead, so its
+// numbers depend on how the tree was numbered.
+// `labels` has one entry per node of `tree`, each with at most one part per rank; a tip's label is
+// ignored. Throws std::invalid_argument when the two differ in size.
+UniqueNames MakeNamesUnique(std::vector<std::vector<LabelPart>> labels, const TaxonomyStore &store,
+                            const TreeIndex &tree);
+
+// CorrectDecoration's optional stages. Recovery is off by default, as in tax2tree's command line:
+// with a GTDB taxonomy it renames a clade of g__Bacillus to g__Bacillus_A, another genus. Binomial
+// correction is on, though tax2tree's --correct-binomials is off by default, and uniquing is on, as
+// tax2tree's is without --no-suffix.
+struct CorrectionOptions {
+	bool recover_polyphyletic = false;
+	bool correct_binomials = true;
+	bool unique_names = true;
+};
+
+// Each node's label after correction, as text, and each stage's record; a stage that did not run
+// leaves its record empty.
+struct CorrectedDecoration {
+	// One label per node.
+	std::vector<std::vector<LabelPart>> labels;
+	std::vector<NameRecovery> recovered;
+	std::vector<LabelRemoval> removals;
+	std::vector<BinomialCorrection> binomials;
+	std::vector<NameNumbering> numbered;
+};
+
+// The stages after promotion, in order: RecoverPolyphyleticNames (with recover_polyphyletic) and
+// CorrectLabels on the labels Decorate gave, then, on the labels as text, CorrectSpeciesBinomials
+// (with correct_binomials) and MakeNamesUnique (with unique_names). tax2tree numbers names before
+// it corrects binomials, so a number can land inside a binomial ("s__Bacillus_A_12 subtilis"), and
+// a species a rewrite makes equal to another node's is left unnumbered. `lengths` and `node_ids`
+// are passed to RecoverPolyphyleticNames, and read only when it runs. `labels` has one entry per
+// node of `tree`, each a label of names in `store` by ascending rank; a stage throws
+// std::invalid_argument when the two differ in size, whatever the options.
+CorrectedDecoration CorrectDecoration(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
+                                      const CorrectionOptions &options,
+                                      const std::vector<std::optional<double>> &lengths = {},
+                                      const std::vector<int64_t> *node_ids = nullptr);
 
 // A rank that a node's label holds and a label above it on its path already holds; the tips
 // below get the ancestor's name at that rank.

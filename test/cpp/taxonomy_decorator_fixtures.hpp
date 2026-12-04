@@ -489,6 +489,15 @@ struct BackfillCoverage {
 	}
 };
 
+// A text label as "g__G1; s__S1", in the order it lists its names.
+inline std::string PartText(const std::vector<LabelPart> &label) {
+	std::string text;
+	for (const auto &[rank, name] : label) {
+		text += (text.empty() ? "" : "; ") + std::string(1, kLineageRanks[rank].letter) + "__" + name;
+	}
+	return text;
+}
+
 // The name at `rank` in the label of `holder`, a node EmitLineages gave as a rank's holder; empty
 // for kNone.
 inline std::string HolderName(const std::vector<std::vector<LabelPart>> &labels, uint32_t holder, size_t rank) {
