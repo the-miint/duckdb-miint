@@ -139,7 +139,8 @@ statement ok
 COPY (SELECT feature_id, sample_id, value FROM test_biom_signed)
 TO '{TEST_DIR}/output_signed.biom' (FORMAT BIOM);
 
-# Compared with EXCEPT, which matches doubles exactly, in both directions
+# Compared with EXCEPT, which matches doubles exactly, in both directions. Each duplicate
+# group above sums exactly in any order, so SUM is the expected value bit for bit.
 query I
 SELECT COUNT(*) FROM (
     (SELECT feature_id, sample_id, SUM(value) AS value FROM test_biom_signed
@@ -187,6 +188,21 @@ SELECT feature_id, sample_id, value::VARCHAR FROM read_biom('{TEST_DIR}/output_n
 F1	S1	nan
 F2	S1	inf
 F3	S1	-inf
+
+# Duplicates are summed with no tolerance: 0.1 + 0.2 - 0.3 is not zero in doubles, in
+# any order, and its rounding residue is written, as biom-format writes it
+statement ok
+COPY (SELECT * FROM (VALUES
+    ('F1', 'S1', 0.1::DOUBLE),
+    ('F1', 'S1', 0.2::DOUBLE),
+    ('F1', 'S1', -0.3::DOUBLE)
+) AS t(feature_id, sample_id, value))
+TO '{TEST_DIR}/output_residue.biom' (FORMAT BIOM);
+
+query TTI
+SELECT feature_id, sample_id, value != 0 AND abs(value) < 1e-16 FROM read_biom('{TEST_DIR}/output_residue.biom');
+----
+F1	S1	true
 
 # Test 7: With COMPRESSION parameter (HDF5 internal compression)
 statement ok
