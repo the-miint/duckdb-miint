@@ -37,8 +37,9 @@ static std::vector<ShardInfo> BuildMinimap2ShardInfos(ClientContext &context, co
 			throw BinderException("Shard index file does not exist: %s", info.index_path);
 		}
 
-		// Validate it's a valid minimap2 index
-		if (!miint::Minimap2Aligner::is_index_file(info.index_path)) {
+		// Validate it's a valid minimap2 index. A file the C library cannot open is checked when it loads.
+		if (!miint::RemoteFileHelper::ReadThroughFileSystem(info.index_path) &&
+		    !miint::Minimap2Aligner::is_index_file(info.index_path)) {
 			throw BinderException("File is not a valid minimap2 index: %s", info.index_path);
 		}
 
@@ -77,7 +78,9 @@ unique_ptr<FunctionData> AlignMinimap2ShardedTableFunction::Bind(ClientContext &
 
 	// Validate shard_directory exists
 	auto &fs = FileSystem::GetFileSystem(context);
-	if (!fs.DirectoryExists(data->shard_directory)) {
+	// duckdb-wasm's file table has no directories: each shard's file is checked below instead.
+	if (!miint::RemoteFileHelper::ReadThroughFileSystem(data->shard_directory) &&
+	    !fs.DirectoryExists(data->shard_directory)) {
 		throw BinderException("Shard directory does not exist: %s", data->shard_directory);
 	}
 
@@ -364,8 +367,14 @@ std::shared_ptr<ActiveShard> AlignMinimap2ShardedTableFunction::ClaimWork(Client
 	SHARD_DBG(gstate, "ClaimWork: LOADING index '%s'", shard_info.index_path.c_str());
 	auto load_start = std::chrono::steady_clock::now();
 	try {
-		active->parts = std::make_unique<miint::Minimap2PartCursor>(shard_info.index_path, bind_data.config,
-		                                                            MakeFreedMemoryFlusher(context));
+		active->local_index = miint::RemoteFileHelper::ResolveAllToLocal(FileSystem::GetFileSystem(context), context,
+		                                                                 {shard_info.index_path});
+		// Bind could not check a file the C library cannot open; minimap2 would index any other file.
+		if (!miint::Minimap2Aligner::is_index_file(active->local_index.Files()[0].local_path)) {
+			throw IOException("File is not a valid minimap2 index: %s", shard_info.index_path);
+		}
+		active->parts = std::make_unique<miint::Minimap2PartCursor>(active->local_index.Files()[0].local_path,
+		                                                            bind_data.config, MakeFreedMemoryFlusher(context));
 		auto load_ms =
 		    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - load_start)
 		        .count();

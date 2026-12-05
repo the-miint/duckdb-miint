@@ -444,6 +444,9 @@ private:
 struct SAMCopyGlobalState : public GlobalFunctionData {
 	mutex lock;
 	string file_path;
+	// Where htslib writes: file_path, or in WASM a temp file Finalize copies to it. Declared before
+	// sam_file, so it outlives it.
+	unique_ptr<miint::LocalOutput> output;
 	SAMFilePtr sam_file;
 	// Headered output: the @SQ lines of REFERENCE_LENGTHS, written at init and never changed after, so prepare_batch
 	// formats with it on any thread (sam_format1 only reads it). Null for headerless SAM.
@@ -477,7 +480,8 @@ static unique_ptr<GlobalFunctionData> SAMCopyInitializeGlobal(ClientContext &con
 	}
 
 	// Open file for writing
-	gstate->sam_file = SAMFilePtr(sam_open(file_path.c_str(), mode.c_str()));
+	gstate->output = make_uniq<miint::LocalOutput>(FileSystem::GetFileSystem(context), context, file_path);
+	gstate->sam_file = SAMFilePtr(sam_open(gstate->output->Path().c_str(), mode.c_str()));
 	if (!gstate->sam_file) {
 		throw IOException("Failed to open file for writing: " + file_path);
 	}
@@ -1127,6 +1131,7 @@ static void SAMCopyFinalize(ClientContext &context, FunctionData &bind_data, Glo
 	auto &gstate = gstate_p.Cast<SAMCopyGlobalState>();
 	lock_guard<mutex> glock(gstate.lock);
 	CloseSAMCopyFile(gstate.sam_file.release(), SAMFormatName(fdata.format), gstate.file_path);
+	gstate.output->Commit();
 }
 
 //===--------------------------------------------------------------------===//

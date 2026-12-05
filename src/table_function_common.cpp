@@ -79,7 +79,7 @@ unique_ptr<NodeStatistics> EstimateFileScanCardinality(const std::vector<std::st
 
 	idx_t total_bytes = 0;
 	for (const auto &path : paths) {
-		if (IsStdinPath(path) || miint::RemoteFileHelper::IsRemotePath(path)) {
+		if (IsStdinPath(path) || miint::RemoteFileHelper::ReadThroughFileSystem(path)) {
 			return make_uniq<NodeStatistics>(UNKNOWN_SIZE_ESTIMATE);
 		}
 		std::error_code ec;

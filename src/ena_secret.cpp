@@ -3,6 +3,8 @@
 // ENA Webin secret type. See src/include/ena_secret.hpp.
 
 #include "ena_secret.hpp"
+#include "duckdb/common/error_data.hpp"
+#include "duckdb/common/file_system.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -25,7 +27,8 @@ std::string GetOption(const duckdb::CreateSecretInput &input, const std::string 
 	return it->second.ToString();
 }
 
-duckdb::unique_ptr<duckdb::BaseSecret> CreateENASecret(duckdb::ClientContext &, duckdb::CreateSecretInput &input) {
+duckdb::unique_ptr<duckdb::BaseSecret> CreateENASecret(duckdb::ClientContext &context,
+                                                       duckdb::CreateSecretInput &input) {
 	const auto user = GetOption(input, "user");
 	if (user.empty()) {
 		throw duckdb::InvalidInputException("ENA secret requires 'user' (your Webin-XXXXX account id)");
@@ -36,9 +39,16 @@ duckdb::unique_ptr<duckdb::BaseSecret> CreateENASecret(duckdb::ClientContext &, 
 	const auto password_file = GetOption(input, "password_file");
 	std::string password_resolved;
 	try {
-		password_resolved = ResolvePasswordIndirection(password_literal, password_env, password_file);
+		auto &fs = duckdb::FileSystem::GetFileSystem(context);
+		password_resolved =
+		    ResolvePasswordIndirection(password_literal, password_env, password_file, [&fs](const std::string &path) {
+			    auto handle = fs.OpenFile(path, duckdb::FileFlags::FILE_FLAGS_READ);
+			    std::string contents(handle->GetFileSize(), '\0');
+			    handle->Read(&contents[0], contents.size());
+			    return contents;
+		    });
 	} catch (const std::exception &e) {
-		throw duckdb::InvalidInputException(e.what());
+		throw duckdb::InvalidInputException(duckdb::ErrorData(e).RawMessage());
 	}
 
 	auto endpoint = GetOption(input, "endpoint");
