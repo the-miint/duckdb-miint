@@ -20,8 +20,8 @@ namespace miint {
 
 // ===== ResolvedFileSet =====
 
-// Removes a temp file, or a temp directory and what is in it. Best-effort: never throws.
-static void RemoveTemp(const std::string &path) {
+// Removes a temp file, or a temp directory and what is in it. Best-effort.
+static void RemoveTemp(const std::string &path) noexcept {
 	if (std::remove(path.c_str()) == 0) {
 		return;
 	}
