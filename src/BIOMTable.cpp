@@ -348,9 +348,6 @@ void BIOMTable::compress_coo() {
 	size_t last_col = coo_feature_indices[0];
 	double accum_value = coo_values[0];
 
-	// Epsilon for zero comparison (accounts for floating-point rounding errors)
-	constexpr double EPSILON = 1e-10;
-
 	for (size_t i = 1; i < n; i++) {
 		size_t current_row = coo_sample_indices[i];
 		size_t current_col = coo_feature_indices[i];
@@ -360,8 +357,9 @@ void BIOMTable::compress_coo() {
 			// Merge duplicate (feature, sample) pairs by summing values
 			accum_value += current_value;
 		} else {
-			// Only keep non-zero values (sparse matrix format)
-			if (accum_value > EPSILON) {
+			// The sparse format leaves only an exact zero implicit, as biom-format's eliminate_zeros does: a
+			// negative or tiny value (a CLR or relative abundance) is data, and NaN != 0 keeps NaN too
+			if (accum_value != 0.0) {
 				coo_sample_indices_compressed.push_back(last_row);
 				coo_feature_indices_compressed.push_back(last_col);
 				coo_values_compressed.push_back(accum_value);
@@ -374,7 +372,7 @@ void BIOMTable::compress_coo() {
 	}
 
 	// Handle final accumulated value
-	if (accum_value > EPSILON) {
+	if (accum_value != 0.0) {
 		coo_sample_indices_compressed.push_back(last_row);
 		coo_feature_indices_compressed.push_back(last_col);
 		coo_values_compressed.push_back(accum_value);
