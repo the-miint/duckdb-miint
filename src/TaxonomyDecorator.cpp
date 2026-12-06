@@ -17,9 +17,6 @@ namespace miint {
 namespace {
 constexpr size_t kRanks = kLineageRanks.size();
 static_assert(kRanks <= 8, "a rank mask is one byte");
-// The rank whose names are a genus part, then the rest of the name after a space.
-constexpr size_t kSpeciesRank = 6;
-static_assert(kLineageRanks[kSpeciesRank].letter == 's', "kSpeciesRank is the species");
 
 // See F1Score::Threshold for why min_count 0 is rejected.
 void RequireMinCount(const char *caller, uint32_t min_count) {
@@ -615,6 +612,17 @@ std::string FormatLabel(const NodeLabel &label, const TaxonomyStore &store) {
 			out += "; ";
 		}
 		out += RankedName(rank, store.NameText(rank, name));
+	}
+	return out;
+}
+
+std::string FormatLabel(const std::vector<LabelPart> &label) {
+	std::string out;
+	for (const auto &part : label) {
+		if (!out.empty()) {
+			out += "; ";
+		}
+		out += RankedName(part.rank, part.name);
 	}
 	return out;
 }

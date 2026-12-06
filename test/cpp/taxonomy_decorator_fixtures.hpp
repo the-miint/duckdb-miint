@@ -57,7 +57,6 @@ namespace miint::test {
 
 constexpr size_t kRankCount = kLineageRanks.size();
 constexpr size_t kStrainRank = kRankCount - 1;
-constexpr size_t kSpeciesRank = kRankCount - 2;
 
 // A tree, the taxonomy rows, and the row each node carries (tips only; nullopt for none).
 struct TaxonomyCase {

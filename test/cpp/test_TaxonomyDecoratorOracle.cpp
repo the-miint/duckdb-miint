@@ -7,7 +7,8 @@
 //
 // "tree_decorate, tree_decorate_scores and tree_lineages agree with the stages" holds the SQL
 // functions to the C++ stages on the same kind of cases: what they return must be what
-// AssignNames, Decorate and EmitLineages give, under the tree's own node_index values.
+// AssignNames, Decorate, CorrectDecoration and EmitLineages give, under the tree's own node_index
+// values.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -381,18 +382,26 @@ struct SqlExpected {
 	// tree_decorate_scores: AssignNames' scores, in its order.
 	Rows scores;
 	// tree_decorate's node_index, name, parent_index, is_tip and label: every node, by node_index;
-	// tips keep their names, internal nodes get '' and Decorate's label (NULL when it is empty).
+	// tips keep their names, internal nodes get '' and the label Decorate and then
+	// CorrectDecoration, with tree_decorate's defaults, give (NULL when it is empty).
 	Rows nodes;
-	// tree_lineages on that output, the shallower name winning: EmitLineages' holders, as names.
+	// tree_lineages on that output: EmitLineages' holders, as names.
 	Rows lineages;
-	// Whether some path names a rank twice, so tree_lineages must refuse it by default.
+	// How many labels correction removed and names uniquing numbered, so the cases can be checked
+	// to reach both.
+	size_t removed;
+	size_t numbered;
+	// Whether some path names a rank twice, which correction leaves none of.
 	bool repeats;
 };
 
 SqlExpected ExpectedFromStages(size_t trial, const TaxonomyCase &c, uint32_t min_count) {
 	TaxonomyStore store(c.rows);
-	const auto result = Decorate(build_index(c, store), store, min_count);
-	SqlExpected out {trial, min_count, {}, {}, {}, false};
+	const auto index = build_index(c, store);
+	auto result = Decorate(index, store, min_count);
+	// The defaults leave recovery off, so no length is read.
+	const auto corrected = CorrectDecoration(std::move(result.labels), store, index.Tree(), CorrectionOptions {});
+	SqlExpected out {trial, min_count, {}, {}, {}, corrected.removals.size(), corrected.numbered.size(), false};
 	for (const auto &s : result.assignment.Scores()) {
 		out.scores.push_back({kLineageRanks[s.rank].column, store.NameText(s.rank, s.name),
 		                      std::to_string(NodeId(s.node)),
@@ -406,10 +415,8 @@ SqlExpected ExpectedFromStages(size_t trial, const TaxonomyCase &c, uint32_t min
 		const uint32_t parent = c.tree.parent[v];
 		std::string label;
 		if (internal[v]) {
-			label = FormatLabel(result.labels[v], store);
-			for (const auto &rank_name : result.labels[v]) {
-				parts[v].push_back({rank_name.rank, store.NameText(rank_name.rank, rank_name.name)});
-			}
+			label = FormatLabel(corrected.labels[v]);
+			parts[v] = corrected.labels[v];
 		}
 		out.nodes.push_back({std::to_string(NodeId(v)), internal[v] ? "" : "T" + std::to_string(v),
 		                     parent == kNoParent ? kNull : std::to_string(NodeId(parent)),
@@ -431,15 +438,16 @@ SqlExpected ExpectedFromStages(size_t trial, const TaxonomyCase &c, uint32_t min
 } // namespace
 
 // The SQL functions must return what the stages give on random cases: the scores in
-// AssignNames' order, every row of the tree with Decorate's labels, and the lineages
-// EmitLineages reads from them. Every expected value is computed first, and the cases must reach
-// enough of each kind of result for agreement to mean something, which holds whatever state the
-// SQL functions are in.
+// AssignNames' order, every row of the tree with the labels Decorate and CorrectDecoration give,
+// and the lineages EmitLineages reads from them. Every expected value is computed first, and the
+// cases must reach enough of each kind of result for agreement to mean something, which holds
+// whatever state the SQL functions are in. Correction removes every label that would name a rank
+// twice on a path, so tree_lineages reads each output as it is.
 TEST_CASE("tree_decorate, tree_decorate_scores and tree_lineages agree with the stages", "[taxonomy_decorator]") {
 	std::vector<TaxonomyCase> cases;
 	std::vector<SqlExpected> expected;
 	std::mt19937 rng(20261124);
-	size_t scored = 0, labeled = 0, with_repeats = 0;
+	size_t scored = 0, labeled = 0, removed = 0, numbered = 0, with_repeats = 0;
 	for (size_t trial = 0; trial < 40; trial++) {
 		const uint32_t n = std::uniform_int_distribution<uint32_t>(1, 50)(rng);
 		cases.push_back(random_taxonomy_case(rng, n));
@@ -448,15 +456,18 @@ TEST_CASE("tree_decorate, tree_decorate_scores and tree_lineages agree with the 
 			const auto &e = expected.back();
 			scored += e.scores.size();
 			labeled += std::count_if(e.nodes.begin(), e.nodes.end(), [](const auto &row) { return row[4] != kNull; });
+			removed += e.removed;
+			numbered += e.numbered;
 			with_repeats += e.repeats;
 		}
 	}
-	INFO("scored " << scored << ", labeled " << labeled << ", with repeats " << with_repeats << " of "
-	               << expected.size());
+	INFO("scored " << scored << ", labeled " << labeled << ", removed " << removed << ", numbered " << numbered
+	               << ", with repeats " << with_repeats << " of " << expected.size());
 	CHECK(scored > 300);
 	CHECK(labeled > 300);
-	CHECK(with_repeats > 0);
-	CHECK(with_repeats < expected.size());
+	CHECK(removed > 0);
+	CHECK(numbered > 0);
+	CHECK(with_repeats == 0);
 
 	duckdb::DuckDB db(nullptr);
 	duckdb::Connection con(db);
@@ -478,13 +489,6 @@ TEST_CASE("tree_decorate, tree_decorate_scores and tree_lineages agree with the 
 		        e.nodes);
 
 		Exec(con, "CREATE OR REPLACE TABLE ddec AS SELECT * FROM tree_decorate" + args);
-		REQUIRE(Query(con, "SELECT * FROM tree_lineages('ddec', allow_repeated_ranks := true)") == e.lineages);
-		if (e.repeats) {
-			auto refused = con.Query("SELECT * FROM tree_lineages('ddec')");
-			REQUIRE(refused->HasError());
-			CHECK(refused->GetError().find("has two names at") != std::string::npos);
-		} else {
-			REQUIRE(Query(con, "SELECT * FROM tree_lineages('ddec')") == e.lineages);
-		}
+		REQUIRE(Query(con, "SELECT * FROM tree_lineages('ddec')") == e.lineages);
 	}
 }
