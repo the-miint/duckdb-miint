@@ -1573,6 +1573,8 @@ SELECT parse_gff_attributes('ID=gene1;Name=TEST1;biotype=protein_coding');
 
 Read the profile HMMs in a HMMER model file, as `hmmbuild` writes it and as Pfam and Dfam distribute it, through the `read_hmm` table function, or by naming a `.hmm` or `.hmm.gz` file in `FROM` ([Reading a file by its name](#reading-a-file-by-its-name)). Each row is one whole model: its header, its E-value statistics, its emission and transition probabilities, and its per-node annotation lines.
 
+A table or view of these rows is what [`search_sequences_hmmsearch`](search.md#profile-hmm-search) searches sequences against, as HMMER's `hmmsearch` does: select the models you want, and search only those.
+
 **Basic example:**
 
 ```sql
@@ -1711,6 +1713,11 @@ WHERE hmm_name = 'Pkinase';
 SELECT hmm_name, node, t.mm, t.md
 FROM read_hmm('globins4.hmm'), UNNEST(transitions) WITH ORDINALITY AS u(t, node)
 ORDER BY node;
+
+-- Pfam's kinase families, searched against a set of proteins (Sequence search)
+CREATE TABLE kinases AS SELECT * FROM read_hmm('Pfam-A.hmm.gz') WHERE hmm_name LIKE 'PK%' OR hmm_name = 'Pkinase';
+CREATE TABLE proteins AS SELECT read_id, sequence1 FROM read_fastx('proteins.fasta');
+SELECT hmm_name, read_id, sequence_evalue FROM search_sequences_hmmsearch('proteins', 'kinases');
 ```
 
 ### Coordinate conventions

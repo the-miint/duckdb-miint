@@ -29,7 +29,7 @@ Start with [installation](installation.md), or choose a task below. For function
 - [Denoising](denoising.md) - Denoise sequencing data into sub-OTU variants.
 - [Chimera checking](chimera.md) - Reference-based and de novo chimera detection.
 - [Sequence clustering](clustering.md) - Cluster sequences into OTUs at an identity threshold.
-- [Sequence search](search.md) - Search sequences against a reference database.
+- [Sequence search](search.md) - Search sequences against a reference database, or against profile HMMs with HMMER.
 - [Taxonomic classification](classification.md) - Classify sequences by minimizer/k-mer content (RYpe).
 - [Profiling & feature tables](profiling.md) - Abundance profiling (sylph) and OGU feature tables (Woltka).
 - [Absolute quantification](absolute_quantification.md) - Turn compositional read counts into absolute quantities: cell counts from synDNA spike-ins (Zaramela et al. 2022), and copies of each ORF's ssRNA.

@@ -42,6 +42,17 @@ inline duckdb::FunctionDescription read_fastx() {
 	return doc;
 }
 
+inline duckdb::FunctionDescription search_sequences_hmmsearch() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Search every sequence of a table against every profile HMM of a table in read_hmm's schema, as HMMER's hmmsearch does: one row per domain. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/search/#profile-hmm-search";
+	doc.examples = {
+	    "CREATE TABLE models AS SELECT * FROM read_hmm('Pfam-A.hmm.gz');\nCREATE TABLE proteins AS SELECT read_id, sequence1 FROM read_fastx('proteins.fasta');\nSELECT hmm_name, read_id, sequence_evalue, domain_index, position, stop_position\nFROM search_sequences_hmmsearch('proteins', 'models');"
+	};
+	return doc;
+}
+
 inline duckdb::FunctionDescription tree_insert_name_holders() {
 	duckdb::FunctionDescription doc;
 	doc.description = "Put an unnamed, zero-length node above every tip of a tree, so a taxon that one tip holds has a node to be named on. Full documentation: ";

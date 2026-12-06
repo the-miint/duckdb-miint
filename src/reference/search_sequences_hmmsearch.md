@@ -1,0 +1,141 @@
+### Profile HMM search
+
+<!-- manual:url /search/#profile-hmm-search -->
+<!-- manual:description -->
+Search every sequence of a table against every profile HMM of a table in read_hmm's schema, as HMMER's hmmsearch does: one row per domain.
+
+[HMMER](http://hmmer.org)'s `hmmsearch` (HMMER 3.4; Eddy 2011, PLoS Comput Biol 7:e1002195), run in process on DuckDB's threads. The sequences and the models are both tables or views: the models in [`read_hmm`](reading.md#hmmer-profile-hmms)'s schema, so any query over `read_hmm`'s rows (a Pfam subset, say) can be searched. It requires the extension to be built with [`MIINT_ENABLE_HMMER`](installation.md#optional-feature-flags).
+
+<!-- manual:example -->
+```sql
+CREATE TABLE models AS SELECT * FROM read_hmm('Pfam-A.hmm.gz');
+CREATE TABLE proteins AS SELECT read_id, sequence1 FROM read_fastx('proteins.fasta');
+SELECT hmm_name, read_id, sequence_evalue, domain_index, position, stop_position
+FROM search_sequences_hmmsearch('proteins', 'models');
+```
+
+```sql
+-- Pfam's own thresholds: each model's gathering cutoffs decide what is reported
+SELECT hmm_accession, read_id, sequence_bit_score, domain_bit_score
+FROM search_sequences_hmmsearch('proteins', 'models', cutoff := 'gathering');
+
+-- E-values for a database of 2 million sequences, of which these are a part
+SELECT * FROM search_sequences_hmmsearch('proteins', 'models', z := 2000000, domain_z := 2000000);
+
+-- Two families only, through a view: the other models are never built
+CREATE VIEW kinases AS SELECT * FROM models WHERE hmm_name IN ('Pkinase', 'PK_Tyr_Ser-Thr');
+SELECT read_id, hmm_name, sequence_evalue FROM search_sequences_hmmsearch('proteins', 'kinases');
+```
+
+#### Parameters
+
+`search_sequences_hmmsearch(sequences, models, ...)`. Each named parameter is one of `hmmsearch`'s options; a NULL is refused. Defaults are `hmmsearch`'s.
+
+| Parameter | Type | Default | `hmmsearch` | Meaning |
+| --- | --- | --- | --- | --- |
+| `sequences` | `VARCHAR` | Required | the target file | Table or view of the sequences: `read_id` (`VARCHAR`, `BIGINT` or `UUID`) and `sequence1` (`VARCHAR`). Other columns are not read. |
+| `models` | `VARCHAR` | Required | the query file | Table or view in `read_hmm`'s schema (below). |
+| `z` | `DOUBLE` | the number of sequences searched | `-Z` | The number of sequences E-values are for. Above 0. |
+| `domain_z` | `DOUBLE` | none | `--domZ` | The number of sequences `domain_c_evalue` is for; without it, `domain_c_evalue` is NULL. Above 0. |
+| `seed` | `INTEGER` | `42` | `--seed` | The seed of the domain definition's stochastic traceback. Above 0: `hmmsearch`'s 0, an arbitrary seed, would make results vary between runs. |
+| `max_evalue` | `DOUBLE` | `10` | `-E` | Reporting: a sequence is reported when its E-value is at most this. Above 0. |
+| `min_bit_score` | `DOUBLE` | none | `-T` | Reporting by bit score instead: at least this. Excludes `max_evalue`. |
+| `include_max_evalue` | `DOUBLE` | `0.01` | `--incE` | Inclusion (`sequence_included`): E-value at most this. Above 0. |
+| `include_min_bit_score` | `DOUBLE` | none | `--incT` | Inclusion by bit score instead. Excludes `include_max_evalue`. |
+| `cutoff` | `VARCHAR` | none | `--cut_ga`, `--cut_tc`, `--cut_nc` | `'gathering'`, `'trusted'` or `'noise'`: each model's own cutoffs decide reporting and inclusion. Excludes the four thresholds above. A model without that cutoff (its two columns NULL) fails the query. |
+| `max_sensitivity` | `BOOLEAN` | `false` | `--max` | Every heuristic filter off: slower, and finds a little more. Excludes the three filter thresholds and `bias_filter`. |
+| `msv_threshold` | `DOUBLE` | `0.02` | `--F1` | A sequence passes the MSV filter when its P-value there is at most this. In (0, 1]. |
+| `viterbi_threshold` | `DOUBLE` | `0.001` | `--F2` | The same for the Viterbi filter. In (0, 1]. |
+| `forward_threshold` | `DOUBLE` | `0.00001` | `--F3` | The same for the Forward filter. In (0, 1]. |
+| `bias_filter` | `BOOLEAN` | `true` | `--nobias` (false) | The composition bias filter. |
+| `null2` | `BOOLEAN` | `true` | `--nonull2` (false) | The null2 score correction for biased composition. |
+
+Options that exclude each other fail the query when both are given, as they fail `hmmsearch`. The three filter thresholds are refused outside (0, 1]: `hmmsearch` takes any number, treats one above 1 as 1, and with one at or below 0 filters out every sequence.
+
+#### The sequences
+
+- A row whose `read_id` or `sequence1` is NULL is skipped, and not counted in Z.
+- A sequence takes the characters `hmmsearch`'s FASTA reader takes: the symbols of the models' alphabet and their synonyms, in either case (for `amino`, also `X`, `B`, `Z`, `J`, `U` and `O`), `*`, `.`, `_` and `~`. A gap (`-`) is refused, and so is whitespace, which that reader skips, so that every position in a row is a position in `sequence1`. [`read_fastx`](reading.md#fasta-and-fastq) already drops the spaces, tabs and carriage returns inside a record.
+- An empty sequence, a refused character, and a sequence of more than 100,000 residues (the most HMMER's search takes) fail the query, naming the `read_id` and, for a character, its position.
+
+#### The models
+
+- The models table must have the columns of `read_hmm`'s output that a search reads, with `read_hmm`'s types; other columns are not read. Those are `hmm_name`, `hmm_accession`, `hmm_length`, `alphabet`, the six cutoff columns, `consensus`, the six statistics, `match_emissions`, `insert_emissions`, `transitions`, `node0_insert_emissions`, `node0_transitions`, `composition` and `model_mask`. A missing column, or one of another type, fails at bind, naming it.
+- Every row is checked before the search starts, as HMMER checks a model (`p7_hmm_Validate`, at its tests' tolerance of 0.0001). Each list has the length `hmm_length` and the alphabet give; each probability is in [0, 1]; each distribution sums to 1. A row that fails names the model, the column and, for a list, the node.
+- A row with a NULL statistic (`msv_mu` … `forward_lambda`) fails the query. `hmmsearch` searches a file's model without `STATS` lines, but never reports a hit for it.
+- A NULL `composition` is searched as `hmmsearch` searches a model without a `COMPO` line (a converted HMMER2 model, for one). Its scores are unchanged, but its bias filter has no composition to work from, so more sequences pass the filters.
+- All of a search's models share one alphabet. A models table that mixes them fails, naming a model of each.
+- A table with no rows gives no rows, and the sequences are not read.
+
+#### Output columns
+
+One row per domain. The sequence's columns repeat on each of its domains. Every interval is 1-based and half-open: `hmm_start`/`hmm_stop` on the model, the rest on `sequence1`.
+
+| Column | Type | Meaning | In `--domtblout` |
+| --- | --- | --- | --- |
+| `hmm_name` | `VARCHAR` | The model | query name |
+| `hmm_accession` | `VARCHAR` | Its accession; NULL for none | query accession (`-` for none) |
+| `read_id` | the input's | The sequence | target name |
+| `sequence_bit_score` | `DOUBLE` | The whole sequence's score, in bits | full sequence score |
+| `sequence_bias` | `DOUBLE` | Its composition bias correction, in bits | full sequence bias |
+| `sequence_log_pvalue` | `DOUBLE` | Natural log of its P-value | — |
+| `sequence_pvalue` | `DOUBLE` | Its P-value | — |
+| `sequence_evalue` | `DOUBLE` | P-value × Z | full sequence E-value |
+| `sequence_included` | `BOOLEAN` | Meets the inclusion threshold | — (`!` in the main output) |
+| `domain_count` | `INTEGER` | The domains HMMER defined in the sequence | `--tblout`'s `dom` |
+| `domain_index` | `INTEGER` | 1 to `domain_count`, in HMMER's order | `#`, but see below |
+| `domain_bit_score` | `DOUBLE` | The domain's score, in bits | score |
+| `domain_bias` | `DOUBLE` | Its bias correction, in bits | bias |
+| `domain_log_pvalue` | `DOUBLE` | Natural log of its P-value | — |
+| `domain_pvalue` | `DOUBLE` | Its P-value | — |
+| `domain_i_evalue` | `DOUBLE` | Its independent E-value: P-value × Z | i-Evalue |
+| `domain_c_evalue` | `DOUBLE` | Its conditional E-value: P-value × `domain_z`; NULL without `domain_z` | c-Evalue |
+| `domain_mean_posterior` | `DOUBLE` | Mean posterior probability of its aligned residues | acc |
+| `hmm_start`, `hmm_stop` | `BIGINT` | Where it aligns on the model | hmm from, hmm to |
+| `position`, `stop_position` | `BIGINT` | Where it aligns on the sequence | ali from, ali to |
+| `envelope_position`, `envelope_stop_position` | `BIGINT` | Its envelope on the sequence | env from, env to |
+
+`read_id` has the sequences table's type, `VARCHAR`, `BIGINT` or `UUID`. The rows come in no set order; the same inputs give the same rows on any number of threads.
+
+#### Differences from `hmmsearch`'s tables
+
+The values are `hmmsearch`'s, and the tests compare them with its output, but a few things differ:
+
+- **The rows.** `--domtblout` lists only the domains `hmmsearch` *reports*. This function returns *every* domain HMMER defined in a reported sequence, so it can return more rows: on Pfam-A against 46 sequences, 183 rows where `--domtblout` has 175. The SQL below picks out the reported ones.
+- **The numbering.** `hmmsearch` numbers only the reported domains (`#` of `of`). `domain_index` and `domain_count` count them all; `domain_count` is `--tblout`'s `dom`.
+- **The stops.** `hmm_stop`, `stop_position` and `envelope_stop_position` are one more than `hmmsearch`'s `hmm to`, `ali to` and `env to`, which are inclusive.
+- **c-Evalue.** By default `hmmsearch` computes it with domZ, the number of sequences the model reports. That is only known once every sequence has been searched, so without `domain_z` the column is NULL; the SQL below derives it.
+- **The accession.** NULL for a model without one, not `-`.
+- **Not output.** The target's accession, description and length (`length(sequence1)`), the model's length (`read_hmm`'s `hmm_length`), and `--tblout`'s `exp`, `reg`, `clu`, `ov` and `env`. `--tblout`'s best domain is the row with the highest `domain_bit_score` of its model and sequence.
+- **New.** The P-values and their logs, and `sequence_included`, which `hmmsearch` shows only as `!` in its main output.
+
+`hmmsearch`'s reported domains and `--domtblout`'s numbering, from the rows, at its default domain thresholds (`--domE` 10, `--incdomE` 0.01). domZ must be counted on all of a model's rows, before any filter:
+
+```sql
+CREATE TABLE hits AS SELECT * FROM search_sequences_hmmsearch('proteins', 'models');
+
+WITH dz AS (SELECT hmm_name, count(DISTINCT read_id) AS domain_z FROM hits GROUP BY hmm_name),
+     d AS (SELECT hits.*, hits.domain_pvalue * dz.domain_z AS c_evalue FROM hits JOIN dz USING (hmm_name))
+SELECT *,
+       row_number() OVER (PARTITION BY hmm_name, read_id ORDER BY domain_index) AS reported_index,
+       count(*) OVER (PARTITION BY hmm_name, read_id) AS reported_count,
+       sequence_included AND c_evalue <= 0.01 AS domain_included
+FROM d
+WHERE c_evalue <= 10;
+```
+
+With `domain_z`, use `domain_c_evalue` in place of `c_evalue`. With `cutoff`, `hmmsearch` instead reports and includes a domain whose `domain_bit_score` is at least the model's domain cutoff (`gathering_threshold_domain`, for `'gathering'`).
+
+#### E-values and Z
+
+As in `hmmsearch`, Z is the number of sequences searched, so the E-values are known only once the sequences have been counted. The function counts them first: it reads the sequences table twice, once to count and once to search. If the table gives the search other rows than it counted, as a view over a changing source might, the query fails rather than give wrong E-values. With `z`, the count is skipped and the sequences are read once.
+
+#### Threads and memory
+
+The search runs on DuckDB's threads (`SET threads`), each taking batches of sequences and searching each against every model. Every model's profile is built once, before the first sequence, and held for the whole search:
+
+- About 83 KiB per model at Pfam's sizes: Pfam-A 39.0 (53,275 models) takes 4.2 GiB. Each thread adds about 100 to 180 MiB at that size. On 46 sequences, the whole process peaked at 5.9 GiB on one thread and 8.8 GiB on 32. `hmmsearch` itself needs far less, because it reads one model at a time.
+- DuckDB's `memory_limit` doesn't cover this memory, which HMMER allocates itself.
+- To search a smaller library, search a view or table of fewer models. Through a view over `read_hmm`, the models are not also held as a table.
+
+In DuckDB-Wasm, the 4 GiB WebAssembly heap is the limit. On Pfam-A 39.0, a search runs with about 32,500 models held in a table, and about 43,500 read through a view over `read_hmm`. A larger search fails with `Out of Memory Error: Allocation failure`, and the database keeps working.

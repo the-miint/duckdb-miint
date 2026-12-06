@@ -4,6 +4,7 @@
 #include "HmmerSearch.hpp"
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
+#include "miint_function_reference.hpp"
 #include "miint_named_parameter.hpp"
 #include "miint_streaming_query.hpp"
 #include "read_hmm.hpp"
@@ -12,6 +13,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -582,6 +584,8 @@ void SearchSequencesHmmsearchTableFunction::Execute(ClientContext &context, Tabl
 TableFunction SearchSequencesHmmsearchTableFunction::GetFunction() {
 	TableFunction tf("search_sequences_hmmsearch", {LogicalType::VARCHAR, LogicalType::VARCHAR}, Execute, Bind,
 	                 InitGlobal, InitLocal);
+	tf.GetSignature().GetParameter(0).SetName("sequences");
+	tf.GetSignature().GetParameter(1).SetName("models");
 	AddNamedParameter(tf, "z", LogicalType::DOUBLE);
 	AddNamedParameter(tf, "domain_z", LogicalType::DOUBLE);
 	AddNamedParameter(tf, "seed", LogicalType::INTEGER);
@@ -600,7 +604,10 @@ TableFunction SearchSequencesHmmsearchTableFunction::GetFunction() {
 }
 
 void SearchSequencesHmmsearchTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(GetFunction());
+	CreateTableFunctionInfo info(GetFunction());
+	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	info.descriptions.push_back(::miint::reference::search_sequences_hmmsearch());
+	loader.RegisterFunction(std::move(info));
 }
 
 } // namespace duckdb
