@@ -5,6 +5,7 @@
 #include "TreeIndex.hpp"
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
+#include "miint_function_reference.hpp"
 #include "miint_named_parameter.hpp"
 #include "table_function_common.hpp"
 #include "taxonomy_relation.hpp"
@@ -16,6 +17,7 @@
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -604,15 +606,27 @@ void LineagesExecute(ClientContext &, TableFunctionInput &data_p, DataChunk &out
 	output.SetChildCardinality(count);
 }
 
+// Registers `tf` with its reference entry, which .manual shows.
+void RegisterWithReference(ExtensionLoader &loader, TableFunction tf, FunctionDescription description) {
+	CreateTableFunctionInfo info(std::move(tf));
+	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	info.descriptions.push_back(std::move(description));
+	loader.RegisterFunction(std::move(info));
+}
+
 } // namespace
 
 void TreeDecorateFunctions::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(DecorateFunction<kDecorate, DecorateOutput::kTree>(DecorateTreeExecute));
-	loader.RegisterFunction(DecorateFunction<kDiagnostics, DecorateOutput::kDiagnostics>(DecorateDiagnosticsExecute));
-	loader.RegisterFunction(DecorateFunction<kScores, DecorateOutput::kScores>(DecorateScoresExecute));
+	RegisterWithReference(loader, DecorateFunction<kDecorate, DecorateOutput::kTree>(DecorateTreeExecute),
+	                      ::miint::reference::tree_decorate());
+	RegisterWithReference(loader,
+	                      DecorateFunction<kDiagnostics, DecorateOutput::kDiagnostics>(DecorateDiagnosticsExecute),
+	                      ::miint::reference::tree_decorate_diagnostics());
+	RegisterWithReference(loader, DecorateFunction<kScores, DecorateOutput::kScores>(DecorateScoresExecute),
+	                      ::miint::reference::tree_decorate_scores());
 	TableFunction lineages(kLineages, {LogicalType::VARCHAR}, LineagesExecute, LineagesBind, LineagesInit);
 	AddNamedParameter(lineages, "allow_repeated_ranks", LogicalType::BOOLEAN);
-	loader.RegisterFunction(lineages);
+	RegisterWithReference(loader, std::move(lineages), ::miint::reference::tree_lineages());
 }
 
 } // namespace duckdb

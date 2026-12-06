@@ -1338,7 +1338,7 @@ SQL or persisted (in Parquet, say) as well as read from Newick.
 - Text labels, such as taxonomy names on internal nodes, go in an optional `label` column (VARCHAR), so that a tree
   with BIGINT or UUID tip ids can still carry them. The functions that take a tree and return one return `label`
   when the input has it: each node keeps its label, and the nodes a function creates have none (NULL). The exceptions
-  are the functions that change labels: `tree_decorate` replaces them,
+  are the functions that change labels: [`tree_decorate`](phylogeny.md#decorate-with-a-taxonomy) replaces them,
   [`tree_promote_to_multifurcation`](phylogeny.md#promote-to-multifurcation) moves them between nodes (in a VARCHAR
   tree without `label`, within the internal names it reads them from), and [`tree_reroot`](phylogeny.md#reroot)
   clears them, with the names, on the nodes whose clades it changes.
