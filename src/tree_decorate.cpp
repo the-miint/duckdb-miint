@@ -49,16 +49,6 @@ std::vector<uint32_t> TipsBelow(const miint::TreeIndex &tree, const std::vector<
 	return tips;
 }
 
-// The name a label gives at `rank`, or nullptr.
-const std::string *NameAtRank(const std::vector<miint::LabelPart> &label, size_t rank) {
-	for (const auto &part : label) {
-		if (part.rank == rank) {
-			return &part.name;
-		}
-	}
-	return nullptr;
-}
-
 template <class T>
 void SetValue(Vector &out, idx_t row, const std::optional<T> &value) {
 	if (value) {
@@ -253,11 +243,12 @@ std::string RecoveryErrorReason(const char *message, bool has_branch_length) {
 		throw InternalException("%s", message);
 	}
 	const std::string null_length = ", which is NULL";
+	std::string fix = "; give it a length";
 	if (!has_branch_length && StringUtil::EndsWith(reason, null_length)) {
 		reason.resize(reason.size() - null_length.size());
-		return reason + ", but the tree has no branch_length column; give it one, or set recover_polyphyletic := false";
+		fix = ", but the tree has no branch_length column; give it one";
 	}
-	return reason + "; give it a length, or set recover_polyphyletic := false";
+	return reason + fix + ", or set recover_polyphyletic := false";
 }
 
 // The taxonomy, read and checked (TaxonomyStore's errors, prefixed with `fn`). Its problems name
@@ -360,8 +351,8 @@ void AddStageDiagnostics(const miint::DecorateResult &result, const miint::Corre
 	}
 	for (const auto &numbered : corrected.numbered) {
 		out.push_back({"name_made_unique", miint::kLineageRanks[numbered.rank].column,
-		               *NameAtRank(corrected.labels[numbered.node], numbered.rank), rows.node_ids[numbered.node],
-		               std::nullopt, numbered.name});
+		               miint::PartAt(corrected.labels[numbered.node], numbered.rank)->name,
+		               rows.node_ids[numbered.node], std::nullopt, numbered.name});
 	}
 }
 
@@ -586,8 +577,8 @@ unique_ptr<GlobalTableFunctionState> LineagesInit(ClientContext &context, TableF
 		    "%s: tip '%s' has two names at %s on its path: '%s' at node %d and '%s' at node %d; pass "
 		    "allow_repeated_ranks := true to take the shallower",
 		    kLineages, *tree.rows.names[tip], miint::kLineageRanks[repeat.rank].column,
-		    *NameAtRank(state->labels[repeat.ancestor], repeat.rank), tree.rows.node_ids[repeat.ancestor],
-		    *NameAtRank(state->labels[repeat.node], repeat.rank), tree.rows.node_ids[repeat.node]);
+		    miint::PartAt(state->labels[repeat.ancestor], repeat.rank)->name, tree.rows.node_ids[repeat.ancestor],
+		    miint::PartAt(state->labels[repeat.node], repeat.rank)->name, tree.rows.node_ids[repeat.node]);
 	}
 	state->names = std::move(tree.rows.names);
 	return std::move(state);
@@ -606,7 +597,7 @@ void LineagesExecute(ClientContext &, TableFunctionInput &data_p, DataChunk &out
 			SetResultTextCell(output.data[r + 1], i,
 			                  holder == miint::EmittedLineages::kNone
 			                      ? std::nullopt
-			                      : std::optional<std::string_view>(*NameAtRank(state.labels[holder], r)));
+			                      : std::optional<std::string_view>(miint::PartAt(state.labels[holder], r)->name));
 		}
 	}
 	state.next += count;

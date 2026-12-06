@@ -988,14 +988,16 @@ std::string ErrorReason(std::string_view message, std::string_view who) {
 	return std::string(message);
 }
 
-namespace {
-// The part of `label` at `rank`, or nullptr.
-LabelPart *PartAt(std::vector<LabelPart> &label, size_t rank) {
+const LabelPart *PartAt(const std::vector<LabelPart> &label, size_t rank) {
 	const auto found =
 	    std::find_if(label.begin(), label.end(), [rank](const LabelPart &part) { return part.rank == rank; });
 	return found == label.end() ? nullptr : &*found;
 }
-} // namespace
+
+LabelPart *PartAt(std::vector<LabelPart> &label, size_t rank) {
+	const LabelPart *part = PartAt(std::as_const(label), rank);
+	return part ? &label[part - label.data()] : nullptr;
+}
 
 Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, const TreeIndex &tree) {
 	RequireLabelPerNode("CorrectSpeciesBinomials", labels.size(), tree);

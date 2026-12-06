@@ -423,6 +423,10 @@ struct LabelPart {
 	bool operator==(const LabelPart &) const = default;
 };
 
+// The part of `label` at `rank`, or nullptr; the first, if the label gives the rank twice.
+const LabelPart *PartAt(const std::vector<LabelPart> &label, size_t rank);
+LabelPart *PartAt(std::vector<LabelPart> &label, size_t rank);
+
 // A label read from text, as FormatLabel writes it or another tool did. Its components are
 // separated by ';' and trimmed of whitespace (IsLineageSpace), and each is a rank letter
 // (dpcofgst, or k for the domain), two underscores and a name. The ranks a label names are
