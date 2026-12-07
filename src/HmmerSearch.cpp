@@ -146,8 +146,8 @@ void Configure(P7_PIPELINE *pli, const SearchOptions &options) {
 	}
 }
 
-// A character of a sequence, as a message shows it: printable ASCII as itself,
-// any other byte by its value.
+// A character of a sequence, as a message shows it: printable ASCII in quotes
+// ('x'), any other byte by its value (byte 0x0A).
 std::string Character(unsigned char c) {
 	if (c >= 0x20 && c < 0x7f) {
 		return std::string("'") + static_cast<char>(c) + "'";

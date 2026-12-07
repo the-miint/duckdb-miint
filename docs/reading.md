@@ -1736,7 +1736,7 @@ SELECT hmm_name, read_id, sequence_evalue FROM search_sequences_hmmsearch('prote
 
 | Source convention | Formats | How miint converts it |
 |---|---|---|
-| 1-based closed `[start, end]` | GFF3, NCBI annotation | `position = start`, `stop_position = end + 1` |
+| 1-based closed `[start, end]` | GFF3, NCBI annotation, HMMER's from–to coordinates (`search_sequences_hmmsearch`, which converts `hmm_stop` the same way) | `position = start`, `stop_position = end + 1` |
 | 0-based half-open `[start, end)` | PAF target columns | `position = start + 1`, `stop_position = end + 1` |
 | 1-based `POS` plus the CIGAR's reference span | SAM / BAM | `position = POS`, `stop_position = POS + span` |
 
