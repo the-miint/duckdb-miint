@@ -11,6 +11,8 @@
 
 #include <cstdlib>
 #include <fstream>
+#include <functional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
@@ -28,8 +30,12 @@ namespace miint {
 //
 // Inline so the test executable can call this without linking ena_secret.cpp,
 // which depends on DuckDB symbols not present in the unit-test target.
+//
+// `read_file`, when given, returns a file's contents in place of opening it with std::ifstream (the extension
+// reads through DuckDB's file system, which sees duckdb-wasm's files and URLs).
 inline std::string ResolvePasswordIndirection(const std::string &literal, const std::string &env_var_name,
-                                              const std::string &file_path) {
+                                              const std::string &file_path,
+                                              const std::function<std::string(const std::string &)> &read_file = {}) {
 	const int set_count = (!literal.empty() ? 1 : 0) + (!env_var_name.empty() ? 1 : 0) + (!file_path.empty() ? 1 : 0);
 	if (set_count == 0) {
 		throw std::runtime_error("ENA secret requires one of 'password', 'password_env', or 'password_file'");
@@ -48,12 +54,17 @@ inline std::string ResolvePasswordIndirection(const std::string &literal, const 
 		return std::string(v);
 	}
 	// file_path
-	std::ifstream f(file_path);
-	if (!f.is_open()) {
-		throw std::runtime_error("ENA secret: cannot open password file '" + file_path + "'");
-	}
 	std::string line;
-	std::getline(f, line);
+	if (read_file) {
+		std::istringstream contents(read_file(file_path));
+		std::getline(contents, line);
+	} else {
+		std::ifstream f(file_path);
+		if (!f.is_open()) {
+			throw std::runtime_error("ENA secret: cannot open password file '" + file_path + "'");
+		}
+		std::getline(f, line);
+	}
 	// strip trailing CR (CRLF on Windows-authored files)
 	if (!line.empty() && line.back() == '\r') {
 		line.pop_back();

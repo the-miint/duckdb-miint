@@ -1,5 +1,6 @@
 #include "read_alignment_header.hpp"
 #include "SAMReader.hpp"
+#include "hfile_duckdb.hpp"
 #include "remote_file_helper.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -28,9 +29,8 @@ unique_ptr<FunctionData> ReadAlignmentHeaderTableFunction::Bind(ClientContext &c
 		throw InvalidInputException("read_alignment_header: path cannot be empty");
 	}
 
-	// Local paths only, by design. read_alignments streams remote files through
-	// hfile_duckdb_open; that plumbing is deliberately not duplicated here, so say
-	// so plainly instead of failing deeper with an htslib open error.
+	// Local paths only, by design: say so plainly instead of failing deeper with an
+	// htslib open error. read_alignments streams remote files.
 	if (miint::RemoteFileHelper::IsRemotePath(data->path)) {
 		throw InvalidInputException("read_alignment_header: remote paths are not supported ('%s'). Download the file "
 		                            "first, or read its records with read_alignments, which does stream remotely.",
@@ -57,7 +57,7 @@ unique_ptr<GlobalTableFunctionState> ReadAlignmentHeaderTableFunction::InitGloba
 	// Raw htslib rather than SAMReader: SAMReader keeps its sam_hdr_t private with
 	// no accessor, and its require_references modes would reject a zero-@SQ header.
 	// This mirrors the header probe already in read_alignments.cpp.
-	miint::SAMFilePtr fp(sam_open(data.path.c_str(), "r"));
+	auto fp = miint::sam_open_through(FileSystem::GetFileSystem(context), data.path);
 	if (!fp) {
 		throw IOException("Failed to open alignment file: " + data.path);
 	}

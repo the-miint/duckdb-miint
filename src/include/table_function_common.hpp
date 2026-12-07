@@ -35,8 +35,9 @@ uint64_t ParseMaxBatchBytesParameter(const named_argument_map_t &named_parameter
 //
 // It errs high: an over-estimate makes the optimizer probe the scan, always the
 // safe choice for a streaming source; an under-estimate makes it build a hash table on it.
-// Heuristic: bytes on disk / `bytes_per_row`, with gzip counted at 4x its size. A remote or
-// stdin path, or one whose size cannot be read, gives a large constant instead.
+// Heuristic: bytes on disk / `bytes_per_row`, with gzip counted at 4x its size. A stdin path, a path
+// read through DuckDB's FileSystem (ReadThroughFileSystem), or one whose size cannot be read gives a
+// large constant instead.
 unique_ptr<NodeStatistics> EstimateFileScanCardinality(const std::vector<std::string> &paths, idx_t bytes_per_row);
 
 // Expand a glob pattern into a sorted list of file paths

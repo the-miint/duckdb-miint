@@ -6,6 +6,7 @@
 // released, which keeps them testable alone, without threads.
 
 #include "rype_filter.hpp"
+#include "remote_file_helper.hpp"
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/parallel/interrupt.hpp"
@@ -99,6 +100,10 @@ struct RypeFilterTableFunction::Schedule {
 	idx_t group_rows = 0;
 	bool use_minimap2 = false;
 	std::string minimap2_path;
+	//! The two indexes where RYpe and minimap2 open them (ResolveToLocal), kept until ~Schedule
+	//! has freed them.
+	miint::ResolvedFileSet local_indexes;
+	std::string minimap2_local_path;
 	//! Threads that build the minimap2 index's hash tables as it loads.
 	int index_load_threads = 1;
 	//! Align jobs map at most this many units at once. 0 when minimap2 does not

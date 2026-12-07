@@ -69,7 +69,7 @@ The writer treats the NULL mate columns from a single-end read as single-end inp
 
 **Compression**
 
-Local gzip output uses BGZF (block gzip via HTSlib), which standard gzip tools can read. It uses DuckDB's thread count, does not change the record order (see "Threads, order and memory" below), supports block indexing, and runs about 10× faster than single-threaded gzip on multi-core hosts. Lower compression levels are faster and produce larger files. Remote targets use single-threaded gzip. `COMPRESSION_LEVEL` is available only for local gzip output.
+Local gzip output uses BGZF (block gzip via HTSlib), which standard gzip tools can read. It uses DuckDB's thread count, does not change the record order (see "Threads, order and memory" below), supports block indexing, and runs about 10× faster than single-threaded gzip on multi-core hosts. Lower compression levels are faster and produce larger files. Remote targets, and every target in WASM, use single-threaded gzip. `COMPRESSION_LEVEL` is available only for local gzip output, so not in WASM.
 
 **Single-end vs paired-end output:**
 
@@ -175,7 +175,7 @@ TO 'output.fasta' (FORMAT FASTA);
 
 **Compression**
 
-Local gzip output uses BGZF (block gzip via HTSlib), which standard gzip tools can read. It uses DuckDB's thread count, does not change the record order (see "Threads, order and memory" below), supports block indexing, and runs about 10× faster than single-threaded gzip on multi-core hosts. Lower compression levels are faster and produce larger files. Remote targets use single-threaded gzip. `COMPRESSION_LEVEL` is available only for local gzip output.
+Local gzip output uses BGZF (block gzip via HTSlib), which standard gzip tools can read. It uses DuckDB's thread count, does not change the record order (see "Threads, order and memory" below), supports block indexing, and runs about 10× faster than single-threaded gzip on multi-core hosts. Lower compression levels are faster and produce larger files. Remote targets, and every target in WASM, use single-threaded gzip. `COMPRESSION_LEVEL` is available only for local gzip output, so not in WASM.
 
 `LINE_WIDTH` wraps the sequence only. The last line may be shorter, and an exact multiple of the width adds no empty line.
 
