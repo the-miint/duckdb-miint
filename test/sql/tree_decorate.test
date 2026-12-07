@@ -545,8 +545,8 @@ a1	D1	P1_1	C1	O1	NULL	NULL	NULL	NULL
 b1	D1	P1_1	C1	O1	NULL	NULL	NULL	NULL
 b2	D1	P1_1	C1	O1	NULL	NULL	NULL	NULL
 
-# The round trip (DESIGN-tax2tree §14.7): written by COPY (FORMAT NEWICK) and read back with
-# read_newick, every tip keeps its lineage.
+# The round trip: written by COPY (FORMAT NEWICK) and read back with read_newick, every tip keeps
+# its lineage.
 statement ok
 COPY (SELECT * FROM inv_dec) TO '{TEST_DIR}/inv_dec.nwk' (FORMAT NEWICK);
 
@@ -811,6 +811,15 @@ SELECT count(*) FROM (
 ----
 52
 
+# cor_tree numbers nothing at the defaults, so a NULL unique_names is checked on inv, whose P1 is on
+# two nodes: it numbers both, as the default does.
+query IT
+SELECT node_index, label FROM tree_decorate('inv', 'inv_tax', unique_names := NULL) WHERE node_index IN (6, 13)
+ORDER BY node_index;
+----
+6	p__P1_1; c__C1; o__O1
+13	p__P1_2; c__C9; o__O9
+
 # Uniquing off leaves Bacillaceae_G on both nodes as it is.
 query IT
 SELECT node_index, label FROM tree_decorate('cor_tree', 'cor_tax', recover_polyphyletic := true, unique_names := false)
@@ -893,8 +902,8 @@ SELECT * FROM {fn}('cor_tree', 'cor_tax', unique_names := 'abc');
 endloop
 
 # =============================================================================
-# The stages on a BIGINT- or UUID-named tree: the same labels, diagnostics and lineages as on the
-# VARCHAR tree.
+# The stages on a BIGINT- or UUID-named tree: the same labels and diagnostics as on the VARCHAR
+# tree, and lineages that read the numbered names.
 # =============================================================================
 
 statement ok
@@ -949,8 +958,9 @@ endloop
 
 # =============================================================================
 # Recovery chooses between two or more forms of a name by the length of the path to each, so it
-# needs the branch_length of every edge on those paths. A NULL one, or a tree with no branch_length
-# column, is an error naming the nodes; with recovery off, or one form to choose, no length is read.
+# needs the branch_length of every edge on those paths. A NULL, NaN or infinite one, or a tree with
+# no branch_length column, is an error naming the nodes; with recovery off, or one form to choose,
+# no length is read.
 # =============================================================================
 
 statement ok
@@ -1020,6 +1030,23 @@ statement error
 SELECT * FROM tree_decorate('rl_null_shift', 'rl_tax', recover_polyphyletic := true);
 ----
 <REGEX>:.*tree_decorate: choosing a name for f__Foo at node 16 \(f__Foo_A or f__Foo_B\) needs the branch_length of node 25, which is NULL; .*
+
+# A NaN or infinite length is no length either.
+statement ok
+CREATE TABLE rl_nan AS SELECT * REPLACE (CASE WHEN node_index = 5 THEN 'nan'::DOUBLE ELSE branch_length END AS branch_length) FROM rl;
+
+statement ok
+CREATE TABLE rl_inf AS SELECT * REPLACE (CASE WHEN node_index = 5 THEN 'inf'::DOUBLE ELSE branch_length END AS branch_length) FROM rl;
+
+statement error
+SELECT * FROM tree_decorate('rl_nan', 'rl_tax', recover_polyphyletic := true);
+----
+<REGEX>:.*tree_decorate: choosing a name for f__Foo at node 2 \(f__Foo_A or f__Foo_B\) needs the branch_length of node 5, which is NaN; give it a length, or set recover_polyphyletic := false.*
+
+statement error
+SELECT * FROM tree_decorate('rl_inf', 'rl_tax', recover_polyphyletic := true);
+----
+<REGEX>:.*tree_decorate: choosing a name for f__Foo at node 2 \(f__Foo_A or f__Foo_B\) needs the branch_length of node 5, which is infinite; give it a length, or set recover_polyphyletic := false.*
 
 # Recovery off, as by default, reads no length.
 foreach tree rl_null rl_bare

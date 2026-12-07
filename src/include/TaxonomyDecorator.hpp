@@ -378,7 +378,7 @@ enum class LabelConflict {
 struct LabelRemoval {
 	static constexpr uint32_t kNone = UINT32_MAX;
 	uint32_t node;
-	// The label as it was.
+	// The label as it was, never empty.
 	NodeLabel label;
 	size_t rank;
 	LabelConflict conflict;

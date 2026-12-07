@@ -4,7 +4,7 @@
 <!-- manual:description -->
 The node each taxonomy name was placed on when decorating a tree, with its F-measure and the counts behind it.
 
-Placement puts each name on the node with the best F-measure among those that can take it (see "The stages" under [Decorate with a taxonomy](#decorate-with-a-taxonomy)). This function runs the same decoration as [`tree_decorate`](#decorate-with-a-taxonomy), with the same parameters, and returns each placed name with its score: tax2tree's `-fmeasures` output. A score near 1 means the node holds nearly all of the name's tips and few others.
+Placement puts each name on the node with the best F-measure among those that can take it (see "The stages" under [Decorate with a taxonomy](#decorate-with-a-taxonomy)). This function runs the same decoration as [`tree_decorate`](#decorate-with-a-taxonomy), with the same parameters, and returns each placed name with its score and the counts behind it: what tax2tree writes to its `-fmeasures` file, which holds each name's score alone. A score near 1 means the node holds nearly all of the name's tips and few others.
 
 **Function signature**:
 
@@ -15,7 +15,7 @@ Placement puts each name on the node with the best F-measure among those that ca
 SELECT rank, name, node_index, f1 FROM tree_decorate_scores('backbone', 'taxonomy') WHERE f1 < 0.9;
 ```
 
-**Parameters:** As [`tree_decorate`](#decorate-with-a-taxonomy)'s. `min_count` and `bad_name_tokens` change the scores; the other three act after placement and leave them as they are, but are taken, and checked, as `tree_decorate` takes them.
+**Parameters:** As [`tree_decorate`](#decorate-with-a-taxonomy)'s. Only the parameters that act before placement, `min_count` and `bad_name_tokens`, change the scores; those that act after it leave them as they are, but are taken, and checked, as `tree_decorate` takes them.
 
 **Output schema:** One row per placed name, by rank, then in the order the taxonomy first gives each name:
 

@@ -2592,8 +2592,8 @@ TEST_CASE("PartAt finds the part of a label at a rank", "[taxonomy_decorator]") 
 	CHECK(PartAt(std::as_const(label), kSpecies) == nullptr);
 	CHECK(PartAt(std::vector<LabelPart> {}, kDomain) == nullptr);
 	// The mutable form points into the label, so a stage can rewrite the name in place.
-	PartAt(label, kFamily)->name = "F2";
-	CHECK(label == Parts({{kFamily, "F2"}, {kGenus, "G"}}));
+	PartAt(label, kGenus)->name = "G2";
+	CHECK(label == Parts({{kFamily, "F"}, {kGenus, "G2"}}));
 	CHECK(PartAt(label, kSpecies) == nullptr);
 }
 

@@ -237,7 +237,8 @@ std::string RemovalConflict(const miint::LabelRemoval &removal, const miint::Tax
 
 // Recovery's error, a length missing on a path it measured (TaxonomyDecorator.hpp), as the SQL
 // functions word it: with the way around it, and, when the tree has no branch_length column, so
-// that every length reads as NULL, saying so.
+// that every length reads as NULL, saying so. It is the one error an input can cause there, so it
+// is told by its text, which names every node already; the SQL tests pin each wording.
 std::string RecoveryErrorReason(const char *message, bool has_branch_length) {
 	std::string reason = miint::ErrorReason(message, "RecoverPolyphyleticNames");
 	if (!StringUtil::StartsWith(reason, "choosing a name for ")) {
@@ -325,13 +326,14 @@ void AddInputDiagnostics(const miint::TaxonomyStore &store, const IndexedTreeRow
 // What the stages passed over or changed, in stage order: names placed nowhere, inversions, then
 // the names recovery replaced, the labels correction removed, the species binomial correction
 // rewrote and the names uniquing numbered.
-void AddStageDiagnostics(const miint::DecorateResult &result, const miint::CorrectedDecoration &corrected,
-                         const miint::TaxonomyStore &store, const TreeRows &rows, std::vector<DiagnosticRow> &out) {
-	for (const auto &name : result.assignment.NotPlaced()) {
+void AddStageDiagnostics(const miint::NameAssignment &assignment, const std::vector<miint::InvertedBackfill> &inverted,
+                         const miint::CorrectedDecoration &corrected, const miint::TaxonomyStore &store,
+                         const TreeRows &rows, std::vector<DiagnosticRow> &out) {
+	for (const auto &name : assignment.NotPlaced()) {
 		out.push_back({"name_not_placed", miint::kLineageRanks[name.rank].column, store.NameText(name.rank, name.name),
 		               std::nullopt, std::nullopt, NotPlacedDetail(name.reason)});
 	}
-	for (const auto &inv : result.inverted) {
+	for (const auto &inv : inverted) {
 		out.push_back({"inverted_rank_backfill", miint::kLineageRanks[inv.rank].column,
 		               store.NameText(inv.rank, inv.name), rows.node_ids[inv.node], std::nullopt,
 		               "its nearest named ancestor, node " + std::to_string(rows.node_ids[inv.ancestor]) +
@@ -388,7 +390,7 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 		throw InvalidInputException("%s: the tree '%s' cannot be decorated: %s", kFn, bind.tree, e.what());
 	}
 	const auto &indexed = index->Tree();
-	// Each function runs the correction stages, so the three agree, errors included.
+	// Each function runs the correction stages, so the three agree, the stages' errors included.
 	miint::CorrectedDecoration corrected;
 	try {
 		corrected = miint::CorrectDecoration(std::move(result->labels), store, indexed, bind.correction,
@@ -412,7 +414,7 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 		state->tree = std::move(rows);
 		break;
 	case DecorateOutput::kDiagnostics:
-		AddStageDiagnostics(*result, corrected, store, rows, state->diagnostics);
+		AddStageDiagnostics(result->assignment, result->inverted, corrected, store, rows, state->diagnostics);
 		break;
 	case DecorateOutput::kScores:
 		for (const auto &s : result->assignment.Scores()) {

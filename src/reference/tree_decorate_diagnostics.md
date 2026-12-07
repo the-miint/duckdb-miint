@@ -4,7 +4,7 @@
 <!-- manual:description -->
 What decorating a tree with a taxonomy passed over or changed, one row per event: lineages cut, ids on one side only, names placed nowhere, labels removed, names renamed.
 
-Decoration passes over parts of its inputs without an error: a lineage cut short by a bad name, a tip with no taxonomy, a name no clade holds. Its later stages change names: a label the taxonomy contradicts is removed, and names are recovered, rewritten or numbered. This function runs the same decoration as [`tree_decorate`](#decorate-with-a-taxonomy), with the same parameters, and returns each such event as a row instead of the tree. Given the same relations and parameters, it reports the run `tree_decorate` makes, and fails where `tree_decorate` fails.
+Decoration passes over parts of its inputs without an error: a lineage cut short by a bad name, a tip with no taxonomy, a name no clade holds. Its later stages change names: a label the taxonomy contradicts is removed, and names are recovered, rewritten or numbered. This function runs the same decoration as [`tree_decorate`](#decorate-with-a-taxonomy), with the same parameters, and returns each such event as a row instead of the tree. Given the same relations and parameters, it reports the run `tree_decorate` makes, and fails where decorating fails. It reads `branch_length` and `edge_id` only when recovery needs them, so with recovery off a value in either that `tree_decorate` cannot read is an error there alone.
 
 **Function signature**:
 

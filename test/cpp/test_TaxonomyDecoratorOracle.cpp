@@ -391,7 +391,9 @@ struct SqlExpected {
 	// to reach both.
 	size_t removed;
 	size_t numbered;
-	// Whether some path names a rank twice, which correction leaves none of.
+	// Whether some path names a rank twice in Decorate's labels, and whether it does in the labels
+	// correction leaves: the cases must reach the first, and correction must leave none.
+	bool decorated_repeats;
 	bool repeats;
 };
 
@@ -399,9 +401,19 @@ SqlExpected ExpectedFromStages(size_t trial, const TaxonomyCase &c, uint32_t min
 	TaxonomyStore store(c.rows);
 	const auto index = build_index(c, store);
 	auto result = Decorate(index, store, min_count);
+	// EmitLineages ignores a tip's label, as tree_lineages does.
+	std::vector<std::vector<LabelPart>> decorated(result.labels.size());
+	for (size_t v = 0; v < decorated.size(); v++) {
+		for (const auto &[rank, name] : result.labels[v]) {
+			decorated[v].push_back({rank, store.NameText(rank, name)});
+		}
+	}
+	const bool decorated_repeats =
+	    !EmitLineages(TreeIndex::Build(c.tree.parent, c.tree.length), decorated).repeats.empty();
 	// The defaults leave recovery off, so no length is read.
 	const auto corrected = CorrectDecoration(std::move(result.labels), store, index.Tree(), CorrectionOptions {});
-	SqlExpected out {trial, min_count, {}, {}, {}, corrected.removals.size(), corrected.numbered.size(), false};
+	SqlExpected out {
+	    trial, min_count, {}, {}, {}, corrected.removals.size(), corrected.numbered.size(), decorated_repeats, false};
 	for (const auto &s : result.assignment.Scores()) {
 		out.scores.push_back({kLineageRanks[s.rank].column, store.NameText(s.rank, s.name),
 		                      std::to_string(NodeId(s.node)),
@@ -447,7 +459,7 @@ TEST_CASE("tree_decorate, tree_decorate_scores and tree_lineages agree with the 
 	std::vector<TaxonomyCase> cases;
 	std::vector<SqlExpected> expected;
 	std::mt19937 rng(20261124);
-	size_t scored = 0, labeled = 0, removed = 0, numbered = 0, with_repeats = 0;
+	size_t scored = 0, labeled = 0, removed = 0, numbered = 0, decorated_with_repeats = 0, with_repeats = 0;
 	for (size_t trial = 0; trial < 40; trial++) {
 		const uint32_t n = std::uniform_int_distribution<uint32_t>(1, 50)(rng);
 		cases.push_back(random_taxonomy_case(rng, n));
@@ -458,15 +470,18 @@ TEST_CASE("tree_decorate, tree_decorate_scores and tree_lineages agree with the 
 			labeled += std::count_if(e.nodes.begin(), e.nodes.end(), [](const auto &row) { return row[4] != kNull; });
 			removed += e.removed;
 			numbered += e.numbered;
+			decorated_with_repeats += e.decorated_repeats;
 			with_repeats += e.repeats;
 		}
 	}
 	INFO("scored " << scored << ", labeled " << labeled << ", removed " << removed << ", numbered " << numbered
-	               << ", with repeats " << with_repeats << " of " << expected.size());
+	               << ", with repeats " << decorated_with_repeats << " decorated and " << with_repeats
+	               << " corrected, of " << expected.size());
 	CHECK(scored > 300);
 	CHECK(labeled > 300);
 	CHECK(removed > 0);
 	CHECK(numbered > 0);
+	CHECK(decorated_with_repeats > 0);
 	CHECK(with_repeats == 0);
 
 	duckdb::DuckDB db(nullptr);

@@ -326,12 +326,12 @@ SELECT node_index, label FROM tree_decorate('backbone', 'taxonomy') WHERE label 
 
 A NULL parameter takes its default.
 
-**Output schema:** The tree, every row, by ascending `node_index`: `node_index`, `name` (in the tree's type), `branch_length`, `edge_id` and `parent_index` as they were, `is_tip`, and `label` (VARCHAR) last. A tip keeps its name and has a NULL `label`. An internal node's `name` is `''` in a VARCHAR tree and NULL in a BIGINT or UUID tree, whatever the input held, and its `label` is its decoration, or NULL: its names in rank order, each after its rank's letter and two underscores, joined by `; ` (`c__Bacilli; o__Bacillales; f__Bacillaceae`). The result goes to [`tree_lineages`](#lineages-from-a-labeled-tree), [`tree_resolve_placement`](#resolve-placements), [`tree_promote_to_multifurcation`](#promote-to-multifurcation) and `COPY ... (FORMAT NEWICK)`, which writes each label as its node's name.
+**Output schema:** The tree, every row, by ascending `node_index`: `node_index`, `name` (in the tree's type), `branch_length`, `edge_id` and `parent_index` as they were, `is_tip`, and `label` (VARCHAR) last. A tip keeps its name and has a NULL `label`. An internal node's `name` is `''` in a VARCHAR tree and NULL in a BIGINT or UUID tree, whatever the input held, and its `label` is its decoration, or NULL: its names in rank order, each after its rank's letter and two underscores, joined by `; ` (`c__Bacilli; o__Bacillales; f__Bacillaceae`). The result is a tree like any other, for functions such as [`tree_lineages`](#lineages-from-a-labeled-tree), [`tree_resolve_placement`](#resolve-placements), [`tree_promote_to_multifurcation`](#promote-to-multifurcation) and `COPY ... (FORMAT NEWICK)`, which writes each label as its node's name.
 
 **The stages, in order:**
 
 1. **Cleaning.** Each lineage's names are checked (see "Error conditions"). A name containing a bad-name token is dropped with every rank below it, and a lineage left without a domain or a phylum is dropped whole. A tip whose lineage is dropped, or that has none, is uninformative: it counts toward no name, but still gets the names of the clades it sits in.
-2. **Placement.** A node is eligible for a name when it holds at least `min_count` of the name's tips and at least half of them. At each rank, a node picks the one name eligible there, and none when two are (it is not rank-safe at that rank); its picks are a run of ranks without a gap, from its shallowest pick down to the first rank it is not rank-safe at. Each name then goes to the node, among those that picked it, with the best F-measure, F1 = 2c / (total + m): c is the node's informative tips carrying the name, m the node's informative tips and total the tree's informative tips carrying the name. A tie goes to the node with fewer tips, then to the later one in postorder. A name placed nowhere is reported (`name_not_placed`).
+2. **Placement.** A node is eligible for a name when it holds at least `min_count` of the name's tips and at least half of them. At each rank, a node picks the one name eligible there, and none when two are (it is not rank-safe at that rank); its picks are a run of ranks without a gap, from its shallowest pick down to the first rank it is not rank-safe at. Each name then goes to the node, among those that picked it, with the best F-measure, F1 = 2c / (total + m): c is the node's informative tips carrying the name, m the node's informative tips and total the tree's informative tips carrying the name. A tie goes to the node with fewer tips, then to the later one in postorder (children by ascending `node_index`). A name placed nowhere is reported (`name_not_placed`).
 3. **Backfill.** Each node keeps its deepest placed name and takes the ranks from there up to its nearest named ancestor's rank from the taxonomy: a node named at genus below one named at order gets the family too. A node with no named ancestor, the root included, takes every rank up to the domain. A node placed at a rank its named ancestor already reaches past (an inversion) keeps its name, and is reported (`inverted_rank_backfill`).
 4. **Promotion.** A name moves up to the highest node whose named descendants all agree on it: when every nearest named descendant of a node holds the same shallowest name, the node takes it and they lose it. A name and its own polyphyletic form count as agreeing, and the form is kept: `g__Bacillus` and `g__Bacillus_A` give `g__Bacillus_A`. A node takes a name only when it is deeper than every rank the node's path from the root already holds, so a label never names a rank twice or out of order.
 5. **Recovery** (with `recover_polyphyletic := true`). A name takes a polyphyletic form of itself that a nearby label holds: `f__Bacillaceae` beside a clade labeled `f__Bacillaceae_G` becomes `f__Bacillaceae_G`. The labels looked at are the nearest labeled descendants of the node's nearest labeled ancestor (of the root when it has none), outside the node's own clade. With two or more different forms there, the name takes the one on the nearest node by path length (the sum of `branch_length` on the path), then the first by name. The root never changes. Each change is reported (`name_recovered`).
@@ -352,15 +352,15 @@ A NULL parameter takes its default.
 **Differences from tax2tree.**
 
 - A name with a bad-name token drops every rank below it too, so a lineage never has a gap; tax2tree drops only that rank. `incertae sedis` is a bad name by default, and the list is a parameter.
-- A taxonomy with a gap, a name under two parents, a repeated `feature_id` or a value that is not a bare name is an error naming [`taxonomy_violations`](insdc_ncbi.md#check-a-taxonomy-taxonomy_violations), which lists every problem; tax2tree keeps the last parent it read for such a name.
+- A taxonomy with a gap, a name under two parents, a repeated `feature_id` or a value that is not a bare name is an error naming [`taxonomy_violations`](insdc_ncbi.md#check-a-taxonomy-taxonomy_violations), which lists every problem; tax2tree backfills such a name with one of its parents, which one depending on the order of the rows.
 - F-measures are compared exactly; tax2tree compares floating-point values, which can split an exact tie.
 - The strain rank uses `min_count` 1; tax2tree has no strain rank of its own.
 - A node with no named ancestor, the root included, takes every rank up to the domain; tax2tree leaves it only its deepest name.
-- A node at an inverted rank keeps its name; tax2tree clears it.
+- A node at an inverted rank keeps its name; tax2tree clears it, unless the name is a domain.
 - Promotion merges a name only with its own forms (`Baci` and `Bacillus_A` are two names), and never puts a name above a deeper one on the path; tax2tree matches names by substring, and can write a label out of rank order (`s__Z; g__Y`).
 - Recovery never changes the root, measures paths only to choose between two or more different forms, and a missing length on such a path is an error; tax2tree fails on a root holding a name with a form elsewhere, measures every candidate, and fails on any missing length.
 - Correction compares rank by rank, the root's label included, against the path as corrected above the node, and counts a missing name or a rank held twice as a conflict; tax2tree compares by position and leaves out the root's label, which deletes valid labels on any path that does not start at the domain, and compares every node with the paths as they were before any removal, so a label can survive below a removed one and its tips get a lineage with a gap.
-- A suffix is read at the end of a name only, and every name parses: `g__Candidatus_Foo` has none, and `g__[Eubacterium]` is a name; tax2tree cuts a name at its first underscore and fails on one it cannot read.
+- A suffix is read at the end of a name only, and every name parses: `g__Candidatus_Foo` has none, and `g__[Eubacterium]` is a name; tax2tree's correction cuts a name at its first underscore and fails on one it cannot read, and its promotion and binomial correction cut it at the last underscore followed by a capital, wherever that falls (`g__Candidatus_Foo` is a form of `g__Candidatus`).
 - Binomial correction runs before uniquing, reads the genus on the node's own label too, compares bases exactly, skips a species with no space and includes the root; tax2tree numbers first (so a number can land inside a binomial, `s__Bacillus_A_12 subtilis`), reads ancestors only, matches bases by substring, fails on a species with no space and skips the root. It is on by default here.
 - Uniquing numbers 1, 2, ... in preorder and skips a number that would make a name already used; tax2tree appends each node's id, which depends on how the tree is numbered.
 - Each tip's lineage has NULL where no label names a rank; tax2tree writes `x__`. See [`tree_lineages`](#lineages-from-a-labeled-tree).
@@ -391,7 +391,7 @@ COPY (SELECT * FROM tree_decorate('backbone', 'taxonomy')) TO 'decorated.nwk' (F
 - A tip has a NULL or empty name, or a tip name is on two tips.
 - A taxonomy row has a NULL `feature_id`. The taxonomy has problems: an empty `feature_id` or one on two rows, a value that is empty, has whitespace at either end, starts with a rank prefix such as `p__` or contains `;`, a NULL rank above a set one, or a name under two parents. The error lists the first 10 and names `taxonomy_violations`, which returns every one.
 - `min_count` is below 1; a bad-name token is NULL or empty; a parameter is not of its type.
-- With `recover_polyphyletic := true`, a path recovery measures has an edge whose `branch_length` is NULL, NaN or infinite, or the tree has no `branch_length` column. The error names the node, the name, its forms and the node whose edge has no length.
+- With `recover_polyphyletic := true`, a path recovery measures to choose between two or more forms has an edge whose `branch_length` is NULL, NaN or infinite, or the tree has no `branch_length` column to measure it with. The error names the node, the name, its forms and the node whose edge has no length.
 <!-- END REFERENCE: tree_decorate -->
 
 <!-- BEGIN REFERENCE: tree_decorate_diagnostics -->
@@ -399,7 +399,7 @@ COPY (SELECT * FROM tree_decorate('backbone', 'taxonomy')) TO 'decorated.nwk' (F
 
 What decorating a tree with a taxonomy passed over or changed, one row per event: lineages cut, ids on one side only, names placed nowhere, labels removed, names renamed.
 
-Decoration passes over parts of its inputs without an error: a lineage cut short by a bad name, a tip with no taxonomy, a name no clade holds. Its later stages change names: a label the taxonomy contradicts is removed, and names are recovered, rewritten or numbered. This function runs the same decoration as [`tree_decorate`](#decorate-with-a-taxonomy), with the same parameters, and returns each such event as a row instead of the tree. Given the same relations and parameters, it reports the run `tree_decorate` makes, and fails where `tree_decorate` fails.
+Decoration passes over parts of its inputs without an error: a lineage cut short by a bad name, a tip with no taxonomy, a name no clade holds. Its later stages change names: a label the taxonomy contradicts is removed, and names are recovered, rewritten or numbered. This function runs the same decoration as [`tree_decorate`](#decorate-with-a-taxonomy), with the same parameters, and returns each such event as a row instead of the tree. Given the same relations and parameters, it reports the run `tree_decorate` makes, and fails where decorating fails. It reads `branch_length` and `edge_id` only when recovery needs them, so with recovery off a value in either that `tree_decorate` cannot read is an error there alone.
 
 **Function signature**:
 
@@ -453,7 +453,7 @@ SELECT feature_id FROM tree_decorate_diagnostics('backbone', 'taxonomy') WHERE k
 
 The node each taxonomy name was placed on when decorating a tree, with its F-measure and the counts behind it.
 
-Placement puts each name on the node with the best F-measure among those that can take it (see "The stages" under [Decorate with a taxonomy](#decorate-with-a-taxonomy)). This function runs the same decoration as [`tree_decorate`](#decorate-with-a-taxonomy), with the same parameters, and returns each placed name with its score: tax2tree's `-fmeasures` output. A score near 1 means the node holds nearly all of the name's tips and few others.
+Placement puts each name on the node with the best F-measure among those that can take it (see "The stages" under [Decorate with a taxonomy](#decorate-with-a-taxonomy)). This function runs the same decoration as [`tree_decorate`](#decorate-with-a-taxonomy), with the same parameters, and returns each placed name with its score and the counts behind it: what tax2tree writes to its `-fmeasures` file, which holds each name's score alone. A score near 1 means the node holds nearly all of the name's tips and few others.
 
 **Function signature**:
 
@@ -463,7 +463,7 @@ Placement puts each name on the node with the best F-measure among those that ca
 SELECT rank, name, node_index, f1 FROM tree_decorate_scores('backbone', 'taxonomy') WHERE f1 < 0.9;
 ```
 
-**Parameters:** As [`tree_decorate`](#decorate-with-a-taxonomy)'s. `min_count` and `bad_name_tokens` change the scores; the other three act after placement and leave them as they are, but are taken, and checked, as `tree_decorate` takes them.
+**Parameters:** As [`tree_decorate`](#decorate-with-a-taxonomy)'s. Only the parameters that act before placement, `min_count` and `bad_name_tokens`, change the scores; those that act after it leave them as they are, but are taken, and checked, as `tree_decorate` takes them.
 
 **Output schema:** One row per placed name, by rank, then in the order the taxonomy first gives each name:
 
@@ -493,7 +493,7 @@ WHERE rank = 'genus' AND clade_count < informative_tip_count;
 
 Each tip's lineage, in the shared lineage schema's eight rank columns, read from the taxonomy labels on the internal nodes above it.
 
-A decorated tree carries its taxonomy as labels on internal nodes (`f__Bacillaceae; g__Bacillus`), and each tip's lineage is every name on its path from the root. This function reads those labels and returns one lineage per tip, in the [shared lineage schema](insdc_ncbi.md#look-up-lineages-online-read_ncbi_lineage), so it can be joined, written or checked as any taxonomy can. It reads [`tree_decorate`](#decorate-with-a-taxonomy)'s output, a tree after [`tree_resolve_placement`](#resolve-placements) and [`tree_promote_to_multifurcation`](#promote-to-multifurcation), and a tree labeled by another tool, such as tax2tree, read with [`read_newick`](reading.md#newick). It takes no taxonomy: a lineage has only the names its path's labels give.
+A decorated tree carries its taxonomy as labels on internal nodes (`f__Bacillaceae; g__Bacillus`), and each tip's lineage is every name on its path from the root. This function reads those labels and returns one lineage per tip, in the [shared lineage schema](insdc_ncbi.md#look-up-lineages-online-read_ncbi_lineage), so it can be joined, written or checked as any taxonomy can. It reads any labeled tree, such as [`tree_decorate`](#decorate-with-a-taxonomy)'s output, a tree after [`tree_resolve_placement`](#resolve-placements) and [`tree_promote_to_multifurcation`](#promote-to-multifurcation), and a tree labeled by another tool, such as tax2tree, read with [`read_newick`](reading.md#newick). It takes no taxonomy: a lineage has only the names its path's labels give.
 
 **Function signature**:
 
