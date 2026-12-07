@@ -192,7 +192,8 @@ void Digitize(std::string_view sequence, const ESL_ALPHABET *abc, ESL_SQ *sq) {
 // duplicate of another domain's alignment (HMMER's bug h74) is left out, as
 // p7_tophits_Threshold() leaves it out of HMMER's reports, and the count and
 // numbering are of the rest.
-void AppendRows(const P7_PIPELINE &pli, const P7_HIT &hit, size_t model, std::vector<DomainHit> &hits) {
+void AppendRows(const P7_PIPELINE &pli, const P7_HIT &hit, size_t model, uint64_t sequence,
+                std::vector<DomainHit> &hits) {
 	std::vector<int> domains;
 	for (int d = 0; d < hit.ndom; d++) {
 		if (!p7_hit_IsDuplicateDomain(&hit, d)) {
@@ -203,6 +204,7 @@ void AppendRows(const P7_PIPELINE &pli, const P7_HIT &hit, size_t model, std::ve
 		const P7_DOMAIN &dom = hit.dcl[domains[i]];
 		DomainHit row;
 		row.model = model;
+		row.sequence = sequence;
 		// The values as hmmsearch's --tblout and --domtblout compute them
 		// (p7_tophits_TabularTargets(), _TabularDomains()), with each interval's
 		// stop one past HMMER's.
@@ -400,7 +402,11 @@ Searcher::Searcher(Searcher &&other) noexcept = default;
 Searcher &Searcher::operator=(Searcher &&other) noexcept = default;
 Searcher::~Searcher() = default;
 
-void Searcher::Search(std::string_view sequence, std::vector<DomainHit> &hits) {
+void SearchModels::Threshold(uint64_t, std::vector<DomainHit> &) const {
+	throw std::logic_error("SearchModels::Threshold: not implemented");
+}
+
+void Searcher::Search(std::string_view sequence, uint64_t index, std::vector<DomainHit> &hits) {
 	if (parts->profiles.empty()) {
 		return;
 	}
@@ -449,7 +455,7 @@ void Searcher::Search(std::string_view sequence, std::vector<DomainHit> &hits) {
 				}
 			}
 			if (hit->flags & p7_IS_REPORTED) {
-				AppendRows(*pli, *hit, m, hits);
+				AppendRows(*pli, *hit, m, index, hits);
 			}
 		}
 	}

@@ -7,7 +7,8 @@
 // hmmsearch's pipeline, for the tutorial's searches: each pair by default and once
 // per setting, with the hmmsearch options the setting stands for
 // (data/hmmer/make_hmmsearch_expected.sh). A search here runs on the same models,
-// read by ParseProfile and built by BuildModel, and on the same sequences.
+// read by ParseProfile and built by BuildModel, and on the same sequences, and is
+// thresholded once every sequence is searched, as hmmsearch finishes a search.
 //
 // Reals are compared within 4 units in the last place of a FLOAT, at a magnitude of
 // at least 1: HMMER computes its scores in float, and a platform's libm can round a
@@ -136,10 +137,12 @@ std::string Text(const DomainHit &h) {
 		std::snprintf(c_evalue, sizeof(c_evalue), "%a", *h.domain_c_evalue);
 	}
 	char text[1024];
-	std::snprintf(text, sizeof(text), "%zu %a %a %a %a %a %d %d %d %a %a %a %a %a %s %a %lld %lld %lld %lld %lld %lld",
-	              h.model, h.sequence_bit_score, h.sequence_bias, h.sequence_log_pvalue, h.sequence_pvalue,
-	              h.sequence_evalue, h.sequence_included ? 1 : 0, h.domain_count, h.domain_index, h.domain_bit_score,
-	              h.domain_bias, h.domain_log_pvalue, h.domain_pvalue, h.domain_i_evalue, c_evalue,
+	std::snprintf(text, sizeof(text),
+	              "%zu %llu %a %a %a %a %a %d %d %d %a %a %a %a %a %s %d %d %a %lld %lld %lld %lld %lld %lld", h.model,
+	              static_cast<unsigned long long>(h.sequence), h.sequence_bit_score, h.sequence_bias,
+	              h.sequence_log_pvalue, h.sequence_pvalue, h.sequence_evalue, h.sequence_included ? 1 : 0,
+	              h.domain_count, h.domain_index, h.domain_bit_score, h.domain_bias, h.domain_log_pvalue,
+	              h.domain_pvalue, h.domain_i_evalue, c_evalue, h.domain_reported ? 1 : 0, h.domain_included ? 1 : 0,
 	              h.domain_mean_posterior, static_cast<long long>(h.hmm_start), static_cast<long long>(h.hmm_stop),
 	              static_cast<long long>(h.position), static_cast<long long>(h.stop_position),
 	              static_cast<long long>(h.envelope_position), static_cast<long long>(h.envelope_stop_position));
@@ -239,7 +242,7 @@ bool NearLog(double actual, double expected) {
 
 // "" when <hit> holds the oracle's <expected> values; otherwise the first field
 // that differs.
-std::string Difference(const DomainHit &hit, const OracleRow &expected, bool with_domain_z) {
+std::string Difference(const DomainHit &hit, const OracleRow &expected) {
 	const auto real = [&](const char *field, double actual, bool (*near)(double, double)) -> std::string {
 		const double e = Real(expected, field);
 		if (near(actual, e)) {
@@ -276,28 +279,32 @@ std::string Difference(const DomainHit &hit, const OracleRow &expected, bool wit
 	    !(d = integer("envelope_stop_position", hit.envelope_stop_position)).empty()) {
 		return d;
 	}
-	if (with_domain_z != hit.domain_c_evalue.has_value()) {
-		return with_domain_z ? "domain_c_evalue: NULL, expected a value" : "domain_c_evalue: a value, expected NULL";
+	if (!hit.domain_c_evalue) {
+		return "domain_c_evalue: NULL, expected a value";
 	}
-	if (with_domain_z) {
-		return real("domain_c_evalue", *hit.domain_c_evalue, NearLog);
+	if (!(d = real("domain_c_evalue", *hit.domain_c_evalue, NearLog)).empty() ||
+	    !(d = integer("hmmer_domain_reported", hit.domain_reported ? 1 : 0)).empty() ||
+	    !(d = integer("hmmer_domain_included", hit.domain_included ? 1 : 0)).empty()) {
+		return d;
 	}
 	return "";
 }
 
-// A search's rows, by model name, read_id and domain index.
+// A search's rows, by model name, read_id and domain index: every sequence
+// searched, then the search thresholded.
 using Key = std::tuple<std::string, std::string, int32_t>;
 
 std::map<Key, DomainHit> SearchAll(const SearchModels &models, const std::vector<Sequence> &sequences) {
 	Searcher searcher(models);
+	std::vector<DomainHit> hits;
+	for (uint64_t s = 0; s < sequences.size(); s++) {
+		searcher.Search(sequences[s].residues, s, hits);
+	}
+	models.Threshold(sequences.size(), hits);
 	std::map<Key, DomainHit> rows;
-	for (const auto &sequence : sequences) {
-		std::vector<DomainHit> hits;
-		searcher.Search(sequence.residues, hits);
-		for (const auto &hit : hits) {
-			const Key key {models.Name(hit.model), sequence.name, hit.domain_index};
-			REQUIRE(rows.emplace(key, hit).second);
-		}
+	for (const auto &hit : hits) {
+		const Key key {models.Name(hit.model), sequences[hit.sequence].name, hit.domain_index};
+		REQUIRE(rows.emplace(key, hit).second);
 	}
 	return rows;
 }
@@ -305,7 +312,7 @@ std::map<Key, DomainHit> SearchAll(const SearchModels &models, const std::vector
 // <actual> holds the oracle's rows for <runs> (each a pair and a run name), and
 // no others.
 void CheckOracleRows(const std::map<Key, DomainHit> &actual,
-                     const std::vector<std::pair<std::string, std::string>> &runs, bool with_domain_z) {
+                     const std::vector<std::pair<std::string, std::string>> &runs) {
 	std::map<Key, const OracleRow *> expected;
 	for (const auto &row : OracleRows()) {
 		for (const auto &run : runs) {
@@ -323,7 +330,7 @@ void CheckOracleRows(const std::map<Key, DomainHit> &actual,
 			FAIL_CHECK("missing");
 			continue;
 		}
-		CHECK(Difference(found->second, *e.second, with_domain_z) == "");
+		CHECK(Difference(found->second, *e.second) == "");
 	}
 	for (const auto &a : actual) {
 		INFO(std::get<0>(a.first) << " " << std::get<1>(a.first) << " domain " << std::get<2>(a.first));
@@ -332,10 +339,10 @@ void CheckOracleRows(const std::map<Key, DomainHit> &actual,
 }
 
 // A run's hmmsearch options, as data/hmmer/make_hmmsearch_expected.sh gives
-// them, made into settings; <z> is the number of sequences, unless -Z is given.
-SearchOptions OptionsOf(const std::string &hmmer_options, double z) {
+// them, made into settings. Without -Z, Z is left to the search, as hmmsearch
+// leaves it.
+SearchOptions OptionsOf(const std::string &hmmer_options) {
 	SearchOptions options;
-	options.z = z;
 	std::istringstream in(hmmer_options);
 	std::string flag;
 	const auto value = [&in]() {
@@ -498,13 +505,13 @@ TEST_CASE("HMMER search - an empty sequence, or a character outside the alphabet
 	const SearchModels models(Models({SmallModel("small", "DNA")}), WithZ(1));
 	Searcher searcher(models);
 	std::vector<DomainHit> hits;
-	ExpectThrows<SequenceError>([&] { searcher.Search("", hits); }, "is empty");
-	ExpectThrows<SequenceError>([&] { searcher.Search("ACG1T", hits); },
+	ExpectThrows<SequenceError>([&] { searcher.Search("", 0, hits); }, "is empty");
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACG1T", 0, hits); },
 	                            "has '1' at position 4, not a residue of alphabet DNA");
 	// Easel's alphabet takes either case, and DNA's ambiguity codes.
-	CHECK_NOTHROW(searcher.Search("acgtNRY", hits));
+	CHECK_NOTHROW(searcher.Search("acgtNRY", 0, hits));
 	// An amino acid isn't a nucleotide.
-	ExpectThrows<SequenceError>([&] { searcher.Search("ACGTE", hits); },
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACGTE", 0, hits); },
 	                            "has 'E' at position 5, not a residue of alphabet DNA");
 }
 
@@ -518,21 +525,21 @@ TEST_CASE("HMMER search - a sequence takes the characters hmmsearch's FASTA read
 	// The gap synonyms '.' and '_', the nonresidue '*' and the missing-data '~'.
 	for (const char *sequence : {"AC.GT", "AC_GT", "AC*GT", "AC~GT", "ACGT*"}) {
 		INFO(sequence);
-		CHECK_NOTHROW(searcher.Search(sequence, hits));
+		CHECK_NOTHROW(searcher.Search(sequence, 0, hits));
 	}
 	// The gap itself, which the reader refuses.
-	ExpectThrows<SequenceError>([&] { searcher.Search("ACG-T", hits); },
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACG-T", 0, hits); },
 	                            "has '-' at position 4, not a residue of alphabet DNA");
-	ExpectThrows<SequenceError>([&] { searcher.Search("ACG T", hits); },
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACG T", 0, hits); },
 	                            "has ' ' at position 4, not a residue of alphabet DNA");
-	ExpectThrows<SequenceError>([&] { searcher.Search("ACG\tT", hits); },
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACG\tT", 0, hits); },
 	                            "has byte 0x09 at position 4, not a residue of alphabet DNA");
-	ExpectThrows<SequenceError>([&] { searcher.Search("ACGT\r", hits); },
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACGT\r", 0, hits); },
 	                            "has byte 0x0D at position 5, not a residue of alphabet DNA");
-	ExpectThrows<SequenceError>([&] { searcher.Search("ACGT\n", hits); },
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACGT\n", 0, hits); },
 	                            "has byte 0x0A at position 5, not a residue of alphabet DNA");
 	// A byte outside ASCII: the first of UTF-8's e acute.
-	ExpectThrows<SequenceError>([&] { searcher.Search("ACG\xc3\xa9T", hits); },
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACG\xc3\xa9T", 0, hits); },
 	                            "has byte 0xC3 at position 4, not a residue of alphabet DNA");
 }
 
@@ -541,8 +548,8 @@ TEST_CASE("HMMER search - a sequence of at most 100000 residues is searched, as 
 	const SearchModels models(Models({SmallModel("small", "DNA")}), WithZ(1));
 	Searcher searcher(models);
 	std::vector<DomainHit> hits;
-	CHECK_NOTHROW(searcher.Search(std::string(100000, 'A'), hits));
-	ExpectThrows<SequenceError>([&] { searcher.Search(std::string(100001, 'A'), hits); },
+	CHECK_NOTHROW(searcher.Search(std::string(100000, 'A'), 0, hits));
+	ExpectThrows<SequenceError>([&] { searcher.Search(std::string(100001, 'A'), 0, hits); },
 	                            "has 100001 residues; HMMER's search takes at most 100000");
 }
 
@@ -580,7 +587,7 @@ TEST_CASE("HMMER search - with no models, a search returns nothing", "[hmmer]") 
 	CHECK(models.Size() == 0);
 	Searcher searcher(models);
 	std::vector<DomainHit> hits;
-	searcher.Search("ACGT", hits);
+	searcher.Search("ACGT", 0, hits);
 	CHECK(hits.empty());
 }
 
@@ -643,7 +650,7 @@ TEST_CASE("HMMER search - each setting gives HMMER's rows for its option", "[hmm
 		const Pair &pair = std::get<0>(run);
 		INFO(pair.name << " " << std::get<1>(run) << " (" << std::get<2>(run) << ")");
 		const std::vector<Sequence> sequences = ReadFasta("data/hmmer/" + pair.sequences + ".fa");
-		const SearchOptions options = OptionsOf(std::get<2>(run), static_cast<double>(sequences.size()));
+		const SearchOptions options = OptionsOf(std::get<2>(run));
 		std::vector<Model> models;
 		models.push_back(FixtureModel(pair.model));
 		if (pair.model == "globins4" && options.cutoff != Cutoff::NONE) {
@@ -662,7 +669,7 @@ TEST_CASE("HMMER search - each setting gives HMMER's rows for its option", "[hmm
 			const SearchModels search(std::move(models), options);
 			const auto actual = SearchAll(search, sequences);
 			rows += actual.size();
-			CheckOracleRows(actual, {{pair.name, std::get<1>(run)}}, options.domain_z.has_value());
+			CheckOracleRows(actual, {{pair.name, std::get<1>(run)}});
 		} catch (const std::exception &e) {
 			FAIL_CHECK("the search threw: " << e.what());
 		}
@@ -684,7 +691,7 @@ TEST_CASE("HMMER search - two models in one search: each gives HMMER's rows", "[
 	CHECK(Describe(search.Name(1)) == "Pkinase");
 	CHECK(Describe(search.Accession(1)) == "PF00069.17");
 	CheckOracleRows(SearchAll(search, ReadFasta("data/hmmer/7LESS_DROME.fa")),
-	                {{"fn3-7LESS_DROME", "default"}, {"Pkinase-7LESS_DROME", "default"}}, false);
+	                {{"fn3-7LESS_DROME", "default"}, {"Pkinase-7LESS_DROME", "default"}});
 }
 
 // Each model's own cutoffs in one search: fn3, a copy of fn3 whose gathering cutoffs are
@@ -705,7 +712,7 @@ TEST_CASE("HMMER search - each model in one search has its own cutoffs", "[hmmer
 	options.cutoff = Cutoff::GATHERING;
 	const SearchModels search(std::move(models), options);
 	CheckOracleRows(SearchAll(search, ReadFasta("data/hmmer/7LESS_DROME.fa")),
-	                {{"fn3-7LESS_DROME", "cutoff_gathering"}, {"Pkinase-7LESS_DROME", "cutoff_gathering"}}, false);
+	                {{"fn3-7LESS_DROME", "cutoff_gathering"}, {"Pkinase-7LESS_DROME", "cutoff_gathering"}});
 }
 
 TEST_CASE("HMMER search - a model without an accession has none", "[hmmer]") {
@@ -733,12 +740,13 @@ TEST_CASE("HMMER search - a searcher reused gives each sequence what a fresh one
 
 	Searcher reused(search);
 	size_t hits_seen = 0;
-	for (const auto &sequence : sequences) {
+	for (uint64_t s = 0; s < sequences.size(); s++) {
+		const Sequence &sequence = sequences[s];
 		INFO(sequence.name);
 		std::vector<DomainHit> again;
-		reused.Search(sequence.residues, again);
+		reused.Search(sequence.residues, s, again);
 		std::vector<DomainHit> fresh;
-		Searcher(search).Search(sequence.residues, fresh);
+		Searcher(search).Search(sequence.residues, s, fresh);
 		std::vector<std::string> again_text, fresh_text;
 		for (const auto &hit : again) {
 			again_text.push_back(Text(hit));
@@ -767,11 +775,11 @@ TEST_CASE("HMMER search - searchers on several threads at once agree", "[hmmer]"
 	const auto search_all = [&](std::vector<std::string> &out, std::string &error) {
 		try {
 			Searcher searcher(search);
-			for (const auto &sequence : sequences) {
+			for (uint64_t s = 0; s < sequences.size(); s++) {
 				std::vector<DomainHit> hits;
-				searcher.Search(sequence.residues, hits);
+				searcher.Search(sequences[s].residues, s, hits);
 				for (const auto &hit : hits) {
-					out.push_back(sequence.name + " " + Text(hit));
+					out.push_back(sequences[s].name + " " + Text(hit));
 				}
 			}
 		} catch (const std::exception &e) {

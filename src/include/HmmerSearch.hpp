@@ -25,8 +25,8 @@ enum class Cutoff { NONE, GATHERING, TRUSTED, NOISE };
 // options table); one that is set was given, which matters for the options
 // that exclude each other, as HMMER's do.
 struct SearchOptions {
-	std::optional<double> z;                     // -Z. A search needs it: the caller sets the number of sequences
-	std::optional<double> domain_z;              // --domZ: domain_c_evalue is NULL without it
+	std::optional<double> z;                     // -Z; without it, the number of sequences searched
+	std::optional<double> domain_z;              // --domZ; without it, the sequences a model reports
 	std::optional<int64_t> seed;                 // --seed, 42
 	std::optional<double> max_evalue;            // -E, 10
 	std::optional<double> min_bit_score;         // -T
@@ -62,8 +62,12 @@ void CheckSearchOptions(const SearchOptions &options);
 // 1-based and half-open; hmm_ marks one on the model, the rest are on the
 // sequence. A domain whose alignment duplicates another's (HMMER's bug h74),
 // which HMMER leaves out of its reports, has no row.
+//
+// Searcher::Search gives the rows of each hit HMMER keeps; SearchModels::
+// Threshold then sets the values that depend on Z and domZ, and the flags.
 struct DomainHit {
-	size_t model; // the model's index in its SearchModels
+	size_t model;      // the model's index in its SearchModels
+	uint64_t sequence; // the caller's index for the sequence, given to Search
 	double sequence_bit_score;
 	double sequence_bias;
 	double sequence_log_pvalue; // natural log
@@ -77,7 +81,9 @@ struct DomainHit {
 	double domain_log_pvalue;
 	double domain_pvalue;
 	double domain_i_evalue;                // the P-value times Z
-	std::optional<double> domain_c_evalue; // the P-value times domain_z, when it is given
+	std::optional<double> domain_c_evalue; // the P-value times domZ
+	bool domain_reported = false;          // as HMMER reports it (--domE, or the model's domain cutoff)
+	bool domain_included = false;          // as HMMER includes it (--incdomE, or the model's domain cutoff)
 	double domain_mean_posterior;
 	int64_t hmm_start;
 	int64_t hmm_stop;
@@ -99,7 +105,7 @@ void CheckModels(const std::vector<Model> &models, const SearchOptions &options)
 // with the settings checked and applied.
 class SearchModels {
 public:
-	// Throws what CheckModels throws. options.z must be set.
+	// Throws what CheckModels throws.
 	SearchModels(std::vector<Model> models, const SearchOptions &options);
 	SearchModels(SearchModels &&other) noexcept;
 	SearchModels &operator=(SearchModels &&other) noexcept;
@@ -108,6 +114,14 @@ public:
 	size_t Size() const;
 	const char *Name(size_t model) const;
 	const char *Accession(size_t model) const; // nullptr when the model has none
+
+	// Once every sequence has been searched, as hmmsearch's
+	// p7_tophits_Threshold() finishes a search: with Z (options.z, or
+	// <sequences_searched>), sets each row's E-values and its sequence's flags,
+	// removes the rows of each sequence a model doesn't report, and with domZ
+	// (options.domain_z, or the sequences the model reports) sets each domain's
+	// c-Evalue and flags. <hits> are every Searcher's rows for the search.
+	void Threshold(uint64_t sequences_searched, std::vector<DomainHit> &hits) const;
 
 private:
 	struct Parts; // defined in HmmerSearch.cpp
@@ -140,12 +154,13 @@ public:
 	Searcher &operator=(Searcher &&other) noexcept;
 	~Searcher();
 
-	// Searches one sequence against every model. Appends a DomainHit for each
-	// domain of each model that reports the sequence, model by model, in HMMER's
-	// order of the domains. Throws SequenceError for a sequence it can't take,
-	// std::bad_alloc when HMMER runs out of memory, and std::runtime_error when
-	// HMMER's search fails otherwise. With no models, it does nothing.
-	void Search(std::string_view sequence, std::vector<DomainHit> &hits);
+	// Searches one sequence, the caller's <index>, against every model. Appends
+	// a DomainHit for each domain of each hit HMMER keeps for it, model by
+	// model, in HMMER's order of the domains; SearchModels::Threshold finishes
+	// them. Throws SequenceError for a sequence it can't take, std::bad_alloc
+	// when HMMER runs out of memory, and std::runtime_error when HMMER's search
+	// fails otherwise. With no models, it does nothing.
+	void Search(std::string_view sequence, uint64_t index, std::vector<DomainHit> &hits);
 
 private:
 	struct Parts; // defined in HmmerSearch.cpp

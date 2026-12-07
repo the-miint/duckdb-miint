@@ -509,7 +509,7 @@ void SearchSequencesHmmsearchTableFunction::Execute(ClientContext &context, Tabl
 				                            FN, lstate.batch.read_ids[s]);
 			}
 			try {
-				lstate.searcher->Search(lstate.batch.sequences1[s], lstate.hits);
+				lstate.searcher->Search(lstate.batch.sequences1[s], s, lstate.hits);
 			} catch (const miint::hmmer::SequenceError &e) {
 				throw InvalidInputException("%s: sequence '%s' %s", FN, lstate.batch.read_ids[s], e.what());
 			} catch (const std::runtime_error &e) {

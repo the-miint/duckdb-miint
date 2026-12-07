@@ -61,10 +61,10 @@ CREATE MACRO near_log(actual, expected) AS
 
 # The rows of <result_table> that differ from the oracle's run <run> of <pair>, and the oracle's
 # rows <result_table> lacks: empty when the two are the same rows. A row is a domain: a model, a
-# read_id and a domain index. domain_c_evalue is compared when the run gives domain_z, and must
-# be NULL when it doesn't. A NULL anywhere in a compared row makes it differ.
+# read_id and a domain index. The c-Evalue and the domain's flags are HMMER's, set once every
+# sequence is searched. A NULL anywhere in a compared row makes it differ.
 statement ok
-CREATE MACRO oracle_mismatches(result_table, run_pair, run_name, with_domain_z) AS TABLE
+CREATE MACRO oracle_mismatches(result_table, run_pair, run_name) AS TABLE
 WITH actual AS (SELECT * FROM query_table(result_table)),
      expected AS (SELECT * FROM oracle WHERE pair = run_pair AND run = run_name)
 SELECT coalesce(a.hmm_name, e.hmm_name) AS hmm_name,
@@ -90,8 +90,9 @@ WHERE a.hmm_name IS NULL OR e.hmm_name IS NULL OR NOT coalesce(
   AND near(a.domain_log_pvalue, e.domain_log_pvalue)
   AND near_log(a.domain_pvalue, e.domain_pvalue)
   AND near_log(a.domain_i_evalue, e.domain_i_evalue)
-  AND CASE WHEN with_domain_z THEN near_log(a.domain_c_evalue, e.domain_c_evalue)
-           ELSE a.domain_c_evalue IS NULL END
+  AND near_log(a.domain_c_evalue, e.domain_c_evalue)
+  AND a.domain_reported = (e.hmmer_domain_reported = 1)
+  AND a.domain_included = (e.hmmer_domain_included = 1)
   AND near(a.domain_mean_posterior, e.domain_mean_posterior)
   AND a.hmm_start = e.hmm_start AND a.hmm_stop = e.hmm_stop
   AND a.position = e.position AND a.stop_position = e.stop_position
@@ -121,6 +122,8 @@ domain_log_pvalue	DOUBLE
 domain_pvalue	DOUBLE
 domain_i_evalue	DOUBLE
 domain_c_evalue	DOUBLE
+domain_reported	BOOLEAN
+domain_included	BOOLEAN
 domain_mean_posterior	DOUBLE
 hmm_start	BIGINT
 hmm_stop	BIGINT
@@ -141,7 +144,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
 ----
 
 # globins4-globins45, z: hmmsearch -Z 1000
@@ -149,7 +152,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', z := 1000);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'z', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'z');
 ----
 
 # globins4-globins45, domain_z: hmmsearch --domZ 50
@@ -157,7 +160,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', domain_z := 50);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'domain_z', true);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'domain_z');
 ----
 
 # globins4-globins45, seed: hmmsearch --seed 7
@@ -165,7 +168,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', seed := 7);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'seed', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'seed');
 ----
 
 # globins4-globins45, max_evalue: hmmsearch -E 1e-60
@@ -173,7 +176,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_evalue := 1e-60);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'max_evalue', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'max_evalue');
 ----
 
 # globins4-globins45, min_bit_score: hmmsearch -T 200
@@ -181,7 +184,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', min_bit_score := 200);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'min_bit_score', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'min_bit_score');
 ----
 
 # globins4-globins45, include_max_evalue: hmmsearch --incE 1e-64
@@ -189,7 +192,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', include_max_evalue := 1e-64);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'include_max_evalue', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'include_max_evalue');
 ----
 
 # globins4-globins45, include_min_bit_score: hmmsearch --incT 210
@@ -197,7 +200,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', include_min_bit_score := 210);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'include_min_bit_score', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'include_min_bit_score');
 ----
 
 # globins4-globins45, cutoff_gathering: hmmsearch --cut_ga
@@ -223,7 +226,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_sensitivity := true);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'max_sensitivity', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'max_sensitivity');
 ----
 
 # globins4-globins45, msv_threshold: hmmsearch --F1 0.001
@@ -231,7 +234,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', msv_threshold := 0.001);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'msv_threshold', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'msv_threshold');
 ----
 
 # globins4-globins45, viterbi_threshold: hmmsearch --F2 1e-30
@@ -239,7 +242,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', viterbi_threshold := 1e-30);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'viterbi_threshold', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'viterbi_threshold');
 ----
 
 # globins4-globins45, forward_threshold: hmmsearch --F3 1e-60
@@ -247,7 +250,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', forward_threshold := 1e-60);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'forward_threshold', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'forward_threshold');
 ----
 
 # globins4-globins45, bias_filter: hmmsearch --nobias
@@ -255,7 +258,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', bias_filter := false);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'bias_filter', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'bias_filter');
 ----
 
 # globins4-globins45, null2: hmmsearch --nonull2
@@ -263,7 +266,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', null2 := false);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'null2', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'null2');
 ----
 
 # fn3-7LESS_DROME, default: hmmsearch's defaults
@@ -271,7 +274,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'default', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'default');
 ----
 
 # fn3-7LESS_DROME, z: hmmsearch -Z 1000
@@ -279,7 +282,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', z := 1000);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'z', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'z');
 ----
 
 # fn3-7LESS_DROME, domain_z: hmmsearch --domZ 50
@@ -287,7 +290,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', domain_z := 50);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'domain_z', true);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'domain_z');
 ----
 
 # fn3-7LESS_DROME, seed: hmmsearch --seed 7
@@ -295,7 +298,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', seed := 7);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'seed', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'seed');
 ----
 
 # fn3-7LESS_DROME, max_evalue: hmmsearch -E 1e-60
@@ -303,7 +306,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', max_evalue := 1e-60);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'max_evalue', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'max_evalue');
 ----
 
 # fn3-7LESS_DROME, min_bit_score: hmmsearch -T 200
@@ -311,7 +314,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', min_bit_score := 200);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'min_bit_score', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'min_bit_score');
 ----
 
 # fn3-7LESS_DROME, include_max_evalue: hmmsearch --incE 1e-64
@@ -319,7 +322,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', include_max_evalue := 1e-64);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'include_max_evalue', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'include_max_evalue');
 ----
 
 # fn3-7LESS_DROME, include_min_bit_score: hmmsearch --incT 210
@@ -327,7 +330,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', include_min_bit_score := 210);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'include_min_bit_score', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'include_min_bit_score');
 ----
 
 # fn3-7LESS_DROME, cutoff_gathering: hmmsearch --cut_ga
@@ -335,7 +338,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := 'gathering');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_gathering', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_gathering');
 ----
 
 # fn3-7LESS_DROME, cutoff_trusted: hmmsearch --cut_tc
@@ -343,7 +346,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := 'trusted');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_trusted', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_trusted');
 ----
 
 # fn3-7LESS_DROME, cutoff_noise: hmmsearch --cut_nc
@@ -351,7 +354,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := 'noise');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_noise', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_noise');
 ----
 
 # fn3-7LESS_DROME, max_sensitivity: hmmsearch --max
@@ -359,7 +362,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', max_sensitivity := true);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'max_sensitivity', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'max_sensitivity');
 ----
 
 # fn3-7LESS_DROME, msv_threshold: hmmsearch --F1 0.001
@@ -367,7 +370,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', msv_threshold := 0.001);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'msv_threshold', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'msv_threshold');
 ----
 
 # fn3-7LESS_DROME, viterbi_threshold: hmmsearch --F2 1e-30
@@ -375,7 +378,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', viterbi_threshold := 1e-30);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'viterbi_threshold', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'viterbi_threshold');
 ----
 
 # fn3-7LESS_DROME, forward_threshold: hmmsearch --F3 1e-60
@@ -383,7 +386,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', forward_threshold := 1e-60);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'forward_threshold', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'forward_threshold');
 ----
 
 # fn3-7LESS_DROME, bias_filter: hmmsearch --nobias
@@ -391,7 +394,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', bias_filter := false);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'bias_filter', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'bias_filter');
 ----
 
 # fn3-7LESS_DROME, null2: hmmsearch --nonull2
@@ -399,7 +402,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', null2 := false);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'null2', false);
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'null2');
 ----
 
 # Pkinase-7LESS_DROME, default: hmmsearch's defaults
@@ -407,7 +410,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'default', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'default');
 ----
 
 # Pkinase-7LESS_DROME, z: hmmsearch -Z 1000
@@ -415,7 +418,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', z := 1000);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'z', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'z');
 ----
 
 # Pkinase-7LESS_DROME, domain_z: hmmsearch --domZ 50
@@ -423,7 +426,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', domain_z := 50);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'domain_z', true);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'domain_z');
 ----
 
 # Pkinase-7LESS_DROME, seed: hmmsearch --seed 7
@@ -431,7 +434,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', seed := 7);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'seed', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'seed');
 ----
 
 # Pkinase-7LESS_DROME, max_evalue: hmmsearch -E 1e-60
@@ -439,7 +442,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', max_evalue := 1e-60);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'max_evalue', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'max_evalue');
 ----
 
 # Pkinase-7LESS_DROME, min_bit_score: hmmsearch -T 200
@@ -447,7 +450,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', min_bit_score := 200);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'min_bit_score', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'min_bit_score');
 ----
 
 # Pkinase-7LESS_DROME, include_max_evalue: hmmsearch --incE 1e-64
@@ -455,7 +458,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', include_max_evalue := 1e-64);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'include_max_evalue', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'include_max_evalue');
 ----
 
 # Pkinase-7LESS_DROME, include_min_bit_score: hmmsearch --incT 210
@@ -463,7 +466,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', include_min_bit_score := 210);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'include_min_bit_score', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'include_min_bit_score');
 ----
 
 # Pkinase-7LESS_DROME, cutoff_gathering: hmmsearch --cut_ga
@@ -471,7 +474,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', cutoff := 'gathering');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_gathering', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_gathering');
 ----
 
 # Pkinase-7LESS_DROME, cutoff_trusted: hmmsearch --cut_tc
@@ -479,7 +482,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', cutoff := 'trusted');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_trusted', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_trusted');
 ----
 
 # Pkinase-7LESS_DROME, cutoff_noise: hmmsearch --cut_nc
@@ -487,7 +490,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', cutoff := 'noise');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_noise', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_noise');
 ----
 
 # Pkinase-7LESS_DROME, max_sensitivity: hmmsearch --max
@@ -495,7 +498,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', max_sensitivity := true);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'max_sensitivity', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'max_sensitivity');
 ----
 
 # Pkinase-7LESS_DROME, msv_threshold: hmmsearch --F1 0.001
@@ -503,7 +506,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', msv_threshold := 0.001);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'msv_threshold', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'msv_threshold');
 ----
 
 # Pkinase-7LESS_DROME, viterbi_threshold: hmmsearch --F2 1e-30
@@ -511,7 +514,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', viterbi_threshold := 1e-30);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'viterbi_threshold', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'viterbi_threshold');
 ----
 
 # Pkinase-7LESS_DROME, forward_threshold: hmmsearch --F3 1e-60
@@ -519,7 +522,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', forward_threshold := 1e-60);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'forward_threshold', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'forward_threshold');
 ----
 
 # Pkinase-7LESS_DROME, bias_filter: hmmsearch --nobias
@@ -527,7 +530,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', bias_filter := false);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'bias_filter', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'bias_filter');
 ----
 
 # Pkinase-7LESS_DROME, null2: hmmsearch --nonull2
@@ -535,7 +538,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', null2 := false);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'null2', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'null2');
 ----
 
 # Pkinase-globins45, default: hmmsearch's defaults
@@ -543,7 +546,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'default', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'default');
 ----
 
 # Pkinase-globins45, max_sensitivity: hmmsearch --max
@@ -551,7 +554,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', max_sensitivity := true);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'max_sensitivity', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'max_sensitivity');
 ----
 
 # Pkinase-globins45, loose: hmmsearch --F1 0.5 --F2 0.5 --F3 0.5
@@ -559,7 +562,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', msv_threshold := 0.5, viterbi_threshold := 0.5, forward_threshold := 0.5);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose');
 ----
 
 # Pkinase-globins45, loose_msv_default: hmmsearch --F2 0.5 --F3 0.5
@@ -567,7 +570,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', viterbi_threshold := 0.5, forward_threshold := 0.5);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_msv_default', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_msv_default');
 ----
 
 # Pkinase-globins45, loose_viterbi_default: hmmsearch --F1 0.5 --F3 0.5
@@ -575,7 +578,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', msv_threshold := 0.5, forward_threshold := 0.5);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_viterbi_default', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_viterbi_default');
 ----
 
 # Pkinase-globins45, loose_forward_default: hmmsearch --F1 0.5 --F2 0.5
@@ -583,7 +586,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', msv_threshold := 0.5, viterbi_threshold := 0.5);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_forward_default', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_forward_default');
 ----
 
 # Pkinase-globins45, loose_no_bias_filter: hmmsearch --F1 0.5 --F2 0.5 --F3 0.5 --nobias
@@ -591,7 +594,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', msv_threshold := 0.5, viterbi_threshold := 0.5, forward_threshold := 0.5, bias_filter := false);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_no_bias_filter', false);
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_no_bias_filter');
 ----
 
 
@@ -603,12 +606,12 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_and_pkinase');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'default', false)
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'default')
 WHERE hmm_name = 'fn3';
 ----
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'default', false)
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'default')
 WHERE hmm_name = 'Pkinase';
 ----
 
@@ -635,12 +638,12 @@ CREATE OR REPLACE TABLE result AS
 SELECT * FROM search_sequences_hmmsearch('sevenless', 'strict_copy_models', cutoff := 'gathering');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_gathering', false)
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_gathering')
 WHERE hmm_name = 'fn3';
 ----
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_gathering', false)
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_gathering')
 WHERE hmm_name = 'Pkinase';
 ----
 
@@ -663,20 +666,15 @@ FROM read_csv(path, columns = {'pair': 'VARCHAR', 'line': 'VARCHAR'}, delim = ch
 WHERE pair = run_pair;
 
 # A search's rows as --domtblout prints them. HMMER prints only the domains it reports, and
-# numbers them among themselves ("#" of "of"). It reports a domain whose c-Evalue (its P-value
-# times domZ, the number of sequences the model reports) is at most 10, its default --domE. Its
-# stops are inclusive.
+# numbers them among themselves ("#" of "of"). Its stops are inclusive.
 statement ok
 CREATE MACRO as_domtblout(result_table) AS TABLE
-WITH r AS (SELECT * FROM query_table(result_table)),
-     dz AS (SELECT hmm_name, count(DISTINCT read_id) AS domain_z FROM r GROUP BY hmm_name),
-     d AS (SELECT r.*, r.domain_pvalue * dz.domain_z AS c_evalue FROM r JOIN dz USING (hmm_name)),
-     reported AS (
+WITH reported AS (
          SELECT *, row_number() OVER (PARTITION BY hmm_name, read_id ORDER BY domain_index) AS reported_index,
                 count(*) OVER (PARTITION BY hmm_name, read_id) AS reported_count
-         FROM d WHERE c_evalue <= 10)
+         FROM query_table(result_table) WHERE domain_reported)
 SELECT [read_id::VARCHAR, hmm_name, printf('%.2g', sequence_evalue), printf('%.1f', sequence_bit_score),
-        printf('%.1f', sequence_bias), reported_index::VARCHAR, reported_count::VARCHAR, printf('%.2g', c_evalue),
+        printf('%.1f', sequence_bias), reported_index::VARCHAR, reported_count::VARCHAR, printf('%.2g', domain_c_evalue),
         printf('%.2g', domain_i_evalue), printf('%.1f', domain_bit_score), printf('%.1f', domain_bias),
         hmm_start::VARCHAR, (hmm_stop - 1)::VARCHAR, position::VARCHAR, (stop_position - 1)::VARCHAR,
         envelope_position::VARCHAR, (envelope_stop_position - 1)::VARCHAR,
@@ -684,20 +682,16 @@ SELECT [read_id::VARCHAR, hmm_name, printf('%.2g', sequence_evalue), printf('%.1
 FROM reported;
 
 # A search's rows as --tblout prints them: one row per sequence; its best domain (the highest
-# score); its domains (dom); those HMMER reports (rep), as above; and those it includes (inc): a
-# reported domain of an included sequence whose c-Evalue is at most 0.01, its default --incdomE.
+# score); its domains (dom); and those HMMER reports (rep) and includes (inc).
 statement ok
 CREATE MACRO as_tblout(result_table) AS TABLE
-WITH r AS (SELECT * FROM query_table(result_table)),
-     dz AS (SELECT hmm_name, count(DISTINCT read_id) AS domain_z FROM r GROUP BY hmm_name),
-     d AS (SELECT r.*, r.domain_pvalue * dz.domain_z AS c_evalue FROM r JOIN dz USING (hmm_name))
 SELECT [read_id::VARCHAR, hmm_name, printf('%.2g', any_value(sequence_evalue)),
         printf('%.1f', any_value(sequence_bit_score)), printf('%.1f', any_value(sequence_bias)),
         printf('%.2g', arg_max(domain_i_evalue, domain_bit_score)), printf('%.1f', max(domain_bit_score)),
         printf('%.1f', arg_max(domain_bias, domain_bit_score)), any_value(domain_count)::VARCHAR,
-        (count(*) FILTER (WHERE c_evalue <= 10))::VARCHAR,
-        (count(*) FILTER (WHERE sequence_included AND c_evalue <= 0.01))::VARCHAR] AS f
-FROM d
+        (count(*) FILTER (WHERE domain_reported))::VARCHAR,
+        (count(*) FILTER (WHERE domain_included))::VARCHAR] AS f
+FROM query_table(result_table)
 GROUP BY read_id, hmm_name;
 
 # The fields compared: --domtblout's target and query names, the sequence's E-value, score and
@@ -790,24 +784,31 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45_with_nulls', 'globins4_model');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
 ----
 
-# Z is counted with a read of the sequences before the search's own read. A view whose rows
-# change between the two reads fails, rather than giving E-values for the wrong Z: this view's
-# first read has every globin and its second none.
+# Z is the number of sequences searched, known once the last is searched, as hmmsearch knows it:
+# the sequences are read once. This view's first read has every globin and a second would have
+# none.
 statement ok
 CREATE SEQUENCE globins_once START 1;
 
 statement ok
 CREATE VIEW volatile_globins AS SELECT read_id, sequence1 FROM globins45 WHERE nextval('globins_once') <= 45;
 
-statement error
-SELECT * FROM search_sequences_hmmsearch('volatile_globins', 'globins4_model');
-----
-search_sequences_hmmsearch: 'volatile_globins' gave 0 sequences to search after 45 were counted for Z
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('volatile_globins', 'globins4_model');
 
-# With z given there is no count: one read, and the same view's rows are searched once.
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
+----
+
+query I
+SELECT currval('globins_once');
+----
+45
+
+# With z given, the view is read once too.
 statement ok
 CREATE SEQUENCE globins_once_more START 1;
 
@@ -818,7 +819,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('volatile_globins_z', 'globins4_model', z := 45);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
 ----
 
 # --- What is read, and when ---
@@ -836,7 +837,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'volatile_model');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
 ----
 
 query I
@@ -905,7 +906,7 @@ SELECT s.* REPLACE (b.name AS read_id)
 FROM search_sequences_hmmsearch('globins45_bigint', 'globins4_model') s JOIN globins45_bigint b ON s.read_id = b.read_id;
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
 ----
 
 statement ok
@@ -925,7 +926,7 @@ SELECT s.* REPLACE (u.name AS read_id)
 FROM search_sequences_hmmsearch('globins45_uuid', 'globins4_model') s JOIN globins45_uuid u ON s.read_id = u.read_id;
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
 ----
 
 # --- Threads ---
@@ -1061,7 +1062,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'fewer_columns');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
 ----
 
 # --- Errors: the parameters ---
@@ -1167,7 +1168,7 @@ CREATE OR REPLACE TABLE result AS
 SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_sensitivity := false, forward_threshold := 1e-60);
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'forward_threshold', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'forward_threshold');
 ----
 
 statement error
@@ -1438,5 +1439,5 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45_fastx', 'globins4_model');
 
 query TTIT
-SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default', false);
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
 ----
