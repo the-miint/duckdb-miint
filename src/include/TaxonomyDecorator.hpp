@@ -378,7 +378,7 @@ enum class LabelConflict {
 struct LabelRemoval {
 	static constexpr uint32_t kNone = UINT32_MAX;
 	uint32_t node;
-	// The label as it was.
+	// The label as it was, never empty.
 	NodeLabel label;
 	size_t rank;
 	LabelConflict conflict;
@@ -423,6 +423,10 @@ struct LabelPart {
 	bool operator==(const LabelPart &) const = default;
 };
 
+// The part of `label` at `rank`, or nullptr; the first, if the label gives the rank twice.
+const LabelPart *PartAt(const std::vector<LabelPart> &label, size_t rank);
+LabelPart *PartAt(std::vector<LabelPart> &label, size_t rank);
+
 // A label read from text, as FormatLabel writes it or another tool did. Its components are
 // separated by ';' and trimmed of whitespace (IsLineageSpace), and each is a rank letter
 // (dpcofgst, or k for the domain), two underscores and a name. The ranks a label names are
@@ -438,10 +442,20 @@ struct LabelPart {
 // above a named rank is a gap, not a missing rank.
 std::vector<LabelPart> ParseNodeLabel(std::string_view label);
 
+// A label read from text, or made by the stages after promotion, as text: as FormatLabel writes a
+// NodeLabel, its names in the order given, each after its rank's letter and two underscores,
+// joined by "; ". An empty label gives "".
+std::string FormatLabel(const std::vector<LabelPart> &label);
+
 // The reason an error these functions throw gives: `message` ("ParseNodeLabel: label ...") without
 // its leading "<who>: ", for a caller that words the error in its own name. A message without that
 // prefix comes back whole.
 std::string ErrorReason(std::string_view message, std::string_view who);
+
+// The rank (a kLineageRanks index) whose names are a genus part, then the rest of the name after a
+// space; the one binomial correction rewrites.
+inline constexpr size_t kSpeciesRank = 6;
+static_assert(kLineageRanks[kSpeciesRank].letter == 's', "kSpeciesRank is the species");
 
 // A species name binomial correction rewrote on a node.
 struct BinomialCorrection {

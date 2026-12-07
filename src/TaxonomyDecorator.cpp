@@ -17,9 +17,6 @@ namespace miint {
 namespace {
 constexpr size_t kRanks = kLineageRanks.size();
 static_assert(kRanks <= 8, "a rank mask is one byte");
-// The rank whose names are a genus part, then the rest of the name after a space.
-constexpr size_t kSpeciesRank = 6;
-static_assert(kLineageRanks[kSpeciesRank].letter == 's', "kSpeciesRank is the species");
 
 // See F1Score::Threshold for why min_count 0 is rejected.
 void RequireMinCount(const char *caller, uint32_t min_count) {
@@ -619,6 +616,17 @@ std::string FormatLabel(const NodeLabel &label, const TaxonomyStore &store) {
 	return out;
 }
 
+std::string FormatLabel(const std::vector<LabelPart> &label) {
+	std::string out;
+	for (const auto &part : label) {
+		if (!out.empty()) {
+			out += "; ";
+		}
+		out += RankedName(part.rank, part.name);
+	}
+	return out;
+}
+
 DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store, uint32_t min_count) {
 	auto assignment = AssignNames(index, min_count);
 	auto backfill = BackfillNames(assignment, store, index.Tree());
@@ -980,14 +988,16 @@ std::string ErrorReason(std::string_view message, std::string_view who) {
 	return std::string(message);
 }
 
-namespace {
-// The part of `label` at `rank`, or nullptr.
-LabelPart *PartAt(std::vector<LabelPart> &label, size_t rank) {
+const LabelPart *PartAt(const std::vector<LabelPart> &label, size_t rank) {
 	const auto found =
 	    std::find_if(label.begin(), label.end(), [rank](const LabelPart &part) { return part.rank == rank; });
 	return found == label.end() ? nullptr : &*found;
 }
-} // namespace
+
+LabelPart *PartAt(std::vector<LabelPart> &label, size_t rank) {
+	const LabelPart *part = PartAt(std::as_const(label), rank);
+	return part ? &label[part - label.data()] : nullptr;
+}
 
 Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, const TreeIndex &tree) {
 	RequireLabelPerNode("CorrectSpeciesBinomials", labels.size(), tree);

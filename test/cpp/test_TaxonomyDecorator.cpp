@@ -2566,6 +2566,37 @@ TEST_CASE("FormatLabel writes names in rank order with their letters", "[taxonom
 	CHECK(FormatLabel({}, store).empty());
 }
 
+// The stages after promotion make names the taxonomy lacks ("Bacillaceae_G_1"), so their labels are
+// text; tree_decorate writes them as it writes a label of the taxonomy's names, and tree_lineages
+// reads them back with ParseNodeLabel.
+TEST_CASE("FormatLabel writes a text label as it writes a label of names", "[taxonomy_decorator]") {
+	const auto store = StoreOf({{"Bacteria", "Pseudomonadota", "Gammaproteobacteria", "Enterobacterales",
+	                             "Enterobacteriaceae", "Escherichia", "Escherichia coli"}});
+	CHECK(FormatLabel(Parts({{kGenus, "Escherichia"}, {kSpecies, "Escherichia coli"}})) ==
+	      FormatLabel(LabelFrom(store, "g__Escherichia; s__Escherichia coli"), store));
+	CHECK(FormatLabel(std::vector<LabelPart> {}).empty());
+	for (const auto &parts : {Parts({{kFamily, "Bacillaceae_G_1"}, {kGenus, "Bacillus"}}), Parts({{kDomain, "D"}}),
+	                          Parts({{kSpecies, "Bacillus_A cereus"}, {kStrain, "K-12"}})}) {
+		const std::string text = FormatLabel(parts);
+		INFO(text);
+		CHECK(ParseNodeLabel(text) == parts);
+	}
+	CHECK(FormatLabel(Parts({{kFamily, "Bacillaceae_G_1"}, {kGenus, "Bacillus"}})) ==
+	      "f__Bacillaceae_G_1; g__Bacillus");
+}
+
+TEST_CASE("PartAt finds the part of a label at a rank", "[taxonomy_decorator]") {
+	auto label = Parts({{kFamily, "F"}, {kGenus, "G"}});
+	REQUIRE(PartAt(std::as_const(label), kGenus) != nullptr);
+	CHECK(PartAt(std::as_const(label), kGenus)->name == "G");
+	CHECK(PartAt(std::as_const(label), kSpecies) == nullptr);
+	CHECK(PartAt(std::vector<LabelPart> {}, kDomain) == nullptr);
+	// The mutable form points into the label, so a stage can rewrite the name in place.
+	PartAt(label, kGenus)->name = "G2";
+	CHECK(label == Parts({{kFamily, "F"}, {kGenus, "G2"}}));
+	CHECK(PartAt(label, kSpecies) == nullptr);
+}
+
 // A tip's lineage has every rank, NULL where no label on its path gives one. The root's label
 // counts, a node with no label adds nothing, and a tip's own label is ignored: a tip's name is
 // its id.
