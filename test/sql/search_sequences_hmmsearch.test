@@ -933,13 +933,10 @@ SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
 
 # One thread or eight, the rows are the same. 4500 sequences (the globins, 100 copies each) make
 # more than one chunk for the threads to share. With Z 4500, globins4 still reports every copy,
-# and fn3 and Pkinase none (hmmsearch -Z 4500 agrees). With insertion order kept, DuckDB runs a
-# CREATE TABLE AS from this function on one thread, so the order is let go.
+# and fn3 and Pkinase none (hmmsearch -Z 4500 agrees). The CREATE TABLE AS keeps insertion order,
+# as by default, which takes rows from one thread: the search's threads must not depend on it.
 statement ok
 CREATE TABLE many_globins AS SELECT read_id || '_' || copy AS read_id, sequence1 FROM globins45, range(100) r(copy);
-
-statement ok
-SET preserve_insertion_order = false;
 
 statement ok
 SET threads = 1;
@@ -956,9 +953,6 @@ CREATE TABLE eight_threads AS SELECT * FROM search_sequences_hmmsearch('many_glo
 statement ok
 RESET threads;
 
-statement ok
-RESET preserve_insertion_order;
-
 query III
 SELECT (SELECT count(*) FROM one_thread),
        (SELECT count(*) FROM (SELECT * FROM one_thread EXCEPT ALL SELECT * FROM eight_threads)),
@@ -970,6 +964,51 @@ query TI
 SELECT hmm_name, count(DISTINCT read_id) FROM one_thread GROUP BY hmm_name;
 ----
 globins4	4500
+
+# The search runs as one task per thread on DuckDB's scheduler, whatever the sink. A sink that
+# keeps insertion order (a CREATE TABLE AS, a COPY, a query's result) takes rows from one thread:
+# searched there, every other thread would sit idle. DuckDB logs each set of tasks it schedules.
+statement ok
+SET threads = 4;
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule', storage = 'memory');
+
+statement ok
+CREATE TABLE scheduled AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model');
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'REGULAR';
+----
+1	4
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+COPY (SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model')) TO '{TEST_DIR}/scheduled.csv';
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'REGULAR';
+----
+1	4
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model');
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'REGULAR';
+----
+1	4
+
+statement ok
+CALL disable_logging();
+
+statement ok
+RESET threads;
 
 # --- Nothing to search ---
 
