@@ -33,7 +33,7 @@ SELECT read_id, hmm_name, sequence_evalue FROM search_sequences_hmmsearch('prote
 
 | Parameter | Type | Default | `hmmsearch` | Meaning |
 | --- | --- | --- | --- | --- |
-| `sequences` | `VARCHAR` | Required | the target file | Table or view of the sequences: `read_id` (`VARCHAR`, `BIGINT` or `UUID`) and `sequence1` (`VARCHAR`). Other columns are not read. |
+| `sequences` | `VARCHAR` | Required | the target file | Table or view of the sequences: `read_id` (`VARCHAR`, `BIGINT` or `UUID`) and `sequence1` (`VARCHAR`). A row with a `sequence2` fails (below); other columns are not read. |
 | `models` | `VARCHAR` | Required | the query file | Table or view in `read_hmm`'s schema (below). |
 | `z` | `DOUBLE` | the number of sequences searched | `-Z` | The number of sequences E-values are for. Above 0. |
 | `domain_z` | `DOUBLE` | none | `--domZ` | The number of sequences `domain_c_evalue` is for; without it, `domain_c_evalue` is NULL. Above 0. |
@@ -55,6 +55,7 @@ Options that exclude each other fail the query when both are given, as they fail
 #### The sequences
 
 - A row whose `read_id` or `sequence1` is NULL is skipped, and not counted in Z.
+- A row is one sequence. A row with a `sequence2`, as [`read_fastx`](reading.md#fasta-and-fastq) gives for a pair of files, fails the query, naming the `read_id`, rather than leave its second mate unsearched. To search both mates, give each a row of its own.
 - A sequence takes the characters `hmmsearch`'s FASTA reader takes: the symbols of the models' alphabet and their synonyms, in either case (for `amino`, also `X`, `B`, `Z`, `J`, `U` and `O`), `*`, `.`, `_` and `~`. A gap (`-`) is refused, and so is whitespace, which that reader skips, so that every position in a row is a position in `sequence1`. [`read_fastx`](reading.md#fasta-and-fastq) already drops the spaces, tabs and carriage returns inside a record.
 - An empty sequence, a refused character, and a sequence of more than 100,000 residues (the most HMMER's search takes) fail the query, naming the `read_id` and, for a character, its position.
 
@@ -65,6 +66,7 @@ Options that exclude each other fail the query when both are given, as they fail
 - A row with a NULL statistic (`msv_mu` … `forward_lambda`) fails the query. `hmmsearch` searches a file's model without `STATS` lines, but never reports a hit for it.
 - A NULL `composition` is searched as `hmmsearch` searches a model without a `COMPO` line (a converted HMMER2 model, for one). Its scores are unchanged, but its bias filter has no composition to work from, so more sequences pass the filters.
 - All of a search's models share one alphabet. A models table that mixes them fails, naming a model of each.
+- A models table the search refuses fails before the sequences are read.
 - A table with no rows gives no rows, and the sequences are not read.
 
 #### Output columns
@@ -82,7 +84,7 @@ One row per domain. The sequence's columns repeat on each of its domains. Every 
 | `sequence_pvalue` | `DOUBLE` | Its P-value | — |
 | `sequence_evalue` | `DOUBLE` | P-value × Z | full sequence E-value |
 | `sequence_included` | `BOOLEAN` | Meets the inclusion threshold | — (`!` in the main output) |
-| `domain_count` | `INTEGER` | The domains HMMER defined in the sequence | `--tblout`'s `dom` |
+| `domain_count` | `INTEGER` | The domains HMMER defined in the sequence | `--tblout`'s `dom`, but see below |
 | `domain_index` | `INTEGER` | 1 to `domain_count`, in HMMER's order | `#`, but see below |
 | `domain_bit_score` | `DOUBLE` | The domain's score, in bits | score |
 | `domain_bias` | `DOUBLE` | Its bias correction, in bits | bias |
@@ -102,14 +104,14 @@ One row per domain. The sequence's columns repeat on each of its domains. Every 
 The values are `hmmsearch`'s, and the tests compare them with its output, but a few things differ:
 
 - **The rows.** `--domtblout` lists only the domains `hmmsearch` *reports*. This function returns *every* domain HMMER defined in a reported sequence, so it can return more rows: on Pfam-A against 46 sequences, 183 rows where `--domtblout` has 175. The SQL below picks out the reported ones.
-- **The numbering.** `hmmsearch` numbers only the reported domains (`#` of `of`). `domain_index` and `domain_count` count them all; `domain_count` is `--tblout`'s `dom`.
+- **The numbering.** `hmmsearch` numbers only the reported domains (`#` of `of`). `domain_index` and `domain_count` count them all, except a domain whose alignment duplicates another's: `hmmsearch` leaves it out of its reports (HMMER's bug h74), and this function leaves it out entirely. `--tblout`'s `dom` counts it, so `domain_count` is `dom` less any such duplicate.
 - **The stops.** `hmm_stop`, `stop_position` and `envelope_stop_position` are one more than `hmmsearch`'s `hmm to`, `ali to` and `env to`, which are inclusive.
 - **c-Evalue.** By default `hmmsearch` computes it with domZ, the number of sequences the model reports. That is only known once every sequence has been searched, so without `domain_z` the column is NULL; the SQL below derives it.
 - **The accession.** NULL for a model without one, not `-`.
 - **Not output.** The target's accession, description and length (`length(sequence1)`), the model's length (`read_hmm`'s `hmm_length`), and `--tblout`'s `exp`, `reg`, `clu`, `ov` and `env`. `--tblout`'s best domain is the row with the highest `domain_bit_score` of its model and sequence.
 - **New.** The P-values and their logs, and `sequence_included`, which `hmmsearch` shows only as `!` in its main output.
 
-`hmmsearch`'s reported domains and `--domtblout`'s numbering, from the rows, at its default domain thresholds (`--domE` 10, `--incdomE` 0.01). domZ must be counted on all of a model's rows, before any filter:
+`hmmsearch`'s reported domains and `--domtblout`'s numbering, from the rows, at its default domain thresholds (`--domE` 10, `--incdomE` 0.01). domZ must be counted on all of a model's rows, before any filter. The SQL takes each `read_id` to name one sequence:
 
 ```sql
 CREATE TABLE hits AS SELECT * FROM search_sequences_hmmsearch('proteins', 'models');

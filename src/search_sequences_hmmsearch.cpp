@@ -424,9 +424,9 @@ unique_ptr<FunctionData> SearchSequencesHmmsearchTableFunction::Bind(ClientConte
 	data->sequences = RelationName(input, 0, "sequences");
 	data->models = RelationName(input, 1, "models");
 
-	// Only read_id and sequence1 are read.
+	// read_id and sequence1 are searched; sequence2 is read only to refuse a
+	// row that has one.
 	data->schema = ValidateSequenceTableSchema(context, data->sequences, /*allow_bigint=*/true);
-	data->schema.has_sequence2 = false;
 	data->schema.has_qual1 = false;
 	data->schema.has_qual2 = false;
 
@@ -466,12 +466,15 @@ unique_ptr<GlobalTableFunctionState> SearchSequencesHmmsearchTableFunction::Init
 		return std::move(gstate);
 	}
 	miint::hmmer::SearchOptions options = bind.options;
-	if (!options.z) {
-		gstate->counted = CountSequences(context, bind);
-		options.z = static_cast<double>(*gstate->counted);
-	}
 	const idx_t model_count = models.size();
 	try {
+		// Before the count, so that models the search refuses cost no read of
+		// the sequences.
+		miint::hmmer::CheckModels(models, options);
+		if (!options.z) {
+			gstate->counted = CountSequences(context, bind);
+			options.z = static_cast<double>(*gstate->counted);
+		}
 		gstate->models = make_uniq<miint::hmmer::SearchModels>(std::move(models), options);
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, e.what());
@@ -521,6 +524,11 @@ void SearchSequencesHmmsearchTableFunction::Execute(ClientContext &context, Tabl
 		lstate.emitted = 0;
 		for (idx_t s = 0; s < lstate.batch.size(); s++) {
 			context.BlockingInterruptCheck();
+			// The stream gives a NULL sequence2 as empty.
+			if (lstate.batch.is_paired && !lstate.batch.sequences2[s].empty()) {
+				throw InvalidInputException("%s: sequence '%s' has a sequence2; a search takes one sequence per row",
+				                            FN, lstate.batch.read_ids[s]);
+			}
 			try {
 				lstate.searcher->Search(lstate.batch.sequences1[s], lstate.hits);
 			} catch (const miint::hmmer::SequenceError &e) {

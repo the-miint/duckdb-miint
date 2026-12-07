@@ -294,10 +294,7 @@ struct SearchModels::Parts {
 	SearchOptions options;
 };
 
-SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &options) : parts(std::make_unique<Parts>()) {
-	if (!options.z) {
-		throw std::invalid_argument("SearchModels: options.z must be set");
-	}
+void CheckModels(const std::vector<Model> &models, const SearchOptions &options) {
 	for (const auto &model : models) {
 		const P7_HMM &first = models.front().Hmm();
 		const P7_HMM &hmm = model.Hmm();
@@ -318,6 +315,13 @@ SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &optio
 			}
 		}
 	}
+}
+
+SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &options) : parts(std::make_unique<Parts>()) {
+	if (!options.z) {
+		throw std::invalid_argument("SearchModels: options.z must be set");
+	}
+	CheckModels(models, options);
 
 	// As hmmsearch sets up each model (src/hmmsearch.c): a profile configured
 	// for local multihit alignment, at a length the search resets for each

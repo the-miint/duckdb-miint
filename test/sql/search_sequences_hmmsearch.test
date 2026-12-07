@@ -1277,6 +1277,23 @@ SELECT * FROM search_sequences_hmmsearch('globins45', 'mixed_models');
 ----
 search_sequences_hmmsearch: models table 'mixed_models': Model 'globins4' is amino and model 'MADE1' is DNA: a search's models share one alphabet
 
+# Models the search refuses are refused before Z is counted, so a large sequences table isn't
+# read only to fail: this view fails if any of its rows is read.
+statement ok
+CREATE VIEW unreadable_globins AS
+SELECT read_id, CASE WHEN length(sequence1) > 0 THEN error('the sequences were read') ELSE sequence1 END AS sequence1
+FROM globins45;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('unreadable_globins', 'globins4_model', cutoff := 'gathering');
+----
+search_sequences_hmmsearch: models table 'globins4_model': Model 'globins4' has no gathering cutoff: its gathering_threshold_sequence and gathering_threshold_domain are NULL
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('unreadable_globins', 'mixed_models');
+----
+search_sequences_hmmsearch: models table 'mixed_models': Model 'globins4' is amino and model 'MADE1' is DNA: a search's models share one alphabet
+
 # --- Errors: the sequences ---
 
 statement ok
@@ -1331,3 +1348,26 @@ statement error
 SELECT * FROM search_sequences_hmmsearch('long_sequence', 'globins4_model');
 ----
 search_sequences_hmmsearch: sequence 'long_one' has 100001 residues; HMMER's search takes at most 100000
+
+# A row is one sequence. A row with a sequence2, such as read_fastx gives for paired files, is
+# refused rather than searched on sequence1 alone, which would leave its second mate unsearched.
+statement ok
+CREATE TABLE paired_sequences AS
+SELECT 'pair_one' AS read_id, 'MVLSPADKTNVKAAW' AS sequence1, 'MVLSPADKTNVKAAW' AS sequence2;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('paired_sequences', 'globins4_model');
+----
+search_sequences_hmmsearch: sequence 'pair_one' has a sequence2; a search takes one sequence per row
+
+# read_fastx's whole output for a FASTA file, whose sequence2 is NULL, is searched as its
+# read_id and sequence1 are.
+statement ok
+CREATE VIEW globins45_fastx AS SELECT * FROM read_fastx('data/hmmer/globins45.fa');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45_fastx', 'globins4_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default', false);
+----

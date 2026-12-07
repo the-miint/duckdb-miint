@@ -87,15 +87,19 @@ struct DomainHit {
 	int64_t envelope_stop_position;
 };
 
+// Throws std::invalid_argument when <models> mix alphabets (naming the first
+// model and the first of another alphabet), or when the cutoff <options> uses
+// is one a model lacks (naming the model). Each message starts "Model
+// '<name>'", as BuildModel's do. SearchModels checks this too; a caller calls
+// it first to refuse the models before other work, such as counting Z.
+void CheckModels(const std::vector<Model> &models, const SearchOptions &options);
+
 // A search's models, set up once and shared by every thread's Searcher, which
 // only reads them: each model's profile, configured as hmmsearch configures it,
 // with the settings checked and applied.
 class SearchModels {
 public:
-	// Throws std::invalid_argument when the models mix alphabets (naming the
-	// first model and the first of another alphabet), or when the cutoff a
-	// search uses is one a model lacks (naming the model). Each message starts
-	// "Model '<name>'", as BuildModel's do. options.z must be set.
+	// Throws what CheckModels throws. options.z must be set.
 	SearchModels(std::vector<Model> models, const SearchOptions &options);
 	SearchModels(SearchModels &&other) noexcept;
 	SearchModels &operator=(SearchModels &&other) noexcept;
