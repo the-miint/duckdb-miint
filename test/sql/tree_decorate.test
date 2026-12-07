@@ -960,7 +960,7 @@ endloop
 # Recovery chooses between two or more forms of a name by the length of the path to each, so it
 # needs the branch_length of every edge on those paths. A NULL, NaN or infinite one, or a tree with
 # no branch_length column, is an error naming the nodes; with recovery off, or one form to choose,
-# no length is read.
+# no path is measured.
 # =============================================================================
 
 statement ok
@@ -1048,7 +1048,7 @@ SELECT * FROM tree_decorate('rl_inf', 'rl_tax', recover_polyphyletic := true);
 ----
 <REGEX>:.*tree_decorate: choosing a name for f__Foo at node 2 \(f__Foo_A or f__Foo_B\) needs the branch_length of node 5, which is infinite; give it a length, or set recover_polyphyletic := false.*
 
-# Recovery off, as by default, reads no length.
+# Recovery off, as by default, measures no path.
 foreach tree rl_null rl_bare
 
 query IT

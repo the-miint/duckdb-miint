@@ -15,7 +15,7 @@ namespace duckdb {
 //
 // tree_decorate returns every row of the tree with its node_index, branch_length, edge_id and
 // parent_index, its tips' names, and in `label` the decoration of each internal node (NULL where
-// none was placed); internal names are replaced. The diagnostics report what decorating the same
+// it has none); internal names are replaced. The diagnostics report what decorating the same
 // inputs passes over and changes, and the scores what placement scored. tree_lineages gives each
 // tip of a labeled tree its lineage.
 class TreeDecorateFunctions {
