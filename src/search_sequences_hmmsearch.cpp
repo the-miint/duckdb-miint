@@ -6,10 +6,10 @@
 #include "id_column_utils.hpp"
 #include "miint_function_reference.hpp"
 #include "miint_named_parameter.hpp"
-#include "miint_streaming_query.hpp"
 #include "read_hmm.hpp"
 #include "sequence_table_reader.hpp"
 #include "table_function_common.hpp"
+#include "tree_function_utils.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -340,46 +340,27 @@ ModelRow RowAt(const std::vector<RecursiveUnifiedVectorFormat> &columns, idx_t i
 // Every model of the models table, each row checked and built. One streamed
 // read: only a chunk of rows is held at a time, besides the models.
 std::vector<Model> ReadModels(ClientContext &context, const BindData &bind) {
-	const std::string relation = "models table '" + bind.models + "'";
-	std::string sql = "SELECT ";
-	for (idx_t c = 0; c < MODEL_COLUMN_COUNT; c++) {
-		sql += (c ? ", " : "") + SQLIdentifier::ToString(MODEL_COLUMNS[c]);
+	std::vector<std::pair<std::string, LogicalType>> read;
+	for (const char *column : MODEL_COLUMNS) {
+		read.emplace_back(column, ReadHmmTableFunction::ColumnType(column));
 	}
-	sql += " FROM " + SQLIdentifier::ToString(bind.models);
-
-	auto conn = MakeReadOnlyHelperConnection(context);
-	auto stream = SubmitStream(conn, sql);
-	if (stream->HasError()) {
-		throw InvalidInputException("%s: failed to read %s: %s", FN, relation, stream->GetError());
-	}
-	const auto &types = stream->GetTypes();
-	for (idx_t c = 0; c < MODEL_COLUMN_COUNT; c++) {
-		CheckBoundType(FN, relation, MODEL_COLUMNS[c], types[c], ReadHmmTableFunction::ColumnType(MODEL_COLUMNS[c]));
-	}
-
 	std::vector<Model> models;
 	std::vector<RecursiveUnifiedVectorFormat> columns(MODEL_COLUMN_COUNT);
-	while (true) {
-		context.BlockingInterruptCheck();
-		auto chunk = stream->Fetch();
-		if (!chunk || chunk->size() == 0) {
-			if (stream->HasError()) {
-				throw InvalidInputException("%s: failed to read %s: %s", FN, relation, stream->GetError());
-			}
-			return models;
-		}
+	auto consume = [&](DataChunk &chunk) {
 		for (idx_t c = 0; c < MODEL_COLUMN_COUNT; c++) {
 			columns[c] = RecursiveUnifiedVectorFormat();
-			Vector::RecursiveToUnifiedFormat(chunk->data[c], columns[c]);
+			Vector::RecursiveToUnifiedFormat(chunk.data[c], columns[c]);
 		}
-		for (idx_t i = 0; i < chunk->size(); i++) {
+		for (idx_t i = 0; i < chunk.size(); i++) {
 			try {
 				models.push_back(miint::hmmer::BuildModel(RowAt(columns, i)));
 			} catch (const miint::hmmer::ModelRowError &e) {
-				throw InvalidInputException("%s: %s: %s", FN, relation, e.what());
+				throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, e.what());
 			}
 		}
-	}
+	};
+	ReadRelation(context, FN, bind.models, read, consume, "models table");
+	return models;
 }
 
 // The sequences a search will take: the rows whose read_id and sequence1 are
@@ -432,12 +413,10 @@ unique_ptr<FunctionData> SearchSequencesHmmsearchTableFunction::Bind(ClientConte
 
 	const auto models = GetTableOrViewColumns(context, data->models, "Models table");
 	for (const char *column : MODEL_COLUMNS) {
-		const auto found = std::find_if(models.names.begin(), models.names.end(),
-		                                [column](const string &name) { return StringUtil::Lower(name) == column; });
-		if (found == models.names.end()) {
+		LogicalType type;
+		if (!FindColumnType(models, column, type)) {
 			throw BinderException("%s: models table '%s' has no column '%s'", FN, data->models, column);
 		}
-		const LogicalType &type = models.types[static_cast<idx_t>(found - models.names.begin())];
 		const LogicalType expected = ReadHmmTableFunction::ColumnType(column);
 		if (type != expected) {
 			throw BinderException("%s: column '%s' of models table '%s' is %s; read_hmm's is %s", FN, column,

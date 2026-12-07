@@ -12,8 +12,8 @@ require-env HMMER_AVAILABLE
 #   (ext/hmmer/miint/oracle_hmmsearch.c), which runs hmmsearch's pipeline and prints every domain
 #   of each reported sequence at full precision: each pair by default and once per parameter,
 #   with the hmmsearch option the parameter stands for;
-# - data/hmmer/hmmsearch_<model>_<sequences>.domtbl and .tbl, hmmsearch's own --domtblout and
-#   --tblout for each pair's default run, at the precision it prints.
+# - data/hmmer/hmmsearch_domtblout.tsv.gz and hmmsearch_tblout.tsv.gz, hmmsearch's own --domtblout
+#   and --tblout lines for each pair's default run, at the precision it prints, keyed by pair.
 # data/hmmer/make_hmmsearch_expected.sh writes both.
 #
 # Reals are compared within 4 units in the last place of a FLOAT, at a magnitude of at least 1:
@@ -653,13 +653,14 @@ FROM result;
 
 # --- hmmsearch's own tables ---
 
-# hmmsearch's --domtblout and --tblout, split at whitespace: the last field, the sequence's
-# description, is free text and isn't compared.
+# hmmsearch's --domtblout or --tblout lines for one pair, split at whitespace: the last field, the
+# sequence's description, is free text and isn't compared.
 statement ok
-CREATE MACRO cli_fields(path) AS TABLE
+CREATE MACRO cli_fields(path, run_pair) AS TABLE
 SELECT regexp_split_to_array(trim(line), '\s+') AS f
-FROM (SELECT unnest(string_split(content, chr(10))) AS line FROM read_text(path))
-WHERE trim(line) <> '';
+FROM read_csv(path, columns = {'pair': 'VARCHAR', 'line': 'VARCHAR'}, delim = chr(9), header = true, quote = '',
+              escape = '', auto_detect = false)
+WHERE pair = run_pair;
 
 # A search's rows as --domtblout prints them. HMMER prints only the domains it reports, and
 # numbers them among themselves ("#" of "of"). It reports a domain whose c-Evalue (its P-value
@@ -704,12 +705,12 @@ GROUP BY read_id, hmm_name;
 # --tblout's names, the sequence's E-value, score and bias, the best domain's, and dom, rep and
 # inc. A row here is one only one side has.
 statement ok
-CREATE MACRO cli_mismatches(result_table, model, sequences) AS TABLE
+CREATE MACRO cli_mismatches(result_table, run_pair) AS TABLE
 WITH domtbl AS (SELECT [f[1], f[4], f[7], f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15], f[16], f[17], f[18],
                         f[19], f[20], f[21], f[22]] AS f
-                FROM cli_fields('data/hmmer/hmmsearch_' || model || '_' || sequences || '.domtbl')),
+                FROM cli_fields('data/hmmer/hmmsearch_domtblout.tsv.gz', run_pair)),
      tbl AS (SELECT [f[1], f[3], f[5], f[6], f[7], f[8], f[9], f[10], f[16], f[17], f[18]] AS f
-             FROM cli_fields('data/hmmer/hmmsearch_' || model || '_' || sequences || '.tbl')),
+             FROM cli_fields('data/hmmer/hmmsearch_tblout.tsv.gz', run_pair)),
      ours_domtbl AS (SELECT f FROM as_domtblout(result_table)),
      ours_tbl AS (SELECT f FROM as_tblout(result_table))
 (SELECT 'domtblout: only in the search' AS side, f FROM (SELECT f FROM ours_domtbl EXCEPT ALL SELECT f FROM domtbl))
@@ -725,7 +726,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model');
 
 query TT
-SELECT * FROM cli_mismatches('result', 'globins4', 'globins45');
+SELECT * FROM cli_mismatches('result', 'globins4-globins45');
 ----
 
 query II
@@ -737,7 +738,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model');
 
 query TT
-SELECT * FROM cli_mismatches('result', 'fn3', '7LESS_DROME');
+SELECT * FROM cli_mismatches('result', 'fn3-7LESS_DROME');
 ----
 
 query II
@@ -749,7 +750,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model');
 
 query TT
-SELECT * FROM cli_mismatches('result', 'Pkinase', '7LESS_DROME');
+SELECT * FROM cli_mismatches('result', 'Pkinase-7LESS_DROME');
 ----
 
 query II
@@ -767,7 +768,7 @@ statement ok
 CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('residues', 'globins4_model');
 
 query TT
-SELECT * FROM cli_mismatches('result', 'globins4', 'residues');
+SELECT * FROM cli_mismatches('result', 'globins4-residues');
 ----
 
 query II
@@ -819,6 +820,73 @@ CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('vola
 query TTIT
 SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default', false);
 ----
+
+# --- What is read, and when ---
+
+# The models are read once, at execution. The volatility sits in a column the read must evaluate,
+# and it is inert.
+statement ok
+CREATE SEQUENCE models_seq START 1;
+
+statement ok
+CREATE VIEW volatile_model AS
+SELECT * REPLACE (hmm_name || repeat('x', 0 * nextval('models_seq')) AS hmm_name) FROM globins4_model;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'volatile_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default', false);
+----
+
+query I
+SELECT currval('models_seq');
+----
+1
+
+# Planning reads neither table: these views fail if any of their rows is read.
+statement ok
+CREATE VIEW unreadable_globins AS
+SELECT read_id, CASE WHEN length(sequence1) > 0 THEN error('the sequences were read') ELSE sequence1 END AS sequence1
+FROM globins45;
+
+statement ok
+CREATE VIEW unreadable_model AS
+SELECT * REPLACE (CAST(error('the models were read') AS VARCHAR) AS hmm_name) FROM globins4_model;
+
+statement ok
+EXPLAIN SELECT * FROM search_sequences_hmmsearch('unreadable_globins', 'unreadable_model');
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'unreadable_model');
+----
+the models were read
+
+# The models' types are checked again when they are read: a prepared statement is not bound again
+# when the file under a view changes. Here hmm_length comes from a CSV file, read as BIGINT and then
+# as VARCHAR.
+statement ok
+COPY (SELECT hmm_length FROM globins4_model) TO '{TEST_DIR}/prep_length.csv';
+
+statement ok
+CREATE VIEW prep_models AS
+SELECT m.* REPLACE (c.hmm_length AS hmm_length) FROM globins4_model m, read_csv('{TEST_DIR}/prep_length.csv') c;
+
+statement ok
+PREPARE search_prep AS SELECT count(*) FROM search_sequences_hmmsearch('globins45', 'prep_models');
+
+query I
+EXECUTE search_prep;
+----
+45
+
+statement ok
+COPY (SELECT 'long' AS hmm_length) TO '{TEST_DIR}/prep_length.csv';
+
+statement error
+EXECUTE search_prep;
+----
+<REGEX>:.*search_sequences_hmmsearch: column 'hmm_length' of models table 'prep_models' is VARCHAR now but was BIGINT when the statement was bound.*
 
 # --- read_id: VARCHAR, BIGINT or UUID, and the output's is the input's ---
 
@@ -902,6 +970,12 @@ CREATE TABLE no_models AS SELECT * FROM globins4_model LIMIT 0;
 
 query I
 SELECT count(*) FROM search_sequences_hmmsearch('globins45', 'no_models');
+----
+0
+
+# With no models, the sequences are not read.
+query I
+SELECT count(*) FROM search_sequences_hmmsearch('unreadable_globins', 'no_models');
 ----
 0
 
@@ -1278,12 +1352,7 @@ SELECT * FROM search_sequences_hmmsearch('globins45', 'mixed_models');
 search_sequences_hmmsearch: models table 'mixed_models': Model 'globins4' is amino and model 'MADE1' is DNA: a search's models share one alphabet
 
 # Models the search refuses are refused before Z is counted, so a large sequences table isn't
-# read only to fail: this view fails if any of its rows is read.
-statement ok
-CREATE VIEW unreadable_globins AS
-SELECT read_id, CASE WHEN length(sequence1) > 0 THEN error('the sequences were read') ELSE sequence1 END AS sequence1
-FROM globins45;
-
+# read only to fail.
 statement error
 SELECT * FROM search_sequences_hmmsearch('unreadable_globins', 'globins4_model', cutoff := 'gathering');
 ----

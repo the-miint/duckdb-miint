@@ -132,6 +132,7 @@ Options that exclude each other fail the query when both are given, as they fail
 #### The sequences
 
 - A row whose `read_id` or `sequence1` is NULL is skipped, and not counted in Z.
+- Only the strand given is searched, as `hmmsearch` searches it: with a DNA or RNA model, a reverse complement is searched only as a row of its own.
 - A row is one sequence. A row with a `sequence2`, as [`read_fastx`](reading.md#fasta-and-fastq) gives for a pair of files, fails the query, naming the `read_id`, rather than leave its second mate unsearched. To search both mates, give each a row of its own.
 - A sequence takes the characters `hmmsearch`'s FASTA reader takes: the symbols of the models' alphabet and their synonyms, in either case (for `amino`, also `X`, `B`, `Z`, `J`, `U` and `O`), `*`, `.`, `_` and `~`. A gap (`-`) is refused, and so is whitespace, which that reader skips, so that every position in a row is a position in `sequence1`. [`read_fastx`](reading.md#fasta-and-fastq) already drops the spaces, tabs and carriage returns inside a record.
 - An empty sequence, a refused character, and a sequence of more than 100,000 residues (the most HMMER's search takes) fail the query, naming the `read_id` and, for a character, its position.

@@ -1714,8 +1714,8 @@ SELECT hmm_name, node, t.mm, t.md
 FROM read_hmm('globins4.hmm'), UNNEST(transitions) WITH ORDINALITY AS u(t, node)
 ORDER BY node;
 
--- Pfam's kinase families, searched against a set of proteins (Sequence search)
-CREATE TABLE kinases AS SELECT * FROM read_hmm('Pfam-A.hmm.gz') WHERE hmm_name LIKE 'PK%' OR hmm_name = 'Pkinase';
+-- Two of Pfam's protein kinase families, searched against a set of proteins (Sequence search)
+CREATE TABLE kinases AS SELECT * FROM read_hmm('Pfam-A.hmm.gz') WHERE hmm_name IN ('Pkinase', 'PK_Tyr_Ser-Thr');
 CREATE TABLE proteins AS SELECT read_id, sequence1 FROM read_fastx('proteins.fasta');
 SELECT hmm_name, read_id, sequence_evalue FROM search_sequences_hmmsearch('proteins', 'kinases');
 ```
@@ -1728,10 +1728,11 @@ SELECT hmm_name, read_id, sequence_evalue FROM search_sequences_hmmsearch('prote
 |---|---|---|
 | A reference, contig or annotated sequence | `position`, `stop_position` | `[position, stop_position)` |
 | A read, in the orientation it was sequenced | `query_start`, `query_stop` | `[query_start, query_stop)` |
+| A profile HMM, by node | `hmm_start`, `hmm_stop` | `[hmm_start, hmm_stop)` |
 
 #### References
 
-`position` / `stop_position` are used by `read_alignments`, `align_minimap2` / `align_bowtie2` and friends, `alignment_slice`, `compute_coverage_depth`, `genome_coverage` / `genome_coverage_per_sample`, `read_gff`, `read_ncbi_annotation`, `read_paf`, `read_myloasm_layout` and `read_myloasm_mappings`.
+`position` / `stop_position` are used by `read_alignments`, `align_minimap2` / `align_bowtie2` and friends, `alignment_slice`, `compute_coverage_depth`, `genome_coverage` / `genome_coverage_per_sample`, `read_gff`, `read_ncbi_annotation`, `read_paf`, `read_myloasm_layout`, `read_myloasm_mappings` and `search_sequences_hmmsearch`.
 
 | Source convention | Formats | How miint converts it |
 |---|---|---|

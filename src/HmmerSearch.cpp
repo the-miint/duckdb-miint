@@ -437,9 +437,10 @@ void Searcher::Search(std::string_view sequence, std::vector<DomainHit> &hits) {
 		}
 
 		// One sequence, so at most one hit. Its flags, as p7_tophits_Threshold()
-		// sets them: with a model's cutoffs, p7_Pipeline() has set them.
+		// sets them: with a model's cutoffs, p7_Pipeline() has set them. The
+		// hits are in th->unsrt: th->hit is filled only by sorting the list.
 		for (int h = 0; h < th->N; h++) {
-			P7_HIT *hit = th->hit[h];
+			P7_HIT *hit = &th->unsrt[h];
 			if (!pli->use_bit_cutoffs && p7_pli_TargetReportable(pli, hit->score, hit->lnP)) {
 				hit->flags |= p7_IS_REPORTED;
 				if (p7_pli_TargetIncludable(pli, hit->score, hit->lnP)) {

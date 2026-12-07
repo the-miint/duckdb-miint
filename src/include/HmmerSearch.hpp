@@ -131,7 +131,8 @@ public:
 };
 
 // One thread's search: its own copies of the models' profiles (each a clone,
-// which shares the model's scores), and one HMMER pipeline.
+// which shares the model's scores), and one HMMER pipeline. It borrows the
+// scores and the alphabet from <models>, so it must not outlive them.
 class Searcher {
 public:
 	explicit Searcher(const SearchModels &models);

@@ -16,10 +16,11 @@
 #                             domain of each reported sequence, with the run's pair, name and
 #                             hmmsearch options in front. gzip -n, so the bytes depend only on
 #                             the rows.
-#   hmmsearch_<model>_<targets>.domtbl, .tbl
+#   hmmsearch_domtblout.tsv.gz, hmmsearch_tblout.tsv.gz
 #                             hmmsearch's --domtblout and --tblout for each pair's default
 #                             run, and for globins4 against residues.fa, without the comment
-#                             lines (which name paths and the date).
+#                             lines (which name paths and the date): each line as hmmsearch
+#                             writes it, with the pair in front. gzip -n.
 #
 # The runs: each pair by default and once per search parameter, with the hmmsearch option
 # the parameter stands for. Then, on Pkinase against globins45 (where nothing passes the
@@ -97,9 +98,13 @@ awk -v chars='. _ * ~ X B Z J U O' -v labels='dot underscore star tilde X B Z J 
 		for (i = 1; i <= n; i++) { print ">" name "_" l[i]; print substr(seq, 1, 70) c[i] substr(seq, 71) }
 	}' "$D/globins45.fa" > "$D/residues.fa"
 
+printf 'pair\tline\n' > "$TMP/domtblout.tsv"
+printf 'pair\tline\n' > "$TMP/tblout.tsv"
 for pair in globins4:globins45 fn3:7LESS_DROME Pkinase:7LESS_DROME globins4:residues; do
 	model=${pair%%:*} targets=${pair#*:}
 	"$HMMSEARCH" --noali -o /dev/null --tblout "$TMP/tbl" --domtblout "$TMP/domtbl" "$TMP/$model.hmm" "$D/$targets.fa"
-	grep -v '^#' "$TMP/domtbl" > "$D/hmmsearch_${model}_${targets}.domtbl"
-	grep -v '^#' "$TMP/tbl" > "$D/hmmsearch_${model}_${targets}.tbl"
+	for t in domtbl tbl; do
+		grep -v '^#' "$TMP/$t" | awk -v p="$model-$targets" 'BEGIN { OFS = "\t" } { print p, $0 }' >> "$TMP/${t}out.tsv"
+	done
 done
+for t in domtblout tblout; do gzip -n -9 < "$TMP/$t.tsv" > "$D/hmmsearch_$t.tsv.gz"; done
