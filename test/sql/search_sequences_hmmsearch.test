@@ -933,9 +933,13 @@ SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
 
 # One thread or eight, the rows are the same. 4500 sequences (the globins, 100 copies each) make
 # more than one chunk for the threads to share. With Z 4500, globins4 still reports every copy,
-# and fn3 and Pkinase none (hmmsearch -Z 4500 agrees).
+# and fn3 and Pkinase none (hmmsearch -Z 4500 agrees). With insertion order kept, DuckDB runs a
+# CREATE TABLE AS from this function on one thread, so the order is let go.
 statement ok
 CREATE TABLE many_globins AS SELECT read_id || '_' || copy AS read_id, sequence1 FROM globins45, range(100) r(copy);
+
+statement ok
+SET preserve_insertion_order = false;
 
 statement ok
 SET threads = 1;
@@ -951,6 +955,9 @@ CREATE TABLE eight_threads AS SELECT * FROM search_sequences_hmmsearch('many_glo
 
 statement ok
 RESET threads;
+
+statement ok
+RESET preserve_insertion_order;
 
 query III
 SELECT (SELECT count(*) FROM one_thread),
@@ -1352,8 +1359,8 @@ SELECT * FROM search_sequences_hmmsearch('globins45', 'mixed_models');
 ----
 search_sequences_hmmsearch: models table 'mixed_models': Model 'globins4' is amino and model 'MADE1' is DNA: a search's models share one alphabet
 
-# Models the search refuses are refused before Z is counted, so a large sequences table isn't
-# read only to fail.
+# Models the search refuses are refused before the sequences are read, so a large sequences
+# table isn't read only to fail.
 statement error
 SELECT * FROM search_sequences_hmmsearch('unreadable_globins', 'globins4_model', cutoff := 'gathering');
 ----

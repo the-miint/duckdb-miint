@@ -112,7 +112,10 @@ void Configure(P7_PIPELINE *pli, const SearchOptions &options) {
 		pli->inc_by_E = pli->incdom_by_E = FALSE;
 		pli->use_bit_cutoffs = NameOf(options.cutoff).flag;
 	}
-	pli->Z = *options.z;
+	// Without z, a Searcher raises Z to its own count of the sequences it has
+	// searched, a lower bound on the final Z, as hmmsearch's worker threads
+	// count theirs; SearchModels::Threshold sets the final Z.
+	pli->Z = options.z.value_or(1.0);
 	pli->Z_setby = p7_ZSETBY_OPTION;
 	if (options.domain_z) {
 		pli->domZ = *options.domain_z;
@@ -188,12 +191,12 @@ void Digitize(std::string_view sequence, const ESL_ALPHABET *abc, ESL_SQ *sq) {
 	sq->n = n;
 }
 
-// Appends a row for each domain of <hit>, a sequence model <model> reports. A
-// duplicate of another domain's alignment (HMMER's bug h74) is left out, as
-// p7_tophits_Threshold() leaves it out of HMMER's reports, and the count and
-// numbering are of the rest.
-void AppendRows(const P7_PIPELINE &pli, const P7_HIT &hit, size_t model, uint64_t sequence,
-                std::vector<DomainHit> &hits) {
+// Appends a row for each domain of <hit>, a hit of model <model> on the
+// caller's sequence <sequence>, with the values that don't depend on Z or domZ;
+// SearchModels::Threshold sets the rest. A duplicate of another domain's
+// alignment (HMMER's bug h74) is left out, as p7_tophits_Threshold() leaves it
+// out of HMMER's reports, and the count and numbering are of the rest.
+void AppendRows(const P7_HIT &hit, size_t model, uint64_t sequence, std::vector<DomainHit> &hits) {
 	std::vector<int> domains;
 	for (int d = 0; d < hit.ndom; d++) {
 		if (!p7_hit_IsDuplicateDomain(&hit, d)) {
@@ -202,7 +205,7 @@ void AppendRows(const P7_PIPELINE &pli, const P7_HIT &hit, size_t model, uint64_
 	}
 	for (size_t i = 0; i < domains.size(); i++) {
 		const P7_DOMAIN &dom = hit.dcl[domains[i]];
-		DomainHit row;
+		DomainHit row {};
 		row.model = model;
 		row.sequence = sequence;
 		// The values as hmmsearch's --tblout and --domtblout compute them
@@ -212,18 +215,12 @@ void AppendRows(const P7_PIPELINE &pli, const P7_HIT &hit, size_t model, uint64_
 		row.sequence_bias = hit.pre_score - hit.score;
 		row.sequence_log_pvalue = hit.lnP;
 		row.sequence_pvalue = std::exp(hit.lnP);
-		row.sequence_evalue = std::exp(hit.lnP) * pli.Z;
-		row.sequence_included = (hit.flags & p7_IS_INCLUDED) != 0;
 		row.domain_count = static_cast<int32_t>(domains.size());
 		row.domain_index = static_cast<int32_t>(i + 1);
 		row.domain_bit_score = dom.bitscore;
 		row.domain_bias = dom.dombias * eslCONST_LOG2R; // nats to bits
 		row.domain_log_pvalue = dom.lnP;
 		row.domain_pvalue = std::exp(dom.lnP);
-		row.domain_i_evalue = std::exp(dom.lnP) * pli.Z;
-		if (pli.domZ_setby == p7_ZSETBY_OPTION) {
-			row.domain_c_evalue = std::exp(dom.lnP) * pli.domZ;
-		}
 		row.domain_mean_posterior = dom.oasc / (1.0 + std::fabs(static_cast<float>(dom.jenv - dom.ienv)));
 		row.hmm_start = dom.ad->hmmfrom;
 		row.hmm_stop = static_cast<int64_t>(dom.ad->hmmto) + 1;
@@ -321,9 +318,6 @@ void CheckModels(const std::vector<Model> &models, const SearchOptions &options)
 }
 
 SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &options) : parts(std::make_unique<Parts>()) {
-	if (!options.z) {
-		throw std::invalid_argument("SearchModels: options.z must be set");
-	}
 	CheckModels(models, options);
 
 	// As hmmsearch sets up each model (src/hmmsearch.c): a profile configured
@@ -373,6 +367,8 @@ struct Searcher::Parts {
 	std::unique_ptr<P7_PIPELINE, PipelineDestroyer> pipeline;
 	std::unique_ptr<P7_TOPHITS, HitsDestroyer> hits;
 	std::unique_ptr<ESL_SQ, SequenceDestroyer> sequence;
+	bool z_given = false;
+	uint64_t searched = 0; // the sequences this Searcher has searched
 };
 
 Searcher::Searcher(const SearchModels &models) : parts(std::make_unique<Parts>()) {
@@ -380,6 +376,7 @@ Searcher::Searcher(const SearchModels &models) : parts(std::make_unique<Parts>()
 	if (shared.models.empty()) {
 		return;
 	}
+	parts->z_given = shared.options.z.has_value();
 	TakeExceptionMessage();
 	for (const auto &om : shared.profiles) {
 		OptimizedProfile clone(p7_oprofile_Clone(om.get()));
@@ -402,8 +399,67 @@ Searcher::Searcher(Searcher &&other) noexcept = default;
 Searcher &Searcher::operator=(Searcher &&other) noexcept = default;
 Searcher::~Searcher() = default;
 
-void SearchModels::Threshold(uint64_t, std::vector<DomainHit> &) const {
-	throw std::logic_error("SearchModels::Threshold: not implemented");
+void SearchModels::Threshold(uint64_t sequences_searched, std::vector<DomainHit> &hits) const {
+	// A pipeline with the search's settings, for HMMER's own reporting and
+	// inclusion tests.
+	std::unique_ptr<P7_PIPELINE, PipelineDestroyer> pipeline(
+	    p7_pipeline_Create(nullptr, 100, 100, FALSE, p7_SEARCH_SEQS));
+	if (!pipeline) {
+		ThrowOutOfMemory();
+	}
+	P7_PIPELINE *pli = pipeline.get();
+	Configure(pli, parts->options);
+	pli->Z = parts->options.z.value_or(static_cast<double>(sequences_searched));
+
+	std::vector<std::vector<size_t>> rows_of(parts->models.size());
+	for (size_t i = 0; i < hits.size(); i++) {
+		rows_of.at(hits[i].model).push_back(i);
+	}
+	std::vector<bool> kept(hits.size(), false);
+	for (size_t m = 0; m < rows_of.size(); m++) {
+		// The model's cutoffs, as p7_pli_NewModel() sets them for the search.
+		if (pli->use_bit_cutoffs && p7_pli_NewModelThresholds(pli, parts->profiles[m].get()) != eslOK) {
+			throw std::runtime_error(std::string("HMMER refused model '") + Name(m) + "': " + pli->errbuf);
+		}
+		// The sequences the model reports, each with its flags; every hit has
+		// exactly one row whose domain_index is 1.
+		uint64_t reported = 0;
+		for (const size_t i : rows_of[m]) {
+			DomainHit &row = hits[i];
+			const auto score = static_cast<float>(row.sequence_bit_score);
+			if (!p7_pli_TargetReportable(pli, score, row.sequence_log_pvalue)) {
+				continue;
+			}
+			kept[i] = true;
+			row.sequence_evalue = row.sequence_pvalue * pli->Z;
+			row.sequence_included = p7_pli_TargetIncludable(pli, score, row.sequence_log_pvalue) != 0;
+			row.domain_i_evalue = row.domain_pvalue * pli->Z;
+			reported += row.domain_index == 1 ? 1 : 0;
+		}
+		// Each domain of a reported sequence, with domZ. Under a model's cutoffs
+		// p7_Pipeline() includes a domain only when it reports it; otherwise
+		// p7_tophits_Threshold() includes one only when its sequence is included.
+		pli->domZ = parts->options.domain_z.value_or(static_cast<double>(reported));
+		for (const size_t i : rows_of[m]) {
+			if (!kept[i]) {
+				continue;
+			}
+			DomainHit &row = hits[i];
+			const auto score = static_cast<float>(row.domain_bit_score);
+			row.domain_c_evalue = row.domain_pvalue * pli->domZ;
+			row.domain_reported = p7_pli_DomainReportable(pli, score, row.domain_log_pvalue) != 0;
+			row.domain_included = (pli->use_bit_cutoffs ? row.domain_reported : row.sequence_included) &&
+			                      p7_pli_DomainIncludable(pli, score, row.domain_log_pvalue) != 0;
+		}
+	}
+
+	size_t out = 0;
+	for (size_t i = 0; i < hits.size(); i++) {
+		if (kept[i]) {
+			hits[out++] = std::move(hits[i]);
+		}
+	}
+	hits.resize(out);
 }
 
 void Searcher::Search(std::string_view sequence, uint64_t index, std::vector<DomainHit> &hits) {
@@ -417,6 +473,9 @@ void Searcher::Search(std::string_view sequence, uint64_t index, std::vector<Dom
 	Digitize(sequence, parts->abc, sq);
 
 	P7_PIPELINE *pli = parts->pipeline.get();
+	if (!parts->z_given) {
+		pli->Z = static_cast<double>(++parts->searched);
+	}
 	P7_BG *bg = parts->bg.get();
 	P7_TOPHITS *th = parts->hits.get();
 	for (size_t m = 0; m < parts->profiles.size(); m++) {
@@ -443,20 +502,11 @@ void Searcher::Search(std::string_view sequence, uint64_t index, std::vector<Dom
 			                         (message.empty() ? std::string(pli->errbuf) : message));
 		}
 
-		// One sequence, so at most one hit. Its flags, as p7_tophits_Threshold()
-		// sets them: with a model's cutoffs, p7_Pipeline() has set them. The
-		// hits are in th->unsrt: th->hit is filled only by sorting the list.
+		// One sequence, so at most one hit: one p7_Pipeline() kept because it
+		// could be reported once Z is known (or, under a model's cutoffs, is).
+		// The hits are in th->unsrt: th->hit is filled only by sorting the list.
 		for (int h = 0; h < th->N; h++) {
-			P7_HIT *hit = &th->unsrt[h];
-			if (!pli->use_bit_cutoffs && p7_pli_TargetReportable(pli, hit->score, hit->lnP)) {
-				hit->flags |= p7_IS_REPORTED;
-				if (p7_pli_TargetIncludable(pli, hit->score, hit->lnP)) {
-					hit->flags |= p7_IS_INCLUDED;
-				}
-			}
-			if (hit->flags & p7_IS_REPORTED) {
-				AppendRows(*pli, *hit, m, index, hits);
-			}
+			AppendRows(th->unsrt[h], m, index, hits);
 		}
 	}
 }

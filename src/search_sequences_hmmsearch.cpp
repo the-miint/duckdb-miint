@@ -16,6 +16,7 @@
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 #include <algorithm>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -116,6 +117,8 @@ std::vector<OutputColumn> OutputColumns(const LogicalType &read_id_type) {
 	    {"domain_pvalue", LogicalType::DOUBLE},
 	    {"domain_i_evalue", LogicalType::DOUBLE},
 	    {"domain_c_evalue", LogicalType::DOUBLE},
+	    {"domain_reported", LogicalType::BOOLEAN},
+	    {"domain_included", LogicalType::BOOLEAN},
 	    {"domain_mean_posterior", LogicalType::DOUBLE},
 	    {"hmm_start", LogicalType::BIGINT},
 	    {"hmm_stop", LogicalType::BIGINT},
@@ -138,9 +141,16 @@ struct GlobalState : public GlobalTableFunctionState {
 	// sequences are not read.
 	std::unique_ptr<miint::hmmer::SearchModels> models;
 	std::unique_ptr<QuerySequenceStream> stream;
-	// The sequences counted for Z, when z isn't given.
-	std::optional<idx_t> counted;
 	idx_t max_threads = 1;
+
+	// As hmmsearch, the search knows Z and domZ only once every sequence is
+	// searched. Each thread hands its rows here when the sequences run out, and
+	// the last thread to finish thresholds them and outputs them all.
+	std::mutex lock;
+	idx_t searching = 0; // threads that have started searching and not finished
+	bool thresholded = false;
+	std::vector<DomainHit> hits;
+	std::vector<std::string> read_ids; // by DomainHit::sequence
 
 	idx_t MaxThreads() const override {
 		return max_threads;
@@ -149,11 +159,11 @@ struct GlobalState : public GlobalTableFunctionState {
 
 struct LocalState : public LocalTableFunctionState {
 	std::unique_ptr<miint::hmmer::Searcher> searcher;
-	miint::SequenceRecordBatch batch;
-	// The rows of the batch's sequences not yet output, each with the index of
-	// its sequence in the batch.
+	// This thread's rows, and the read_id of each sequence they are of.
 	std::vector<DomainHit> hits;
-	std::vector<idx_t> sequence_of;
+	std::vector<std::string> read_ids;
+	bool searched = false; // the sequences have run out for this thread
+	bool outputs = false;  // this thread thresholded, and outputs every row
 	idx_t emitted = 0;
 };
 
@@ -363,36 +373,55 @@ std::vector<Model> ReadModels(ClientContext &context, const BindData &bind) {
 	return models;
 }
 
-// The sequences a search will take: the rows whose read_id and sequence1 are
-// both set, as QuerySequenceStream skips the others.
-idx_t CountSequences(ClientContext &context, const BindData &bind) {
-	auto conn = MakeReadOnlyHelperConnection(context);
-	auto result = conn.Query("SELECT count(*) FROM (" + BuildQueryReadsSelect(bind.sequences, bind.schema) +
-	                         ") WHERE read_id IS NOT NULL AND sequence1 IS NOT NULL");
-	if (result->HasError()) {
-		throw InvalidInputException("%s: failed to count the sequences of '%s': %s", FN, bind.sequences,
-		                            result->GetError());
+// Searches batches of sequences until they run out, keeping this thread's rows.
+void SearchUntilDone(ClientContext &context, GlobalState &gstate, LocalState &lstate) {
+	while (true) {
+		auto batch = gstate.stream->FetchSubBatch();
+		if (batch.empty()) {
+			return;
+		}
+		for (idx_t s = 0; s < batch.size(); s++) {
+			context.BlockingInterruptCheck();
+			// The stream gives a NULL sequence2 as empty.
+			if (batch.is_paired && !batch.sequences2[s].empty()) {
+				throw InvalidInputException("%s: sequence '%s' has a sequence2; a search takes one sequence per row",
+				                            FN, batch.read_ids[s]);
+			}
+			const size_t before = lstate.hits.size();
+			try {
+				lstate.searcher->Search(batch.sequences1[s], lstate.read_ids.size(), lstate.hits);
+			} catch (const miint::hmmer::SequenceError &e) {
+				throw InvalidInputException("%s: sequence '%s' %s", FN, batch.read_ids[s], e.what());
+			} catch (const std::runtime_error &e) {
+				throw InvalidInputException("%s: sequence '%s': %s", FN, batch.read_ids[s], e.what());
+			}
+			if (lstate.hits.size() > before) {
+				lstate.read_ids.push_back(std::move(batch.read_ids[s]));
+			}
+		}
 	}
-	return result->Collection().GetValue(0, 0).GetValue<idx_t>();
 }
 
-// Z is the number of sequences counted before the search. A relation that
-// gives the search other rows than the count saw would give wrong E-values.
-// <ended>: the stream has given its last batch.
-void CheckCount(const GlobalState &gstate, const BindData &bind, bool ended) {
-	if (!gstate.counted) {
-		return;
+// Hands this thread's rows to the search. True when it was the last thread
+// searching: every sequence has been searched, and it thresholds and outputs.
+bool HandOver(GlobalState &gstate, LocalState &lstate) {
+	std::lock_guard<std::mutex> guard(gstate.lock);
+	const auto offset = static_cast<uint64_t>(gstate.read_ids.size());
+	for (auto &hit : lstate.hits) {
+		hit.sequence += offset;
+		gstate.hits.push_back(std::move(hit));
 	}
-	const idx_t delivered = gstate.stream->RowsDelivered();
-	const idx_t counted = *gstate.counted;
-	if (delivered > counted) {
-		throw InvalidInputException("%s: '%s' gave more than %s sequences to search after %s were counted for Z", FN,
-		                            bind.sequences, std::to_string(counted), std::to_string(counted));
+	for (auto &read_id : lstate.read_ids) {
+		gstate.read_ids.push_back(std::move(read_id));
 	}
-	if (ended && delivered != counted) {
-		throw InvalidInputException("%s: '%s' gave %s sequences to search after %s were counted for Z", FN,
-		                            bind.sequences, std::to_string(delivered), std::to_string(counted));
+	lstate.hits.clear();
+	lstate.read_ids.clear();
+	gstate.searching--;
+	if (gstate.searching > 0) {
+		return false;
 	}
+	gstate.thresholded = true;
+	return true;
 }
 
 } // namespace
@@ -444,17 +473,9 @@ unique_ptr<GlobalTableFunctionState> SearchSequencesHmmsearchTableFunction::Init
 	if (models.empty()) {
 		return std::move(gstate);
 	}
-	miint::hmmer::SearchOptions options = bind.options;
 	const idx_t model_count = models.size();
 	try {
-		// Before the count, so that models the search refuses cost no read of
-		// the sequences.
-		miint::hmmer::CheckModels(models, options);
-		if (!options.z) {
-			gstate->counted = CountSequences(context, bind);
-			options.z = static_cast<double>(*gstate->counted);
-		}
-		gstate->models = make_uniq<miint::hmmer::SearchModels>(std::move(models), options);
+		gstate->models = make_uniq<miint::hmmer::SearchModels>(std::move(models), bind.options);
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, e.what());
 	}
@@ -473,6 +494,12 @@ unique_ptr<LocalTableFunctionState> SearchSequencesHmmsearchTableFunction::InitL
 	auto lstate = make_uniq<LocalState>();
 	if (gstate.models) {
 		lstate->searcher = make_uniq<miint::hmmer::Searcher>(*gstate.models);
+		std::lock_guard<std::mutex> guard(gstate.lock);
+		if (gstate.thresholded) {
+			lstate->searched = true; // started after every sequence was searched
+		} else {
+			gstate.searching++;
+		}
 	}
 	return std::move(lstate);
 }
@@ -487,39 +514,21 @@ void SearchSequencesHmmsearchTableFunction::Execute(ClientContext &context, Tabl
 		return;
 	}
 
-	// Search batches until there is something to output, or the sequences run
-	// out. A batch can give no rows at all, and an empty chunk would end the
-	// scan.
-	while (lstate.emitted >= lstate.hits.size()) {
-		auto batch = gstate.stream->FetchSubBatch();
-		CheckCount(gstate, bind, batch.empty());
-		if (batch.empty()) {
-			output.SetChildCardinality(0);
-			return;
-		}
-		lstate.batch = std::move(batch);
-		lstate.hits.clear();
-		lstate.sequence_of.clear();
-		lstate.emitted = 0;
-		for (idx_t s = 0; s < lstate.batch.size(); s++) {
-			context.BlockingInterruptCheck();
-			// The stream gives a NULL sequence2 as empty.
-			if (lstate.batch.is_paired && !lstate.batch.sequences2[s].empty()) {
-				throw InvalidInputException("%s: sequence '%s' has a sequence2; a search takes one sequence per row",
-				                            FN, lstate.batch.read_ids[s]);
-			}
-			try {
-				lstate.searcher->Search(lstate.batch.sequences1[s], s, lstate.hits);
-			} catch (const miint::hmmer::SequenceError &e) {
-				throw InvalidInputException("%s: sequence '%s' %s", FN, lstate.batch.read_ids[s], e.what());
-			} catch (const std::runtime_error &e) {
-				throw InvalidInputException("%s: sequence '%s': %s", FN, lstate.batch.read_ids[s], e.what());
-			}
-			lstate.sequence_of.resize(lstate.hits.size(), s);
+	if (!lstate.searched) {
+		SearchUntilDone(context, gstate, lstate);
+		lstate.searched = true;
+		lstate.outputs = HandOver(gstate, lstate);
+		if (lstate.outputs) {
+			// Only this thread touches the rows from here on.
+			gstate.models->Threshold(gstate.stream->RowsDelivered(), gstate.hits);
 		}
 	}
+	if (!lstate.outputs) {
+		output.SetChildCardinality(0);
+		return;
+	}
 
-	const idx_t count = std::min<idx_t>(STANDARD_VECTOR_SIZE, lstate.hits.size() - lstate.emitted);
+	const idx_t count = std::min<idx_t>(STANDARD_VECTOR_SIZE, gstate.hits.size() - lstate.emitted);
 	const LogicalType &read_id_type = bind.schema.id_type;
 	auto score = [&output](idx_t column) {
 		return FlatVector::GetDataMutable<double>(output.data[column]);
@@ -531,13 +540,12 @@ void SearchSequencesHmmsearchTableFunction::Execute(ClientContext &context, Tabl
 		return FlatVector::GetDataMutable<int64_t>(output.data[column]);
 	};
 	for (idx_t row = 0; row < count; row++) {
-		const idx_t at = lstate.emitted + row;
-		const DomainHit &hit = lstate.hits[at];
+		const DomainHit &hit = gstate.hits[lstate.emitted + row];
 		SetResultTextCell(output.data[0], row, gstate.models->Name(hit.model));
 		const char *accession = gstate.models->Accession(hit.model);
 		SetResultTextCell(output.data[1], row,
 		                  accession ? std::optional<std::string_view>(accession) : std::optional<std::string_view>());
-		EmitIdCell(output.data[2], row, lstate.batch.read_ids[lstate.sequence_of[at]], read_id_type);
+		EmitIdCell(output.data[2], row, gstate.read_ids[hit.sequence], read_id_type);
 		score(3)[row] = hit.sequence_bit_score;
 		score(4)[row] = hit.sequence_bias;
 		score(5)[row] = hit.sequence_log_pvalue;
@@ -556,13 +564,15 @@ void SearchSequencesHmmsearchTableFunction::Execute(ClientContext &context, Tabl
 		} else {
 			FlatVector::ValidityMutable(output.data[16]).SetInvalid(row);
 		}
-		score(17)[row] = hit.domain_mean_posterior;
-		bigint(18)[row] = hit.hmm_start;
-		bigint(19)[row] = hit.hmm_stop;
-		bigint(20)[row] = hit.position;
-		bigint(21)[row] = hit.stop_position;
-		bigint(22)[row] = hit.envelope_position;
-		bigint(23)[row] = hit.envelope_stop_position;
+		FlatVector::GetDataMutable<bool>(output.data[17])[row] = hit.domain_reported;
+		FlatVector::GetDataMutable<bool>(output.data[18])[row] = hit.domain_included;
+		score(19)[row] = hit.domain_mean_posterior;
+		bigint(20)[row] = hit.hmm_start;
+		bigint(21)[row] = hit.hmm_stop;
+		bigint(22)[row] = hit.position;
+		bigint(23)[row] = hit.stop_position;
+		bigint(24)[row] = hit.envelope_position;
+		bigint(25)[row] = hit.envelope_stop_position;
 	}
 	lstate.emitted += count;
 	output.SetChildCardinality(count);
