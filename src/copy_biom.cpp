@@ -9,6 +9,7 @@
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "H5Cpp.h"
+#include <algorithm>
 #include <chrono>
 #include <iomanip>
 #include <sstream>
@@ -122,6 +123,11 @@ static unique_ptr<FunctionData> BiomCopyBind(ClientContext &context, CopyFunctio
 			result->id = values[0].ToString();
 		} else if (key == "generated_by") {
 			result->generated_by = values[0].ToString();
+			// An empty ID needs no such check: biom-format accepts it
+			if (result->generated_by.empty()) {
+				throw BinderException("COPY FORMAT BIOM: GENERATED_BY must not be empty; biom-format rejects a file "
+				                      "whose generated-by is empty");
+			}
 		} else {
 			ThrowUnreadCopyOption("BIOM", key);
 		}
@@ -317,22 +323,20 @@ static string GetCurrentTimestamp() {
 	return oss.str();
 }
 
+// A fixed-length string type needs a size of at least 1, so an empty value gets 1 byte and reads back empty.
+static void WriteScalarStringAttribute(H5::Group &group, const string &name, const string &value) {
+	H5::StrType type(H5::PredType::C_S1, std::max<size_t>(value.size(), 1));
+	H5::Attribute attribute = group.createAttribute(name, type, H5::DataSpace(H5S_SCALAR));
+	attribute.write(type, value);
+}
+
 static void WriteRootAttributes(H5::H5File &file, size_t nnz, size_t n_features, size_t n_samples, const string &id,
                                 const string &generated_by) {
 	H5::Group root = file.openGroup("/");
-
-	// creation-date
-	string creation_date = GetCurrentTimestamp();
-	H5::StrType str_type(H5::PredType::C_S1, creation_date.size());
 	H5::DataSpace scalar_space(H5S_SCALAR);
-	H5::Attribute attr_date = root.createAttribute("creation-date", str_type, scalar_space);
-	attr_date.write(str_type, creation_date);
 
-	// format-url
-	string format_url = "http://biom-format.org";
-	H5::StrType url_type(H5::PredType::C_S1, format_url.size());
-	H5::Attribute attr_url = root.createAttribute("format-url", url_type, scalar_space);
-	attr_url.write(url_type, format_url);
+	WriteScalarStringAttribute(root, "creation-date", GetCurrentTimestamp());
+	WriteScalarStringAttribute(root, "format-url", "http://biom-format.org");
 
 	// format-version
 	hsize_t dims[1] = {2};
@@ -341,15 +345,8 @@ static void WriteRootAttributes(H5::H5File &file, size_t nnz, size_t n_features,
 	int version[2] = {2, 1};
 	attr_version.write(H5::PredType::NATIVE_INT, version);
 
-	// generated-by
-	H5::StrType gen_type(H5::PredType::C_S1, generated_by.size());
-	H5::Attribute attr_gen = root.createAttribute("generated-by", gen_type, scalar_space);
-	attr_gen.write(gen_type, generated_by);
-
-	// id
-	H5::StrType id_type(H5::PredType::C_S1, id.size());
-	H5::Attribute attr_id = root.createAttribute("id", id_type, scalar_space);
-	attr_id.write(id_type, id);
+	WriteScalarStringAttribute(root, "generated-by", generated_by);
+	WriteScalarStringAttribute(root, "id", id);
 
 	// nnz
 	H5::Attribute attr_nnz = root.createAttribute("nnz", H5::PredType::NATIVE_INT64, scalar_space);
@@ -362,11 +359,9 @@ static void WriteRootAttributes(H5::H5File &file, size_t nnz, size_t n_features,
 	int64_t shape[2] = {static_cast<int64_t>(n_features), static_cast<int64_t>(n_samples)};
 	attr_shape.write(H5::PredType::NATIVE_INT64, shape);
 
-	// type (empty string)
-	string type_str = "";
-	H5::StrType type_type(H5::PredType::C_S1, 1);
-	H5::Attribute attr_type = root.createAttribute("type", type_type, scalar_space);
-	attr_type.write(type_type, type_str);
+	// type: a label, not a claim about what the table holds. `biom validate-table` refuses an empty type and any
+	// outside the BIOM spec's list, generic "Table" included.
+	WriteScalarStringAttribute(root, "type", "OTU table");
 }
 
 static void WriteStringDataset(H5::Group &group, const string &name, const std::vector<std::string> &data,

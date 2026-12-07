@@ -52,6 +52,32 @@ TEST_CASE("BIOM from COO", "[BIOMTable]") {
 		REQUIRE((table.COOValues() == exp_values));
 		REQUIRE((table.nnz() == 4));
 	}
+
+	SECTION("Negative and tiny values are kept on both axes; only exact zeros are dropped") {
+		// Matrix (3 features × 2 samples), after (F2, S0) = 0.0 and (F1, S1) = 0.5 - 0.5 are dropped:
+		//         S0      S1
+		//   F0    -3.0    -1e-12
+		//   F1    1e-12   0
+		//   F2    0       2.0
+		std::vector<std::string> features = {"F0", "F1", "F2", "F0", "F2", "F1", "F1"};
+		std::vector<std::string> samples = {"S0", "S0", "S0", "S1", "S1", "S1", "S1"};
+		std::vector<double> values = {-3.0, 1e-12, 0.0, -1e-12, 2.0, 0.5, -0.5};
+		miint::BIOMTable table(features, samples, values);
+
+		REQUIRE((table.COOFeatureIndices() == std::vector<size_t> {0, 1, 0, 2}));
+		REQUIRE((table.COOSampleIndices() == std::vector<size_t> {0, 0, 1, 1}));
+		REQUIRE((table.COOValues() == std::vector<double> {-3.0, 1e-12, -1e-12, 2.0}));
+
+		auto csr = table.ToCSR();
+		REQUIRE((csr.data == std::vector<double> {-3.0, -1e-12, 1e-12, 2.0}));
+		REQUIRE((csr.indices == std::vector<int32_t> {0, 1, 0, 1}));
+		REQUIRE((csr.indptr == std::vector<int32_t> {0, 2, 3, 4}));
+
+		auto csc = table.ToCSC();
+		REQUIRE((csc.data == std::vector<double> {-3.0, 1e-12, -1e-12, 2.0}));
+		REQUIRE((csc.indices == std::vector<int32_t> {0, 1, 0, 2}));
+		REQUIRE((csc.indptr == std::vector<int32_t> {0, 2, 4}));
+	}
 }
 
 TEST_CASE("Unique ID ordering", "[BIOMTable]") {
