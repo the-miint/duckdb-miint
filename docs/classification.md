@@ -41,7 +41,7 @@ SELECT * FROM rype_index_create('chunks', 'bacteria.ryxdi', mapping_table := 're
 - `w` (INTEGER, optional, default 50): Minimizer window size. Must be >= 1
 - `salt` (UBIGINT, optional, default 6148914691236517205): Hash salt. An index can only be classified against with matching `k`, `w`, and `salt`
 - `orient` (BOOLEAN, optional, default true): Orient sequences within each bucket for better overlap before extraction
-- `max_memory` (BIGINT, optional, default 0): Approximate memory budget in bytes for the build; 0 auto-detects available memory
+- `max_memory` (BIGINT, optional, default 0): Approximate memory budget in bytes for the build; 0 auto-detects available memory, except in WASM, where RYpe cannot detect it and assumes up to 4 GiB: pass a budget there
 - `feed_window_features` (BIGINT, optional, default 0): Advanced. Number of features per internal feed window (see *Behavior*); 0 auto-sizes each window from a memory budget. Set a small value to force more, smaller windows. Rarely needed.
 
 **Output schema:** a single status row.

@@ -140,7 +140,7 @@ SELECT * FROM read_fastx('samples/*_R1.fastq', sequence2 = 'samples/*_R2.fastq')
 
 Detects FASTA (`>` headers) or FASTQ (`@` headers) from the file's first header, whatever its extension. Every record of a FASTA file has a `NULL` `qual1`, and every record of a FASTQ file has a list, even a record with no bases. A file that mixes the two formats fails the query, naming its first record of the other format. Both files of a pair must use the same format. A FASTA file paired with a FASTQ file fails the query.
 
-Reads gzip-compressed files. The reader detects gzip from content for local files and from the `.gz` suffix for remote files (`s3://`, `https://`).
+Reads gzip-compressed files. The reader detects gzip from content for local files and from the `.gz` suffix for remote files (`s3://`, `https://`) and for every file in WASM.
 
 Supports stdin input using `-` or `/dev/stdin` (single file only, no paired-end).
 
@@ -822,7 +822,7 @@ WHERE list_avg(qual1) >= 30;
 
 ### SRA
 
-Read NCBI SRA archives (`.sra` files) with `read_sra`. The SRA stores a run as *spots*: one spot is one sequenced fragment, with all its reads (both mates of a pair, plus any barcode or index reads). The rows are exactly what `fasterq-dump` writes for the same file: the same reads, bases, qualities, spot names and order. Rendering them back to FASTQ gives `fasterq-dump`'s files byte for byte. miint decodes the archive itself; it does not use or need the SRA Toolkit.
+Read NCBI SRA archives (`.sra` files) with `read_sra`. The SRA stores a run as *spots*: one spot is one sequenced fragment, with all its reads (both mates of a pair, plus any barcode or index reads). The rows are exactly what `fasterq-dump` writes for the same file: the same reads, bases, qualities, spot names and order. Rendering them back to FASTQ gives `fasterq-dump`'s files byte for byte. miint decodes the archive itself; it does not use or need the SRA Toolkit. To read runs straight from NCBI's cloud copy by accession, use [`read_ncbi_sra_sequences`](insdc_ncbi.md#read-sra-runs).
 
 **Basic example:**
 
@@ -835,7 +835,7 @@ SELECT * FROM read_sra('SRR4424282.sra');
 - `path` (VARCHAR or VARCHAR[]): Path to `.sra` file(s) or a glob pattern
     - **Glob patterns**: a single VARCHAR containing `*`, `?` or `[` is expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are literal paths (no glob expansion)
-    - Remote paths (`https://`, `s3://`) are read by byte range through `httpfs`
+    - Remote paths (`https://`, `s3://`) are read through `httpfs` by many concurrent byte-range requests, as [`read_ncbi_sra_sequences`](insdc_ncbi.md#read-sra-runs) reads a run, as many at once as DuckDB's `threads` setting allows (at most 32)
     - **Stdin not supported**: an `.sra` file is read at random positions
 - `split` (VARCHAR, optional, default `'split_3'`): How reads are laid out, matching `fasterq-dump`'s modes
     - `'split_3'` (`--split-3`): one row per spot. A spot with two biological reads fills `sequence1`/`qual1` and `sequence2`/`qual2`; a spot with fewer (what `fasterq-dump` writes to its unpaired file) fills `sequence1` only. Technical reads (barcodes, indexes) are always skipped. A run described as paired, by its archive or by ENA, can hold some or only such spots, so filtering on `sequence2 IS NOT NULL` keeps the pairs and drops the rest.

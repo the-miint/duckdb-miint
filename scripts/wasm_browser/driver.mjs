@@ -23,14 +23,22 @@
 // every step, in both modes, the database must still answer SELECT 'alive'; a
 // step after which it does not fails, and the steps after it are not run. The
 // run passes only when every step ran and passed.
+//
+// {DATA} in a step's SQL is the repository's data/ directory: an http URL in
+// --wasm mode, its path in --native mode. A step's `register`, {name: path under
+// data/}, puts those files at those names before its SQL runs: registered
+// buffers in --wasm mode (as a page's own files are), copies in --native mode.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const dataDir = path.resolve(here, '../../data');
 const steps = JSON.parse(fs.readFileSync(path.join(here, 'steps.json'), 'utf8'));
+const withData = (sql, data) => sql.replaceAll('{DATA}', data);
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, a, i, all) =>
   (a.startsWith('--') ? [...acc, [a.slice(2), all[i + 1]]] : acc), []));
 
@@ -50,6 +58,10 @@ for (const s of steps) {
   }
   if (s.expect_error !== undefined && (typeof s.expect_error !== 'string' || s.expect_error === '')) {
     console.error(`steps.json: step '${s.name}' needs a non-empty string expect_error`);
+    process.exit(2);
+  }
+  if (s.register !== undefined && (typeof s.register !== 'object' || Object.values(s.register).some(v => typeof v !== 'string'))) {
+    console.error(`steps.json: step '${s.name}' needs register to map names to paths under data/`);
     process.exit(2);
   }
   if (names.has(s.name)) {
@@ -137,11 +149,19 @@ function runNative(duckdb) {
   // coding tool's environment variable (AI_AGENT, CLAUDECODE, ...) is set, and
   // otherwise, with stdin not a terminal, ends with a hint line outside any step.
   const script = ['.output stderr', '.mode json',
-    ...steps.flatMap(s => [`.print @@step ${s.name}`, s.sql.trim().replace(/;?$/, ';'),
+    ...steps.flatMap(s => [`.print @@step ${s.name}`, withData(s.sql, dataDir).trim().replace(/;?$/, ';'),
                            '.print @@alive', "SELECT 'alive' AS alive;"]),
     '.print @@end', ''].join('\n');
-  const r = spawnSync(duckdb, ['-no-agent', '-no-init', ':memory:'], { input: script, encoding: 'utf8',
+  // A fresh working directory, so a step's relative path starts out absent, as
+  // in a new duckdb-wasm database.
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'miint-browser-check-'));
+  for (const [name, file] of steps.flatMap(s => Object.entries(s.register ?? {}))) {
+    fs.mkdirSync(path.dirname(path.join(cwd, name)), { recursive: true });
+    fs.copyFileSync(path.join(dataDir, file), path.join(cwd, name));
+  }
+  const r = spawnSync(duckdb, ['-no-agent', '-no-init', ':memory:'], { input: script, encoding: 'utf8', cwd,
                                               timeout: NATIVE_TIMEOUT_MS, maxBuffer: NATIVE_MAX_BUFFER });
+  fs.rmSync(cwd, { recursive: true, force: true });
   if (r.error && r.error.code !== 'ETIMEDOUT' && r.error.code !== 'ENOBUFS') {
     aborted = `could not run ${duckdb}: ${r.error.message}`;
     return;
@@ -216,7 +236,10 @@ async function runWasm(wasmFile, chrome, duckdbVersion) {
   const files = { '/': [path.join(here, 'index.html'), 'text/html'],
                   '/miint.duckdb_extension.wasm': [wasmFile, 'application/wasm'] };
   const server = http.createServer((req, res) => {
-    const f = files[new URL(req.url, 'http://localhost').pathname];
+    const p = new URL(req.url, 'http://localhost').pathname;
+    const d = p.startsWith('/data/') && path.join(dataDir, path.normalize(decodeURIComponent(p.slice('/data/'.length))));
+    const f = files[p] ?? (d && d.startsWith(dataDir + path.sep) && fs.statSync(d, { throwIfNoEntry: false })?.isFile()
+                           && [d, 'application/octet-stream']);
     if (!f) { res.writeHead(404); return res.end(); }
     res.writeHead(200, { 'content-type': f[1], 'content-length': fs.statSync(f[0]).size, 'cache-control': 'no-store' });
     if (req.method === 'HEAD') return res.end();
@@ -246,7 +269,10 @@ async function runWasm(wasmFile, chrome, duckdbVersion) {
     console.log(`miint ${load.version}`);
     for (const s of steps) {
       const before = log.length;
-      const r = await page.evaluate(q => window.__step(q), s.sql);
+      for (const [name, file] of Object.entries(s.register ?? {})) {
+        await page.evaluate((n, u) => window.__register(n, u), name, `${base}/data/${file}`);
+      }
+      const r = await page.evaluate(q => window.__step(q), withData(s.sql, `${base}/data`));
       report(s, r);
       if ((!r.ok && s.expect_error === undefined) || !r.alive) {
         const worker = log.slice(before).filter(l => l.trim());

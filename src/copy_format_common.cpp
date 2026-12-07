@@ -80,11 +80,11 @@ CopyFileHandle::CopyFileHandle(FileSystem &fs, const string &path, FileCompressi
 	// Local gzip output goes through htslib bgzf: it is gzip-compatible (reads back through any gzip
 	// reader, including read_fastx) and bgzf_mt parallelizes deflate while emitting blocks in order,
 	// so a single-threaded in-order feed still produces a deterministically-ordered file. DuckDB's
-	// own gzip writer is single-threaded, which is the bottleneck this avoids. Remote targets keep
-	// the BufferedFileWriter path: htslib's hFILE cannot open DuckDB's virtual filesystem, and we use
-	// the same RemoteFileHelper::IsRemotePath test the reader (read_fastx) uses so writer and reader
-	// agree on what counts as local.
-	if (compression_p == FileCompressionType::GZIP && !miint::RemoteFileHelper::IsRemotePath(path)) {
+	// own gzip writer is single-threaded, which is the bottleneck this avoids. Remote targets (and every
+	// target in WASM) keep the BufferedFileWriter path: htslib's hFILE cannot open DuckDB's virtual
+	// filesystem, and we use the same RemoteFileHelper::ReadThroughFileSystem test the reader
+	// (read_fastx) uses so writer and reader agree on what counts as local.
+	if (compression_p == FileCompressionType::GZIP && !miint::RemoteFileHelper::ReadThroughFileSystem(path)) {
 		// BgzfWriteMode picks "wx<level>" for regular files (atomic no-clobber/no-TOCTOU, the
 		// FILE_CREATE_NEW contract) and "w<level>" for stdout / pipes / devices, which always exist and
 		// would otherwise fail O_EXCL with EEXIST. bgzf_open maps "-" (and /dev/stdout) to stdout.
@@ -283,9 +283,9 @@ int GzipCompressionLevel(const vector<Value> &values, FileCompressionType compre
 	if (compression != FileCompressionType::GZIP) {
 		throw BinderException("COMPRESSION_LEVEL applies only to gzip output");
 	}
-	if (miint::RemoteFileHelper::IsRemotePath(file_path)) {
-		throw BinderException("COMPRESSION_LEVEL applies only to local gzip output; remote targets are written "
-		                      "with DuckDB's gzip writer, which takes no level");
+	if (miint::RemoteFileHelper::ReadThroughFileSystem(file_path)) {
+		throw BinderException("COMPRESSION_LEVEL applies only to local gzip output; remote targets, and every "
+		                      "target in WASM, are written with DuckDB's gzip writer, which takes no level");
 	}
 	return level;
 }

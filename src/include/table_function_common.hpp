@@ -35,8 +35,9 @@ uint64_t ParseMaxBatchBytesParameter(const named_argument_map_t &named_parameter
 //
 // It errs high: an over-estimate makes the optimizer probe the scan, always the
 // safe choice for a streaming source; an under-estimate makes it build a hash table on it.
-// Heuristic: bytes on disk / `bytes_per_row`, with gzip counted at 4x its size. A remote or
-// stdin path, or one whose size cannot be read, gives a large constant instead.
+// Heuristic: bytes on disk / `bytes_per_row`, with gzip counted at 4x its size. A stdin path, a path
+// read through DuckDB's FileSystem (ReadThroughFileSystem), or one whose size cannot be read gives a
+// large constant instead.
 unique_ptr<NodeStatistics> EstimateFileScanCardinality(const std::vector<std::string> &paths, idx_t bytes_per_row);
 
 // Expand a glob pattern into a sorted list of file paths
@@ -69,6 +70,22 @@ GlobExpansionResult ExpandGlobPatternWithInfo(FileSystem &fs, ClientContext &con
 // InvalidInputException, naming function_name, for NULL or any other type.
 GlobExpansionResult ExpandPathArgument(FileSystem &fs, ClientContext &context, const Value &arg,
                                        const std::string &function_name);
+
+// The messages ParseAccessionList raises, after "<function_name>: ". The defaults are the ENA
+// query functions' wording.
+struct AccessionListMessages {
+	const char *null_argument = "accession cannot be NULL";
+	const char *wrong_type = "first argument must be VARCHAR or VARCHAR[]";
+	const char *null_element = "accession list cannot contain NULL";
+	const char *empty_accession = "accession cannot be empty";
+};
+
+// The accessions of a VARCHAR or VARCHAR[] argument, each with the spaces, tabs, newlines and carriage
+// returns around it trimmed. Throws InvalidInputException, in this order: for a NULL argument; for
+// another type; for a NULL element anywhere in the list; for an empty list ("at least one accession
+// must be provided"); for the first accession left empty by trimming.
+std::vector<std::string> ParseAccessionList(const Value &arg, const std::string &function_name,
+                                            const AccessionListMessages &messages = {});
 
 // Throws IOException("File not found: <path>") for the first local path that does not exist. Stdin
 // and remote paths are not checked: they are opened when the scan starts.

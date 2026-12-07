@@ -59,7 +59,7 @@ public:
 		      batch_stride(ScanBatchIndex::Stride(paths.size())) {
 			for (const auto &path : paths) {
 				try {
-					if (miint::RemoteFileHelper::IsRemotePath(path)) {
+					if (miint::RemoteFileHelper::ReadThroughFileSystem(path)) {
 						auto hf = miint::hfile_duckdb_open(fs, path);
 						readers.push_back(std::make_unique<miint::SAMReader>(std::move(hf), path,
 						                                                     /*include_seq_qual=*/true,

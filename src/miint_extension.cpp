@@ -391,12 +391,22 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                                 "Where read_gtdb_metadata and read_gtdb_qc_failed keep the releases they "
 	                                 "download. Empty (the default) means ${XDG_CACHE_HOME:-~/.cache}/miint/gtdb.",
 	                                 LogicalType::VARCHAR, Value(""));
+	ena_db_config.AddExtensionOption("miint_sra_run_url",
+	                                 "URL of a run's .sra object, which read_ncbi_sra_sequences reads; {acc} stands "
+	                                 "for the run accession.",
+	                                 LogicalType::VARCHAR, Value(ReadNcbiSraSequencesTableFunction::DEFAULT_RUN_URL));
 
 	// Spots per read_sra work unit: the unit of parallel decoding and of output batches. Tests
 	// lower it to spread a small fixture over several units and threads.
 	ena_db_config.AddExtensionOption("miint_sra_spots_per_unit",
 	                                 "Spots per read_sra work unit, the unit of parallel decoding. 0 uses the default "
 	                                 "(131072).",
+	                                 LogicalType::BIGINT, Value::BIGINT(0));
+	// Bytes per range request when a remote .sra is read. Tests lower it to spread a small fixture
+	// over many blocks fetched at once.
+	ena_db_config.AddExtensionOption("miint_sra_fetch_block_size",
+	                                 "Bytes per range request when reading a remote .sra file. 0 uses the default "
+	                                 "(2097152), which is also the most allowed.",
 	                                 LogicalType::BIGINT, Value::BIGINT(0));
 
 	ScalarFunction version_func("miint_version", {}, LogicalType::VARCHAR, MiintVersionFunction);
@@ -411,6 +421,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	ReadSequencesSamTableFunction::Register(loader);
 	ReadSequencesSFFTableFunction::Register(loader);
 	ReadSraTableFunction::Register(loader);
+	ReadNcbiSraSequencesTableFunction::Register(loader);
 #ifdef MIINT_HAS_HDF5
 	ReadBIOMTableFunction::Register(loader);
 #endif

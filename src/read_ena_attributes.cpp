@@ -2,6 +2,7 @@
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "table_function_common.hpp"
 
 namespace duckdb {
 
@@ -93,40 +94,7 @@ bool ReadENAAttributesTableFunction::GlobalState::FetchNextBatch() {
 unique_ptr<FunctionData> ReadENAAttributesTableFunction::Bind(ClientContext &context, TableFunctionBindInput &input,
                                                               vector<LogicalType> &return_types,
                                                               vector<Identifier> &names) {
-	std::vector<std::string> accessions;
-	if (input.inputs[0].IsNull()) {
-		throw InvalidInputException("read_ena_attributes: accession cannot be NULL");
-	}
-	if (input.inputs[0].type().id() == LogicalTypeId::VARCHAR) {
-		accessions.push_back(input.inputs[0].ToString());
-	} else if (input.inputs[0].type().id() == LogicalTypeId::LIST) {
-		auto &list_children = ListValue::GetChildren(input.inputs[0]);
-		for (const auto &child : list_children) {
-			if (child.IsNull()) {
-				throw InvalidInputException("read_ena_attributes: accession list cannot contain NULL");
-			}
-			accessions.push_back(child.ToString());
-		}
-	} else {
-		throw InvalidInputException("read_ena_attributes: first argument must be VARCHAR or VARCHAR[]");
-	}
-
-	if (accessions.empty()) {
-		throw InvalidInputException("read_ena_attributes: at least one accession must be provided");
-	}
-	for (auto &acc : accessions) {
-		// Trim whitespace
-		auto start = acc.find_first_not_of(" \t\n\r");
-		if (start == std::string::npos) {
-			acc.clear();
-		} else {
-			acc = acc.substr(start, acc.find_last_not_of(" \t\n\r") - start + 1);
-		}
-		if (acc.empty()) {
-			throw InvalidInputException("read_ena_attributes: accession cannot be empty");
-		}
-	}
-
+	auto accessions = ParseAccessionList(input.inputs[0], "read_ena_attributes");
 	auto data = make_uniq<Data>(std::move(accessions));
 
 	for (auto &name : data->names) {

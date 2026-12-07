@@ -55,11 +55,9 @@ option(MIINT_ENABLE_LIBDEFLATE "Build htslib bgzf with libdeflate (Linux only)"
 # why in a few words; the full reason is in that feature's cmake/deps file.
 if(EMSCRIPTEN)
   # curl: no network stack, and unresolved side-module imports trap at call
-  # time. HDF5: its C++ static members become unresolvable GOT.mem imports.
-  # MAFFT: 2-4 MB stack frames overrun duckdb-wasm's 1 MB stack. The rest rely
-  # on POSIX processes, files or threads the browser lacks.
+  # time. MAFFT: 2-4 MB stack frames overrun duckdb-wasm's 1 MB stack. The rest
+  # rely on POSIX processes, files or threads the browser lacks.
   set(MIINT_ENABLE_CURL OFF)
-  set(MIINT_ENABLE_HDF5 OFF)
   set(MIINT_ENABLE_SORTMERNA OFF)
   set(MIINT_ENABLE_SYLPH OFF)
   set(MIINT_ENABLE_GPL_BOUNDARY OFF)
@@ -67,7 +65,7 @@ if(EMSCRIPTEN)
   set(MIINT_ENABLE_MAFFT OFF)
   message(
     STATUS
-      "Emscripten detected: disabling libcurl, HDF5, SortMeRNA, sylph, gpl-boundary, krepp, and MAFFT (WASM-incompatible)"
+      "Emscripten detected: disabling libcurl, SortMeRNA, sylph, gpl-boundary, krepp, and MAFFT (WASM-incompatible)"
   )
 elseif(WIN32)
   # All of these rely on POSIX APIs (mkdtemp, process pipes, shm, autotools);
@@ -626,6 +624,7 @@ list(
   test/cpp/test_SraCodecs.cpp
   test/cpp/test_SraColumn.cpp
   test/cpp/test_SraName.cpp
+  test/cpp/test_SraPrefetch.cpp
   test/cpp/test_SraRun.cpp
   test/cpp/test_SraSpots.cpp
   test/cpp/test_taxdump_archive.cpp
@@ -756,22 +755,28 @@ if(BUILD_UNITTESTS)
     test/cpp/test_ReadSequencesSamBatchIndex.cpp
     test/cpp/test_ReadAlignmentsBatchIndex.cpp
     test/cpp/test_LineScanBatchIndex.cpp
-    test/cpp/test_ReadSraHttpStatus.cpp)
-  # They include SequenceReader.hpp, hfile_duckdb.hpp or duckdb_seq_stream.hpp
-  # (through line_file_scan.hpp), whose declarations depend on
-  # MIINT_STATIC_BUILD: compiled as the miint they link was, or the two disagree
-  # on the classes.
+    test/cpp/test_ReadSraHttpStatus.cpp
+    test/cpp/test_LocalOutput.cpp)
+  # They include SequenceReader.hpp, hfile_duckdb.hpp, remote_file_helper.hpp or
+  # duckdb_seq_stream.hpp (through line_file_scan.hpp), whose declarations
+  # depend on MIINT_STATIC_BUILD: compiled as the miint they link was, or the
+  # two disagree on the classes.
   set_source_files_properties(
     test/cpp/test_ReadFastxBatchIndex.cpp
     test/cpp/test_ReadSequencesSamBatchIndex.cpp
     test/cpp/test_ReadAlignmentsBatchIndex.cpp
     test/cpp/test_LineScanBatchIndex.cpp
+    test/cpp/test_LocalOutput.cpp
     PROPERTIES COMPILE_DEFINITIONS MIINT_STATIC_BUILD)
   target_link_libraries(tests_duckdb Catch2::Catch2WithMain duckdb_static)
   link_extension_libraries(tests_duckdb "")
   # These set RLIMIT_FSIZE, so POSIX only
   if(UNIX)
     target_sources(tests_duckdb PRIVATE test/cpp/test_CopySamWriteFailure.cpp)
+  endif()
+  if(MIINT_ENABLE_HDF5)
+    target_sources(tests_duckdb
+                   PRIVATE test/cpp/test_CopyBiomRootAttributes.cpp)
   endif()
   if(MIINT_ENABLE_HDF5 AND UNIX)
     target_sources(tests_duckdb PRIVATE test/cpp/test_CopyBiomWriteFailure.cpp)

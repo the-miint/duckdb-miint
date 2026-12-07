@@ -113,6 +113,95 @@ ORDER BY feature_id, sample_id;
 ----
 F2	S2	5.0
 
+# Every non-zero cell is written exactly, whatever its sign or size; only an exact zero
+# (here 0.0, -0.0 and the cancelling pair) is left out. See "Zeros" in docs/writing.md.
+statement ok
+CREATE TABLE test_biom_signed AS
+SELECT * FROM (VALUES
+    ('F1', 'S1', 5.0::DOUBLE),
+    ('F2', 'S1', -3.0::DOUBLE),
+    ('F3', 'S1', 1e-12::DOUBLE),
+    ('F4', 'S1', -1e-12::DOUBLE),
+    ('F1', 'S2', 2.0::DOUBLE),
+    ('F5', 'S2', 0.5e-10::DOUBLE),
+    ('F2', 'S2', 0.0::DOUBLE),
+    ('F3', 'S2', -0.0::DOUBLE),
+    ('F4', 'S2', 4.9e-324::DOUBLE),
+    ('F6', 'S2', -2.0::DOUBLE),
+    ('F6', 'S2', -1.5::DOUBLE),
+    ('F6', 'S1', 7.0::DOUBLE),
+    ('F6', 'S1', -7.0::DOUBLE)
+) AS t(feature_id, sample_id, value);
+
+statement ok
+COPY (SELECT feature_id, sample_id, value FROM test_biom_signed)
+TO '{TEST_DIR}/output_signed.biom' (FORMAT BIOM);
+
+# Compared with EXCEPT, which matches doubles exactly, in both directions. Each duplicate
+# group above sums exactly in any order, so SUM is the expected value bit for bit.
+query I
+SELECT COUNT(*) FROM (
+    (SELECT feature_id, sample_id, SUM(value) AS value FROM test_biom_signed
+     GROUP BY ALL HAVING SUM(value) != 0)
+    EXCEPT
+    (SELECT feature_id, sample_id, value FROM read_biom('{TEST_DIR}/output_signed.biom'))
+);
+----
+0
+
+query I
+SELECT COUNT(*) FROM (
+    (SELECT feature_id, sample_id, value FROM read_biom('{TEST_DIR}/output_signed.biom'))
+    EXCEPT
+    (SELECT feature_id, sample_id, SUM(value) AS value FROM test_biom_signed
+     GROUP BY ALL HAVING SUM(value) != 0)
+);
+----
+0
+
+query TT
+SELECT feature_id, sample_id FROM read_biom('{TEST_DIR}/output_signed.biom') ORDER BY ALL;
+----
+F1	S1
+F1	S2
+F2	S1
+F3	S1
+F4	S1
+F4	S2
+F5	S2
+F6	S2
+
+# NaN and infinities are not zero, and are written as given
+statement ok
+COPY (SELECT * FROM (VALUES
+    ('F1', 'S1', 'nan'::DOUBLE),
+    ('F2', 'S1', 'inf'::DOUBLE),
+    ('F3', 'S1', '-inf'::DOUBLE)
+) AS t(feature_id, sample_id, value))
+TO '{TEST_DIR}/output_nonfinite.biom' (FORMAT BIOM);
+
+query TTT
+SELECT feature_id, sample_id, value::VARCHAR FROM read_biom('{TEST_DIR}/output_nonfinite.biom') ORDER BY ALL;
+----
+F1	S1	nan
+F2	S1	inf
+F3	S1	-inf
+
+# Duplicates are summed with no tolerance: 0.1 + 0.2 - 0.3 is not zero in doubles, in
+# any order, and its rounding residue is written, as biom-format writes it
+statement ok
+COPY (SELECT * FROM (VALUES
+    ('F1', 'S1', 0.1::DOUBLE),
+    ('F1', 'S1', 0.2::DOUBLE),
+    ('F1', 'S1', -0.3::DOUBLE)
+) AS t(feature_id, sample_id, value))
+TO '{TEST_DIR}/output_residue.biom' (FORMAT BIOM);
+
+query TTI
+SELECT feature_id, sample_id, value != 0 AND abs(value) < 1e-16 FROM read_biom('{TEST_DIR}/output_residue.biom');
+----
+F1	S1	true
+
 # Test 7: With COMPRESSION parameter (HDF5 internal compression)
 statement ok
 COPY (SELECT feature_id, sample_id, value FROM test_biom_basic)
@@ -151,6 +240,37 @@ ORDER BY feature_id, sample_id;
 Feature1	Sample1	1.0
 Feature1	Sample2	2.0
 Feature2	Sample1	3.0
+
+# An empty ID is written, as an empty attribute (read_biom does not return root attributes; a C++ test reads it
+# with HDF5). An empty GENERATED_BY is refused, and so is a NULL ID or GENERATED_BY.
+statement ok
+COPY (SELECT feature_id, sample_id, value FROM test_biom_basic)
+TO '{TEST_DIR}/empty_id.biom' (FORMAT BIOM, ID '');
+
+query TTR
+SELECT feature_id, sample_id, value FROM read_biom('{TEST_DIR}/empty_id.biom')
+ORDER BY feature_id, sample_id;
+----
+Feature1	Sample1	1.0
+Feature1	Sample2	2.0
+Feature2	Sample1	3.0
+
+statement error
+COPY (SELECT feature_id, sample_id, value FROM test_biom_basic)
+TO '{TEST_DIR}/empty_generated_by.biom' (FORMAT BIOM, GENERATED_BY '');
+----
+Binder Error: COPY FORMAT BIOM: GENERATED_BY must not be empty; biom-format rejects a file whose generated-by is empty
+
+statement error
+COPY (SELECT feature_id, sample_id, value FROM test_biom_basic) TO '{TEST_DIR}/null_id.biom' (FORMAT BIOM, ID NULL);
+----
+NULL is not supported as a valid option for COPY option "id"
+
+statement error
+COPY (SELECT feature_id, sample_id, value FROM test_biom_basic)
+TO '{TEST_DIR}/null_generated_by.biom' (FORMAT BIOM, GENERATED_BY NULL);
+----
+NULL is not supported as a valid option for COPY option "generated_by"
 
 # Test 10: Larger table with more features and samples
 statement ok
@@ -603,6 +723,9 @@ DROP TABLE test_biom_zeros;
 
 statement ok
 DROP TABLE test_biom_dup_zeros;
+
+statement ok
+DROP TABLE test_biom_signed;
 
 statement ok
 DROP TABLE test_biom_larger;

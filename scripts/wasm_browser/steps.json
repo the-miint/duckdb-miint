@@ -45,6 +45,199 @@
     "expect": "67 cells, sum=454.0, md5=9d31aa4883fa8570921e614042e8c3f7"
   },
   {
+    "name": "biom_write",
+    "sql": "COPY counts TO 'miint_browser_check.biom' (FORMAT BIOM)"
+  },
+  {
+    "name": "biom_read_back",
+    "sql": "SELECT count(*) || ' cells, sum=' || sum(value) || ', md5=' || md5(string_agg(sample_id || '|' || feature_id || '|' || value::VARCHAR, ',' ORDER BY sample_id, feature_id)) FROM read_biom('miint_browser_check.biom')",
+    "expect": "67 cells, sum=454.0, md5=9d31aa4883fa8570921e614042e8c3f7"
+  },
+  {
+    "name": "biom_read_http",
+    "sql": "SELECT count(*) || ' cells, sum=' || sum(value) || ', md5=' || md5(string_agg(sample_id || '|' || feature_id || '|' || value::VARCHAR, ',' ORDER BY sample_id, feature_id)) FROM read_biom('{DATA}/biom/test.biom')",
+    "expect": "15 cells, sum=27.0, md5=64e0721e1b58e5dacb647381210aea06"
+  },
+  {
+    "name": "sff_read_http",
+    "sql": "SELECT count(*) || ' reads, md5=' || md5(string_agg(read_id || '|' || sequence1, ',' ORDER BY read_id)) FROM read_sequences_sff('{DATA}/sff/basic_2reads.sff')",
+    "expect": "2 reads, md5=f00e11eedfac18d16ceac39fe84457af"
+  },
+  {
+    "name": "setup_sam",
+    "sql": "COPY (SELECT rtrim(content, chr(10)) FROM read_text('{DATA}/sam/foo_with_seqqual.sam')) TO 'miint_browser_check.sam' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\\x01')"
+  },
+  {
+    "name": "read_alignments_local",
+    "sql": "SELECT count(*) || ' records, md5=' || md5(string_agg(read_id || '|' || reference || '|' || position, ',' ORDER BY read_id, reference, position)) FROM read_alignments('miint_browser_check.sam')",
+    "expect": "5 records, md5=ea3e59828acb40c81a9b43fe4713d373"
+  },
+  {
+    "name": "read_sequences_sam_local",
+    "sql": "SELECT count(*) || ' reads, md5=' || md5(string_agg(read_id || '|' || sequence1, ',' ORDER BY read_id, sequence1)) FROM read_sequences_sam('miint_browser_check.sam')",
+    "expect": "5 reads, md5=751bdd4143375187f793080ef31a6cfd"
+  },
+  {
+    "name": "read_alignment_header_local",
+    "sql": "SELECT string_agg(reference || ':' || length, ',' ORDER BY tid) FROM read_alignment_header('miint_browser_check.sam')",
+    "expect": "chr1:100,chr2:200"
+  },
+  {
+    "name": "setup_sam_headerless",
+    "sql": "COPY (SELECT rtrim(content, chr(10)) FROM read_text('{DATA}/sam/foo_no_header.sam')) TO 'miint_browser_check_no_header.sam' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\\x01')"
+  },
+  {
+    "name": "read_alignments_local_header_check",
+    "sql": "SELECT count(*) FROM read_alignments(['miint_browser_check.sam', 'miint_browser_check_no_header.sam'])",
+    "expect_error": "Inconsistent headers across files"
+  },
+  {
+    "name": "fastq_write",
+    "sql": "COPY (SELECT read_id, sequence1, qual1 FROM read_fastx('{DATA}/fastq/ela_mixed_anchors.fq')) TO 'miint_browser_check.fq' (FORMAT FASTQ)"
+  },
+  {
+    "name": "fastq_read_back",
+    "sql": "SELECT count(*) || ' reads, md5=' || md5(string_agg(read_id || '|' || sequence1 || '|' || qual1::VARCHAR, ',' ORDER BY read_id)) FROM read_fastx('miint_browser_check.fq')",
+    "expect": "5 reads, md5=c616c2ebdc20c85a684ea9149a66cebf"
+  },
+  {
+    "name": "fastq_gz_write",
+    "sql": "COPY (SELECT read_id, sequence1, qual1 FROM read_fastx('{DATA}/fastq/ela_mixed_anchors.fq')) TO 'miint_browser_check.fq.gz' (FORMAT FASTQ, COMPRESSION GZIP)"
+  },
+  {
+    "name": "fastq_gz_read_back",
+    "sql": "SELECT count(*) || ' reads, md5=' || md5(string_agg(read_id || '|' || sequence1 || '|' || qual1::VARCHAR, ',' ORDER BY read_id)) FROM read_fastx('miint_browser_check.fq.gz')",
+    "expect": "5 reads, md5=c616c2ebdc20c85a684ea9149a66cebf"
+  },
+  {
+    "name": "setup_ref_lens",
+    "sql": "CREATE TABLE ref_lens AS SELECT * FROM (VALUES ('chr1', 100), ('chr2', 200)) AS t(reference, length)"
+  },
+  {
+    "name": "bam_write",
+    "sql": "COPY (SELECT * FROM read_alignments('miint_browser_check.sam')) TO 'miint_browser_check.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens')"
+  },
+  {
+    "name": "bam_read_back",
+    "sql": "SELECT count(*) || ' records, md5=' || md5(string_agg(read_id || '|' || reference || '|' || position, ',' ORDER BY read_id, reference, position)) FROM read_alignments('miint_browser_check.bam')",
+    "expect": "5 records, md5=ea3e59828acb40c81a9b43fe4713d373"
+  },
+  {
+    "name": "ubam_write",
+    "sql": "COPY (SELECT read_id, sequence1, qual1 FROM read_fastx('miint_browser_check.fq')) TO 'miint_browser_check_unaligned.bam' (FORMAT UBAM)"
+  },
+  {
+    "name": "ubam_read_back",
+    "sql": "SELECT count(*) || ' reads, md5=' || md5(string_agg(read_id || '|' || sequence1, ',' ORDER BY read_id)) FROM read_sequences_sam('miint_browser_check_unaligned.bam')",
+    "expect": "5 reads, md5=a9ccd7c66e0d6b6d26ed89b3a6754e02"
+  },
+  {
+    "name": "setup_mm2_subjects",
+    "sql": "CREATE TABLE mm2_subjects AS SELECT * FROM (VALUES ('subject_a', 'ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCCTTAAGGCC'), ('subject_b', 'TGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCAAATTAATTAATTAATTAATTAATTAATTAATTAATTAATTAATTAATTAA')) AS t(read_id, sequence1)"
+  },
+  {
+    "name": "setup_mm2_queries",
+    "sql": "CREATE TABLE mm2_queries AS SELECT * FROM (VALUES ('query_a', 'ACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTACGTGGCCTTAAGGCC'), ('query_b', 'TGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCATGCAAATTAATTAATT')) AS t(read_id, sequence1)"
+  },
+  {
+    "name": "minimap2_index_save",
+    "sql": "SELECT success::VARCHAR FROM save_minimap2_index('mm2_subjects', 'miint_browser_check.mmi', k := 5)",
+    "expect": "true"
+  },
+  {
+    "name": "minimap2_index_align",
+    "sql": "SELECT string_agg(read_id || ':' || reference, ',' ORDER BY read_id) FROM align_minimap2('mm2_queries', index_path := 'miint_browser_check.mmi', max_secondary := 0) WHERE flags & 4 = 0",
+    "expect": "query_a:subject_a,query_b:subject_b"
+  },
+  {
+    "name": "minimap2_index_not_an_index",
+    "sql": "SELECT count(*) FROM align_minimap2('mm2_queries', index_path := 'miint_browser_check.fq')",
+    "expect_error": "not a valid minimap2 index"
+  },
+  {
+    "name": "setup_shard_directory",
+    "sql": "COPY (SELECT 1 AS x, 1 AS p) TO 'miint_browser_check_shards' (FORMAT csv, PARTITION_BY (p))"
+  },
+  {
+    "name": "minimap2_shard_save",
+    "sql": "SELECT success::VARCHAR FROM save_minimap2_index('mm2_subjects', 'miint_browser_check_shards/shard_a.mmi', k := 5)",
+    "expect": "true"
+  },
+  {
+    "name": "setup_read_to_shard",
+    "sql": "CREATE TABLE mm2_read_to_shard AS SELECT * FROM (VALUES ('query_a', 'shard_a'), ('query_b', 'shard_a')) AS t(read_id, shard_name)"
+  },
+  {
+    "name": "minimap2_sharded_align",
+    "sql": "SELECT string_agg(read_id || ':' || reference, ',' ORDER BY read_id) FROM align_minimap2_sharded('mm2_queries', shard_directory := 'miint_browser_check_shards', read_to_shard := 'mm2_read_to_shard', max_secondary := 0) WHERE flags & 4 = 0",
+    "expect": "query_a:subject_a,query_b:subject_b"
+  },
+  {
+    "name": "setup_rype_indexes",
+    "register": {
+      "test.ryxdi/manifest.toml": "rype/test.ryxdi/manifest.toml",
+      "test.ryxdi/buckets.parquet": "rype/test.ryxdi/buckets.parquet",
+      "test.ryxdi/inverted/shard.0.parquet": "rype/test.ryxdi/inverted/shard.0.parquet",
+      "test_numerator.ryxdi/manifest.toml": "rype/test_numerator.ryxdi/manifest.toml",
+      "test_numerator.ryxdi/buckets.parquet": "rype/test_numerator.ryxdi/buckets.parquet",
+      "test_numerator.ryxdi/inverted/shard.0.parquet": "rype/test_numerator.ryxdi/inverted/shard.0.parquet",
+      "test_denominator.ryxdi/manifest.toml": "rype/test_denominator.ryxdi/manifest.toml",
+      "test_denominator.ryxdi/buckets.parquet": "rype/test_denominator.ryxdi/buckets.parquet",
+      "test_denominator.ryxdi/inverted/shard.0.parquet": "rype/test_denominator.ryxdi/inverted/shard.0.parquet"
+    },
+    "sql": "SELECT count(*)::VARCHAR FROM glob('test*.ryxdi/**')",
+    "expect": "9"
+  },
+  {
+    "name": "setup_rype_queries",
+    "sql": "CREATE TABLE rype_queries AS SELECT read_id, sequence1 FROM read_fastx('{DATA}/rype/test_refs.fasta')"
+  },
+  {
+    "name": "rype_classify_registered",
+    "sql": "SELECT count(*) || ' hits, md5=' || md5(string_agg(read_id || ':' || bucket_name || '=' || score, ',' ORDER BY read_id, bucket_name)) FROM rype_classify('test.ryxdi', 'rype_queries', threshold := 0.05)",
+    "expect": "9 hits, md5=6d11199562a3c9efb9e35cff894d0208"
+  },
+  {
+    "name": "rype_log_ratio_registered",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(read_id || '=' || log_ratio, ',' ORDER BY read_id)) FROM rype_log_ratio('test_numerator.ryxdi', 'test_denominator.ryxdi', 'rype_queries')",
+    "expect": "3 rows, md5=a1d80c0eb4529284d9b217fae452b5a1"
+  },
+  {
+    "name": "setup_rype_short_reads",
+    "sql": "CREATE TABLE rype_short_reads AS SELECT read_id || '_' || i AS read_id, substr(sequence1, 1 + i * 100, 150) AS sequence1 FROM rype_queries, range(5) r(i)"
+  },
+  {
+    "name": "rype_filter_registered",
+    "sql": "SELECT count(*)::VARCHAR FROM rype_filter('rype_short_reads', 'test.ryxdi', 'miint_browser_check.mmi', threshold := 0.5)",
+    "expect": "9"
+  },
+  {
+    "name": "setup_rype_chunks",
+    "sql": "CREATE TABLE rype_chunks AS SELECT row_number() OVER ()::BIGINT AS feature_idx, 0::INTEGER AS chunk_index, sequence1 AS chunk_data FROM rype_queries"
+  },
+  {
+    "name": "setup_rype_mapping",
+    "sql": "CREATE TABLE rype_mapping AS SELECT row_number() OVER ()::BIGINT AS feature_idx, read_id AS bucket_name FROM rype_queries"
+  },
+  {
+    "name": "rype_index_create",
+    "sql": "SELECT status FROM rype_index_create('rype_chunks', 'miint_browser_check.ryxdi', mapping_table := 'rype_mapping', k := 16, w := 8)",
+    "expect": "ok"
+  },
+  {
+    "name": "rype_classify_created",
+    "sql": "SELECT count(*) || ' hits, md5=' || md5(string_agg(read_id || ':' || bucket_name || '=' || score, ',' ORDER BY read_id, bucket_name)) FROM rype_classify('miint_browser_check.ryxdi', 'rype_queries', threshold := 0.05)",
+    "expect": "9 hits, md5=6d11199562a3c9efb9e35cff894d0208"
+  },
+  {
+    "name": "setup_ena_password_file",
+    "sql": "COPY (SELECT 'not-a-real-password') TO 'miint_browser_check.pw' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\\x01')"
+  },
+  {
+    "name": "ena_secret_password_file",
+    "sql": "CREATE SECRET miint_browser_check_ena (TYPE ENA, USER 'Webin-0', PASSWORD_FILE 'miint_browser_check.pw')"
+  },
+  {
     "name": "fit_classifier",
     "sql": "CREATE TABLE m AS SELECT * FROM fit_classifier('counts', 'meta', n_estimators := 25, random_state := 7, name := 'm')"
   },

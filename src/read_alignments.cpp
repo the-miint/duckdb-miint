@@ -138,7 +138,7 @@ unique_ptr<GlobalTableFunctionState> ReadAlignmentsTableFunction::InitGlobal(Cli
 				continue; // Validated at SAMReader construction time
 			}
 
-			miint::SAMFilePtr test_fp(sam_open(path.c_str(), "r"));
+			auto test_fp = miint::sam_open_through(fs, path);
 			if (!test_fp) {
 				throw IOException("Failed to open SAM file: " + path);
 			}

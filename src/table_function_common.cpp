@@ -79,7 +79,7 @@ unique_ptr<NodeStatistics> EstimateFileScanCardinality(const std::vector<std::st
 
 	idx_t total_bytes = 0;
 	for (const auto &path : paths) {
-		if (IsStdinPath(path) || miint::RemoteFileHelper::IsRemotePath(path)) {
+		if (IsStdinPath(path) || miint::RemoteFileHelper::ReadThroughFileSystem(path)) {
 			return make_uniq<NodeStatistics>(UNKNOWN_SIZE_ESTIMATE);
 		}
 		std::error_code ec;
@@ -158,6 +158,42 @@ GlobExpansionResult ExpandPathArgument(FileSystem &fs, ClientContext &context, c
 		return result;
 	}
 	throw InvalidInputException(function_name + ": first argument must be VARCHAR or VARCHAR[]");
+}
+
+std::vector<std::string> ParseAccessionList(const Value &arg, const std::string &function_name,
+                                            const AccessionListMessages &messages) {
+	auto fail = [&](const char *message) {
+		D_ASSERT(message);
+		throw InvalidInputException(function_name + ": " + message);
+	};
+	if (arg.IsNull()) {
+		fail(messages.null_argument);
+	}
+	std::vector<std::string> accessions;
+	if (arg.type().id() == LogicalTypeId::VARCHAR) {
+		accessions.push_back(arg.ToString());
+	} else if (arg.type().id() == LogicalTypeId::LIST) {
+		for (const auto &child : ListValue::GetChildren(arg)) {
+			if (child.IsNull()) {
+				fail(messages.null_element);
+			}
+			accessions.push_back(child.ToString());
+		}
+	} else {
+		fail(messages.wrong_type);
+	}
+	if (accessions.empty()) {
+		fail("at least one accession must be provided");
+	}
+	for (auto &acc : accessions) {
+		auto start = acc.find_first_not_of(" \t\n\r");
+		acc =
+		    start == std::string::npos ? std::string() : acc.substr(start, acc.find_last_not_of(" \t\n\r") - start + 1);
+		if (acc.empty()) {
+			fail(messages.empty_accession);
+		}
+	}
+	return accessions;
 }
 
 void RequireLocalFilesExist(FileSystem &fs, const std::vector<std::string> &paths) {

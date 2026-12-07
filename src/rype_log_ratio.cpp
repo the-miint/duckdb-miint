@@ -124,14 +124,18 @@ unique_ptr<GlobalTableFunctionState> RypeLogRatioTableFunction::InitGlobal(Clien
 	auto gstate = make_uniq<GlobalState>();
 
 	// Step 1: Load numerator index
-	gstate->numerator_index = rype_index_load(bind_data.numerator_path.c_str());
+	gstate->local_indexes.Add(
+	    miint::RemoteFileHelper::ResolveToLocal(FileSystem::GetFileSystem(context), context, bind_data.numerator_path));
+	gstate->numerator_index = rype_index_load(gstate->local_indexes.Files().back().local_path.c_str());
 	if (!gstate->numerator_index) {
 		throw IOException("Failed to load numerator index '%s': %s", bind_data.numerator_path,
 		                  RypeErrorText(rype_get_last_error()));
 	}
 
 	// Step 2: Load denominator index
-	gstate->denominator_index = rype_index_load(bind_data.denominator_path.c_str());
+	gstate->local_indexes.Add(miint::RemoteFileHelper::ResolveToLocal(FileSystem::GetFileSystem(context), context,
+	                                                                  bind_data.denominator_path));
+	gstate->denominator_index = rype_index_load(gstate->local_indexes.Files().back().local_path.c_str());
 	if (!gstate->denominator_index) {
 		throw IOException("Failed to load denominator index '%s': %s", bind_data.denominator_path,
 		                  RypeErrorText(rype_get_last_error()));

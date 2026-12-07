@@ -8,6 +8,7 @@
 #include <htslib-1.22.1/hfile_internal.h>
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "remote_file_helper.hpp"
 
 using duckdb::FileHandle;
 using duckdb::FileOpenFlags;
@@ -81,6 +82,18 @@ HFilePtr hfile_duckdb_open(FileSystem &fs, const string &path) {
 	new (&fp->handle) unique_ptr<FileHandle>(std::move(handle));
 	fp->base.backend = &duckdb_backend;
 	return HFilePtr(&fp->base);
+}
+
+SAMFilePtr sam_open_through(FileSystem &fs, const string &path) {
+	if (!RemoteFileHelper::ReadThroughFileSystem(path)) {
+		return SAMFilePtr(sam_open(path.c_str(), "r"));
+	}
+	auto hf = hfile_duckdb_open(fs, path);
+	SAMFilePtr fp(hts_hopen(hf.get(), path.c_str(), "r"));
+	if (fp) {
+		(void)hf.release();
+	}
+	return fp;
 }
 
 } // namespace miint
