@@ -1,6 +1,7 @@
 #include "per_run_reader.hpp"
 #include "duckdb_seq_stream.hpp"
 #include "miint_log.hpp"
+#include "read_ena_sequences_policy.hpp"
 #include "table_function_common.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_open_flags.hpp"
@@ -16,10 +17,11 @@ namespace miint {
 
 PerRunReader::PerRunReader(duckdb::FileSystem &fs, ENARunInfo run, bool use_aspera, bool trim, bool verify_md5,
                            std::mutex &open_mutex, const AsperaConfig *aspera_config, uint64_t max_sequences,
-                           duckdb::ClientContext *log_context, std::atomic<bool> *aspera_fell_back)
+                           duckdb::ClientContext *log_context, std::atomic<bool> *aspera_fell_back,
+                           bool include_unpaired)
     : fs_(fs), run_(std::move(run)), use_aspera_(use_aspera), trim_(trim), verify_md5_(verify_md5),
       open_mutex_(open_mutex), aspera_config_(aspera_config), max_sequences_(max_sequences), log_context_(log_context),
-      aspera_fell_back_(aspera_fell_back) {
+      aspera_fell_back_(aspera_fell_back), include_unpaired_(include_unpaired) {
 }
 
 PerRunReader::~PerRunReader() {
@@ -110,6 +112,8 @@ SequenceRecordBatch PerRunReader::ReadBatch(size_t max_size) {
 	SequenceRecordBatch batch;
 	if (run_.format == ENASequenceFormat::SFF) {
 		batch = sff_reader_->read(max_size);
+	} else if (unpaired_reader_) {
+		batch = ReadMerged(max_size);
 	} else {
 		batch = fastx_reader_->read(max_size);
 	}
@@ -141,6 +145,9 @@ void PerRunReader::Finish() {
 		}
 		if (md5_r2_ && run_.fastq_urls.size() > 1) {
 			md5_r2_->VerifyOrThrow(run_.run_accession + " " + run_.fastq_urls[1]);
+		}
+		if (md5_unpaired_) {
+			md5_unpaired_->VerifyOrThrow(run_.run_accession + " " + unpaired_url_);
 		}
 	}
 #if MIINT_ASPERA_SUPPORTED
@@ -219,6 +226,12 @@ void PerRunReader::OpenHTTP() {
 	// HTTP HEAD requests. Reads still proceed in parallel.
 	std::lock_guard<std::mutex> open_guard(open_mutex_);
 
+	// First, so a run whose unpaired FASTQ cannot be verified is refused before
+	// its mates are requested.
+	if (include_unpaired_ && !run_.unpaired_fastq_urls.empty()) {
+		OpenUnpaired();
+	}
+
 	// DuckDBSeqStreamHandle owns the raw stream until SequenceReader's ctor
 	// transfers ownership into its kseq++ wrapper via .release(). If
 	// SequenceReader throws, the handles passed by value are destructed during
@@ -252,6 +265,105 @@ void PerRunReader::OpenHTTP() {
 	}
 	// Other exception types (e.g., IOException) propagate; the handles still
 	// own anything not yet released and clean up on stack unwind.
+}
+
+void PerRunReader::OpenUnpaired() {
+	const auto &urls = run_.unpaired_fastq_urls;
+	if (urls.size() != 1) {
+		throw duckdb::IOException("read_ena_sequences: run '%s' lists %llu FASTQs besides its _1/_2 mates; "
+		                          "include_unpaired reads a run with exactly one",
+		                          run_.run_accession, static_cast<unsigned long long>(urls.size()));
+	}
+	const auto &url = urls[0];
+	md5_unpaired_.reset();
+	if (verify_md5_) {
+		if (run_.unpaired_fastq_md5.empty() || run_.unpaired_fastq_md5[0].empty()) {
+			throw duckdb::IOException("read_ena_sequences: no fastq_md5 for the unpaired FASTQ '%s' of run '%s' "
+			                          "(ENA reported none, or not one per file), so include_unpaired cannot verify "
+			                          "it; pass verify_md5 => false to read it unchecked",
+			                          url, run_.run_accession);
+		}
+		if (duckdb::IsGzipped(url)) {
+			md5_unpaired_ = std::make_shared<miint::StreamMd5>(run_.unpaired_fastq_md5[0]);
+		} else {
+			WarnMd5Skipped("file '" + url +
+			               "' is not gzip-compressed; md5 verification only supports the gzip transport basis");
+		}
+	}
+	DuckDBSeqStreamHandle stream(duckdb::CreateDuckDBSeqStream(fs_, url, md5_unpaired_), duckdb_seq_close);
+	// allow_empty: a file with no reads merges in nothing.
+	unpaired_reader_ = std::make_unique<SequenceReader>(
+	    std::move(stream), DuckDBSeqStreamHandle(nullptr, duckdb_seq_close), true, /*allow_empty=*/true);
+	unpaired_url_ = url;
+}
+
+uint64_t PerRunReader::SpotOf(const SequenceRecordBatch &batch, size_t i, const std::string &url) const {
+	uint64_t spot = 0;
+	if (!ParseSpotNumber(batch.read_ids[i], run_.run_accession, spot)) {
+		throw duckdb::IOException("read_ena_sequences: cannot merge the unpaired reads of run '%s' in spot order: read "
+		                          "'%s' in '%s' is not named %s.<spot>",
+		                          run_.run_accession, batch.read_ids[i], url, run_.run_accession);
+	}
+	return spot;
+}
+
+// Each call takes records from one stream only, so every batch is all mates or
+// all unpaired reads and keeps one is_paired. Both files list their spots in
+// ascending order, as ENA writes them; a stream that does not, or a spot in
+// both, cannot be merged in one pass and is refused.
+SequenceRecordBatch PerRunReader::ReadMerged(size_t max_size) {
+	if (!mates_done_ && mates_pos_ >= pending_mates_.size()) {
+		pending_mates_ = fastx_reader_->read(static_cast<int>(max_size));
+		mates_pos_ = 0;
+		mates_done_ = pending_mates_.empty();
+	}
+	if (!unpaired_done_ && unpaired_pos_ >= pending_unpaired_.size()) {
+		pending_unpaired_ = unpaired_reader_->read(static_cast<int>(max_size));
+		unpaired_pos_ = 0;
+		unpaired_done_ = pending_unpaired_.empty();
+	}
+	if (mates_done_ && unpaired_done_) {
+		return SequenceRecordBatch {};
+	}
+	const auto &mates_url = run_.fastq_urls[0];
+	bool take_mates = unpaired_done_;
+	bool bounded = false;
+	uint64_t bound = 0; // the other stream's next spot, when it has one
+	if (!mates_done_ && !unpaired_done_) {
+		auto mate_spot = SpotOf(pending_mates_, mates_pos_, mates_url);
+		auto unpaired_spot = SpotOf(pending_unpaired_, unpaired_pos_, unpaired_url_);
+		if (mate_spot == unpaired_spot) {
+			throw duckdb::IOException("read_ena_sequences: cannot merge the unpaired reads of run '%s' in spot order: "
+			                          "spot %llu is in both '%s' and '%s'",
+			                          run_.run_accession, static_cast<unsigned long long>(mate_spot), mates_url,
+			                          unpaired_url_);
+		}
+		take_mates = mate_spot < unpaired_spot;
+		bounded = true;
+		bound = take_mates ? unpaired_spot : mate_spot;
+	}
+	auto &pending = take_mates ? pending_mates_ : pending_unpaired_;
+	auto &pos = take_mates ? mates_pos_ : unpaired_pos_;
+	const auto &url = take_mates ? mates_url : unpaired_url_;
+	size_t count = 0;
+	while (pos + count < pending.size() && count < max_size) {
+		auto spot = SpotOf(pending, pos + count, url);
+		if (bounded && spot >= bound) {
+			break; // the other stream's turn; an equal spot is refused on the next call
+		}
+		if (has_last_spot_ && spot <= last_spot_) {
+			throw duckdb::IOException("read_ena_sequences: cannot merge the unpaired reads of run '%s' in spot order: "
+			                          "spot %llu follows spot %llu in '%s'",
+			                          run_.run_accession, static_cast<unsigned long long>(spot),
+			                          static_cast<unsigned long long>(last_spot_), url);
+		}
+		has_last_spot_ = true;
+		last_spot_ = spot;
+		count++;
+	}
+	auto batch = pending.MoveRange(pos, count);
+	pos += count;
+	return batch;
 }
 
 void PerRunReader::OpenSFF() {

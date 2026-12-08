@@ -163,6 +163,19 @@ unique_ptr<FunctionData> ReadENASequencesTableFunction::Bind(ClientContext &cont
 		verify_md5 = vm_param->second.GetValue<bool>();
 	}
 
+	// `include_unpaired`: off by default, which reads a paired run's _1/_2
+	// mates only. The unpaired FASTQ is read over HTTP, so an explicit Aspera
+	// request cannot be honored.
+	bool include_unpaired = false;
+	auto iu_param = input.named_parameters.find("include_unpaired");
+	if (iu_param != input.named_parameters.end() && !iu_param->second.IsNull()) {
+		include_unpaired = iu_param->second.GetValue<bool>();
+	}
+	if (include_unpaired && download_method == "aspera") {
+		throw InvalidInputException("read_ena_sequences: include_unpaired reads over HTTP only; use "
+		                            "download_method => 'http' or 'auto'");
+	}
+
 	auto &db = DatabaseInstance::GetDatabase(context);
 
 	std::vector<miint::ENARunInfo> runs;
@@ -181,6 +194,7 @@ unique_ptr<FunctionData> ReadENASequencesTableFunction::Bind(ClientContext &cont
 	data->db_ptr = &db;
 	data->max_sequences = max_sequences;
 	data->verify_md5 = verify_md5;
+	data->include_unpaired = include_unpaired;
 	if (deferred) {
 		// Per-bind cache + ENAClient: metadata lookups across outer rows dedupe
 		// and the ENAClient's rate limiter (~3 req/sec) throttles across this call's outer rows.
@@ -210,7 +224,7 @@ unique_ptr<FunctionData> ReadENASequencesTableFunction::Bind(ClientContext &cont
 				break;
 			}
 		}
-		if (has_fastx_runs && (download_method == "aspera" || download_method == "auto")) {
+		if (has_fastx_runs && !include_unpaired && (download_method == "aspera" || download_method == "auto")) {
 			bool aspera_available = miint::AsperaUtils::IsAvailable();
 			if (download_method == "aspera" && !aspera_available) {
 				throw IOException("read_ena_sequences: download_method='aspera' but ascp not found in PATH. "
@@ -299,9 +313,9 @@ void ReadENASequencesTableFunction::Execute(ClientContext &context, TableFunctio
 			fell_back = &global_state.aspera_fell_back;
 		}
 #endif
-		return std::make_unique<miint::PerRunReader>(global_state.fs, global_state.runs[idx], global_state.use_aspera,
-		                                             global_state.trim, bind_data.verify_md5, global_state.open_mutex,
-		                                             cfg, bind_data.max_sequences, &context, fell_back);
+		return std::make_unique<miint::PerRunReader>(
+		    global_state.fs, global_state.runs[idx], global_state.use_aspera, global_state.trim, bind_data.verify_md5,
+		    global_state.open_mutex, cfg, bind_data.max_sequences, &context, fell_back, bind_data.include_unpaired);
 	};
 
 	// Records a failed run as skipped, with the first such error, and completes
@@ -553,6 +567,9 @@ void ReadENASequencesTableFunction::FillOutputFromBatch(DataChunk &output, const
 			for (size_t u = 1; u < run.fastq_urls.size(); u++) {
 				filepath += ";" + run.fastq_urls[u];
 			}
+			if (!reader.UnpairedUrl().empty()) {
+				filepath += ";" + reader.UnpairedUrl();
+			}
 		}
 		SetResultVectorFilepath(output.data[field_idx++], filepath);
 	}
@@ -614,7 +631,8 @@ OperatorResultType ReadENASequencesTableFunction::ExecuteInOut(ExecutionContext 
 	auto make_reader_for = [&](const miint::ENARunInfo &run) {
 		return std::make_unique<miint::PerRunReader>(
 		    global.fs, run, /*use_aspera=*/false, bind_data.trim, bind_data.verify_md5, global.open_mutex,
-		    static_cast<const miint::AsperaConfig *>(nullptr), bind_data.max_sequences, &context.client);
+		    static_cast<const miint::AsperaConfig *>(nullptr), bind_data.max_sequences, &context.client, nullptr,
+		    bind_data.include_unpaired);
 	};
 
 	// Phase 1: need a fresh outer row → pull and resolve.
@@ -806,6 +824,7 @@ TableFunction ReadENASequencesTableFunction::GetFunction() {
 	AddNamedParameter(tf, "trim_sff", LogicalType::BOOLEAN);
 	AddNamedParameter(tf, "max_sequences", LogicalType::BIGINT);
 	AddNamedParameter(tf, "verify_md5", LogicalType::BOOLEAN);
+	AddNamedParameter(tf, "include_unpaired", LogicalType::BOOLEAN);
 	tf.order_preservation_type = OrderPreservationType::NO_ORDER;
 	tf.table_scan_progress = Progress;
 	return tf;

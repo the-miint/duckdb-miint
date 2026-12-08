@@ -128,6 +128,91 @@ TEST_CASE("ENARunInfoExtractor re-indexes fastq_md5 through the 3-file paired-en
 	CHECK(runs[0].fastq_md5[1] == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
 }
 
+TEST_CASE("ENARunInfoExtractor keeps a paired run's unpaired FASTQ and its md5 aside", "[ena_md5]") {
+	auto cols = StandardColsWithMd5();
+	// include_unpaired reads the file the 3-file filter drops, and verifies it
+	// against its own digest: both must survive the filter, aligned.
+	std::vector<std::string> row = {
+	    "ERR2000",
+	    "SAM2",
+	    "EXP2",
+	    "ftp.example.com/ERR2000.fastq.gz;ftp.example.com/ERR2000_1.fastq.gz;ftp.example.com/ERR2000_2.fastq.gz",
+	    "",
+	    "50;100;200",
+	    "cccccccccccccccccccccccccccccccc;aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	    "PAIRED",
+	    "",
+	    "",
+	    "",
+	    ""};
+
+	auto runs = miint::ENARunInfoExtractor::FromTSVRow(row, cols, "auto");
+	REQUIRE(runs.size() == 1);
+	REQUIRE(runs[0].unpaired_fastq_urls.size() == 1);
+	CHECK(runs[0].unpaired_fastq_urls[0] == "https://ftp.example.com/ERR2000.fastq.gz");
+	REQUIRE(runs[0].unpaired_fastq_md5.size() == 1);
+	CHECK(runs[0].unpaired_fastq_md5[0] == "cccccccccccccccccccccccccccccccc");
+}
+
+TEST_CASE("ENARunInfoExtractor gives no 3-file paired run md5s when fastq_md5 does not list one per file",
+          "[ena_md5]") {
+	auto cols = StandardColsWithMd5();
+	// Two digests for three files: which file lacks one is unknown, so pairing
+	// them with the two mates by position could check a mate against the
+	// unpaired file's digest. No file gets one.
+	std::vector<std::string> row = {
+	    "ERR2001",
+	    "SAM2",
+	    "EXP2",
+	    "ftp.example.com/ERR2001_1.fastq.gz;ftp.example.com/ERR2001_2.fastq.gz;ftp.example.com/ERR2001.fastq.gz",
+	    "",
+	    "100;200;50",
+	    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+	    "PAIRED",
+	    "",
+	    "",
+	    "",
+	    ""};
+
+	auto runs = miint::ENARunInfoExtractor::FromTSVRow(row, cols, "auto");
+	REQUIRE(runs.size() == 1);
+	REQUIRE(runs[0].fastq_urls.size() == 2);
+	CHECK(runs[0].fastq_md5.empty());
+	REQUIRE(runs[0].unpaired_fastq_urls.size() == 1);
+	CHECK(runs[0].unpaired_fastq_md5.empty());
+}
+
+TEST_CASE("ENARunInfoExtractor sets no unpaired FASTQ for a 2-file paired run or a single-end run", "[ena_md5]") {
+	auto cols = StandardColsWithMd5();
+	std::vector<std::string> paired = {
+	    "ERR1000", "SAM1",    "EXP1", "ftp.example.com/ERR1000_1.fastq.gz;ftp.example.com/ERR1000_2.fastq.gz",
+	    "",        "100;200", "",     "PAIRED",
+	    "",        "",        "",     ""};
+	std::vector<std::string> single = {
+	    "ERR3000", "SAM3", "EXP3", "ftp.example.com/ERR3000.fastq.gz", "", "999", "", "SINGLE", "", "", "", ""};
+	for (const auto &row : {paired, single}) {
+		auto runs = miint::ENARunInfoExtractor::FromTSVRow(row, cols, "auto");
+		REQUIRE(runs.size() == 1);
+		CHECK(runs[0].unpaired_fastq_urls.empty());
+	}
+}
+
+TEST_CASE("ParseSpotNumber reads only <run>.<spot>", "[ena_md5]") {
+	// include_unpaired orders a run's reads by this number; a name it cannot
+	// read must be refused, never ordered by a guess.
+	uint64_t spot = 0;
+	CHECK(miint::ParseSpotNumber("DRR274142.1", "DRR274142", spot));
+	CHECK(spot == 1);
+	CHECK(miint::ParseSpotNumber("DRR274142.42008", "DRR274142", spot));
+	CHECK(spot == 42008);
+	CHECK(miint::ParseSpotNumber("DRR274142.18446744073709551615", "DRR274142", spot));
+	CHECK(spot == UINT64_MAX);
+	for (const char *bad : {"DRR274142", "DRR274142.", "DRR274142.1a", "DRR274142.-1", "DRR27414.1", "DRR2741420.1",
+	                        "DRR274142_1", "DRR274142.18446744073709551616", "SRR1.1", "DRR274142.1.2"}) {
+		CHECK_FALSE(miint::ParseSpotNumber(bad, "DRR274142", spot));
+	}
+}
+
 TEST_CASE("ENARunInfoExtractor leaves fastq_md5 empty when ENA omits the field", "[ena_md5]") {
 	auto cols = StandardColsWithMd5();
 	std::vector<std::string> row = {"ERR3000", "SAM3", "EXP3", "ftp.example.com/ERR3000.fastq.gz",

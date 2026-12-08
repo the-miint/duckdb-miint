@@ -154,28 +154,40 @@ std::vector<ENARunInfo> ENARunInfoExtractor::FromTSVRow(const std::vector<std::s
 
 	auto file_bytes = ParseBytesField(bytes_field);
 	auto file_md5 = SplitSemicolonField(md5_field);
+	// fastq_md5 must align 1:1 with fastq_urls. ENA occasionally omits the
+	// field or its count doesn't match (rare metadata inconsistency); a
+	// mismatch degrades to "no md5 for this run" rather than throwing or
+	// misaligning indices. Checked before the paired filter below, so the
+	// filter never pairs a digest with the wrong file.
+	if (file_md5.size() != info.fastq_urls.size()) {
+		file_md5.clear();
+	}
 
-	// ENA 3-file paired-end filtering: drop the non-_1/_2 file when present
+	// ENA 3-file paired-end filtering: read 1 and read 2 are the _1/_2 files;
+	// the others (ENA's <run>.fastq.gz) hold the run's unpaired spots.
 	if (info.is_paired && info.fastq_urls.size() > 2) {
 		std::vector<std::string> filtered;
 		std::vector<uint64_t> filtered_bytes;
 		std::vector<std::string> filtered_md5;
+		std::vector<std::string> unpaired;
+		std::vector<std::string> unpaired_md5;
 		for (size_t fi = 0; fi < info.fastq_urls.size(); fi++) {
 			const auto &url = info.fastq_urls[fi];
-			if (url.find("_1.fast") != std::string::npos || url.find("_2.fast") != std::string::npos) {
-				filtered.push_back(url);
-				if (fi < file_bytes.size()) {
-					filtered_bytes.push_back(file_bytes[fi]);
-				}
-				if (fi < file_md5.size()) {
-					filtered_md5.push_back(file_md5[fi]);
-				}
+			const bool mate = url.find("_1.fast") != std::string::npos || url.find("_2.fast") != std::string::npos;
+			(mate ? filtered : unpaired).push_back(url);
+			if (mate && fi < file_bytes.size()) {
+				filtered_bytes.push_back(file_bytes[fi]);
+			}
+			if (!file_md5.empty()) {
+				(mate ? filtered_md5 : unpaired_md5).push_back(file_md5[fi]);
 			}
 		}
 		if (filtered.size() == 2) {
 			info.fastq_urls = std::move(filtered);
 			file_bytes = std::move(filtered_bytes);
 			file_md5 = std::move(filtered_md5);
+			info.unpaired_fastq_urls = std::move(unpaired);
+			info.unpaired_fastq_md5 = std::move(unpaired_md5);
 		}
 	}
 	if (info.is_paired && info.aspera_paths.size() > 2) {
@@ -195,15 +207,7 @@ std::vector<ENARunInfo> ENARunInfoExtractor::FromTSVRow(const std::vector<std::s
 	for (auto b : file_bytes) {
 		info.total_bytes += b;
 	}
-
-	// fastq_md5 must align 1:1 with the (possibly filtered) fastq_urls. ENA
-	// occasionally omits the field or its count doesn't match (rare metadata
-	// inconsistency); a mismatch degrades to "no md5 for this run" rather than
-	// throwing or misaligning indices -- md5 verification is best-effort
-	// integrity metadata, not required for the run to be usable.
-	if (file_md5.size() == info.fastq_urls.size()) {
-		info.fastq_md5 = std::move(file_md5);
-	}
+	info.fastq_md5 = std::move(file_md5);
 
 	out.push_back(std::move(info));
 	return out;

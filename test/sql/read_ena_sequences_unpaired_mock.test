@@ -1,0 +1,121 @@
+# name: test/sql/read_ena_sequences_unpaired_mock.test
+# description: read_ena_sequences' include_unpaired against a mock Portal API: a paired run's unpaired FASTQ, md5-checked and merged in by spot
+# group: [sql]
+
+require httpfs
+
+require miint
+
+require-env ENA_WEBIN_MOCK_URL
+
+require-env MIINT_ENA_PORTAL_URL_BASE
+
+# run_tests.sh points the Portal API at test/scripts/ena_webin_mock.py. Its runs
+# ERR9999990..ERR9999996 are PAIRED and list three FASTQs, as ENA does for a run
+# with unpaired spots: <run>.fastq.gz, then <run>_1 and <run>_2. In ERR9999996,
+# spots 2, 3, 6, 7, 8 and 10 are pairs and spots 1, 4, 5 and 9 are unpaired.
+# The other runs break one thing each (see _add_unpaired_run's callers).
+
+# By default only the mates are read, as before the option existed.
+query II
+SELECT count(*), count(sequence2) FROM read_ena_sequences('ERR9999996');
+----
+6	6
+
+# With the option, every spot comes back once, in spot order, numbered from 1:
+# the spots are 1..10, so each row's sequence_index is its spot. An unpaired
+# spot has no second read.
+query IIII
+SELECT sequence_index, read_id, sequence2 IS NULL, qual2 IS NULL
+FROM read_ena_sequences('ERR9999996', include_unpaired => true)
+ORDER BY sequence_index;
+----
+1	ERR9999996.1	true	true
+2	ERR9999996.2	false	false
+3	ERR9999996.3	false	false
+4	ERR9999996.4	true	true
+5	ERR9999996.5	true	true
+6	ERR9999996.6	false	false
+7	ERR9999996.7	false	false
+8	ERR9999996.8	false	false
+9	ERR9999996.9	true	true
+10	ERR9999996.10	false	false
+
+# The unpaired reads are the file's own records, not a mate's.
+query II
+SELECT sequence1, length(qual1)
+FROM read_ena_sequences('ERR9999996', include_unpaired => true)
+WHERE read_id = 'ERR9999996.4';
+----
+AAAAAAAAAAAAAA	14
+
+# The filepath names every file read, the unpaired one last.
+query I
+SELECT DISTINCT filepath LIKE '%/fastq/ERR9999996_1.fastq.gz;%/fastq/ERR9999996_2.fastq.gz;%/fastq/ERR9999996.fastq.gz'
+FROM read_ena_sequences('ERR9999996', include_unpaired => true, include_filepath => true);
+----
+true
+
+# max_sequences counts rows, pairs and unpaired reads alike.
+query I
+SELECT count(*) FROM read_ena_sequences('ERR9999996', include_unpaired => true, max_sequences => 4);
+----
+4
+
+# The unpaired file is checked against its own fastq_md5 once read to its end.
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999995', include_unpaired => true);
+----
+md5 mismatch for 'ERR9999995
+
+query I
+SELECT count(*) FROM read_ena_sequences('ERR9999995', include_unpaired => true, verify_md5 => false);
+----
+10
+
+# A run whose unpaired file has no fastq_md5, or whose fastq_md5 does not list
+# one digest per file, is refused rather than read unchecked...
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999994', include_unpaired => true);
+----
+of run 'ERR9999994' (ENA reported none, or not one per file)
+
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999993', include_unpaired => true);
+----
+of run 'ERR9999993' (ENA reported none, or not one per file)
+
+# ...unless the caller turns the check off.
+query I
+SELECT count(*) FROM read_ena_sequences('ERR9999993', include_unpaired => true, verify_md5 => false);
+----
+10
+
+# Reads that cannot be put in spot order are refused: a name that is not
+# <run>.<spot>, a spot in both files, and spots out of order.
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999992', include_unpaired => true);
+----
+read 'ERR1.1' in '
+
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999991', include_unpaired => true);
+----
+spot 3 is in both
+
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999990', include_unpaired => true);
+----
+spot 4 follows spot 5
+
+# A run with no unpaired file reads as without the option.
+query I
+SELECT count(*) FROM read_ena_sequences('ERR1074767', include_unpaired => true);
+----
+20939
+
+# The unpaired file is read over HTTP only.
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999996', include_unpaired => true, download_method => 'aspera');
+----
+include_unpaired reads over HTTP only

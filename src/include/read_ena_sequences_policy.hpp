@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,32 @@ inline std::string BuildMd5MismatchMessage(const std::string &label, const std::
                                            const std::string &actual) {
 	return "read_ena_sequences: md5 mismatch for '" + label + "': ENA reported " + expected +
 	       " but downloaded bytes hash to " + actual;
+}
+
+// The spot number of an ENA FASTQ read named `<run_accession>.<spot>`, the
+// form ENA writes, into `spot`. False for any other name, including a spot that
+// does not fit in 64 bits. include_unpaired merges a paired run's unpaired spots
+// in by this number.
+inline bool ParseSpotNumber(const std::string &read_id, const std::string &run_accession, uint64_t &spot) {
+	const size_t prefix = run_accession.size() + 1;
+	if (read_id.size() <= prefix || read_id.compare(0, run_accession.size(), run_accession) != 0 ||
+	    read_id[run_accession.size()] != '.') {
+		return false;
+	}
+	uint64_t value = 0;
+	for (size_t i = prefix; i < read_id.size(); i++) {
+		const char c = read_id[i];
+		if (c < '0' || c > '9') {
+			return false;
+		}
+		const uint64_t digit = static_cast<uint64_t>(c - '0');
+		if (value > (UINT64_MAX - digit) / 10) {
+			return false;
+		}
+		value = value * 10 + digit;
+	}
+	spot = value;
+	return true;
 }
 
 } // namespace miint

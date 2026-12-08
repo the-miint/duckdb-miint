@@ -44,7 +44,8 @@ Behavior:
     MD5_MISMATCH_RUN gets ERR1074767's file with a wrong md5, NO_MD5_RUN the
     same file with no md5, and EMPTY_R2_RUN that file and an empty one as a
     PAIRED run with no md5. A PAIRED run lists one file per mate, separated
-    by ";", as ENA does.
+    by ";", as ENA does. ERR9999990..ERR9999996 are PAIRED runs that also
+    list an unpaired <run>.fastq.gz, built by _add_unpaired_run.
   - On GET or HEAD to /fastq/<file>, serves that file from data/ena/, a
     `Range: bytes=FIRST-LAST` GET with 206 as ENA's file servers do. A file in
     _FASTQ_FAULTS has a GET whose range covers a listed byte offset reset
@@ -87,6 +88,7 @@ ENA_WEBIN_MOCK_URL and the base URLs miint reads from the environment.
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -160,6 +162,56 @@ _READ_RUNS[EMPTY_R2_RUN] = dict(
     fastq_file=f"{EMPTY_R2_RUN}_1.fastq.gz;{EMPTY_R2_RUN}_2.fastq.gz",
     fastq_md5="",
 )
+
+
+def _spots_fastq(read_prefix: str, spots: list[int], mate: int | None = None) -> bytes:
+    """A gzipped FASTQ of one read per spot, named `<read_prefix>.<spot>` as ENA names
+    them; mate 1 and mate 2 of a spot differ in their bases."""
+    records = []
+    for spot in spots:
+        bases = "ACGT"[(spot + (mate or 0)) % 4] * (10 + spot)
+        suffix = f"/{mate}" if mate else ""
+        records.append(f"@{read_prefix}.{spot} {spot}{suffix}\n{bases}\n+\n{'I' * len(bases)}\n")
+    return gzip.compress("".join(records).encode(), mtime=0)
+
+
+# FASTQs built here rather than kept in data/ena/, served at /fastq/<name> like those.
+_SYNTH_FASTQ: dict[str, bytes] = {}
+
+
+def _add_unpaired_run(run: str, mates: list[int], unpaired: list[int], read_prefix: str | None = None, **meta):
+    """A PAIRED run whose Portal row lists three FASTQs as ENA does: <run>.fastq.gz (the
+    unpaired spots) first, then _1 and _2. `read_prefix` names the unpaired file's reads
+    (the run, by default); `meta` overrides the row's metadata."""
+    _SYNTH_FASTQ[f"{run}.fastq.gz"] = _spots_fastq(read_prefix or run, unpaired)
+    _SYNTH_FASTQ[f"{run}_1.fastq.gz"] = _spots_fastq(run, mates, 1)
+    _SYNTH_FASTQ[f"{run}_2.fastq.gz"] = _spots_fastq(run, mates, 2)
+    _READ_RUNS[run] = dict(
+        _READ_RUNS["ERR1074767"],
+        library_layout="PAIRED",
+        fastq_file=f"{run}.fastq.gz;{run}_1.fastq.gz;{run}_2.fastq.gz",
+        **meta,
+    )
+
+
+# Paired runs with an unpaired FASTQ, for read_ena_sequences' include_unpaired. Spots
+# 1..10: the unpaired ones begin the run and come two in a row.
+UNPAIRED_SPOTS = [1, 4, 5, 9]
+MATE_SPOTS = [2, 3, 6, 7, 8, 10]
+UNPAIRED_RUN = "ERR9999996"
+_add_unpaired_run(UNPAIRED_RUN, MATE_SPOTS, UNPAIRED_SPOTS)
+# The unpaired file's md5 is wrong.
+_add_unpaired_run("ERR9999995", MATE_SPOTS, UNPAIRED_SPOTS, md5_by_file={"ERR9999995.fastq.gz": "0" * 32})
+# The unpaired file has no md5.
+_add_unpaired_run("ERR9999994", MATE_SPOTS, UNPAIRED_SPOTS, md5_by_file={"ERR9999994.fastq.gz": ""})
+# fastq_md5 lists two digests for three files.
+_add_unpaired_run("ERR9999993", MATE_SPOTS, UNPAIRED_SPOTS, fastq_md5="0" * 32 + ";" + "1" * 32)
+# The unpaired reads are named for another run.
+_add_unpaired_run("ERR9999992", MATE_SPOTS, UNPAIRED_SPOTS, read_prefix="ERR1")
+# Spot 3 is both a pair and an unpaired read.
+_add_unpaired_run("ERR9999991", MATE_SPOTS, [1, 3])
+# The unpaired spots are out of order.
+_add_unpaired_run("ERR9999990", MATE_SPOTS, [5, 4])
 _fault_cuts: dict[tuple[str, int], int] = {}
 _fault_stats: dict[str, dict[str, int]] = {}
 _NO_FAULTS = {"ranged": 0, "full": 0, "cuts": 0, "errors": 0}
@@ -183,9 +235,16 @@ def _fastq_path(name: str) -> Path:
     return _ENA_DATA_DIR / _FASTQ_ALIASES.get(name, name)
 
 
+def _fastq_bytes(name: str) -> bytes | None:
+    if name in _SYNTH_FASTQ:
+        return _SYNTH_FASTQ[name]
+    path = _fastq_path(name)
+    return path.read_bytes() if "/" not in name and path.is_file() else None
+
+
 @cache
 def _fastq_size_and_md5(name: str) -> tuple[int, str]:
-    payload = _fastq_path(name).read_bytes()
+    payload = _fastq_bytes(name)
     return len(payload), hashlib.md5(payload).hexdigest()
 
 
@@ -529,8 +588,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_fastq(self, head_only: bool):
         name = self.path[len("/fastq/") :]
-        path = _fastq_path(name)
-        if "/" in name or not path.is_file():
+        data = _fastq_bytes(name)
+        if data is None:
             self.send_response(404)
             self.end_headers()
             return
@@ -539,7 +598,6 @@ class Handler(BaseHTTPRequestHandler):
             stats["cuts"] += 1
             self._reset_connection()
             return
-        data = path.read_bytes()
         m = _RANGE.fullmatch(self.headers.get("Range", ""))
         ranged = not head_only and m is not None and int(m[1]) <= int(m[2]) and int(m[1]) < len(data)
         first = int(m[1]) if ranged else 0
@@ -838,6 +896,7 @@ class Handler(BaseHTTPRequestHandler):
                 continue
             files = meta["fastq_file"].split(";")
             sizes, md5s = zip(*(_fastq_size_and_md5(f) for f in files))
+            md5s = [meta.get("md5_by_file", {}).get(f, m) for f, m in zip(files, md5s)]
             row = {
                 "run_accession": run,
                 "sample_accession": meta["sample_accession"],

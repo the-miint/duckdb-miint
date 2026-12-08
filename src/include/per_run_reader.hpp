@@ -55,9 +55,14 @@ public:
 	// `aspera_fell_back`: optional, shared by every reader of one scan. A run
 	// that cannot start ascp under fall_back_to_http sets it, and later runs
 	// then go straight to HTTP instead of starting ascp and warning again.
+	// `include_unpaired`: also read a paired run's unpaired FASTQ
+	// (run.unpaired_fastq_urls) over HTTP, md5-checked like the mates, and
+	// merge its reads in by spot number (see ReadMerged). The caller keeps the
+	// run off Aspera.
 	PerRunReader(duckdb::FileSystem &fs, ENARunInfo run, bool use_aspera, bool trim, bool verify_md5,
 	             std::mutex &open_mutex, const AsperaConfig *aspera_config, uint64_t max_sequences = 0,
-	             duckdb::ClientContext *log_context = nullptr, std::atomic<bool> *aspera_fell_back = nullptr);
+	             duckdb::ClientContext *log_context = nullptr, std::atomic<bool> *aspera_fell_back = nullptr,
+	             bool include_unpaired = false);
 	~PerRunReader();
 
 	PerRunReader(const PerRunReader &) = delete;
@@ -88,6 +93,11 @@ public:
 	// fell back to HTTP.
 	bool UsesAspera() const {
 		return use_aspera_;
+	}
+
+	// The unpaired FASTQ this reader merges in, or "" when it reads none.
+	const std::string &UnpairedUrl() const {
+		return unpaired_url_;
 	}
 
 private:
@@ -135,7 +145,30 @@ private:
 	// so the empty-R2 retry's reopen of R1 does not warn a second time.
 	bool md5_skip_warned_[2] = {false, false};
 
+	// include_unpaired: the unpaired FASTQ's reader and md5 tap, and each
+	// stream's buffered batch with the index of its next unread record.
+	bool include_unpaired_ = false;
+	std::string unpaired_url_;
+	std::unique_ptr<SequenceReader> unpaired_reader_;
+	std::shared_ptr<miint::StreamMd5> md5_unpaired_;
+	SequenceRecordBatch pending_mates_;
+	size_t mates_pos_ = 0;
+	SequenceRecordBatch pending_unpaired_;
+	size_t unpaired_pos_ = 0;
+	bool mates_done_ = false;
+	bool unpaired_done_ = false;
+	bool has_last_spot_ = false;
+	uint64_t last_spot_ = 0;
+
 	void OpenHTTP();
+	// Opens the unpaired FASTQ (include_unpaired). Throws, before any request,
+	// when the run lists more than one or md5 verification cannot cover it.
+	void OpenUnpaired();
+	// The next batch of mates or of unpaired reads, in ascending spot order.
+	SequenceRecordBatch ReadMerged(size_t max_size);
+	// The spot number of `batch`'s record `i`; throws unless it is named
+	// `<run>.<spot>`.
+	uint64_t SpotOf(const SequenceRecordBatch &batch, size_t i, const std::string &url) const;
 	void OpenSFF();
 	// A user-facing warning: to miint_warnings() when log_context_ is set, else
 	// to stderr.

@@ -44,6 +44,9 @@ public:
 		// HTTP FASTX stream reaches true EOF. On by default; see
 		// PerRunReader::Finish. Ignored (with a warning) for SFF and Aspera.
 		bool verify_md5 = true;
+		// Also read a paired run's unpaired FASTQ, merged in by spot number;
+		// see PerRunReader::ReadMerged. Keeps every run off Aspera.
+		bool include_unpaired = false;
 #if MIINT_ASPERA_SUPPORTED
 		miint::AsperaConfig aspera_config;
 #endif
