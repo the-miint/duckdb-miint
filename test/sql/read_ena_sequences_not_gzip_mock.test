@@ -1,5 +1,5 @@
 # name: test/sql/read_ena_sequences_not_gzip_mock.test
-# description: read_ena_sequences tells a FASTQ URL that answers with something other than gzip from a gzip transfer cut short
+# description: read_ena_sequences and read_fastx tell a FASTQ URL that answers with something other than gzip from a gzip transfer cut short
 # group: [sql]
 
 require httpfs

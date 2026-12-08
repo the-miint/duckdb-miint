@@ -355,9 +355,10 @@ FROM read_ena_sequences('ERR1074767', include_filepath => true) LIMIT 5;
   after a redirect) or with an empty body, the read fails with
   `duckdb_seq_read: '<url>' is not gzip data: <what came>`, or
   `aspera_seq_read: '<host:path>' ...` over Aspera, where `<what came>` is
-  `it is empty (0 bytes)` or `it starts with "<first 32 bytes>"`, followed by `...` when there is more (a byte that is
-  not printable, a `\` or a `"` shown as `\xNN`). A gzip stream
-  that ends before its end marker, a transfer cut short, keeps its own message,
+  `it is empty (0 bytes)` or `it starts with "<first 32 bytes>"` (a byte that
+  is not printable, a `\` or a `"` shown as `\xNN`), followed by `...` when
+  there is more. A gzip stream that ends before its end marker, a transfer cut
+  short, keeps its own message,
   `gzip stream truncated before end marker`. **Message contract**: the marker
   `is not gzip data` is stable and never appears in the truncation message, so
   a caller can classify on the text alone: retrying a truncated transfer can
