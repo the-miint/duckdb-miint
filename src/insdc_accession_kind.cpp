@@ -1,4 +1,4 @@
-#include "ena_accession_kind.hpp"
+#include "insdc_accession_kind.hpp"
 
 #include "ena_parser.hpp"
 #include "miint_function_reference.hpp"
@@ -23,18 +23,18 @@ static optional<string_t> AccessionKind(string_t accession) {
 	case miint::ENAAccessionType::UNKNOWN:
 		return std::nullopt;
 	}
-	throw InternalException("ena_accession_kind: unhandled ENAAccessionType");
+	throw InternalException("insdc_accession_kind: unhandled ENAAccessionType");
 }
 
 static void ENAAccessionKindExecute(DataChunk &args, ExpressionState &, Vector &result) {
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), AccessionKind);
 }
 
-void ENAAccessionKindFunction::Register(ExtensionLoader &loader) {
-	ScalarFunction fn("ena_accession_kind", {FunctionParameter(Identifier("accession"), LogicalType::VARCHAR)},
+void INSDCAccessionKindFunction::Register(ExtensionLoader &loader) {
+	ScalarFunction fn("insdc_accession_kind", {FunctionParameter(Identifier("accession"), LogicalType::VARCHAR)},
 	                  LogicalType::VARCHAR, ENAAccessionKindExecute);
 	CreateScalarFunctionInfo info(fn);
-	info.descriptions.push_back(::miint::reference::ena_accession_kind());
+	info.descriptions.push_back(::miint::reference::insdc_accession_kind());
 	loader.RegisterFunction(std::move(info));
 }
 

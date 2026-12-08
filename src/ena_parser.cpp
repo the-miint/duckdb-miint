@@ -2,25 +2,30 @@
 #include "expat_runner.hpp"
 #include <expat.h>
 #include <cstdlib>
-#include <cstring>
-#include <initializer_list>
+#include <array>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace miint {
 
 // ---- Accession type detection ----
 
+static constexpr std::array<std::string_view, 6> STUDY_PREFIXES {"PRJNA", "PRJEB", "PRJDB", "ERP", "SRP", "DRP"};
+static constexpr std::array<std::string_view, 3> SAMPLE_PREFIXES {"SAMN", "SAME", "SAMD"};
+static constexpr std::array<std::string_view, 3> RUN_PREFIXES {"SRR", "ERR", "DRR"};
+static constexpr std::array<std::string_view, 3> EXPERIMENT_PREFIXES {"SRX", "ERX", "DRX"};
+
 // True when `accession` is one of `prefixes`, then, if `letter_after_prefix`, an optional
 // upper-case letter, then one or more digits and nothing else.
-static bool IsAccessionOf(const std::string &accession, std::initializer_list<const char *> prefixes,
+template <size_t N>
+static bool IsAccessionOf(const std::string &accession, const std::array<std::string_view, N> &prefixes,
                           bool letter_after_prefix = false) {
-	for (const char *prefix : prefixes) {
-		const size_t prefix_len = std::strlen(prefix);
-		if (accession.compare(0, prefix_len, prefix) != 0) {
+	for (const auto prefix : prefixes) {
+		if (accession.compare(0, prefix.size(), prefix) != 0) {
 			continue;
 		}
-		size_t body = prefix_len;
+		size_t body = prefix.size();
 		if (letter_after_prefix && body < accession.size() && accession[body] >= 'A' && accession[body] <= 'Z') {
 			body++;
 		}
@@ -32,16 +37,16 @@ static bool IsAccessionOf(const std::string &accession, std::initializer_list<co
 }
 
 ENAAccessionType ENAParser::DetectAccessionType(const std::string &accession) {
-	if (IsAccessionOf(accession, {"PRJNA", "PRJEB", "PRJDB", "ERP", "SRP", "DRP"})) {
+	if (IsAccessionOf(accession, STUDY_PREFIXES)) {
 		return ENAAccessionType::STUDY;
 	}
-	if (IsAccessionOf(accession, {"SAMN", "SAME", "SAMD"}, true)) {
+	if (IsAccessionOf(accession, SAMPLE_PREFIXES, true)) {
 		return ENAAccessionType::SAMPLE;
 	}
-	if (IsAccessionOf(accession, {"SRR", "ERR", "DRR"})) {
+	if (IsAccessionOf(accession, RUN_PREFIXES)) {
 		return ENAAccessionType::RUN;
 	}
-	if (IsAccessionOf(accession, {"SRX", "ERX", "DRX"})) {
+	if (IsAccessionOf(accession, EXPERIMENT_PREFIXES)) {
 		return ENAAccessionType::EXPERIMENT;
 	}
 	return ENAAccessionType::UNKNOWN;

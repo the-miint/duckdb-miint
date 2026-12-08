@@ -1,6 +1,6 @@
-### ENA Accession Kind
+### INSDC Accession Kind
 
-<!-- manual:url /insdc_ena/#ena-accession-kind -->
+<!-- manual:url /insdc_ena/#insdc-accession-kind -->
 <!-- manual:description -->
 Classify an accession as a study, sample, run or experiment, as the ENA read functions do, without a request.
 
@@ -8,7 +8,7 @@ The read functions classify each accession this way to choose how they query ENA
 
 <!-- manual:example -->
 ```sql
-SELECT ena_accession_kind('PRJEB11419');
+SELECT insdc_accession_kind('PRJEB11419');
 -- study
 ```
 

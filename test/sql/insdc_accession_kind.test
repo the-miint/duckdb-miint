@@ -1,12 +1,12 @@
-# name: test/sql/ena_accession_kind.test
-# description: ena_accession_kind classifies an accession as read_ena does, without a request, so a caller can check input up front
+# name: test/sql/insdc_accession_kind.test
+# description: insdc_accession_kind classifies an accession as read_ena does, without a request, so a caller can check input up front
 # group: [sql]
 
 require miint
 
 # Each kind, with the INSDC partners' prefixes: ENA (E), NCBI (S, N) and DDBJ (D).
 query II
-SELECT accession, ena_accession_kind(accession)
+SELECT accession, insdc_accession_kind(accession)
 FROM (VALUES ('PRJEB11419'), ('PRJNA555783'), ('PRJDB40364'), ('ERP005989'), ('SRP228341'), ('DRP000001'),
              ('SAMEA3610311'), ('SAMEG330234'), ('SAMN12329471'), ('SAMD01818724'),
              ('ERR1074767'), ('SRR19396253'), ('DRR274142'),
@@ -32,7 +32,7 @@ DRX000001	experiment
 # A string that only starts like an accession is not one: a bare prefix, a body that
 # is not all digits, two accessions in one string, a lower-case prefix.
 query II
-SELECT accession, ena_accession_kind(accession) IS NULL
+SELECT accession, insdc_accession_kind(accession) IS NULL
 FROM (VALUES ('PRJEB'), ('SAMEA'), ('ERR'), ('PRJEBxyz'), ('ERR1074767x'), ('SAMEAB3610311'),
              ('PRJEB11419,PRJNA1'), ('ERR 1074767'), ('err1074767'), (''), ('GCF_000005845.2'), (NULL)) t(accession);
 ----
@@ -50,6 +50,6 @@ GCF_000005845.2	true
 NULL	true
 
 query I
-SELECT ena_accession_kind(NULL);
+SELECT insdc_accession_kind(NULL);
 ----
 NULL

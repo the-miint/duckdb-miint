@@ -8,13 +8,13 @@ namespace miint::reference {
 // clang-format off
 inline constexpr char documentation_root[] = "https://the-miint.github.io/duckdb-miint";
 
-inline duckdb::FunctionDescription ena_accession_kind() {
+inline duckdb::FunctionDescription insdc_accession_kind() {
 	duckdb::FunctionDescription doc;
 	doc.description = "Classify an accession as a study, sample, run or experiment, as the ENA read functions do, without a request. Full documentation: ";
 	doc.description += documentation_root;
-	doc.description += "/insdc_ena/#ena-accession-kind";
+	doc.description += "/insdc_ena/#insdc-accession-kind";
 	doc.examples = {
-	    "SELECT ena_accession_kind('PRJEB11419');\n-- study"
+	    "SELECT insdc_accession_kind('PRJEB11419');\n-- study"
 	};
 	return doc;
 }
