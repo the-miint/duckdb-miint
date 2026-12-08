@@ -132,16 +132,16 @@ int InflateFromSource(z_stream &zs, char *compressed_buf, size_t buf_size, int &
 static constexpr size_t NOT_GZIP_SHOWN_BYTES = 32;
 
 // What a source that is not gzip held: "it is empty (0 bytes)", or "it starts
-// with" up to its first NOT_GZIP_SHOWN_BYTES bytes, non-printable ones as \xNN.
+// with" up to its first NOT_GZIP_SHOWN_BYTES bytes, quoted, with non-printable
+// ones, '\\' and '"' as \xNN.
 inline std::string DescribeNotGzip(const char *data, size_t size) {
 	if (size == 0) {
 		return "it is empty (0 bytes)";
 	}
-	constexpr size_t SHOWN = NOT_GZIP_SHOWN_BYTES;
 	std::string shown;
-	for (size_t i = 0; i < size && i < SHOWN; i++) {
+	for (size_t i = 0; i < size && i < NOT_GZIP_SHOWN_BYTES; i++) {
 		const auto c = static_cast<unsigned char>(data[i]);
-		if (c >= 0x20 && c < 0x7f && c != '\\') {
+		if (c >= 0x20 && c < 0x7f && c != '\\' && c != '"') {
 			shown += static_cast<char>(c);
 		} else {
 			static const char HEX[] = "0123456789abcdef";
@@ -150,7 +150,7 @@ inline std::string DescribeNotGzip(const char *data, size_t size) {
 			shown += HEX[c & 0xf];
 		}
 	}
-	return "it starts with \"" + shown + (size > SHOWN ? "\"..." : "\"");
+	return "it starts with \"" + shown + (size > NOT_GZIP_SHOWN_BYTES ? "\"..." : "\"");
 }
 
 // Run once, before a gzip stream's first InflateFromSource call: reads until
@@ -202,6 +202,29 @@ int CheckGzipStart(char *compressed_buf, size_t buf_size, int &compressed_avail,
 inline std::string BuildNotGzipMessage(const std::string &reader, const std::string &source,
                                        const std::string &not_gzip) {
 	return reader + ": '" + source + "' is not gzip data: " + not_gzip;
+}
+
+// A gzip stream reader's first-read check (`Stream` is DuckDBSeqStream or
+// AsperaSeqStream). True once CheckGzipStart finds the gzip magic, which it
+// records in start_checked. Otherwise false with `error` set: `read_failed`
+// when a read fails, else BuildNotGzipMessage. A source that is not gzip
+// leaves start_checked false, so a later call fails the same way instead of
+// inflating it.
+template <typename Stream, typename ReadRawFn>
+bool CheckStreamIsGzip(Stream &stream, size_t buf_size, ReadRawFn read_raw, const std::string &reader,
+                       const std::string &source, const char *read_failed, std::string &error) {
+	std::string not_gzip;
+	if (CheckGzipStart(stream.compressed_buf, buf_size, stream.compressed_avail, stream.compressed_next,
+	                   stream.input_eof, read_raw, not_gzip) < 0) {
+		error = read_failed;
+		return false;
+	}
+	if (!not_gzip.empty()) {
+		error = BuildNotGzipMessage(reader, source, not_gzip);
+		return false;
+	}
+	stream.start_checked = true;
+	return true;
 }
 
 #ifdef MIINT_STATIC_BUILD

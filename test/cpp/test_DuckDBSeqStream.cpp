@@ -158,12 +158,42 @@ TEST_CASE("CheckGzipStart tells a response that is not gzip from a truncated one
 	CHECK(not_gzip == "it starts with \"\\x1f\"");
 	Decode("\x1f\x8a\\", 4096, ok, &not_gzip);
 	CHECK(not_gzip == "it starts with \"\\x1f\\x8a\\x5c\"");
+	// A quote is escaped too, so the quoted preview ends where it seems to.
+	Decode("<!DOCTYPE \"x\">", 4096, ok, &not_gzip);
+	CHECK(not_gzip == "it starts with \"<!DOCTYPE \\x22x\\x22>\"");
 
 	// A gzip stream cut short is still the decoder's truncation, not this check's.
 	std::string member = GzipMember(VariedBlock('A', 30000));
 	Decode(member.substr(0, member.size() / 2), 1, ok, &not_gzip);
 	CHECK_FALSE(ok);
 	CHECK(not_gzip.empty());
+}
+
+TEST_CASE("CheckStreamIsGzip keeps failing a source that is not gzip", "[seqstream]") {
+	// A caller that reads again after the error must get the same error, not the decoder's
+	// truncation, which would replace the marker it classifies on.
+	struct FakeStream {
+		char compressed_buf[64];
+		int compressed_avail = 0;
+		char *compressed_next = nullptr;
+		bool input_eof = false;
+		bool start_checked = false;
+	} stream;
+	const std::string body = "<html>";
+	size_t off = 0;
+	auto read_raw = [&](void *buf, size_t sz) -> int {
+		size_t n = std::min(sz, body.size() - off);
+		std::memcpy(buf, body.data() + off, n);
+		off += n;
+		return static_cast<int>(n);
+	};
+	for (int attempt = 0; attempt < 2; attempt++) {
+		std::string error;
+		CHECK_FALSE(miint::CheckStreamIsGzip(stream, sizeof(stream.compressed_buf), read_raw, "duckdb_seq_read", "u.gz",
+		                                     "read failed", error));
+		CHECK(error == "duckdb_seq_read: 'u.gz' is not gzip data: it starts with \"<html>\"");
+		CHECK_FALSE(stream.start_checked);
+	}
 }
 
 TEST_CASE("BuildNotGzipMessage keeps its published marker", "[seqstream]") {
