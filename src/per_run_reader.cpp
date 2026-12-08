@@ -184,15 +184,26 @@ void PerRunReader::Finish() {
 // `*slot`) whenever verification doesn't apply to this file: verify_md5_ is
 // off, ENA reported no md5 for this file, or the file isn't gzip-compressed
 // (verification only supports the gzip transport basis — see
-// duckdb_seq_read, which hashes raw pre-decompression bytes).
+// duckdb_seq_read, which hashes raw pre-decompression bytes). Only the first
+// is the caller's choice, so the other two warn.
 std::shared_ptr<miint::StreamMd5> PerRunReader::MakeMd5Tap(size_t file_idx, std::shared_ptr<miint::StreamMd5> *slot) {
 	slot->reset();
-	if (!verify_md5_ || file_idx >= run_.fastq_md5.size() || run_.fastq_md5[file_idx].empty()) {
+	if (!verify_md5_) {
 		return nullptr;
 	}
-	if (!duckdb::IsGzipped(run_.fastq_urls[file_idx])) {
-		WarnMd5Skipped("file '" + run_.fastq_urls[file_idx] +
-		               "' is not gzip-compressed; md5 verification only supports the gzip transport basis");
+	std::string skip_reason;
+	if (file_idx >= run_.fastq_md5.size() || run_.fastq_md5[file_idx].empty()) {
+		skip_reason =
+		    "no fastq_md5 for file '" + run_.fastq_urls[file_idx] + "' (ENA reported none, or not one per file)";
+	} else if (!duckdb::IsGzipped(run_.fastq_urls[file_idx])) {
+		skip_reason = "file '" + run_.fastq_urls[file_idx] +
+		              "' is not gzip-compressed; md5 verification only supports the gzip transport basis";
+	}
+	if (!skip_reason.empty()) {
+		if (!md5_skip_warned_[file_idx]) {
+			md5_skip_warned_[file_idx] = true;
+			WarnMd5Skipped(skip_reason);
+		}
 		return nullptr;
 	}
 	*slot = std::make_shared<miint::StreamMd5>(run_.fastq_md5[file_idx]);

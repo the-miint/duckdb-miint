@@ -64,6 +64,7 @@
 #ifdef MIINT_HAS_CURL
 #include <curl_send.hpp>
 #endif
+#include <insdc_accession_kind.hpp>
 #include <ena_lifecycle_functions.hpp>
 #include <ena_modify_functions.hpp>
 #include <ena_secret.hpp>
@@ -478,6 +479,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	GtdbLabelFunctions::Register(loader);
 	BlastSearchTableFunction::Register(loader);
 	ReadENATableFunction::Register(loader);
+	INSDCAccessionKindFunction::Register(loader);
 	ReadENAAttributesTableFunction::Register(loader);
 	ReadENASearchableFieldsTableFunction::Register(loader);
 	ReadENASequencesTableFunction::Register(loader);

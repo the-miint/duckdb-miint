@@ -1,0 +1,55 @@
+# name: test/sql/insdc_accession_kind.test
+# description: insdc_accession_kind classifies an accession as read_ena does, without a request, so a caller can check input up front
+# group: [sql]
+
+require miint
+
+# Each kind, with the INSDC partners' prefixes: ENA (E), NCBI (S, N) and DDBJ (D).
+query II
+SELECT accession, insdc_accession_kind(accession)
+FROM (VALUES ('PRJEB11419'), ('PRJNA555783'), ('PRJDB40364'), ('ERP005989'), ('SRP228341'), ('DRP000001'),
+             ('SAMEA3610311'), ('SAMEG330234'), ('SAMN12329471'), ('SAMD01818724'),
+             ('ERR1074767'), ('SRR19396253'), ('DRR274142'),
+             ('ERX1154891'), ('SRX7123456'), ('DRX000001')) t(accession);
+----
+PRJEB11419	study
+PRJNA555783	study
+PRJDB40364	study
+ERP005989	study
+SRP228341	study
+DRP000001	study
+SAMEA3610311	sample
+SAMEG330234	sample
+SAMN12329471	sample
+SAMD01818724	sample
+ERR1074767	run
+SRR19396253	run
+DRR274142	run
+ERX1154891	experiment
+SRX7123456	experiment
+DRX000001	experiment
+
+# A string that only starts like an accession is not one: a bare prefix, a body that
+# is not all digits, two accessions in one string, a lower-case prefix.
+query II
+SELECT accession, insdc_accession_kind(accession) IS NULL
+FROM (VALUES ('PRJEB'), ('SAMEA'), ('ERR'), ('PRJEBxyz'), ('ERR1074767x'), ('SAMEAB3610311'),
+             ('PRJEB11419,PRJNA1'), ('ERR 1074767'), ('err1074767'), (''), ('GCF_000005845.2'), (NULL)) t(accession);
+----
+PRJEB	true
+SAMEA	true
+ERR	true
+PRJEBxyz	true
+ERR1074767x	true
+SAMEAB3610311	true
+PRJEB11419,PRJNA1	true
+ERR 1074767	true
+err1074767	true
+(empty)	true
+GCF_000005845.2	true
+NULL	true
+
+query I
+SELECT insdc_accession_kind(NULL);
+----
+NULL
