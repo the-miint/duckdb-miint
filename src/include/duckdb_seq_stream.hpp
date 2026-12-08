@@ -133,7 +133,9 @@ static constexpr size_t NOT_GZIP_SHOWN_BYTES = 32;
 
 // What a source that is not gzip held: "it is empty (0 bytes)", or "it starts
 // with" up to its first NOT_GZIP_SHOWN_BYTES bytes, quoted, with non-printable
-// ones, '\\' and '"' as \xNN.
+// ones, '\\' and '"' as \xNN, and "..." after when there is more. Written here
+// rather than with duckdb::Blob::ToString so the header stays usable without
+// DuckDB (the decoder's unit tests).
 inline std::string DescribeNotGzip(const char *data, size_t size) {
 	if (size == 0) {
 		return "it is empty (0 bytes)";
@@ -153,7 +155,8 @@ inline std::string DescribeNotGzip(const char *data, size_t size) {
 	return "it starts with \"" + shown + (size > NOT_GZIP_SHOWN_BYTES ? "\"..." : "\"");
 }
 
-// Run once, before a gzip stream's first InflateFromSource call: reads until
+// Run before a gzip stream's first InflateFromSource call (again on each read
+// of a source found not to be gzip; see CheckStreamIsGzip): reads until
 // the compressed buffer holds the 2 bytes of the gzip magic or the source ends,
 // leaving what it read for InflateFromSource to decode. Returns -1 when a read fails,
 // else 0, with `not_gzip` empty for a gzip stream and otherwise saying what came
@@ -245,7 +248,7 @@ struct DuckDBSeqStream {
 	char *compressed_next;
 	bool input_eof;
 	bool stream_end;    // Z_STREAM_END observed → subsequent reads are legitimately EOF
-	bool start_checked; // CheckGzipStart has run
+	bool start_checked; // gzip magic confirmed (CheckStreamIsGzip)
 
 	// Optional md5 verification tap over the raw (pre-decompression) bytes as
 	// they arrive from `handle`. Null when verification isn't requested for

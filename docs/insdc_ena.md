@@ -351,11 +351,11 @@ FROM read_ena_sequences('ERR1074767', include_filepath => true) LIMIT 5;
   retried once, and the retry fails the same way.
 - **A response that is not gzip**: before decompressing a `.fastq.gz`, the
   reader checks that it starts with the gzip magic bytes. When it does not, as
-  when ENA answers a FASTQ URL with an HTML page or directory listing (once
-  seen after a redirect) or with an empty body, the read fails with
+  when ENA answers a FASTQ URL with an HTML page or directory listing (as
+  after a redirect) or with an empty body, the read fails with
   `duckdb_seq_read: '<url>' is not gzip data: <what came>`, or
   `aspera_seq_read: '<host:path>' ...` over Aspera, where `<what came>` is
-  `it is empty (0 bytes)` or `it starts with "<first 32 bytes>"` (a byte that is
+  `it is empty (0 bytes)` or `it starts with "<first 32 bytes>"`, followed by `...` when there is more (a byte that is
   not printable, a `\` or a `"` shown as `\xNN`). A gzip stream
   that ends before its end marker, a transfer cut short, keeps its own message,
   `gzip stream truncated before end marker`. **Message contract**: the marker

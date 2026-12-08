@@ -1,5 +1,7 @@
 // Unit tests for InflateFromSource (src/include/duckdb_seq_stream.hpp), the streaming gzip
-// decompressor used by the REMOTE read path (read_fastx over http/s3, read_ena_sequences).
+// decompressor used by the REMOTE read path (read_fastx over http/s3, read_ena_sequences), and
+// for the not-gzip check that runs before it (CheckGzipStart, CheckStreamIsGzip,
+// BuildNotGzipMessage).
 //
 // Regression focus: gzip is a concatenation of members and BGZF (block-gzip, what the FASTQ/FASTA
 // COPY writer now produces) emits one member per ~64 KiB block. The decoder must continue across
