@@ -44,8 +44,8 @@ Behavior:
     MD5_MISMATCH_RUN gets ERR1074767's file with a wrong md5, NO_MD5_RUN the
     same file with no md5, and EMPTY_R2_RUN that file and an empty one as a
     PAIRED run with no md5. A PAIRED run lists one file per mate, separated
-    by ";", as ENA does. ERR9999990..ERR9999996 are PAIRED runs that also
-    list an unpaired <run>.fastq.gz, built by _add_unpaired_run.
+    by ";", as ENA does. ERR9999990..ERR9999996 and ERR9999986 are PAIRED
+    runs that also list an unpaired <run>.fastq.gz, built by _add_unpaired_run.
   - On GET or HEAD to /fastq/<file>, serves that file from data/ena/, a
     `Range: bytes=FIRST-LAST` GET with 206 as ENA's file servers do. A file in
     _FASTQ_FAULTS has a GET whose range covers a listed byte offset reset
@@ -212,6 +212,10 @@ _add_unpaired_run("ERR9999992", MATE_SPOTS, UNPAIRED_SPOTS, read_prefix="ERR1")
 _add_unpaired_run("ERR9999991", MATE_SPOTS, [1, 3])
 # The unpaired spots are out of order.
 _add_unpaired_run("ERR9999990", MATE_SPOTS, [5, 4])
+# Two files besides the mates: the unpaired file is ambiguous.
+_add_unpaired_run("ERR9999986", MATE_SPOTS, UNPAIRED_SPOTS)
+_SYNTH_FASTQ["ERR9999986_extra.fastq.gz"] = _SYNTH_FASTQ["ERR9999986.fastq.gz"]
+_READ_RUNS["ERR9999986"]["fastq_file"] += ";ERR9999986_extra.fastq.gz"
 _fault_cuts: dict[tuple[str, int], int] = {}
 _fault_stats: dict[str, dict[str, int]] = {}
 _NO_FAULTS = {"ranged": 0, "full": 0, "cuts": 0, "errors": 0}

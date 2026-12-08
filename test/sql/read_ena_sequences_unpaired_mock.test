@@ -108,6 +108,13 @@ SELECT count(*) FROM read_ena_sequences('ERR9999990', include_unpaired => true);
 ----
 spot 4 follows spot 5
 
+# A run listing two files besides its mates is refused before any is read:
+# which one holds the unpaired spots is not known.
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999986', include_unpaired => true);
+----
+run 'ERR9999986' lists 2 FASTQs besides its _1/_2 mates; include_unpaired reads a run with exactly one
+
 # A run with no unpaired file reads as without the option.
 query I
 SELECT count(*) FROM read_ena_sequences('ERR1074767', include_unpaired => true);
