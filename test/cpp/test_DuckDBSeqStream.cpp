@@ -40,8 +40,9 @@ std::string GzipMember(const std::string &data) {
 
 // Drive InflateFromSource over `compressed`, serving it in `chunk`-byte reads so member boundaries
 // straddle the read buffer (stressing the magic-byte lookahead/compaction). Returns the fully
-// decompressed bytes; sets `ok` false on any reported error.
-std::string Decode(const std::string &compressed, size_t chunk, bool &ok) {
+// decompressed bytes; sets `ok` false on any reported error. CheckGzipStart runs first, as the
+// streams run it, and its finding goes to `not_gzip`.
+std::string Decode(const std::string &compressed, size_t chunk, bool &ok, std::string *not_gzip = nullptr) {
 	size_t off = 0;
 	auto read_raw = [&](void *buf, size_t sz) -> int {
 		size_t n = std::min({sz, chunk, compressed.size() - off});
@@ -62,8 +63,13 @@ std::string Decode(const std::string &compressed, size_t chunk, bool &ok) {
 	bool input_eof = false, stream_end = false;
 	std::string decoded;
 	char dst[1024];
-	ok = true;
-	for (;;) {
+	std::string found;
+	ok = miint::CheckGzipStart(cbuf.data(), cbuf.size(), cavail, cnext, input_eof, read_raw, found) == 0 &&
+	     found.empty();
+	if (not_gzip) {
+		*not_gzip = found;
+	}
+	for (; ok;) {
 		int n = miint::InflateFromSource(zs, cbuf.data(), cbuf.size(), cavail, cnext, input_eof, stream_end, read_raw,
 		                                 dst, sizeof(dst));
 		if (n < 0) {
@@ -132,4 +138,39 @@ TEST_CASE("InflateFromSource still reports truncation rather than silent short r
 	bool ok = true;
 	Decode(truncated, 4096, ok);
 	CHECK_FALSE(ok); // EOF before Z_STREAM_END must surface as an error
+}
+
+TEST_CASE("CheckGzipStart tells a response that is not gzip from a truncated one", "[seqstream]") {
+	// ENA once answered a FASTQ URL with a redirect to an HTML directory listing. Reported as a
+	// truncated transfer, a caller retries it as transient; it must get an error of its own.
+	std::string not_gzip;
+	bool ok = true;
+	Decode("<html><head><title>Index of /vol1/fastq/ERR119/005/ERR1198585_2.fastq.gz/</title>", 1, ok, &not_gzip);
+	CHECK_FALSE(ok);
+	CHECK(not_gzip == "it starts with \"<html><head><title>Index of /vol\"...");
+
+	Decode("", 4096, ok, &not_gzip);
+	CHECK_FALSE(ok);
+	CHECK(not_gzip == "it is empty (0 bytes)");
+
+	// One byte, even gzip's first, is not a gzip stream; bytes that cannot be printed are escaped.
+	Decode("\x1f", 4096, ok, &not_gzip);
+	CHECK(not_gzip == "it starts with \"\\x1f\"");
+	Decode("\x1f\x8a\\", 4096, ok, &not_gzip);
+	CHECK(not_gzip == "it starts with \"\\x1f\\x8a\\x5c\"");
+
+	// A gzip stream cut short is still the decoder's truncation, not this check's.
+	std::string member = GzipMember(VariedBlock('A', 30000));
+	Decode(member.substr(0, member.size() / 2), 1, ok, &not_gzip);
+	CHECK_FALSE(ok);
+	CHECK(not_gzip.empty());
+}
+
+TEST_CASE("BuildNotGzipMessage keeps its published marker", "[seqstream]") {
+	// Callers classify on "is not gzip data" (docs/insdc_ena.md); the truncation message must not
+	// carry it, nor this one the truncation's.
+	auto msg = miint::BuildNotGzipMessage("duckdb_seq_read", "https://ftp.sra.ebi.ac.uk/x_2.fastq.gz",
+	                                      "it is empty (0 bytes)");
+	CHECK(msg == "duckdb_seq_read: 'https://ftp.sra.ebi.ac.uk/x_2.fastq.gz' is not gzip data: it is empty (0 bytes)");
+	CHECK(msg.find("truncated") == std::string::npos);
 }

@@ -483,7 +483,7 @@ std::string AsperaProcess::StderrText() const {
 
 AsperaSeqStream::AsperaSeqStream()
     : process(nullptr), is_gzipped(false), zs({}), zs_initialized(false), compressed_avail(0), compressed_next(nullptr),
-      input_eof(false), stream_end(false) {
+      input_eof(false), stream_end(false), start_checked(false) {
 }
 
 AsperaSeqStream::~AsperaSeqStream() {
@@ -509,6 +509,20 @@ int aspera_seq_read(AsperaSeqStream *stream, void *dst, unsigned int len) {
 		auto read_raw = [stream](void *buf, size_t sz) -> int {
 			return stream->process->ReadBounded(buf, sz);
 		};
+
+		if (!stream->start_checked) {
+			std::string not_gzip;
+			if (CheckGzipStart(stream->compressed_buf, AsperaSeqStream::COMPRESSED_BUF_SIZE, stream->compressed_avail,
+			                   stream->compressed_next, stream->input_eof, read_raw, not_gzip) < 0) {
+				g_seq_read_error = "aspera_seq_read: ascp pipe read failed";
+				return -1;
+			}
+			stream->start_checked = true;
+			if (!not_gzip.empty()) {
+				g_seq_read_error = BuildNotGzipMessage("aspera_seq_read", stream->source, not_gzip);
+				return -1;
+			}
+		}
 
 		int result = InflateFromSource(stream->zs, stream->compressed_buf, AsperaSeqStream::COMPRESSED_BUF_SIZE,
 		                               stream->compressed_avail, stream->compressed_next, stream->input_eof,

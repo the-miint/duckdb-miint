@@ -9,7 +9,7 @@ thread_local std::string g_seq_read_error;
 
 DuckDBSeqStream::DuckDBSeqStream()
     : is_gzipped(false), zs({}), zs_initialized(false), compressed_avail(0), compressed_next(nullptr), input_eof(false),
-      stream_end(false) {
+      stream_end(false), start_checked(false) {
 }
 
 DuckDBSeqStream::~DuckDBSeqStream() {
@@ -48,6 +48,20 @@ int duckdb_seq_read(DuckDBSeqStream *stream, void *dst, unsigned int len) {
 			}
 			return static_cast<int>(n);
 		};
+
+		if (!stream->start_checked) {
+			std::string not_gzip;
+			if (CheckGzipStart(stream->compressed_buf, DuckDBSeqStream::COMPRESSED_BUF_SIZE, stream->compressed_avail,
+			                   stream->compressed_next, stream->input_eof, read_raw, not_gzip) < 0) {
+				g_seq_read_error = "duckdb_seq_read: upstream read failed";
+				return -1;
+			}
+			stream->start_checked = true;
+			if (!not_gzip.empty()) {
+				g_seq_read_error = BuildNotGzipMessage("duckdb_seq_read", stream->handle->GetPath(), not_gzip);
+				return -1;
+			}
+		}
 
 		int result = InflateFromSource(stream->zs, stream->compressed_buf, DuckDBSeqStream::COMPRESSED_BUF_SIZE,
 		                               stream->compressed_avail, stream->compressed_next, stream->input_eof,

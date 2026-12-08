@@ -349,6 +349,21 @@ FROM read_ena_sequences('ERR1074767', include_filepath => true) LIMIT 5;
   fails the same way on every re-run. Damage the reader meets while the run
   opens, such as a malformed first record, is an open failure instead: it is
   retried once, and the retry fails the same way.
+- **A response that is not gzip**: before decompressing a `.fastq.gz`, the
+  reader checks that it starts with the gzip magic bytes. When it does not, as
+  when ENA answers a FASTQ URL with an HTML page or directory listing (once
+  seen after a redirect) or with an empty body, the read fails with
+  `duckdb_seq_read: '<url>' is not gzip data: <what came>`, or
+  `aspera_seq_read: '<host:path>' ...` over Aspera, where `<what came>` is
+  `it is empty (0 bytes)` or `it starts with "<first 32 bytes>"`. A gzip stream
+  that ends before its end marker, a transfer cut short, keeps its own message,
+  `gzip stream truncated before end marker`. **Message contract**: the marker
+  `is not gzip data` is stable and never appears in the truncation message, so
+  a caller can classify on the text alone: retrying a truncated transfer can
+  succeed, while a URL serving something other than the file usually needs
+  ENA's side to change. Like any read failure, it is an open failure when it
+  comes on a run's first read, so the run is retried once (see Failure
+  handling).
 - **md5 verification** (see `verify_md5` above, on by default): verification
   runs only after a file is read to its true end, so a mismatch between ENA's
   reported `fastq_md5` and the downloaded bytes means exactly one thing: the

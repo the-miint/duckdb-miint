@@ -1,5 +1,6 @@
 #pragma once
 #include <zlib.h>
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <kseq++/kseq++.hpp>
@@ -128,6 +129,81 @@ int InflateFromSource(z_stream &zs, char *compressed_buf, size_t buf_size, int &
 	return static_cast<int>(len - zs.avail_out);
 }
 
+static constexpr size_t NOT_GZIP_SHOWN_BYTES = 32;
+
+// What a source that is not gzip held: "it is empty (0 bytes)", or "it starts
+// with" up to its first NOT_GZIP_SHOWN_BYTES bytes, non-printable ones as \xNN.
+inline std::string DescribeNotGzip(const char *data, size_t size) {
+	if (size == 0) {
+		return "it is empty (0 bytes)";
+	}
+	constexpr size_t SHOWN = NOT_GZIP_SHOWN_BYTES;
+	std::string shown;
+	for (size_t i = 0; i < size && i < SHOWN; i++) {
+		const auto c = static_cast<unsigned char>(data[i]);
+		if (c >= 0x20 && c < 0x7f && c != '\\') {
+			shown += static_cast<char>(c);
+		} else {
+			static const char HEX[] = "0123456789abcdef";
+			shown += "\\x";
+			shown += HEX[c >> 4];
+			shown += HEX[c & 0xf];
+		}
+	}
+	return "it starts with \"" + shown + (size > SHOWN ? "\"..." : "\"");
+}
+
+// Run once, before a gzip stream's first InflateFromSource call: reads until
+// the compressed buffer holds the 2 bytes of the gzip magic or the source ends,
+// leaving what it read for InflateFromSource to decode. Returns -1 when a read fails,
+// else 0, with `not_gzip` empty for a gzip stream and otherwise saying what came
+// instead (see DescribeNotGzip). A transfer cut short later is InflateFromSource's
+// truncation; this tells a response that was never gzip, such as an HTML page or
+// an empty body, apart from it.
+template <typename ReadRawFn>
+int CheckGzipStart(char *compressed_buf, size_t buf_size, int &compressed_avail, char *&compressed_next,
+                   bool &input_eof, ReadRawFn read_raw, std::string &not_gzip) {
+	compressed_next = compressed_buf;
+	auto fill_to = [&](size_t want) -> int {
+		while (static_cast<size_t>(compressed_avail) < want && !input_eof) {
+			auto n = read_raw(compressed_buf + compressed_avail, buf_size - static_cast<size_t>(compressed_avail));
+			if (n < 0) {
+				return -1;
+			}
+			if (n == 0) {
+				input_eof = true;
+			} else {
+				compressed_avail += static_cast<int>(n);
+			}
+		}
+		return 0;
+	};
+	if (fill_to(2) < 0) {
+		return -1;
+	}
+	const bool is_gzip = compressed_avail >= 2 && static_cast<unsigned char>(compressed_buf[0]) == 0x1f &&
+	                     static_cast<unsigned char>(compressed_buf[1]) == 0x8b;
+	if (is_gzip) {
+		not_gzip.clear();
+		return 0;
+	}
+	// Enough of the body to show what it was; the read fails anyway.
+	if (fill_to(std::min(buf_size, NOT_GZIP_SHOWN_BYTES + 1)) < 0) {
+		return -1;
+	}
+	not_gzip = DescribeNotGzip(compressed_buf, static_cast<size_t>(compressed_avail));
+	return 0;
+}
+
+// The error for a source CheckGzipStart found not to be gzip. `reader` is the
+// callback's name (duckdb_seq_read, aspera_seq_read). "is not gzip data" is a
+// published marker (docs/insdc_ena.md): a caller tells this failure from
+// "gzip stream truncated before end marker" by it, so rewording it is breaking.
+inline std::string BuildNotGzipMessage(const std::string &reader, const std::string &source,
+                                       const std::string &not_gzip) {
+	return reader + ": '" + source + "' is not gzip data: " + not_gzip;
+}
+
 #ifdef MIINT_STATIC_BUILD
 
 // Stream adapter that reads from DuckDB FileHandle with optional gzip decompression.
@@ -145,7 +221,8 @@ struct DuckDBSeqStream {
 	int compressed_avail;
 	char *compressed_next;
 	bool input_eof;
-	bool stream_end; // Z_STREAM_END observed → subsequent reads are legitimately EOF
+	bool stream_end;    // Z_STREAM_END observed → subsequent reads are legitimately EOF
+	bool start_checked; // CheckGzipStart has run
 
 	// Optional md5 verification tap over the raw (pre-decompression) bytes as
 	// they arrive from `handle`. Null when verification isn't requested for

@@ -48,6 +48,8 @@ Behavior:
     runs that also list an unpaired <run>.fastq.gz (ERR9999984's is a
     <run>_3.fastq.gz), built by _add_unpaired_run; ERR9999982 is PAIRED with
     its two mates only.
+    ERR9999987..ERR9999989 serve a file that is not whole gzip
+    (_NOT_GZIP_BODIES).
   - On GET or HEAD to /fastq/<file>, serves that file from data/ena/, a
     `Range: bytes=FIRST-LAST` GET with 206 as ENA's file servers do. A file in
     _FASTQ_FAULTS has a GET whose range covers a listed byte offset reset
@@ -235,6 +237,17 @@ _READ_RUNS["ERR9999984"]["fastq_file"] = _READ_RUNS["ERR9999984"]["fastq_file"].
 # unpaired, and so are 2048 and the run 4090..4100.
 _LONG_UNPAIRED = sorted({2048, *range(4090, 4101), *range(1, 5001, 2)})
 _add_unpaired_run("ERR9999985", sorted(set(range(1, 5001)) - set(_LONG_UNPAIRED)), _LONG_UNPAIRED)
+# SINGLE runs whose FASTQ URL answers with what is not a whole gzip file: an HTML
+# directory listing (what ENA once served for a file, after a redirect), an empty
+# body, and a gzip stream cut in half.
+_NOT_GZIP_BODIES = {
+    "ERR9999989": b"<html><head><title>Index of /vol1/fastq/ERR9999989.fastq.gz/</title></head></html>\n",
+    "ERR9999988": b"",
+    "ERR9999987": _spots_fastq("ERR9999987", list(range(1, 200)))[:300],
+}
+for _run, _body in _NOT_GZIP_BODIES.items():
+    _SYNTH_FASTQ[f"{_run}.fastq.gz"] = _body
+    _READ_RUNS[_run] = dict(_READ_RUNS["ERR1074767"], fastq_file=f"{_run}.fastq.gz")
 _fault_cuts: dict[tuple[str, int], int] = {}
 _fault_stats: dict[str, dict[str, int]] = {}
 _NO_FAULTS = {"ranged": 0, "full": 0, "cuts": 0, "errors": 0}
