@@ -57,8 +57,8 @@ public:
 	// then go straight to HTTP instead of starting ascp and warning again.
 	// `include_unpaired`: also read a paired run's unpaired FASTQ
 	// (run.unpaired_fastq_urls) over HTTP, md5-checked like the mates, and
-	// merge its reads in by spot number (see ReadMerged). Not with use_aspera,
-	// which throws.
+	// merge its reads in by spot number (see ReadMerged). Not with use_aspera
+	// (asserted).
 	PerRunReader(duckdb::FileSystem &fs, ENARunInfo run, bool use_aspera, bool trim, bool verify_md5,
 	             std::mutex &open_mutex, const AsperaConfig *aspera_config, uint64_t max_sequences = 0,
 	             duckdb::ClientContext *log_context = nullptr, std::atomic<bool> *aspera_fell_back = nullptr,

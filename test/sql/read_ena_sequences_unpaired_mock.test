@@ -22,6 +22,12 @@ SELECT count(*), count(sequence2) FROM read_ena_sequences('ERR9999996');
 ----
 6	6
 
+# NULL reads as false.
+query II
+SELECT count(*), count(sequence2) FROM read_ena_sequences('ERR9999996', include_unpaired => NULL);
+----
+6	6
+
 # With the option, every spot comes back once, in spot order, numbered from 1:
 # the spots are 1..10, so each row's sequence_index is its spot. An unpaired
 # spot has no second read.
@@ -71,7 +77,7 @@ query IIII
 SELECT count(*), max(sequence_index),
        count(*) FILTER (sequence_index <> split_part(read_id, '.', 2)::BIGINT),
        count(*) FILTER (
-           (sequence_index IN (1, 2047, 2048, 2049) OR sequence_index BETWEEN 4090 AND 4100 OR sequence_index % 7 = 0)
+           (sequence_index % 2 = 1 OR sequence_index = 2048 OR sequence_index BETWEEN 4090 AND 4100)
            <> (sequence2 IS NULL) OR (sequence2 IS NULL) <> (qual2 IS NULL))
 FROM read_ena_sequences('ERR9999985', include_unpaired => true);
 ----

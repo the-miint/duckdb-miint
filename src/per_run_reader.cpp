@@ -23,11 +23,8 @@ PerRunReader::PerRunReader(duckdb::FileSystem &fs, ENARunInfo run, bool use_aspe
       open_mutex_(open_mutex), aspera_config_(aspera_config), max_sequences_(max_sequences), log_context_(log_context),
       aspera_fell_back_(aspera_fell_back), include_unpaired_(include_unpaired) {
 	// The Aspera path reads the mates only, so it would drop the unpaired file
-	// without a word.
-	if (use_aspera_ && include_unpaired_) {
-		throw duckdb::InternalException("read_ena_sequences: include_unpaired run '%s' routed to Aspera",
-		                                run_.run_accession);
-	}
+	// without a word. Bind keeps include_unpaired off Aspera.
+	D_ASSERT(!(use_aspera_ && include_unpaired_));
 }
 
 PerRunReader::~PerRunReader() {

@@ -216,10 +216,10 @@ _add_unpaired_run("ERR9999990", MATE_SPOTS, [5, 4])
 _add_unpaired_run("ERR9999986", MATE_SPOTS, UNPAIRED_SPOTS)
 _SYNTH_FASTQ["ERR9999986_extra.fastq.gz"] = _SYNTH_FASTQ["ERR9999986.fastq.gz"]
 _READ_RUNS["ERR9999986"]["fastq_file"] += ";ERR9999986_extra.fastq.gz"
-# More spots than one 2048-row batch holds, so the merge carries both streams'
-# positions and the last spot across batches: every 7th spot is unpaired, and so
-# are 1, the spots either side of 2048, and the run 4090..4100.
-_LONG_UNPAIRED = sorted({1, 2047, 2048, 2049, *range(4090, 4101), *range(7, 5001, 7)})
+# More spots than one 2048-row batch holds, in both files, so the merge carries
+# both streams' positions and the last spot across batches: the odd spots are
+# unpaired, and so are 2048 and the run 4090..4100.
+_LONG_UNPAIRED = sorted({2048, *range(4090, 4101), *range(1, 5001, 2)})
 _add_unpaired_run("ERR9999985", sorted(set(range(1, 5001)) - set(_LONG_UNPAIRED)), _LONG_UNPAIRED)
 _fault_cuts: dict[tuple[str, int], int] = {}
 _fault_stats: dict[str, dict[str, int]] = {}
