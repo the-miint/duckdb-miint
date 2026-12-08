@@ -525,6 +525,7 @@ void ReadENASequencesTableFunction::FillOutputFromBatch(DataChunk &output, const
 	SetResultVectorString(output.data[field_idx++], batch.sequences1);
 
 	// sequence2 (column 4)
+	auto &sequence2 = output.data[field_idx];
 	if (batch.is_paired) {
 		SetResultVectorString(output.data[field_idx++], batch.sequences2);
 	} else {
@@ -537,10 +538,19 @@ void ReadENASequencesTableFunction::FillOutputFromBatch(DataChunk &output, const
 	SetResultVectorListUInt8(output.data[field_idx++], batch.quals1, effective_qual_offset);
 
 	// qual2 (column 6)
+	auto &qual2 = output.data[field_idx];
 	if (batch.is_paired) {
 		SetResultVectorListUInt8(output.data[field_idx++], batch.quals2, effective_qual_offset);
 	} else {
 		SetResultVectorNull(output.data[field_idx++]);
+	}
+
+	// A paired batch's rows with no second read: include_unpaired's unpaired spots.
+	for (idx_t i = 0; i < batch.mate2_absent.size(); i++) {
+		if (batch.mate2_absent[i]) {
+			FlatVector::ValidityMutable(sequence2).SetInvalid(i);
+			FlatVector::ValidityMutable(qual2).SetInvalid(i);
+		}
 	}
 
 	// run_accession (column 7) - constant for all rows in this chunk

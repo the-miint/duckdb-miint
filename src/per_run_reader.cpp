@@ -307,63 +307,73 @@ uint64_t PerRunReader::SpotOf(const SequenceRecordBatch &batch, size_t i, const 
 	return spot;
 }
 
-// Each call takes records from one stream only, so every batch is all mates or
-// all unpaired reads and keeps one is_paired. Both files list their spots in
+// Interleaves the two streams by spot number into one paired batch; a row with
+// no second read (an unpaired spot, or a mate after the empty-R2 reopen as
+// single-end) is flagged in mate2_absent. Both files list their spots in
 // ascending order, as ENA writes them; a stream that does not, or a spot in
 // both, cannot be merged in one pass and is refused.
 SequenceRecordBatch PerRunReader::ReadMerged(size_t max_size) {
-	if (!mates_done_ && mates_pos_ >= pending_mates_.size()) {
-		pending_mates_ = fastx_reader_->read(static_cast<int>(max_size));
-		mates_pos_ = 0;
-		mates_done_ = pending_mates_.empty();
-	}
-	if (!unpaired_done_ && unpaired_pos_ >= pending_unpaired_.size()) {
-		pending_unpaired_ = unpaired_reader_->read(static_cast<int>(max_size));
-		unpaired_pos_ = 0;
-		unpaired_done_ = pending_unpaired_.empty();
-	}
-	if (mates_done_ && unpaired_done_) {
-		return SequenceRecordBatch {};
-	}
+	SequenceRecordBatch out(true);
+	out.reserve(max_size);
+	out.mate2_absent.reserve(max_size);
 	const auto &mates_url = run_.fastq_urls[0];
-	bool take_mates = unpaired_done_;
-	bool bounded = false;
-	uint64_t bound = 0; // the other stream's next spot, when it has one
-	if (!mates_done_ && !unpaired_done_) {
-		auto mate_spot = SpotOf(pending_mates_, mates_pos_, mates_url);
-		auto unpaired_spot = SpotOf(pending_unpaired_, unpaired_pos_, unpaired_url_);
-		if (mate_spot == unpaired_spot) {
-			throw duckdb::IOException("read_ena_sequences: cannot merge the unpaired reads of run '%s' in spot order: "
-			                          "spot %llu is in both '%s' and '%s'",
-			                          run_.run_accession, static_cast<unsigned long long>(mate_spot), mates_url,
-			                          unpaired_url_);
+	while (out.size() < max_size) {
+		if (!mates_done_ && mates_pos_ >= pending_mates_.size()) {
+			pending_mates_ = fastx_reader_->read(static_cast<int>(max_size));
+			mates_pos_ = 0;
+			mates_done_ = pending_mates_.empty();
 		}
-		take_mates = mate_spot < unpaired_spot;
-		bounded = true;
-		bound = take_mates ? unpaired_spot : mate_spot;
-	}
-	auto &pending = take_mates ? pending_mates_ : pending_unpaired_;
-	auto &pos = take_mates ? mates_pos_ : unpaired_pos_;
-	const auto &url = take_mates ? mates_url : unpaired_url_;
-	size_t count = 0;
-	while (pos + count < pending.size() && count < max_size) {
-		auto spot = SpotOf(pending, pos + count, url);
-		if (bounded && spot >= bound) {
-			break; // the other stream's turn; an equal spot is refused on the next call
+		if (!unpaired_done_ && unpaired_pos_ >= pending_unpaired_.size()) {
+			pending_unpaired_ = unpaired_reader_->read(static_cast<int>(max_size));
+			unpaired_pos_ = 0;
+			unpaired_done_ = pending_unpaired_.empty();
 		}
+		if (mates_done_ && unpaired_done_) {
+			break;
+		}
+		bool take_mates = unpaired_done_;
+		uint64_t spot = 0;
+		if (mates_done_ || unpaired_done_) {
+			spot = take_mates ? SpotOf(pending_mates_, mates_pos_, mates_url)
+			                  : SpotOf(pending_unpaired_, unpaired_pos_, unpaired_url_);
+		} else {
+			auto mate_spot = SpotOf(pending_mates_, mates_pos_, mates_url);
+			auto unpaired_spot = SpotOf(pending_unpaired_, unpaired_pos_, unpaired_url_);
+			if (mate_spot == unpaired_spot) {
+				throw duckdb::IOException("read_ena_sequences: cannot merge the unpaired reads of run '%s' in spot "
+				                          "order: spot %llu is in both '%s' and '%s'",
+				                          run_.run_accession, static_cast<unsigned long long>(mate_spot), mates_url,
+				                          unpaired_url_);
+			}
+			take_mates = mate_spot < unpaired_spot;
+			spot = take_mates ? mate_spot : unpaired_spot;
+		}
+		auto &src = take_mates ? pending_mates_ : pending_unpaired_;
+		auto &pos = take_mates ? mates_pos_ : unpaired_pos_;
 		if (has_last_spot_ && spot <= last_spot_) {
 			throw duckdb::IOException("read_ena_sequences: cannot merge the unpaired reads of run '%s' in spot order: "
 			                          "spot %llu follows spot %llu in '%s'",
 			                          run_.run_accession, static_cast<unsigned long long>(spot),
-			                          static_cast<unsigned long long>(last_spot_), url);
+			                          static_cast<unsigned long long>(last_spot_),
+			                          take_mates ? mates_url : unpaired_url_);
 		}
 		has_last_spot_ = true;
 		last_spot_ = spot;
-		count++;
+		out.read_ids.push_back(std::move(src.read_ids[pos]));
+		out.comments.push_back(std::move(src.comments[pos]));
+		out.sequences1.push_back(std::move(src.sequences1[pos]));
+		out.quals1.push_back(std::move(src.quals1[pos]));
+		if (src.is_paired) {
+			out.sequences2.push_back(std::move(src.sequences2[pos]));
+			out.quals2.push_back(std::move(src.quals2[pos]));
+		} else {
+			out.sequences2.emplace_back();
+			out.quals2.emplace_back(std::string());
+		}
+		out.mate2_absent.push_back(!src.is_paired);
+		pos++;
 	}
-	auto batch = pending.MoveRange(pos, count);
-	pos += count;
-	return batch;
+	return out;
 }
 
 void PerRunReader::OpenSFF() {

@@ -145,8 +145,9 @@ private:
 	// so the empty-R2 retry's reopen of R1 does not warn a second time.
 	bool md5_skip_warned_[2] = {false, false};
 
-	// include_unpaired: the unpaired FASTQ's reader and md5 tap, and each
-	// stream's buffered batch with the index of its next unread record.
+	// include_unpaired: the unpaired FASTQ's reader and md5 tap, each stream's
+	// buffered batch with the index of its next unread record, and the last
+	// spot ReadMerged emitted.
 	bool include_unpaired_ = false;
 	std::string unpaired_url_;
 	std::unique_ptr<SequenceReader> unpaired_reader_;
@@ -164,7 +165,7 @@ private:
 	// Opens the unpaired FASTQ (include_unpaired). Throws, before any request,
 	// when the run lists more than one or md5 verification cannot cover it.
 	void OpenUnpaired();
-	// The next batch of mates or of unpaired reads, in ascending spot order.
+	// The next batch of mates and unpaired reads, in ascending spot order.
 	SequenceRecordBatch ReadMerged(size_t max_size);
 	// The spot number of `batch`'s record `i`; throws unless it is named
 	// `<run>.<spot>`.

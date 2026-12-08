@@ -25,6 +25,9 @@ struct SequenceRecordBatch {
 	std::vector<std::string> sequences2; // Empty for unpaired reads
 	std::vector<QualScore> quals1;
 	std::vector<QualScore> quals2; // Empty for unpaired reads
+	// In a paired batch, the rows with no second read (their sequences2 and
+	// quals2 entries are empty placeholders). Empty when every row has one.
+	std::vector<bool> mate2_absent;
 	bool is_paired;
 
 	size_t size() const {
@@ -53,6 +56,7 @@ struct SequenceRecordBatch {
 		sequences2.clear();
 		quals1.clear();
 		quals2.clear();
+		mate2_absent.clear();
 	}
 
 	// Move rows [offset, offset+count) into a new batch. The rows left behind
@@ -73,6 +77,9 @@ struct SequenceRecordBatch {
 				result.sequences2.push_back(std::move(sequences2[i]));
 				result.quals2.push_back(std::move(quals2[i]));
 			}
+			if (!mate2_absent.empty()) {
+				result.mate2_absent.push_back(mate2_absent[i]);
+			}
 		}
 		return result;
 	}
@@ -88,6 +95,7 @@ struct SequenceRecordBatch {
 		drop(sequences2);
 		drop(quals1);
 		drop(quals2);
+		drop(mate2_absent);
 	}
 
 	SequenceRecordBatch() : is_paired(false) {
