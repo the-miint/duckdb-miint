@@ -44,7 +44,7 @@ Behavior:
     MD5_MISMATCH_RUN gets ERR1074767's file with a wrong md5, NO_MD5_RUN the
     same file with no md5, and EMPTY_R2_RUN that file and an empty one as a
     PAIRED run with no md5. A PAIRED run lists one file per mate, separated
-    by ";", as ENA does. ERR9999990..ERR9999996 and ERR9999986 are PAIRED
+    by ";", as ENA does. ERR9999990..ERR9999996, ERR9999986 and ERR9999985 are PAIRED
     runs that also list an unpaired <run>.fastq.gz, built by _add_unpaired_run.
   - On GET or HEAD to /fastq/<file>, serves that file from data/ena/, a
     `Range: bytes=FIRST-LAST` GET with 206 as ENA's file servers do. A file in
@@ -166,10 +166,10 @@ _READ_RUNS[EMPTY_R2_RUN] = dict(
 
 def _spots_fastq(read_prefix: str, spots: list[int], mate: int | None = None) -> bytes:
     """A gzipped FASTQ of one read per spot, named `<read_prefix>.<spot>` as ENA names
-    them; mate 1 and mate 2 of a spot differ in their bases."""
+    them; mate 1 and mate 2 of a spot differ in their bases, and a read is 10 to 59 bases."""
     records = []
     for spot in spots:
-        bases = "ACGT"[(spot + (mate or 0)) % 4] * (10 + spot)
+        bases = "ACGT"[(spot + (mate or 0)) % 4] * (10 + spot % 50)
         suffix = f"/{mate}" if mate else ""
         records.append(f"@{read_prefix}.{spot} {spot}{suffix}\n{bases}\n+\n{'I' * len(bases)}\n")
     return gzip.compress("".join(records).encode(), mtime=0)
@@ -216,6 +216,11 @@ _add_unpaired_run("ERR9999990", MATE_SPOTS, [5, 4])
 _add_unpaired_run("ERR9999986", MATE_SPOTS, UNPAIRED_SPOTS)
 _SYNTH_FASTQ["ERR9999986_extra.fastq.gz"] = _SYNTH_FASTQ["ERR9999986.fastq.gz"]
 _READ_RUNS["ERR9999986"]["fastq_file"] += ";ERR9999986_extra.fastq.gz"
+# More spots than one 2048-row batch holds, so the merge carries both streams'
+# positions and the last spot across batches: every 7th spot is unpaired, and so
+# are 1, the spots either side of 2048, and the run 4090..4100.
+_LONG_UNPAIRED = sorted({1, 2047, 2048, 2049, *range(4090, 4101), *range(7, 5001, 7)})
+_add_unpaired_run("ERR9999985", sorted(set(range(1, 5001)) - set(_LONG_UNPAIRED)), _LONG_UNPAIRED)
 _fault_cuts: dict[tuple[str, int], int] = {}
 _fault_stats: dict[str, dict[str, int]] = {}
 _NO_FAULTS = {"ranged": 0, "full": 0, "cuts": 0, "errors": 0}

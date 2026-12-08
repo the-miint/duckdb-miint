@@ -1,5 +1,6 @@
 #pragma once
 
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -66,17 +67,11 @@ inline bool ParseSpotNumber(const std::string &read_id, const std::string &run_a
 	    read_id[run_accession.size()] != '.') {
 		return false;
 	}
+	const char *end = read_id.data() + read_id.size();
 	uint64_t value = 0;
-	for (size_t i = prefix; i < read_id.size(); i++) {
-		const char c = read_id[i];
-		if (c < '0' || c > '9') {
-			return false;
-		}
-		const uint64_t digit = static_cast<uint64_t>(c - '0');
-		if (value > (UINT64_MAX - digit) / 10) {
-			return false;
-		}
-		value = value * 10 + digit;
+	auto [ptr, ec] = std::from_chars(read_id.data() + prefix, end, value);
+	if (ec != std::errc() || ptr != end) {
+		return false;
 	}
 	spot = value;
 	return true;

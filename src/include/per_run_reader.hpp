@@ -57,8 +57,8 @@ public:
 	// then go straight to HTTP instead of starting ascp and warning again.
 	// `include_unpaired`: also read a paired run's unpaired FASTQ
 	// (run.unpaired_fastq_urls) over HTTP, md5-checked like the mates, and
-	// merge its reads in by spot number (see ReadMerged). The caller keeps the
-	// run off Aspera.
+	// merge its reads in by spot number (see ReadMerged). Not with use_aspera,
+	// which throws.
 	PerRunReader(duckdb::FileSystem &fs, ENARunInfo run, bool use_aspera, bool trim, bool verify_md5,
 	             std::mutex &open_mutex, const AsperaConfig *aspera_config, uint64_t max_sequences = 0,
 	             duckdb::ClientContext *log_context = nullptr, std::atomic<bool> *aspera_fell_back = nullptr,
@@ -141,9 +141,11 @@ private:
 	// a given file (no fastq_md5, non-gzip, single-end R2, etc).
 	std::shared_ptr<miint::StreamMd5> md5_r1_;
 	std::shared_ptr<miint::StreamMd5> md5_r2_;
-	// Per file (R1, R2): whether MakeMd5Tap has warned that it is not verified,
-	// so the empty-R2 retry's reopen of R1 does not warn a second time.
-	bool md5_skip_warned_[2] = {false, false};
+	// Per file (R1, R2, then the unpaired FASTQ): whether MakeMd5Tap has warned
+	// that it is not verified, so the empty-R2 retry's reopen of R1 does not
+	// warn a second time.
+	static constexpr size_t UNPAIRED_FILE = 2;
+	bool md5_skip_warned_[3] = {false, false, false};
 
 	// include_unpaired: the unpaired FASTQ's reader and md5 tap, each stream's
 	// buffered batch with the index of its next unread record, and the last
@@ -179,7 +181,10 @@ private:
 	void WarnMd5Skipped(const std::string &reason);
 	// See definition (per_run_reader.cpp) for the conditions under which this
 	// returns non-null.
-	std::shared_ptr<miint::StreamMd5> MakeMd5Tap(size_t file_idx, std::shared_ptr<miint::StreamMd5> *slot);
+	std::shared_ptr<miint::StreamMd5> MakeMd5Tap(const std::string &url, const std::string &md5, size_t file_idx,
+	                                             std::shared_ptr<miint::StreamMd5> *slot);
+	// MakeMd5Tap for mate `mate` (0 or 1) of fastq_urls.
+	std::shared_ptr<miint::StreamMd5> MakeMateMd5Tap(size_t mate, std::shared_ptr<miint::StreamMd5> *slot);
 #if MIINT_ASPERA_SUPPORTED
 	// Returns a non-empty message, and opens nothing, when ascp exits before
 	// sending any data; throws on every other failure.

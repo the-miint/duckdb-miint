@@ -56,11 +56,26 @@ FROM read_ena_sequences('ERR9999996', include_unpaired => true, include_filepath
 ----
 true
 
-# max_sequences counts rows, pairs and unpaired reads alike.
+# max_sequences counts rows, pairs and unpaired reads alike, and keeps the
+# first spots in order.
 query I
-SELECT count(*) FROM read_ena_sequences('ERR9999996', include_unpaired => true, max_sequences => 4);
+SELECT string_agg(read_id, ',' ORDER BY sequence_index)
+FROM read_ena_sequences('ERR9999996', include_unpaired => true, max_sequences => 4);
 ----
-4
+ERR9999996.1,ERR9999996.2,ERR9999996.3,ERR9999996.4
+
+# A run longer than one batch: the merge resumes both files where the last
+# batch stopped. Every spot 1..5000 comes once, in order, and sequence2 and qual2
+# are NULL exactly on the unpaired spots (ena_webin_mock.py's _LONG_UNPAIRED).
+query IIII
+SELECT count(*), max(sequence_index),
+       count(*) FILTER (sequence_index <> split_part(read_id, '.', 2)::BIGINT),
+       count(*) FILTER (
+           (sequence_index IN (1, 2047, 2048, 2049) OR sequence_index BETWEEN 4090 AND 4100 OR sequence_index % 7 = 0)
+           <> (sequence2 IS NULL) OR (sequence2 IS NULL) <> (qual2 IS NULL))
+FROM read_ena_sequences('ERR9999985', include_unpaired => true);
+----
+5000	5000	0	0
 
 # The unpaired file is checked against its own fastq_md5 once read to its end.
 statement error
