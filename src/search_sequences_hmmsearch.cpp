@@ -10,12 +10,15 @@
 #include "sequence_table_reader.hpp"
 #include "table_function_common.hpp"
 #include "tree_function_utils.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -141,29 +144,22 @@ struct GlobalState : public GlobalTableFunctionState {
 	// sequences are not read.
 	std::unique_ptr<miint::hmmer::SearchModels> models;
 	std::unique_ptr<QuerySequenceStream> stream;
-	idx_t max_threads = 1;
 
 	// As hmmsearch, the search knows Z and domZ only once every sequence is
-	// searched. Each thread hands its rows here when the sequences run out, and
-	// the last thread to finish thresholds them and outputs them all.
+	// searched. It runs as tasks on DuckDB's scheduler, one per thread, so that
+	// its threads don't depend on the sink: one that keeps insertion order takes
+	// rows from one thread. Each task hands its rows here when the sequences run
+	// out; once all have, the scan thresholds them and outputs them all.
 	std::mutex lock;
-	idx_t searching = 0; // threads that have started searching and not finished
-	bool thresholded = false;
+	idx_t running = 0; // tasks not finished
+	ErrorData error;   // the first task's failure
+	std::atomic<bool> failed {false};
 	std::vector<DomainHit> hits;
 	std::vector<std::string> read_ids; // by DomainHit::sequence
 
-	idx_t MaxThreads() const override {
-		return max_threads;
-	}
-};
-
-struct LocalState : public LocalTableFunctionState {
-	std::unique_ptr<miint::hmmer::Searcher> searcher;
-	// This thread's rows, and the read_id of each sequence they are of.
-	std::vector<DomainHit> hits;
-	std::vector<std::string> read_ids;
-	bool searched = false; // the sequences have run out for this thread
-	bool outputs = false;  // this thread thresholded, and outputs every row
+	// The scan's own; it runs on one thread.
+	bool scheduled = false;
+	bool thresholded = false;
 	idx_t emitted = 0;
 };
 
@@ -373,8 +369,10 @@ std::vector<Model> ReadModels(ClientContext &context, const BindData &bind) {
 	return models;
 }
 
-// Searches batches of sequences until they run out, keeping this thread's rows.
-void SearchUntilDone(ClientContext &context, GlobalState &gstate, LocalState &lstate) {
+// Searches batches of sequences until they run out, or another task fails,
+// keeping this task's rows and the read_id of each sequence they are of.
+void SearchUntilDone(ClientContext &context, GlobalState &gstate, miint::hmmer::Searcher &searcher,
+                     std::vector<DomainHit> &hits, std::vector<std::string> &read_ids) {
 	while (true) {
 		auto batch = gstate.stream->FetchSubBatch();
 		if (batch.empty()) {
@@ -382,46 +380,93 @@ void SearchUntilDone(ClientContext &context, GlobalState &gstate, LocalState &ls
 		}
 		for (idx_t s = 0; s < batch.size(); s++) {
 			context.BlockingInterruptCheck();
+			if (gstate.failed) {
+				return;
+			}
 			// The stream gives a NULL sequence2 as empty.
 			if (batch.is_paired && !batch.sequences2[s].empty()) {
 				throw InvalidInputException("%s: sequence '%s' has a sequence2; a search takes one sequence per row",
 				                            FN, batch.read_ids[s]);
 			}
-			const size_t before = lstate.hits.size();
+			const size_t before = hits.size();
 			try {
-				lstate.searcher->Search(batch.sequences1[s], lstate.read_ids.size(), lstate.hits);
+				searcher.Search(batch.sequences1[s], read_ids.size(), hits);
 			} catch (const miint::hmmer::SequenceError &e) {
 				throw InvalidInputException("%s: sequence '%s' %s", FN, batch.read_ids[s], e.what());
 			} catch (const std::runtime_error &e) {
 				throw InvalidInputException("%s: sequence '%s': %s", FN, batch.read_ids[s], e.what());
 			}
-			if (lstate.hits.size() > before) {
-				lstate.read_ids.push_back(std::move(batch.read_ids[s]));
+			if (hits.size() > before) {
+				read_ids.push_back(std::move(batch.read_ids[s]));
 			}
 		}
 	}
 }
 
-// Hands this thread's rows to the search. True when it was the last thread
-// searching: every sequence has been searched, and it thresholds and outputs.
-bool HandOver(GlobalState &gstate, LocalState &lstate) {
-	std::lock_guard<std::mutex> guard(gstate.lock);
-	const auto offset = static_cast<uint64_t>(gstate.read_ids.size());
-	for (auto &hit : lstate.hits) {
-		hit.sequence += offset;
-		gstate.hits.push_back(std::move(hit));
+// One of the search's tasks: searches until the sequences run out, then hands
+// its rows to the search. DuckDB frees the scan's state only once every task
+// has ended.
+class SearchTask : public AsyncTask {
+public:
+	SearchTask(ClientContext &context, GlobalState &gstate) : context(context), gstate(gstate) {
 	}
-	for (auto &read_id : lstate.read_ids) {
-		gstate.read_ids.push_back(std::move(read_id));
+
+	void Execute() override {
+		try {
+			miint::hmmer::Searcher searcher(*gstate.models);
+			std::vector<DomainHit> hits;
+			std::vector<std::string> read_ids;
+			SearchUntilDone(context, gstate, searcher, hits, read_ids);
+			HandOver(hits, read_ids);
+		} catch (const std::exception &e) {
+			Fail(e);
+			throw;
+		}
 	}
-	lstate.hits.clear();
-	lstate.read_ids.clear();
-	gstate.searching--;
-	if (gstate.searching > 0) {
-		return false;
+
+private:
+	void HandOver(std::vector<DomainHit> &hits, std::vector<std::string> &read_ids) {
+		std::lock_guard<std::mutex> guard(gstate.lock);
+		const auto offset = static_cast<uint64_t>(gstate.read_ids.size());
+		for (auto &hit : hits) {
+			hit.sequence += offset;
+			gstate.hits.push_back(std::move(hit));
+		}
+		for (auto &read_id : read_ids) {
+			gstate.read_ids.push_back(std::move(read_id));
+		}
+		gstate.running--;
 	}
-	gstate.thresholded = true;
-	return true;
+
+	// Recorded before DuckDB wakes the scan, which it does at a task's failure
+	// while the others may still be searching; they stop at their next sequence.
+	void Fail(const std::exception &e) {
+		gstate.failed = true;
+		std::lock_guard<std::mutex> guard(gstate.lock);
+		if (!gstate.error.HasError()) {
+			gstate.error = ErrorData(e);
+		}
+		gstate.running--;
+	}
+
+	ClientContext &context;
+	GlobalState &gstate;
+};
+
+// Throws the first task's failure. Otherwise every task has handed its rows over.
+void CheckSearched(GlobalState &gstate) {
+	ErrorData error;
+	{
+		std::lock_guard<std::mutex> guard(gstate.lock);
+		if (!gstate.error.HasError() && gstate.running == 0) {
+			return;
+		}
+		error = gstate.error;
+	}
+	if (!error.HasError()) {
+		throw InternalException("%s: the scan resumed before its search tasks finished", FN);
+	}
+	error.Throw();
 }
 
 } // namespace
@@ -479,56 +524,44 @@ unique_ptr<GlobalTableFunctionState> SearchSequencesHmmsearchTableFunction::Init
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, e.what());
 	}
-	// A batch is a thread's unit of work. With many models, a sequence is much
-	// work, so batches are smaller and still spread over the threads.
+	// A batch is a task's unit of work. With many models, a sequence is much
+	// work, so batches are smaller and still spread over the tasks.
 	const idx_t batch_size = std::max<idx_t>(1, STANDARD_VECTOR_SIZE / model_count);
 	gstate->stream = make_uniq<QuerySequenceStream>(context, bind.sequences, bind.schema, batch_size);
-	gstate->max_threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
 	return std::move(gstate);
-}
-
-unique_ptr<LocalTableFunctionState> SearchSequencesHmmsearchTableFunction::InitLocal(ExecutionContext &,
-                                                                                     TableFunctionInitInput &,
-                                                                                     GlobalTableFunctionState *global) {
-	auto &gstate = global->Cast<GlobalState>();
-	auto lstate = make_uniq<LocalState>();
-	if (gstate.models) {
-		lstate->searcher = make_uniq<miint::hmmer::Searcher>(*gstate.models);
-		std::lock_guard<std::mutex> guard(gstate.lock);
-		if (gstate.thresholded) {
-			lstate->searched = true; // started after every sequence was searched
-		} else {
-			gstate.searching++;
-		}
-	}
-	return std::move(lstate);
 }
 
 void SearchSequencesHmmsearchTableFunction::Execute(ClientContext &context, TableFunctionInput &data_p,
                                                     DataChunk &output) {
 	auto &bind = data_p.bind_data->Cast<BindData>();
 	auto &gstate = data_p.global_state->Cast<GlobalState>();
-	auto &lstate = data_p.local_state->Cast<LocalState>();
 	if (!gstate.models) {
 		output.SetChildCardinality(0);
 		return;
 	}
 
-	if (!lstate.searched) {
-		SearchUntilDone(context, gstate, lstate);
-		lstate.searched = true;
-		lstate.outputs = HandOver(gstate, lstate);
-		if (lstate.outputs) {
-			// Only this thread touches the rows from here on.
-			gstate.models->Threshold(gstate.stream->RowsDelivered(), gstate.hits);
+	if (!gstate.scheduled) {
+		gstate.scheduled = true;
+		const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
+		vector<unique_ptr<AsyncTask>> tasks;
+		for (idx_t i = 0; i < threads; i++) {
+			tasks.push_back(make_uniq<SearchTask>(context, gstate));
+		}
+		gstate.running = threads;
+		AsyncResult search(std::move(tasks));
+		// DuckDB schedules the tasks and calls again once they have all finished,
+		// or one has failed; where the scan can't wait, it runs them here first.
+		if (data_p.HandleBlocked(search)) {
+			return;
 		}
 	}
-	if (!lstate.outputs) {
-		output.SetChildCardinality(0);
-		return;
+	if (!gstate.thresholded) {
+		CheckSearched(gstate);
+		gstate.models->Threshold(gstate.stream->RowsDelivered(), gstate.hits);
+		gstate.thresholded = true;
 	}
 
-	const idx_t count = std::min<idx_t>(STANDARD_VECTOR_SIZE, gstate.hits.size() - lstate.emitted);
+	const idx_t count = std::min<idx_t>(STANDARD_VECTOR_SIZE, gstate.hits.size() - gstate.emitted);
 	const LogicalType &read_id_type = bind.schema.id_type;
 	auto score = [&output](idx_t column) {
 		return FlatVector::GetDataMutable<double>(output.data[column]);
@@ -540,7 +573,7 @@ void SearchSequencesHmmsearchTableFunction::Execute(ClientContext &context, Tabl
 		return FlatVector::GetDataMutable<int64_t>(output.data[column]);
 	};
 	for (idx_t row = 0; row < count; row++) {
-		const DomainHit &hit = gstate.hits[lstate.emitted + row];
+		const DomainHit &hit = gstate.hits[gstate.emitted + row];
 		SetResultTextCell(output.data[0], row, gstate.models->Name(hit.model));
 		const char *accession = gstate.models->Accession(hit.model);
 		SetResultTextCell(output.data[1], row,
@@ -574,13 +607,13 @@ void SearchSequencesHmmsearchTableFunction::Execute(ClientContext &context, Tabl
 		bigint(24)[row] = hit.envelope_position;
 		bigint(25)[row] = hit.envelope_stop_position;
 	}
-	lstate.emitted += count;
+	gstate.emitted += count;
 	output.SetChildCardinality(count);
 }
 
 TableFunction SearchSequencesHmmsearchTableFunction::GetFunction() {
 	TableFunction tf("search_sequences_hmmsearch", {LogicalType::VARCHAR, LogicalType::VARCHAR}, Execute, Bind,
-	                 InitGlobal, InitLocal);
+	                 InitGlobal);
 	tf.GetSignature().GetParameter(0).SetName("sequences");
 	tf.GetSignature().GetParameter(1).SetName("models");
 	AddNamedParameter(tf, "z", LogicalType::DOUBLE);
