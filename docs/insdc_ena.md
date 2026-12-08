@@ -260,6 +260,8 @@ SELECT * FROM read_ena_sequences('ERR1074767') LIMIT 100;
     - The run routes through SFF (`OpenSFF`) or Aspera (`download_method => 'aspera'`) — neither transport is wired to the verification tap.
     - `max_sequences` capped the run before it reached the file's true end — verification requires having seen every byte, so a deliberately partial read is never treated as a failure.
 
+  Each skip is one row in [`miint_warnings()`](utilities.md#miint_warnings) whose message starts `read_ena_sequences: WARNING: md5 verification skipped for run '<run>' — `, followed by the reason, so a caller can tell which runs were read unverified.
+
 Pass named parameters with arrow syntax (`name => value`). Because `read_ena_sequences` also supports lateral / correlated invocation, `name = value` is read as a comparison and fails with a Binder Error. For example: `read_ena_sequences('X', prefer_format => 'sff', trim_sff => false)`. This works only when the accession argument is a literal (or a list of literals). In a lateral / correlated call, where the accession comes from another table's column, DuckDB doesn't bind named parameters in any syntax (passing one fails with a Binder Error), so those calls run with the defaults ([#295](https://github.com/the-miint/duckdb-miint/issues/295)).
 
 **Output schema:**

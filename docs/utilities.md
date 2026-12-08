@@ -440,7 +440,7 @@ SELECT timestamp, message FROM miint_warnings();
 
 **Behavior:**
 
-- The log is process-scoped and in-memory by default; entries accumulate across queries within a single DuckDB session.
+- The log belongs to the database: every connection to it sees the same entries, which accumulate across queries, and another database opened in the same process has its own. It is in-memory by default.
 - Warnings are captured regardless of the `enable_logging` / `logging_level` settings — miint writes directly to DuckDB's global log sink so `miint_warnings()` works without any setup.
 - Under the hood, entries have type `'MiintWarning'` and live alongside DuckDB's own logs in `duckdb_logs()`; the macro just filters on type.
 
