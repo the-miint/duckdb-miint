@@ -49,7 +49,8 @@ nothing, and is sent upstream unchanged.
 The functions here that go online, and `blast`, which searches NCBI BLAST, wait between attempts
 and for NCBI:
 
-- `read_ncbi`, `read_ncbi_fasta`, `read_ncbi_annotation` and `read_ncbi_lineage` space their
+- `read_ncbi`, `read_ncbi_fasta`, `read_ncbi_annotation` and
+  [`read_ncbi_lineage`](taxonomy.md#look-up-lineages-online-read_ncbi_lineage) space their
   requests to stay under NCBI's limits of 3 a second without an API key and 10 with one: they send
   at most 2.5 a second without a key and about 8.3 with one. Every request these functions send in
   the DuckDB process to E-utilities with the same key counts, so back-to-back queries stay under
@@ -59,8 +60,10 @@ and for NCBI:
   `miint_ncbi_eutils_url` are each paced on their own, and separate processes are not paced
   together.
 - `read_ncbi`, `read_ncbi_fasta`, `read_ncbi_annotation` and `read_ncbi_lineage` retry a transient
-  failure after 1, 2, 4, 8, 16 and 32 s. `read_ncbi_taxdump`, `read_gtdb_metadata` and
-  `read_gtdb_qc_failed` retry a download after 1, 2 and 4 s.
+  failure after 1, 2, 4, 8, 16 and 32 s.
+  [`read_ncbi_taxdump`](taxonomy.md#read-the-taxonomy-tree-read_ncbi_taxdump),
+  [`read_gtdb_metadata` and `read_gtdb_qc_failed`](taxonomy.md#read-gtdbs-genome-metadata-read_gtdb_metadata-read_gtdb_qc_failed)
+  retry a download after 1, 2 and 4 s.
 - `blast` backs off between attempts as the readers do. It also waits for NCBI's estimate of how
   long a search takes, at most an hour, then polls every 15 s for up to another hour, after which
   it fails.
@@ -80,7 +83,9 @@ A trailing slash is dropped, and a query that would use an empty URL fails.
   for assemblies, keeps its own URL.
 - `miint_blast_url`, the URL of BLAST's URL API (default
   `https://blast.ncbi.nlm.nih.gov/blast/Blast.cgi`).
-- `miint_gtdb_url`, where the GTDB readers download a release from (default
+- `miint_gtdb_url`, where the
+  [GTDB readers](taxonomy.md#read-gtdbs-genome-metadata-read_gtdb_metadata-read_gtdb_qc_failed)
+  download a release from (default
   `https://data.gtdb.ecogenomic.org/releases`).
 - `miint_sra_run_url`, the URL of a run's `.sra` object, with `{acc}` for the run (default
   `https://sra-pub-run-odp.s3.amazonaws.com/sra/{acc}/{acc}`), which `read_ncbi_sra_sequences` reads
@@ -370,3 +375,7 @@ COPY (SELECT * FROM read_ncbi_sra_sequences('SRR7761321')) TO 'SRR7761321.parque
 - The `miint_sra_run_url` setting replaces the bucket URL, with `{acc}` standing for the run (default `https://sra-pub-run-odp.s3.amazonaws.com/sra/{acc}/{acc}`), for example to read from a mirror: `SET miint_sra_run_url = 'https://mirror.example/sra/{acc}.sra'`. A URL without `{acc}` is refused, since every run would read the same object.
 - A run's URL is built from its accession, with no lookup: for a public run, the URL NCBI's [SRA Data Locator](https://locate.ncbi.nlm.nih.gov/sdl/2/retrieve?acc=DRR274142) returns is this one. A run the bucket does not hold fails to open (HTTP 404), as above.
 - `miint_sra_fetch_block_size` sets the bytes of each range request (default 2 MiB, also the most allowed). It is there for tests, which lower it to spread a small file over many requests. There is no lower bound, and each halving doubles the number of requests.
+
+## Taxonomy
+
+The NCBI taxonomy, lineage strings and GTDB's genome metadata are on the [Taxonomy](taxonomy.md) page.

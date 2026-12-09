@@ -24,7 +24,7 @@ Methods for obtaining, parsing and checking taxonomies, and for decorating a tre
 
 ## Taxonomies and lineages
 
-`read_ncbi(...)` returns a `taxonomy_id` per accession, but a bare taxid is not very
+[`read_ncbi(...)`](insdc_ncbi.md#read-metadata) returns a `taxonomy_id` per accession, but a bare taxid is not very
 useful on its own. These functions turn taxids into ranks, scientific names, and full
 lineages, and let you navigate the NCBI taxonomy as a tree.
 
