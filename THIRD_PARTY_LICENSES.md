@@ -579,9 +579,9 @@ are listed in `ext/hmmer/miint/README.md` and `ext/hmmer/easel/miint/README.md`.
   `data/hmmer/README.md` names (`dice.hmm`, `truncated_fasta.fa.gz`). That
   README and the test file's header give each one's source; `steps.json`
   writes out three of the models, M1, ecori and XYPPX. The rest of
-  `data/hmmer/` is written from these files by `make_hmmsearch_expected.sh`:
-  `residues.fa`, changed copies of a `globins45.fa` sequence, and HMMER's
-  output for the searches.
+  `data/hmmer/` is written by `make_hmmsearch_expected.sh` from files in
+  HMMER's distribution, or is HMMER's output for the searches; the README
+  gives each one's source.
 
 ### HMMER license (`ext/hmmer/LICENSE`)
 

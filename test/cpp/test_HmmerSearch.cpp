@@ -132,20 +132,16 @@ void ExpectOptionsError(const SearchOptions &options, const std::string &message
 // A hit, every field spelled out, reals in hexadecimal: two hits are the same
 // when their texts are.
 std::string Text(const DomainHit &h) {
-	char c_evalue[64] = "NULL";
-	if (h.domain_c_evalue) {
-		std::snprintf(c_evalue, sizeof(c_evalue), "%a", *h.domain_c_evalue);
-	}
 	char text[1024];
-	std::snprintf(text, sizeof(text),
-	              "%zu %llu %a %a %a %a %a %d %d %d %a %a %a %a %a %s %d %d %a %lld %lld %lld %lld %lld %lld", h.model,
-	              static_cast<unsigned long long>(h.sequence), h.sequence_bit_score, h.sequence_bias,
-	              h.sequence_log_pvalue, h.sequence_pvalue, h.sequence_evalue, h.sequence_included ? 1 : 0,
-	              h.domain_count, h.domain_index, h.domain_bit_score, h.domain_bias, h.domain_log_pvalue,
-	              h.domain_pvalue, h.domain_i_evalue, c_evalue, h.domain_reported ? 1 : 0, h.domain_included ? 1 : 0,
-	              h.domain_mean_posterior, static_cast<long long>(h.hmm_start), static_cast<long long>(h.hmm_stop),
-	              static_cast<long long>(h.position), static_cast<long long>(h.stop_position),
-	              static_cast<long long>(h.envelope_position), static_cast<long long>(h.envelope_stop_position));
+	std::snprintf(
+	    text, sizeof(text), "%zu %llu %a %a %a %a %a %d %d %d %a %a %a %a %a %a %d %d %a %lld %lld %lld %lld %lld %lld",
+	    h.model, static_cast<unsigned long long>(h.sequence), h.sequence_bit_score, h.sequence_bias,
+	    h.sequence_log_pvalue, h.sequence_pvalue, h.sequence_evalue, h.sequence_included ? 1 : 0, h.domain_count,
+	    h.domain_index, h.domain_bit_score, h.domain_bias, h.domain_log_pvalue, h.domain_pvalue, h.domain_i_evalue,
+	    h.domain_c_evalue, h.domain_reported ? 1 : 0, h.domain_included ? 1 : 0, h.domain_mean_posterior,
+	    static_cast<long long>(h.hmm_start), static_cast<long long>(h.hmm_stop), static_cast<long long>(h.position),
+	    static_cast<long long>(h.stop_position), static_cast<long long>(h.envelope_position),
+	    static_cast<long long>(h.envelope_stop_position));
 	return text;
 }
 
@@ -279,10 +275,7 @@ std::string Difference(const DomainHit &hit, const OracleRow &expected) {
 	    !(d = integer("envelope_stop_position", hit.envelope_stop_position)).empty()) {
 		return d;
 	}
-	if (!hit.domain_c_evalue) {
-		return "domain_c_evalue: NULL, expected a value";
-	}
-	if (!(d = real("domain_c_evalue", *hit.domain_c_evalue, NearLog)).empty() ||
+	if (!(d = real("domain_c_evalue", hit.domain_c_evalue, NearLog)).empty() ||
 	    !(d = integer("hmmer_domain_reported", hit.domain_reported ? 1 : 0)).empty() ||
 	    !(d = integer("hmmer_domain_included", hit.domain_included ? 1 : 0)).empty()) {
 		return d;

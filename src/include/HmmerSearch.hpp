@@ -80,10 +80,10 @@ struct DomainHit {
 	double domain_bias; // in bits
 	double domain_log_pvalue;
 	double domain_pvalue;
-	double domain_i_evalue;                // the P-value times Z
-	std::optional<double> domain_c_evalue; // the P-value times domZ
-	bool domain_reported = false;          // as HMMER reports it (--domE, or the model's domain cutoff)
-	bool domain_included = false;          // as HMMER includes it (--incdomE, or the model's domain cutoff)
+	double domain_i_evalue;       // the P-value times Z
+	double domain_c_evalue;       // the P-value times domZ
+	bool domain_reported = false; // as HMMER reports it (--domE, or the model's domain cutoff)
+	bool domain_included = false; // as HMMER includes it (--incdomE, or the model's domain cutoff)
 	double domain_mean_posterior;
 	int64_t hmm_start;
 	int64_t hmm_stop;

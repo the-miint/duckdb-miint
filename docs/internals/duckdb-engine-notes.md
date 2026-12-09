@@ -291,7 +291,9 @@ called again (`physical_table_scan.cpp`, `async_result.cpp`). The tasks are not 
 so every thread runs them whatever the sink: work that must finish before the first row still
 uses every thread under a sink that keeps insertion order. DuckDB's own table scan does its I/O
 this way, on the `ASYNC` pool; CPU work goes on `REGULAR`. `dbgen` hands over one no-op task to
-yield (`extension/tpch/tpch_extension.cpp`).
+yield (`extension/tpch/tpch_extension.cpp`). It fits work that must all finish before the first
+row; to output rows while work runs elsewhere, park instead
+([Waiting and background work](#waiting-and-background-work-duckdb-20)).
 
 - **Where the scan can't wait, the tasks run on the calling thread, one after another.**
   `HandleBlocked` hands them over only under `TASK_EXECUTOR`. Under the debug `SYNCHRONOUS`
@@ -305,8 +307,10 @@ yield (`extension/tpch/tpch_extension.cpp`).
   failure and completion; don't take the wake-up as "all done".
 - **Running tasks are not stopped.** `Executor::CancelTasks` discards the queued tasks but waits
   for the running ones. A task looks for another's failure, and calls `BlockingInterruptCheck()`,
-  between units of work. A query closed without an interrupt (`ClientContext::CleanupInternal`)
-  sends running tasks no signal at all, and waits for them.
+  between units of work. An error anywhere in the query reaches that check:
+  `Executor::PushError` marks the context interrupted (`executor.cpp`). A query closed without an
+  interrupt (`ClientContext::CleanupInternal`) sends running tasks no signal at all, and waits
+  for them.
 - **A task may reference the global state.** `CancelTasks` drains every task before the
   pipelines and their states are freed.
 - **A task has no thread context,** so its time doesn't show under the operator in
@@ -402,8 +406,8 @@ Verified on DuckDB 2.0 (`d54cbbe`). Under the default `preserve_insertion_order`
   `SOURCE_ORDERED` result sink (`physical_result_collector.cpp`), which is not a parallel sink
   (`PhysicalResultSink::ParallelSink`), a CTAS gets a single-threaded insert
   (`plan_create_table.cpp`), and a COPY a single-threaded writer (`plan_copy_to_file.cpp`; a
-  format without an `execution_mode` never writes in parallel). Its own threads then go unused:
-  `search_sequences_hmmsearch` searched on one core of four under each of them. A function whose
+  format without an `execution_mode` never writes in parallel). Work the function does in its
+  scan function then runs on one thread, whatever `SET threads` says. A function whose
   rows come out in no fixed order sets `order_preservation_type = OrderPreservationType::NO_ORDER`,
   which covers those sinks but not a COPY format without a parallel mode. Work that must finish
   before the first row can instead run as async tasks, whatever the sink

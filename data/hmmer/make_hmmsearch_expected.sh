@@ -40,7 +40,10 @@ trap 'rm -rf "$TMP"' EXIT
 
 for m in globins4 fn3 Pkinase MADE1; do gzip -dc "$D/$m.hmm.gz" > "$TMP/$m.hmm"; done
 
-# The seeds: each sequence's rows of the alignment, joined in order, without gaps.
+# The seeds: each sequence's rows of the alignment, joined in order, without gaps. In awk, which
+# refuses any line or residue it doesn't expect: Easel's esl-reformat and esl-alirev would still
+# leave the strands to interleave and rename, and miint's own reverse complement would make the
+# fixture depend on the extension it tests.
 awk '
 	BEGIN { split("A T C G a t c g", p, " "); for (i = 1; i < 8; i += 2) { comp[p[i]] = p[i + 1]; comp[p[i + 1]] = p[i] } }
 	/^#/ || /^\/\// || NF == 0 { next }

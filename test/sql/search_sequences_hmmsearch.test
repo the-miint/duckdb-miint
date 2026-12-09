@@ -849,6 +849,11 @@ query TTIT
 SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
 ----
 
+query I
+SELECT currval('globins_once_more');
+----
+45
+
 # --- What is read, and when ---
 
 # The models are read once, at execution. The volatility sits in a column the read must evaluate,
@@ -992,9 +997,37 @@ SELECT hmm_name, count(DISTINCT read_id) FROM one_thread GROUP BY hmm_name;
 ----
 globins4	4500
 
-# The search runs as one task per thread on DuckDB's scheduler, whatever the sink. A sink that
-# keeps insertion order (a CREATE TABLE AS, a COPY, a query's result) takes rows from one thread:
-# searched there, every other thread would sit idle. DuckDB logs each set of tasks it schedules.
+# One sequence fails while other tasks are still searching. The bad copy is about the 900th of
+# 4500, in the second of seven batches (2048 / 3 models = 682 sequences each), so with eight
+# threads the other batches are being searched when it fails. The query must fail with the bad
+# sequence's own error, not an interrupt from one of the tasks it stopped, nor an internal error,
+# which would leave the database unusable. The search after shows that it is not.
+statement ok
+CREATE TABLE many_bad AS
+SELECT read_id || '_' || copy AS read_id,
+       CASE WHEN read_id = 'HBA2_BOSMU' AND copy = 20 THEN 'MVL1SPADKTNVKAAW' ELSE sequence1 END AS sequence1
+FROM globins45, range(100) r(copy)
+ORDER BY copy, read_id;
+
+statement ok
+SET threads = 8;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('many_bad', 'amino_models');
+----
+search_sequences_hmmsearch: sequence 'HBA2_BOSMU_20' has '1' at position 4, not a residue of alphabet amino
+
+query I
+SELECT count(DISTINCT read_id) FROM search_sequences_hmmsearch('many_globins', 'globins4_model');
+----
+4500
+
+statement ok
+RESET threads;
+
+# The search runs as one task per thread on DuckDB's scheduler, whatever the sink: a CREATE TABLE
+# AS, a COPY or a query's result, each keeping insertion order, would otherwise search on one
+# thread (docs/internals/duckdb-engine-notes.md). DuckDB logs each set of tasks it schedules.
 statement ok
 SET threads = 4;
 

@@ -146,10 +146,10 @@ struct GlobalState : public GlobalTableFunctionState {
 	std::unique_ptr<QuerySequenceStream> stream;
 
 	// As hmmsearch, the search knows Z and domZ only once every sequence is
-	// searched. It runs as tasks on DuckDB's scheduler, one per thread, so that
-	// its threads don't depend on the sink: one that keeps insertion order takes
-	// rows from one thread. Each task hands its rows here when the sequences run
-	// out; once all have, the scan thresholds them and outputs them all.
+	// searched. It runs as tasks on DuckDB's scheduler, one per thread, whatever
+	// the sink (docs/internals/duckdb-engine-notes.md, "A table function's async
+	// tasks"). Each task hands its rows here when the sequences run out; once all
+	// have, the scan thresholds them and outputs them all.
 	std::mutex lock;
 	idx_t running = 0; // tasks not finished
 	ErrorData error;   // the first task's failure
@@ -592,11 +592,7 @@ void SearchSequencesHmmsearchTableFunction::Execute(ClientContext &context, Tabl
 		score(13)[row] = hit.domain_log_pvalue;
 		score(14)[row] = hit.domain_pvalue;
 		score(15)[row] = hit.domain_i_evalue;
-		if (hit.domain_c_evalue) {
-			score(16)[row] = *hit.domain_c_evalue;
-		} else {
-			FlatVector::ValidityMutable(output.data[16]).SetInvalid(row);
-		}
+		score(16)[row] = hit.domain_c_evalue;
 		FlatVector::GetDataMutable<bool>(output.data[17])[row] = hit.domain_reported;
 		FlatVector::GetDataMutable<bool>(output.data[18])[row] = hit.domain_included;
 		score(19)[row] = hit.domain_mean_posterior;
