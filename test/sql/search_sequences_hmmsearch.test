@@ -1098,6 +1098,26 @@ search_sequences_hmmsearch: models table 'two_bad_models': Model 'globins4_10': 
 statement ok
 RESET threads;
 
+# Past a query's deadline the error is the deadline's own, wherever it falls. Against 4098 models
+# one protein takes seconds, so the search checks between two models of a sequence: what that
+# check throws must not become an error of the sequence being searched.
+statement ok
+SET threads = 1;
+
+statement ok
+SET max_execution_time = 1000;
+
+statement error
+SELECT count(*) FROM search_sequences_hmmsearch('sevenless', 'many_models');
+----
+<REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
+
+statement ok
+RESET max_execution_time;
+
+statement ok
+RESET threads;
+
 # The search runs as one task per thread on DuckDB's scheduler, whatever the sink: a CREATE TABLE
 # AS, a COPY or a query's result, each keeping insertion order, would otherwise search on one
 # thread (docs/internals/duckdb-engine-notes.md). DuckDB logs each set of tasks it schedules.

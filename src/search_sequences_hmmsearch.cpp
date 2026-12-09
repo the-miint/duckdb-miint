@@ -14,11 +14,13 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/parallel/async_result.hpp"
+#include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -343,8 +345,53 @@ ModelRow RowAt(const std::vector<RecursiveUnifiedVectorFormat> &columns, idx_t i
 	return row;
 }
 
+// One of ForEachItem's tasks: takes items from the shared counter until none
+// are left, checking for an interrupt before each.
+class ItemsTask : public BaseExecutorTask {
+public:
+	ItemsTask(TaskExecutor &executor, ClientContext &context, std::atomic<size_t> &next, size_t n,
+	          const std::function<void(size_t, size_t)> &work)
+	    : BaseExecutorTask(executor), context(context), next(next), n(n), work(work) {
+	}
+
+	void ExecuteTask() override {
+		for (size_t i = next++; i < n; i = next++) {
+			context.InterruptCheck();
+			work(i, i + 1);
+		}
+	}
+
+	string TaskType() const override {
+		return "SearchSetupTask";
+	}
+
+private:
+	ClientContext &context;
+	std::atomic<size_t> &next;
+	const size_t n;
+	const std::function<void(size_t, size_t)> &work;
+};
+
+// Runs <work> over [0, n), one item at a time, on DuckDB's threads (the calling
+// one too), checking for an interrupt before each item; throws the first error
+// once every task has stopped. Model sizes vary a hundredfold, so items are
+// handed out one by one rather than in equal ranges.
+void ForEachItem(ClientContext &context, size_t n, const std::function<void(size_t, size_t)> &work) {
+	TaskExecutor executor(context);
+	std::atomic<size_t> next {0};
+	const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
+	vector<unique_ptr<BaseExecutorTask>> tasks;
+	for (idx_t t = 0; t < std::min<idx_t>(threads, n); t++) {
+		tasks.push_back(make_uniq<ItemsTask>(executor, context, next, n, work));
+	}
+	executor.ScheduleTasks(std::move(tasks));
+	executor.WorkOnTasks();
+}
+
 // Every model of the models table, each row checked and built. One streamed
-// read: only a chunk of rows is held at a time, besides the models.
+// read: only a chunk of rows is held at a time, besides the models. A chunk's
+// rows are built across threads, and the first bad row in the table's order is
+// the one reported.
 std::vector<Model> ReadModels(ClientContext &context, const BindData &bind) {
 	std::vector<std::pair<std::string, LogicalType>> read;
 	for (const char *column : MODEL_COLUMNS) {
@@ -357,12 +404,28 @@ std::vector<Model> ReadModels(ClientContext &context, const BindData &bind) {
 			columns[c] = RecursiveUnifiedVectorFormat();
 			Vector::RecursiveToUnifiedFormat(chunk.data[c], columns[c]);
 		}
-		for (idx_t i = 0; i < chunk.size(); i++) {
-			try {
-				models.push_back(miint::hmmer::BuildModel(RowAt(columns, i)));
-			} catch (const miint::hmmer::ModelRowError &e) {
-				throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, e.what());
+		std::vector<std::optional<Model>> built(chunk.size());
+		std::mutex lock;
+		idx_t bad_row = chunk.size();
+		std::string bad;
+		ForEachItem(context, chunk.size(), [&](size_t begin, size_t end) {
+			for (size_t i = begin; i < end; i++) {
+				try {
+					built[i].emplace(miint::hmmer::BuildModel(RowAt(columns, i)));
+				} catch (const miint::hmmer::ModelRowError &e) {
+					std::lock_guard<std::mutex> guard(lock);
+					if (i < bad_row) {
+						bad_row = i;
+						bad = e.what();
+					}
+				}
 			}
+		});
+		if (bad_row < chunk.size()) {
+			throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, bad);
+		}
+		for (auto &model : built) {
+			models.push_back(std::move(*model));
 		}
 	};
 	ReadRelation(context, FN, bind.models, read, consume, "models table");
@@ -373,6 +436,10 @@ std::vector<Model> ReadModels(ClientContext &context, const BindData &bind) {
 // keeping this task's rows and the read_id of each sequence they are of.
 void SearchUntilDone(ClientContext &context, GlobalState &gstate, miint::hmmer::Searcher &searcher,
                      std::vector<DomainHit> &hits, std::vector<std::string> &read_ids) {
+	// Before each model too: against many models, one sequence takes seconds.
+	const std::function<void()> check = [&context] {
+		context.InterruptCheck();
+	};
 	while (true) {
 		auto batch = gstate.stream->FetchSubBatch();
 		if (batch.empty()) {
@@ -390,9 +457,11 @@ void SearchUntilDone(ClientContext &context, GlobalState &gstate, miint::hmmer::
 			}
 			const size_t before = hits.size();
 			try {
-				searcher.Search(batch.sequences1[s], read_ids.size(), hits);
+				searcher.Search(batch.sequences1[s], read_ids.size(), hits, check);
 			} catch (const miint::hmmer::SequenceError &e) {
 				throw InvalidInputException("%s: sequence '%s' %s", FN, batch.read_ids[s], e.what());
+			} catch (const Exception &) {
+				throw; // the check's: a cancel or the deadline, not the sequence's
 			} catch (const std::runtime_error &e) {
 				throw InvalidInputException("%s: sequence '%s': %s", FN, batch.read_ids[s], e.what());
 			}
@@ -520,7 +589,9 @@ unique_ptr<GlobalTableFunctionState> SearchSequencesHmmsearchTableFunction::Init
 	}
 	const idx_t model_count = models.size();
 	try {
-		gstate->models = make_uniq<miint::hmmer::SearchModels>(std::move(models), bind.options);
+		gstate->models = make_uniq<miint::hmmer::SearchModels>(
+		    std::move(models), bind.options,
+		    [&context](size_t n, const std::function<void(size_t, size_t)> &work) { ForEachItem(context, n, work); });
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, e.what());
 	}

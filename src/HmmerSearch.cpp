@@ -338,20 +338,30 @@ SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &optio
 		if (!bg) {
 			ThrowOutOfMemory();
 		}
-		for (auto &model : models) {
-			// Freed once converted: the search needs only its profile.
-			const Model converted = std::move(model);
-			const P7_HMM &hmm = converted.Hmm();
-			std::unique_ptr<P7_PROFILE, ProfileDestroyer> gm(p7_profile_Create(hmm.M, parts->abc.get()));
-			OptimizedProfile om(p7_oprofile_Create(hmm.M, parts->abc.get()));
-			if (!gm || !om) {
-				ThrowOutOfMemory();
+		// Each range writes only its own models' places; every range only reads
+		// the background.
+		parts->profiles.resize(models.size());
+		const auto convert = [&](size_t begin, size_t end) {
+			for (size_t m = begin; m < end; m++) {
+				// Freed once converted: the search needs only its profile.
+				const Model converted = std::move(models[m]);
+				const P7_HMM &hmm = converted.Hmm();
+				std::unique_ptr<P7_PROFILE, ProfileDestroyer> gm(p7_profile_Create(hmm.M, parts->abc.get()));
+				OptimizedProfile om(p7_oprofile_Create(hmm.M, parts->abc.get()));
+				if (!gm || !om) {
+					ThrowOutOfMemory();
+				}
+				if (p7_ProfileConfig(&hmm, bg.get(), gm.get(), 100, p7_LOCAL) != eslOK ||
+				    p7_oprofile_Convert(gm.get(), om.get()) != eslOK) {
+					ThrowOutOfMemory();
+				}
+				parts->profiles[m] = std::move(om);
 			}
-			if (p7_ProfileConfig(&hmm, bg.get(), gm.get(), 100, p7_LOCAL) != eslOK ||
-			    p7_oprofile_Convert(gm.get(), om.get()) != eslOK) {
-				ThrowOutOfMemory();
-			}
-			parts->profiles.push_back(std::move(om));
+		};
+		if (for_each) {
+			for_each(models.size(), convert);
+		} else {
+			convert(0, models.size());
 		}
 	}
 	parts->options = options;
@@ -490,6 +500,9 @@ void Searcher::Search(std::string_view sequence, uint64_t index, std::vector<Dom
 	P7_BG *bg = parts->bg.get();
 	P7_TOPHITS *th = parts->hits.get();
 	for (size_t m = 0; m < parts->profiles.size(); m++) {
+		if (check) {
+			check();
+		}
 		P7_OPROFILE *om = parts->profiles[m].get();
 		// As hmmsearch's serial_loop() searches a sequence (src/hmmsearch.c),
 		// after p7_pli_NewModel(), which sets the bias filter's composition and
