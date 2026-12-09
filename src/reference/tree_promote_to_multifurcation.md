@@ -32,7 +32,7 @@ SELECT * FROM tree_promote_to_multifurcation('placed', 'placements');
 - A moved label can move again when its new node is visited, so it climbs a chain of placements on one edge, and every fragment placed on the edge above a named node takes the name. It stops at a node whose other child holds a tip of the backbone, so no backbone tip takes a name it was not decorated with.
 - The walk moves labels as it goes: of two labeled siblings that could each move into their unlabeled parent, the one with the lower `node_index` moves, and blocks the other. tax2tree's walk depends on order in the same way, but takes children in its own tree's child order, which need not be `node_index` order.
 
-**Differences from tax2tree.** Every internal label is read strictly, as [`tree_lineages`](#lineages-from-a-labeled-tree) reads it, before any label moves: one it cannot read (a support value such as `95`, a word such as `gamma`, a rank left out between two named ones) is an error naming the node, where tax2tree skips a name that does not start with a rank letter and moves one that does. A fragment id that is no tip's name is an error unless `ignore_missing := true`, where tax2tree ignores it.
+**Differences from tax2tree.** Every internal label is read strictly, as [`tree_lineages`](taxonomy.md#lineages-from-a-labeled-tree) reads it, before any label moves: one it cannot read (a support value such as `95`, a word such as `gamma`, a rank left out between two named ones) is an error naming the node, where tax2tree skips a name that does not start with a rank letter and moves one that does. A fragment id that is no tip's name is an error unless `ignore_missing := true`, where tax2tree ignores it.
 
 **Examples:**
 ```sql

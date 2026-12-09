@@ -1,10 +1,10 @@
 ### Lineages from a labeled tree
 
-<!-- manual:url /phylogeny/#lineages-from-a-labeled-tree -->
+<!-- manual:url /taxonomy/#lineages-from-a-labeled-tree -->
 <!-- manual:description -->
 Each tip's lineage, in the shared lineage schema's eight rank columns, read from the taxonomy labels on the internal nodes above it.
 
-A decorated tree carries its taxonomy as labels on internal nodes (`f__Bacillaceae; g__Bacillus`), and each tip's lineage is every name on its path from the root. This function reads those labels and returns one lineage per tip, in the [shared lineage schema](insdc_ncbi.md#look-up-lineages-online-read_ncbi_lineage), so it can be joined, written or checked as any taxonomy can. It reads any labeled tree, such as [`tree_decorate`](#decorate-with-a-taxonomy)'s output, a tree after [`tree_resolve_placement`](#resolve-placements) and [`tree_promote_to_multifurcation`](#promote-to-multifurcation), and a tree labeled by another tool, such as tax2tree, read with [`read_newick`](reading.md#newick). It takes no taxonomy: a lineage has only the names its path's labels give.
+A decorated tree carries its taxonomy as labels on internal nodes (`f__Bacillaceae; g__Bacillus`), and each tip's lineage is every name on its path from the root. This function reads those labels and returns one lineage per tip, in the [shared lineage schema](#look-up-lineages-online-read_ncbi_lineage), so it can be joined, written or checked as any taxonomy can. It reads any labeled tree, such as [`tree_decorate`](#decorate-with-a-taxonomy)'s output, a tree after [`tree_resolve_placement`](phylogeny.md#resolve-placements) and [`tree_promote_to_multifurcation`](phylogeny.md#promote-to-multifurcation), and a tree labeled by another tool, such as tax2tree, read with [`read_newick`](reading.md#newick). It takes no taxonomy: a lineage has only the names its path's labels give.
 
 **Function signature**:
 

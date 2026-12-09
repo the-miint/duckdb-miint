@@ -4,7 +4,7 @@
 <!-- manual:description -->
 Put an unnamed, zero-length node above every tip of a tree, so a taxon that one tip holds has a node to be named on.
 
-[Taxonomy decoration](#decorate-with-a-taxonomy) names internal nodes only, since a tip's name is its id. A taxon that one tip holds, such as a strain or a species of one genome, then has no node of its own. A name-holder is that node. This is tax2tree's `--add-nameholder` step, as a function you apply to the tree before decorating it.
+[Taxonomy decoration](taxonomy.md#decorate-with-a-taxonomy) names internal nodes only, since a tip's name is its id. A taxon that one tip holds, such as a strain or a species of one genome, then has no node of its own. A name-holder is that node. This is tax2tree's `--add-nameholder` step, as a function you apply to the tree before decorating it.
 
 **Function signature**:
 
@@ -34,10 +34,10 @@ SELECT * FROM tree_insert_name_holders('backbone');
 
 1. [Reroot](#reroot) the tree (optional).
 2. Insert name-holders (optional).
-3. [Decorate](#decorate-with-a-taxonomy) the tree with `tree_decorate`.
+3. [Decorate](taxonomy.md#decorate-with-a-taxonomy) the tree with `tree_decorate`.
 4. Resolve the placements into the decorated tree with [`tree_resolve_placement`](#resolve-placements).
 5. [Promote to multifurcation](#promote-to-multifurcation), so the fragments placed on a named node's edge take its name.
-6. Read each tip's lineage with [`tree_lineages`](#lineages-from-a-labeled-tree).
+6. Read each tip's lineage with [`tree_lineages`](taxonomy.md#lineages-from-a-labeled-tree).
 
 **A tree with name-holders has single-child nodes and NULL edge ids.** Some functions refuse a node with one child, such as [`phylo_independent_contrasts`](#independent-contrasts-pic), [`phylo_ancestral_states`](#ancestral-states-brownian-motion) and krepp's index build and placement, and each says so in its error. krepp also refuses `{N}` edge numbers on only some nodes. Build the krepp index and place reads on the tree without holders; the placements still address the tree's edges once it has name-holders.
 

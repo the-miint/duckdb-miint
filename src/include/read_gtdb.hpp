@@ -10,7 +10,7 @@ namespace duckdb {
 // read_gtdb_qc_failed(...) reads GTDB's list of genomes that failed its quality checks,
 // every column VARCHAR, values as written.
 //
-// The user-facing contract is docs/insdc_ncbi.md, "Read GTDB's genome metadata".
+// The user-facing contract is docs/taxonomy.md, "Read GTDB's genome metadata".
 class ReadGtdbFunctions {
 public:
 	// Where GTDB serves its releases: the default of the miint_gtdb_url setting.
