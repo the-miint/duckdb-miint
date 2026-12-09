@@ -113,7 +113,7 @@ SELECT read_id, hmm_name, sequence_evalue FROM search_sequences_hmmsearch('prote
 | `sequences` | `VARCHAR` | Required | the target file | Table or view of the sequences: `read_id` (`VARCHAR`, `BIGINT` or `UUID`) and `sequence1` (`VARCHAR`). A row with a `sequence2` fails (below); other columns are not read. |
 | `models` | `VARCHAR` | Required | the query file | Table or view in `read_hmm`'s schema (below). |
 | `z` | `DOUBLE` | the number of sequences searched | `-Z` | The number of sequences E-values are for. Above 0. |
-| `domain_z` | `DOUBLE` | none | `--domZ` | The number of sequences `domain_c_evalue` is for; without it, `domain_c_evalue` is NULL. Above 0. |
+| `domain_z` | `DOUBLE` | the number of sequences the model reports | `--domZ` | The number of sequences `domain_c_evalue` is for. Above 0. |
 | `seed` | `INTEGER` | `42` | `--seed` | The seed of the domain definition's stochastic traceback. Above 0: `hmmsearch`'s 0, an arbitrary seed, would make results vary between runs. |
 | `max_evalue` | `DOUBLE` | `10` | `-E` | Reporting: a sequence is reported when its E-value is at most this. Above 0. |
 | `min_bit_score` | `DOUBLE` | none | `-T` | Reporting by bit score instead: at least this. Excludes `max_evalue`. |
@@ -169,53 +169,48 @@ One row per domain. The sequence's columns repeat on each of its domains. Every 
 | `domain_log_pvalue` | `DOUBLE` | Natural log of its P-value | — |
 | `domain_pvalue` | `DOUBLE` | Its P-value | — |
 | `domain_i_evalue` | `DOUBLE` | Its independent E-value: P-value × Z | i-Evalue |
-| `domain_c_evalue` | `DOUBLE` | Its conditional E-value: P-value × `domain_z`; NULL without `domain_z` | c-Evalue |
+| `domain_c_evalue` | `DOUBLE` | Its conditional E-value: P-value × domZ | c-Evalue |
+| `domain_reported` | `BOOLEAN` | Reported, as `hmmsearch` lists it: its c-Evalue is at most 10 (`hmmsearch`'s default `--domE`), or under `cutoff` its score reaches the model's domain cutoff | — (whether `--domtblout` has the row) |
+| `domain_included` | `BOOLEAN` | Included: its sequence is included and its c-Evalue is at most 0.01 (the default `--incdomE`), or under `cutoff` it is reported and its score reaches the model's domain cutoff | — (`!` in the main output) |
 | `domain_mean_posterior` | `DOUBLE` | Mean posterior probability of its aligned residues | acc |
 | `hmm_start`, `hmm_stop` | `BIGINT` | Where it aligns on the model | hmm from, hmm to |
 | `position`, `stop_position` | `BIGINT` | Where it aligns on the sequence | ali from, ali to |
 | `envelope_position`, `envelope_stop_position` | `BIGINT` | Its envelope on the sequence | env from, env to |
 
-`read_id` has the sequences table's type, `VARCHAR`, `BIGINT` or `UUID`. The rows come in no set order; the same inputs give the same rows on any number of threads.
+`read_id` has the sequences table's type, `VARCHAR`, `BIGINT` or `UUID`. The rows come in no particular order, which can differ from run to run: use `ORDER BY` for one. The same inputs give the same rows on any number of threads.
 
 #### Differences from `hmmsearch`'s tables
 
 The values are `hmmsearch`'s, and the tests compare them with its output, but a few things differ:
 
-- **The rows.** `--domtblout` lists only the domains `hmmsearch` *reports*. This function returns *every* domain HMMER defined in a reported sequence, so it can return more rows: on Pfam-A against 46 sequences, 183 rows where `--domtblout` has 175. The SQL below picks out the reported ones.
+- **The rows.** `--domtblout` lists only the domains `hmmsearch` *reports*. This function returns *every* domain HMMER defined in a reported sequence, so it can return more rows: on Pfam-A against 46 sequences, 183 rows where `--domtblout` has 175. `domain_reported` marks the ones it reports.
 - **The numbering.** `hmmsearch` numbers only the reported domains (`#` of `of`). `domain_index` and `domain_count` count them all, except a domain whose alignment duplicates another's: `hmmsearch` leaves it out of its reports (HMMER's bug h74), and this function leaves it out entirely. `--tblout`'s `dom` counts it, so `domain_count` is `dom` less any such duplicate.
 - **The stops.** `hmm_stop`, `stop_position` and `envelope_stop_position` are one more than `hmmsearch`'s `hmm to`, `ali to` and `env to`, which are inclusive.
-- **c-Evalue.** By default `hmmsearch` computes it with domZ, the number of sequences the model reports. That is only known once every sequence has been searched, so without `domain_z` the column is NULL; the SQL below derives it.
 - **The accession.** NULL for a model without one, not `-`.
 - **Not output.** The target's accession, description and length (`length(sequence1)`), the model's length (`read_hmm`'s `hmm_length`), and `--tblout`'s `exp`, `reg`, `clu`, `ov` and `env`. `--tblout`'s best domain is the row with the highest `domain_bit_score` of its model and sequence.
-- **New.** The P-values and their logs, and `sequence_included`, which `hmmsearch` shows only as `!` in its main output.
+- **New.** The P-values and their logs, and `sequence_included` and `domain_included`, which `hmmsearch` shows only as `!` in its main output.
 
-`hmmsearch`'s reported domains and `--domtblout`'s numbering, from the rows, at its default domain thresholds (`--domE` 10, `--incdomE` 0.01). domZ must be counted on all of a model's rows, before any filter. The SQL takes each `read_id` to name one sequence:
+`hmmsearch`'s reported domains and `--domtblout`'s numbering, from the rows. The SQL takes each `read_id` to name one sequence:
 
 ```sql
-CREATE TABLE hits AS SELECT * FROM search_sequences_hmmsearch('proteins', 'models');
-
-WITH dz AS (SELECT hmm_name, count(DISTINCT read_id) AS domain_z FROM hits GROUP BY hmm_name),
-     d AS (SELECT hits.*, hits.domain_pvalue * dz.domain_z AS c_evalue FROM hits JOIN dz USING (hmm_name))
 SELECT *,
        row_number() OVER (PARTITION BY hmm_name, read_id ORDER BY domain_index) AS reported_index,
-       count(*) OVER (PARTITION BY hmm_name, read_id) AS reported_count,
-       sequence_included AND c_evalue <= 0.01 AS domain_included
-FROM d
-WHERE c_evalue <= 10;
+       count(*) OVER (PARTITION BY hmm_name, read_id) AS reported_count
+FROM search_sequences_hmmsearch('proteins', 'models')
+WHERE domain_reported;
 ```
-
-With `domain_z`, use `domain_c_evalue` in place of `c_evalue`. With `cutoff`, `hmmsearch` instead reports and includes a domain whose `domain_bit_score` is at least the model's domain cutoff (`gathering_threshold_domain`, for `'gathering'`).
 
 #### E-values and Z
 
-As in `hmmsearch`, Z is the number of sequences searched, so the E-values are known only once the sequences have been counted. The function counts them first: it reads the sequences table twice, once to count and once to search. If the table gives the search other rows than it counted, as a view over a changing source might, the query fails rather than give wrong E-values. With `z`, the count is skipped and the sequences are read once.
+As in `hmmsearch`, Z is the number of sequences searched, and domZ, for `domain_c_evalue`, the number of sequences a model reports. Both are known only once every sequence has been searched, and so are the E-values, which sequences and domains are reported, and which are included. The function does what `hmmsearch` does: it reads the sequences table once, searches every sequence, keeping each hit that could be reported, then sets Z and domZ and decides what is reported and included. No row comes out before the last sequence has been searched. `z` and `domain_z` set Z and domZ, as `-Z` and `--domZ` do; the rows still come out at the end.
 
 #### Threads and memory
 
-The search runs on DuckDB's threads (`SET threads`), each taking batches of sequences and searching each against every model. Every model's profile is built once, before the first sequence, and held for the whole search:
+The search runs as one task per DuckDB thread (`SET threads`) on DuckDB's scheduler, each task taking batches of sequences and searching each against every model. It uses every thread whatever the query does with the rows: a `CREATE TABLE AS`, a `COPY` or a query's result, which take rows from one thread when they keep insertion order, still search on all of them. In `EXPLAIN ANALYZE`, the search's time doesn't show under the function's own operator. Every model's profile is built once, before the first sequence, and held for the whole search:
 
 - About 83 KiB per model at Pfam's sizes: Pfam-A 39.0 (53,275 models) takes 4.2 GiB. Each thread adds about 100 to 180 MiB at that size. On 46 sequences, the whole process peaked at 5.9 GiB on one thread and 8.8 GiB on 32. `hmmsearch` itself needs far less, because it reads one model at a time.
-- DuckDB's `memory_limit` doesn't cover this memory, which HMMER allocates itself.
+- The rows are held until the last sequence has been searched, with the `read_id` of each sequence that has any.
+- DuckDB's `memory_limit` doesn't cover any of this: HMMER allocates the profiles itself, and the rows are held outside DuckDB's buffer manager.
 - To search a smaller library, search a view or table of fewer models. Through a view over `read_hmm`, the models are not also held as a table.
 
 In DuckDB-Wasm, the 4 GiB WebAssembly heap is the limit. On Pfam-A 39.0, a search runs with about 32,500 models held in a table, and about 43,500 read through a view over `read_hmm`. A larger search fails with `Out of Memory Error: Allocation failure`, and the database keeps working.
