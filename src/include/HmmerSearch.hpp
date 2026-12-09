@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -93,16 +94,24 @@ struct DomainHit {
 	int64_t envelope_stop_position;
 };
 
+// Runs <work>(begin, end) over ranges that together cover [0, <n>) exactly
+// once, perhaps at the same time on several threads, and returns once every
+// range is done, throwing the exception a range threw.
+using ForEach = std::function<void(size_t n, const std::function<void(size_t begin, size_t end)> &work)>;
+
 // A search's models, set up once and shared by every thread's Searcher, which
 // only reads them: each model's profile, configured as hmmsearch configures it,
 // with the settings checked and applied.
 class SearchModels {
 public:
-	// Throws std::invalid_argument when <models> mix alphabets (naming the first
-	// model and the first of another alphabet), or when the cutoff <options>
-	// uses is one a model lacks (naming the model). Each message starts "Model
-	// '<name>'", as BuildModel's do.
-	SearchModels(std::vector<Model> models, const SearchOptions &options);
+	// Converts the models' profiles in the ranges of models <for_each> gives
+	// (without it, in one range on the calling thread), and frees each model
+	// once its profile is converted. Throws std::invalid_argument when <models>
+	// mix alphabets (naming the first model and the first of another alphabet),
+	// or when the cutoff <options> uses is one a model lacks (naming the
+	// model), before any is converted. Each message starts "Model '<name>'", as
+	// BuildModel's do.
+	SearchModels(std::vector<Model> models, const SearchOptions &options, const ForEach &for_each = {});
 	SearchModels(SearchModels &&other) noexcept;
 	SearchModels &operator=(SearchModels &&other) noexcept;
 	~SearchModels();
@@ -156,7 +165,11 @@ public:
 	// them. Throws SequenceError for a sequence it can't take, std::bad_alloc
 	// when HMMER runs out of memory, and std::runtime_error when HMMER's search
 	// fails otherwise. With no models, it does nothing.
-	void Search(std::string_view sequence, uint64_t index, std::vector<DomainHit> &hits);
+	//
+	// Calls <check>, when given, before each model: what it throws ends the
+	// search, with the rows of the models before it appended.
+	void Search(std::string_view sequence, uint64_t index, std::vector<DomainHit> &hits,
+	            const std::function<void()> &check = {});
 
 private:
 	struct Parts; // defined in HmmerSearch.cpp

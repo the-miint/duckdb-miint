@@ -1025,6 +1025,79 @@ SELECT count(DISTINCT read_id) FROM search_sequences_hmmsearch('many_globins', '
 statement ok
 RESET threads;
 
+# The models are built and converted before the first sequence is searched, on every thread, each
+# chunk of rows read split between them. 4098 models (1366 copies each of globins4, fn3 and
+# Pkinase, renamed) make three chunks, the last of 2 rows, fewer than the threads. On eight
+# threads they give the rows one thread gives, and each copy's are its source model's, as that
+# model searched alone gives them: a profile named for another model would show here. One globin
+# keeps the search short: globins4 reports it, fn3 and Pkinase don't.
+statement ok
+CREATE TABLE many_models AS
+SELECT * REPLACE (hmm_name || '_' || copy AS hmm_name) FROM amino_models, range(1366) r(copy)
+ORDER BY copy, hmm_name;
+
+statement ok
+CREATE TABLE one_globin AS SELECT * FROM globins45 WHERE read_id = 'HBA2_BOSMU';
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE models_one_thread AS SELECT * FROM search_sequences_hmmsearch('one_globin', 'many_models');
+
+statement ok
+SET threads = 8;
+
+statement ok
+CREATE TABLE models_eight_threads AS SELECT * FROM search_sequences_hmmsearch('one_globin', 'many_models');
+
+statement ok
+RESET threads;
+
+query III
+SELECT (SELECT count(*) FROM models_one_thread),
+       (SELECT count(*) FROM (SELECT * FROM models_one_thread EXCEPT ALL SELECT * FROM models_eight_threads)),
+       (SELECT count(*) FROM (SELECT * FROM models_eight_threads EXCEPT ALL SELECT * FROM models_one_thread));
+----
+1366	0	0
+
+query TII
+SELECT split_part(hmm_name, '_', 1) AS source, count(DISTINCT hmm_name), count(*)
+FROM models_eight_threads GROUP BY source ORDER BY source;
+----
+globins4	1366	1366
+
+statement ok
+CREATE TABLE source_rows AS
+SELECT hmm_name AS source, * EXCLUDE (hmm_name) FROM search_sequences_hmmsearch('one_globin', 'amino_models');
+
+query II
+SELECT (SELECT count(*) FROM (SELECT split_part(hmm_name, '_', 1), * EXCLUDE (hmm_name) FROM models_eight_threads
+                              EXCEPT ALL SELECT s.* FROM source_rows s, range(1366))),
+       (SELECT count(*) FROM (SELECT s.* FROM source_rows s, range(1366)
+                              EXCEPT ALL SELECT split_part(hmm_name, '_', 1), * EXCLUDE (hmm_name) FROM models_eight_threads));
+----
+0	0
+
+# Two bad rows in one chunk, the 10th and the 2000th of 2048, built on eight threads: the error
+# names the 10th's model, the first bad row in the table's order, as one thread names it.
+statement ok
+CREATE TABLE two_bad_models AS
+SELECT * REPLACE (hmm_name || '_' || copy AS hmm_name, CASE WHEN copy IN (10, 2000) THEN NULL ELSE msv_mu END AS msv_mu)
+FROM globins4_model, range(1, 2049) r(copy)
+ORDER BY copy;
+
+statement ok
+SET threads = 8;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('one_globin', 'two_bad_models');
+----
+search_sequences_hmmsearch: models table 'two_bad_models': Model 'globins4_10': msv_mu is NULL
+
+statement ok
+RESET threads;
+
 # The search runs as one task per thread on DuckDB's scheduler, whatever the sink: a CREATE TABLE
 # AS, a COPY or a query's result, each keeping insertion order, would otherwise search on one
 # thread (docs/internals/duckdb-engine-notes.md). DuckDB logs each set of tasks it schedules.

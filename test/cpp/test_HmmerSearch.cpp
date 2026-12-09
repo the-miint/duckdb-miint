@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <functional>
 #include <map>
 #include <optional>
@@ -127,6 +128,13 @@ void ExpectThrows(const std::function<void()> &call, const std::string &message)
 void ExpectOptionsError(const SearchOptions &options, const std::string &message) {
 	ExpectThrows<std::invalid_argument>([&] { CheckSearchOptions(options); }, message);
 }
+
+// What a search's check throws to end it, as DuckDB's interrupt check throws
+// when a query is cancelled or past its deadline.
+struct Stop : std::runtime_error {
+	Stop() : std::runtime_error("stop") {
+	}
+};
 
 #ifndef __EMSCRIPTEN__
 // A hit, every field spelled out, reals in hexadecimal: two hits are the same
@@ -584,6 +592,31 @@ TEST_CASE("HMMER search - with no models, a search returns nothing", "[hmmer]") 
 	CHECK(hits.empty());
 }
 
+// A search checks before each model, so that a cancelled query, or one past its
+// deadline, waits for one model against one sequence, not for the sequence
+// against every model: against all of Pfam, one long protein takes seconds.
+TEST_CASE("HMMER search - the check runs before each model, and what it throws ends the search", "[hmmer]") {
+	Initialize();
+	const SearchModels models(Models({SmallModel("a", "amino"), SmallModel("b", "amino"), SmallModel("c", "amino")}),
+	                          WithZ(1));
+	Searcher searcher(models);
+	std::vector<DomainHit> hits;
+	int calls = 0;
+	searcher.Search("ACDEFGHIKL", 0, hits, [&] { calls++; });
+	CHECK(calls == 3);
+
+	// Thrown before the second model: the third is not reached.
+	calls = 0;
+	CHECK_THROWS_AS(searcher.Search("ACDEFGHIKL", 1, hits,
+	                                [&] {
+		                                if (++calls == 2) {
+			                                throw Stop();
+		                                }
+	                                }),
+	                Stop);
+	CHECK(calls == 2);
+}
+
 #ifndef __EMSCRIPTEN__
 // Every run of the oracle's file, and the runs it has no rows for: a run whose
 // sequences none is reported, and a run HMMER refuses (a cutoff globins4 lacks).
@@ -803,6 +836,89 @@ TEST_CASE("HMMER search - searchers on several threads at once agree", "[hmmer]"
 		CHECK(errors[i] == "");
 		CHECK(results[i] == alone);
 	}
+}
+
+// When the check throws before the second model, the rows already appended are
+// the first model's, as a search of it alone gives them, and no later model's.
+TEST_CASE("HMMER search - a check that throws keeps the rows of the models before it", "[hmmer]") {
+	Initialize();
+	std::vector<Model> models;
+	models.push_back(FixtureModel("fn3"));
+	models.push_back(FixtureModel("Pkinase"));
+	models.push_back(FixtureModel("globins4"));
+	const SearchModels search(std::move(models), WithZ(1));
+	const std::string sevenless = ReadFasta("data/hmmer/7LESS_DROME.fa").at(0).residues;
+
+	std::vector<DomainHit> all;
+	Searcher(search).Search(sevenless, 0, all);
+	std::vector<std::string> first_model;
+	size_t later_models = 0;
+	for (const auto &hit : all) {
+		if (hit.model == 0) {
+			first_model.push_back(Text(hit));
+		} else {
+			later_models++;
+		}
+	}
+	REQUIRE(!first_model.empty());
+	REQUIRE(later_models > 0); // Pkinase hits it too, so a search the check didn't end would append more
+
+	std::vector<DomainHit> hits;
+	int calls = 0;
+	CHECK_THROWS_AS(Searcher(search).Search(sevenless, 0, hits,
+	                                        [&] {
+		                                        if (++calls == 2) {
+			                                        throw Stop();
+		                                        }
+	                                        }),
+	                Stop);
+	std::vector<std::string> kept;
+	for (const auto &hit : hits) {
+		kept.push_back(Text(hit));
+	}
+	CHECK(kept == first_model);
+}
+
+// The caller's for_each decides where the models are converted: DuckDB's threads,
+// in the search. Here each range is one model on a thread of its own, and the
+// profiles must be those one thread converts, each in its model's place.
+TEST_CASE("HMMER search - setup converts the models in the caller's ranges, on several threads", "[hmmer]") {
+	Initialize();
+	std::vector<Model> models;
+	models.push_back(FixtureModel("fn3"));
+	models.push_back(FixtureModel("Pkinase"));
+	std::vector<size_t> calls; // each for_each call's n
+	const auto for_each = [&](size_t n, const std::function<void(size_t, size_t)> &work) {
+		calls.push_back(n);
+		std::vector<std::exception_ptr> errors(n);
+		std::vector<std::thread> threads;
+		for (size_t i = 0; i < n; i++) {
+			threads.emplace_back([&, i] {
+				try {
+					work(i, i + 1);
+				} catch (...) {
+					errors[i] = std::current_exception();
+				}
+			});
+		}
+		for (auto &thread : threads) {
+			thread.join();
+		}
+		for (const auto &error : errors) {
+			if (error) {
+				std::rethrow_exception(error);
+			}
+		}
+	};
+	const SearchModels search(std::move(models), WithZ(1), for_each);
+	CHECK(calls == std::vector<size_t> {2});
+	REQUIRE(search.Size() == 2);
+	CHECK(Describe(search.Name(0)) == "fn3");
+	CHECK(Describe(search.Accession(0)) == "PF00041.13");
+	CHECK(Describe(search.Name(1)) == "Pkinase");
+	CHECK(Describe(search.Accession(1)) == "PF00069.17");
+	CheckOracleRows(SearchAll(search, ReadFasta("data/hmmer/7LESS_DROME.fa")),
+	                {{"fn3-7LESS_DROME", "default"}, {"Pkinase-7LESS_DROME", "default"}});
 }
 #endif
 

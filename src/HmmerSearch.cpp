@@ -320,7 +320,8 @@ struct SearchModels::Parts {
 	SearchOptions options;
 };
 
-SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &options) : parts(std::make_unique<Parts>()) {
+SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &options, const ForEach &for_each)
+    : parts(std::make_unique<Parts>()) {
 	CheckModels(models, options);
 
 	// As hmmsearch sets up each model (src/hmmsearch.c): a profile configured
@@ -471,7 +472,8 @@ void SearchModels::Threshold(uint64_t sequences_searched, std::vector<DomainHit>
 	hits.resize(out);
 }
 
-void Searcher::Search(std::string_view sequence, uint64_t index, std::vector<DomainHit> &hits) {
+void Searcher::Search(std::string_view sequence, uint64_t index, std::vector<DomainHit> &hits,
+                      const std::function<void()> &check) {
 	if (parts->profiles.empty()) {
 		return;
 	}
