@@ -112,7 +112,7 @@ public:
 			}
 			to[i] = p;
 		}
-		SumsToOne(to, alphabet.K, place.Text());
+		SumsToOne(to, alphabet.K, place, "");
 	}
 
 	// A list of M nodes, each a distribution, copied to HMMER's rows 1..M.
@@ -136,9 +136,9 @@ public:
 		t[p7H_II] = Transition(row.ii, place, "ii");
 		t[p7H_DM] = Transition(row.dm, place, "dm");
 		t[p7H_DD] = Transition(row.dd, place, "dd");
-		SumsToOne(t + p7H_MM, p7H_NTMAT, place.Text() + " mm + mi + md");
-		SumsToOne(t + p7H_IM, p7H_NTINS, place.Text() + " im + ii");
-		SumsToOne(t + p7H_DM, p7H_NTDEL, place.Text() + " dm + dd");
+		SumsToOne(t + p7H_MM, p7H_NTMAT, place, " mm + mi + md");
+		SumsToOne(t + p7H_IM, p7H_NTINS, place, " im + ii");
+		SumsToOne(t + p7H_DM, p7H_NTDEL, place, " dm + dd");
 	}
 
 	// The transitions of nodes 1..M, copied to HMMER's t[1..M]. The last node
@@ -175,13 +175,14 @@ private:
 
 	// As esl_vec_FValidate() sums, which p7_hmm_Validate() calls: a float sum,
 	// compared in double. These checks then accept exactly what HMMER's does.
-	void SumsToOne(const float *values, int n, const std::string &what) const {
+	// <suffix> follows the place in the message ("" for a whole list).
+	void SumsToOne(const float *values, int n, const Place &place, const char *suffix) const {
 		float sum = 0.0f;
 		for (int i = 0; i < n; i++) {
 			sum += values[i];
 		}
 		if (std::fabs(sum - 1.0) > TOLERANCE) {
-			Fail(what + " sums to " + Number(sum) + ", not 1 within 0.0001");
+			Fail(place.Text() + suffix + " sums to " + Number(sum) + ", not 1 within 0.0001");
 		}
 	}
 
