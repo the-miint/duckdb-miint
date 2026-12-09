@@ -4,7 +4,7 @@ Methods for obtaining, parsing and checking taxonomies, and for decorating a tre
 
 ## Table of contents
 
-- [Taxonomies and lineages](#taxonomies-and-lineages) - Obtain and use the NCBI taxonomy: the full tree (bulk/offline), online lineage lookups, offline lineage collapse, parsing prefixed lineage strings, checking a taxonomy, mapping NCBI ranks, and GTDB's labels and genome metadata.
+- [Taxonomies and lineages](#taxonomies-and-lineages) - Obtain and use taxonomies: the full NCBI tree (bulk/offline), online lineage lookups, offline lineage collapse, parsing prefixed lineage strings, checking a taxonomy, mapping NCBI ranks, and GTDB's labels and genome metadata.
     - [Read the taxonomy tree (`read_ncbi_taxdump`)](#read-the-taxonomy-tree-read_ncbi_taxdump) - Bulk/offline: download + cache the taxonomy tree.
     - [Remap retired taxids (`read_ncbi_taxdump_merged`)](#remap-retired-taxids-read_ncbi_taxdump_merged) - The retired→current taxid map.
     - [Read every name class (`read_ncbi_taxdump_names`)](#read-every-name-class-read_ncbi_taxdump_names) - All of `names.dmp`, including `genbank common name`.

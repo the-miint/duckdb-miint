@@ -10,7 +10,7 @@ MIINT provides integration with NCBI's GenBank and RefSeq, the Sequence Read Arc
 - [Read sequences](#read-sequences) - Fetch sequence data from GenBank and RefSeq by accession.
 - [Read annotations](#read-annotations) - Fetch annotation data from GenBank and RefSeq by accession.
 - [Read SRA runs](#read-sra-runs) - Read sequencing runs from NCBI's SRA cloud copy by run accession, as fasterq-dump would write them.
-- [Taxonomy](taxonomy.md) - The NCBI taxonomy, lineage strings, GTDB's labels and genome metadata, and tree decoration (tax2tree) have their own page.
+- [Taxonomy](taxonomy.md) - Obtaining, parsing and checking taxonomies, and decorating a tree with one, have their own page.
 
 ### Accessions are literals, not table names
 
@@ -378,4 +378,4 @@ COPY (SELECT * FROM read_ncbi_sra_sequences('SRR7761321')) TO 'SRR7761321.parque
 
 ## Taxonomy
 
-The NCBI taxonomy, lineage strings, GTDB's labels and genome metadata, and tree decoration (tax2tree) are on the [Taxonomy](taxonomy.md) page.
+Obtaining, parsing and checking taxonomies, and decorating a tree with one, are on the [Taxonomy](taxonomy.md) page.
