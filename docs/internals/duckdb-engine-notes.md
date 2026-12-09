@@ -641,7 +641,11 @@ through unchanged, except `std::bad_alloc`'s, which becomes "Allocation failure"
 (`duckdb/src/common/error_data.cpp`); `Message()` adds the type prefix
 ("IO Error: ...") and, for an internal error, DuckDB's assertion notice and stack trace. A
 catch of `std::exception` or `std::runtime_error` can receive a DuckDB exception; a catch of
-`std::invalid_argument` or another `std::logic_error` cannot.
+`std::invalid_argument` or another `std::logic_error` cannot. An interrupt check throws one too
+(`InterruptException`), so a `catch (const std::runtime_error &)` that turns a library's failures
+into the caller's own error, around a call that runs such a check, turns a cancel or a deadline
+into that error as well: "Invalid Input Error: ...: {"exception_type":"INTERRUPT",...}". Catch
+`duckdb::Exception` first and rethrow it (`SearchUntilDone`, `src/search_sequences_hmmsearch.cpp`).
 
 ## HTTP
 
