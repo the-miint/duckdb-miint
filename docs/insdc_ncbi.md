@@ -10,7 +10,7 @@ MIINT provides integration with NCBI's GenBank and RefSeq, the Sequence Read Arc
 - [Read sequences](#read-sequences) - Fetch sequence data from GenBank and RefSeq by accession.
 - [Read annotations](#read-annotations) - Fetch annotation data from GenBank and RefSeq by accession.
 - [Read SRA runs](#read-sra-runs) - Read sequencing runs from NCBI's SRA cloud copy by run accession, as fasterq-dump would write them.
-- [Taxonomy](taxonomy.md) - The NCBI taxonomy and the functions that use it have their own page.
+- [Taxonomy](taxonomy.md) - The NCBI taxonomy, lineage strings, GTDB's labels and genome metadata, and tree decoration (tax2tree) have their own page.
 
 ### Accessions are literals, not table names
 
@@ -46,8 +46,8 @@ nothing, and is sent upstream unchanged.
 
 ### Requests: waits and where they go
 
-The functions here that go online, and `blast`, which searches NCBI BLAST, wait between attempts
-and for NCBI:
+The functions that go online, on this page and the [Taxonomy](taxonomy.md) page, and `blast`, which
+searches NCBI BLAST, wait between attempts and for NCBI:
 
 - `read_ncbi`, `read_ncbi_fasta`, `read_ncbi_annotation` and
   [`read_ncbi_lineage`](taxonomy.md#look-up-lineages-online-read_ncbi_lineage) space their
@@ -378,4 +378,4 @@ COPY (SELECT * FROM read_ncbi_sra_sequences('SRR7761321')) TO 'SRR7761321.parque
 
 ## Taxonomy
 
-The NCBI taxonomy, lineage strings and GTDB's genome metadata are on the [Taxonomy](taxonomy.md) page.
+The NCBI taxonomy, lineage strings, GTDB's labels and genome metadata, and tree decoration (tax2tree) are on the [Taxonomy](taxonomy.md) page.

@@ -4,7 +4,7 @@ Methods for obtaining, parsing and checking taxonomies, and for decorating a tre
 
 ## Table of contents
 
-- [Taxonomies and lineages](#taxonomies-and-lineages) - Obtain and use the NCBI taxonomy: the full tree (bulk/offline), online lineage lookups, offline lineage collapse, parsing prefixed lineage strings, and checking a taxonomy.
+- [Taxonomies and lineages](#taxonomies-and-lineages) - Obtain and use the NCBI taxonomy: the full tree (bulk/offline), online lineage lookups, offline lineage collapse, parsing prefixed lineage strings, checking a taxonomy, mapping NCBI ranks, and GTDB's labels and genome metadata.
     - [Read the taxonomy tree (`read_ncbi_taxdump`)](#read-the-taxonomy-tree-read_ncbi_taxdump) - Bulk/offline: download + cache the taxonomy tree.
     - [Remap retired taxids (`read_ncbi_taxdump_merged`)](#remap-retired-taxids-read_ncbi_taxdump_merged) - The retired→current taxid map.
     - [Read every name class (`read_ncbi_taxdump_names`)](#read-every-name-class-read_ncbi_taxdump_names) - All of `names.dmp`, including `genbank common name`.
@@ -70,7 +70,7 @@ fast and offline.
 **Requirements:**
 
 - Requires the `httpfs` extension (automatically loaded) only when downloading or reading a remote source
-- Network access to NCBI (ftp.ncbi.nlm.nih.gov) for the default download
+- Network access to NCBI (ftp.ncbi.nlm.nih.gov) for the default download, which is retried as [Requests: waits and where they go](insdc_ncbi.md#requests-waits-and-where-they-go) describes
 
 ```sql
 -- Download (once) and read the whole NCBI taxonomy
@@ -263,7 +263,7 @@ SELECT * FROM read_ncbi_lineage(562);
 
 - Both the legacy `superkingdom` and the newer `domain` rank collapse to the `domain` column (NCBI is mid-transition)
 - Taxids silently omitted by NCBI are reported via `miint_warnings()`, not raised; a taxid that NCBI has since merged is recognised as resolved (via the response's `AkaTaxIds`) rather than reported as missing
-- Rate-limited and retried on transient failures with exponential backoff
+- Rate-limited and retried on transient failures with exponential backoff; [Requests: waits and where they go](insdc_ncbi.md#requests-waits-and-where-they-go) gives the limits, the waits and the `miint_ncbi_eutils_url` mirror setting
 
 **Examples:**
 ```sql
