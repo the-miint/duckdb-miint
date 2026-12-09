@@ -291,8 +291,8 @@ called again (`physical_table_scan.cpp`, `async_result.cpp`). The tasks are not 
 so every thread runs them whatever the sink: work that must finish before the first row still
 uses every thread under a sink that keeps insertion order. DuckDB's own table scan does its I/O
 this way, on the `ASYNC` pool; CPU work goes on `REGULAR`. `dbgen` hands over one no-op task to
-yield (`extension/tpch/tpch_extension.cpp`). It fits work that must all finish before the first
-row; to output rows while work runs elsewhere, park instead
+yield (`extension/tpch/tpch_extension.cpp`). Handing work over this way fits work that must all
+finish before the first row; to output rows while work runs elsewhere, park instead
 ([Waiting and background work](#waiting-and-background-work-duckdb-20)).
 
 - **Where the scan can't wait, the tasks run on the calling thread, one after another.**
@@ -307,10 +307,11 @@ row; to output rows while work runs elsewhere, park instead
   failure and completion; don't take the wake-up as "all done".
 - **Running tasks are not stopped.** `Executor::CancelTasks` discards the queued tasks but waits
   for the running ones. A task looks for another's failure, and calls `BlockingInterruptCheck()`,
-  between units of work. An error anywhere in the query reaches that check:
-  `Executor::PushError` marks the context interrupted (`executor.cpp`). A query closed without an
-  interrupt (`ClientContext::CleanupInternal`) sends running tasks no signal at all, and waits
-  for them.
+  between units of work. An error that one of the query's tasks raises reaches that check:
+  `Executor::PushError` marks the context interrupted (`executor.cpp`). An operator that keeps
+  its own jobs' errors (a `TaskExecutor`'s, COPY's) reaches it only when it rethrows one. A query
+  closed without an interrupt (`ClientContext::CleanupInternal`) sends running tasks no signal at
+  all, and waits for them.
 - **A task may reference the global state.** `CancelTasks` drains every task before the
   pipelines and their states are freed.
 - **A task has no thread context,** so its time doesn't show under the operator in
