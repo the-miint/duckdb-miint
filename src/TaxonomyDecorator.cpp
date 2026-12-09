@@ -54,16 +54,6 @@ std::string RankedName(size_t rank, std::string_view name) {
 	return std::string(1, kLineageRanks[rank].letter) + "__" + std::string(name);
 }
 
-// A species name split at its first space: the genus part, and the rest of the name; nullopt
-// when it has no space.
-std::optional<std::pair<std::string_view, std::string_view>> SplitSpecies(std::string_view name) {
-	const size_t space = name.find(' ');
-	if (space == std::string_view::npos) {
-		return std::nullopt;
-	}
-	return std::pair {name.substr(0, space), name.substr(space + 1)};
-}
-
 // ceil(total / 2): the fewest of a name's tips that give recall of at least one half.
 uint32_t CeilHalf(uint32_t total) {
 	return total / 2 + total % 2;
@@ -485,20 +475,6 @@ Backfill BackfillNames(const NameAssignment &assignment, const TaxonomyStore &st
 		}
 	}
 	return out;
-}
-
-std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix) {
-	const size_t underscore = name.rfind('_');
-	if (underscore == std::string_view::npos || underscore == 0 || underscore + 1 == name.size()) {
-		return name;
-	}
-	const std::string_view tail = name.substr(underscore + 1);
-	const bool digits = suffix == SuffixClass::kLettersAndDigits;
-	// ASCII ranges rather than std::isupper and std::isdigit, whose answers depend on the locale.
-	const bool in_class = std::all_of(tail.begin(), tail.end(), [digits](char c) {
-		return (c >= 'A' && c <= 'Z') || (digits && c >= '0' && c <= '9');
-	});
-	return in_class ? name.substr(0, underscore) : name;
 }
 
 bool EqualIgnoringPolyphyly(size_t rank, std::string_view a, std::string_view b) {

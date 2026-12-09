@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace miint {
@@ -94,21 +95,52 @@ struct LineageTruncation {
 	std::string token;
 };
 
+// The rank (a kLineageRanks index) whose names are a genus part, then the rest of the name after a
+// space; the one binomial correction rewrites.
+inline constexpr size_t kSpeciesRank = 6;
+static_assert(kLineageRanks[kSpeciesRank].letter == 's', "kSpeciesRank is the species");
+
+// The characters a polyphyletic suffix is made of, after its underscore. tax2tree uses two classes
+// (t2t/nlevel.py:860-861 at b737947), and so does each stage here that reads suffixes:
+//   - kLetters, capital letters, as GTDB writes "Bacillus_A": promotion, sibling recovery,
+//     binomial correction and the pins' form rule. Uniquing's numbers ("Foo_1") are no suffix to
+//     them.
+//   - kLettersAndDigits, capital letters and digits: correction against the taxonomy, which takes a
+//     number from an earlier decoration as a suffix too. So are a taxonomy's own numbers: to
+//     correction, SILVA's "Prevotella_7" and "Prevotella_9" are one taxon, as they are to tax2tree.
+enum class SuffixClass { kLetters, kLettersAndDigits };
+
+// A name without its polyphyletic suffix: a trailing underscore and one or more characters of
+// `suffix`'s class. "Bacillus_A" and "Bacillus_AB" give "Bacillus" in both classes, and "Foo_1" and
+// "Foo_A1" give "Foo" in kLettersAndDigits only. A name without one is returned whole, as is a name
+// that is nothing but one ("_A"); lower-case letters are no suffix, so "Candidatus_Foo" is returned
+// whole. Only the last underscore is looked at, so "A_B_C" gives "A_B". tax2tree's patterns are
+// anchored only at the start: its letters pattern finds a suffix in "Foo_A1" and
+// "Candidatus_Foo", and its letters-and-digits pattern takes the base up to the first character
+// outside [a-zA-Z0-9-], so "Candidatus_Foo" has the base "Candidatus" there, and raises on a name
+// that starts with another one, such as "[Eubacterium]".
+std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix);
+
+// A species name split at its first space: the genus part, and the rest of the name; nullopt
+// when it has no space.
+std::optional<std::pair<std::string_view, std::string_view>> SplitSpecies(std::string_view name);
+
 // Which input a TaxonomyStore's problems are in: the taxonomy, the pins, or the two together (a
 // pin incompatible with the taxonomy).
 enum class TaxonomyRelation { kTaxonomy, kPins, kTaxonomyAndPins };
 
-// What TaxonomyStore throws for a taxonomy's problems (the two counted passes its comment lists)
-// and for nothing else, so a caller can tell them from its other errors. taxonomy_violations
-// lists every such problem: the row pass is FindRowViolations, as in taxonomy_violations; the
-// name pass runs FindMultipleParents over the cleaned lineages, and since cleaning only cuts
-// lineages short, each conflict it finds is also one over the rows as given, which
-// taxonomy_violations checks.
+// What TaxonomyStore throws for its inputs' problems (the counted passes its comment lists) and
+// for nothing else, so a caller can tell them from its other errors. taxonomy_violations over one
+// relation lists every problem within it: the row pass is FindRowViolations, as in
+// taxonomy_violations; the name pass runs FindMultipleParents over the cleaned lineages, and since
+// cleaning only cuts lineages short, each conflict it finds is also one over the rows as given,
+// which taxonomy_violations checks. It does not see a conflict between the two relations
+// (kTaxonomyAndPins).
 class TaxonomyProblemsError : public std::invalid_argument {
 public:
 	// `count` problems, the first of which are `listed`. what() is "<relation>: " then Message(""),
 	// the relation being "taxonomy", "pins" or "taxonomy and pins".
-	TaxonomyProblemsError(size_t count, std::vector<std::string> listed);
+	TaxonomyProblemsError(TaxonomyRelation relation, size_t count, std::vector<std::string> listed);
 
 	// "<n> problem(s)<note>:", or "<n> problems<note>; the first <k>:" when some are not listed,
 	// then each listed problem on its own line. A caller that knows where the taxonomy came from
@@ -121,25 +153,32 @@ public:
 private:
 	size_t count_;
 	std::vector<std::string> listed_;
-	TaxonomyRelation relation_ = TaxonomyRelation::kTaxonomy;
+	TaxonomyRelation relation_;
 };
 
-// A taxonomy's lineages, validated, cleaned and interned per rank, with each name's parent.
-// Every name has one parent, so walking Parent() from a name gives its one lineage.
+// A taxonomy's lineages, and optionally pins' (known lineages for listed tips, DESIGN-tax2tree
+// §6.5), validated, cleaned and interned per rank, with each name's parent. The two relations form
+// one hierarchy: every name has one parent, so walking Parent() from a name gives its one lineage.
 //
-// Construction throws TaxonomyProblemsError from two passes, each giving the number of
-// problems and the first 10 in input order:
-//   1. Rows, all checked before anything is cleaned: a feature_id is empty or repeated; a
-//      rank value is empty, starts or ends with whitespace, starts with a rank prefix
-//      ("p__Bacillota") or contains ';'; a rank is NULL while a deeper rank is not (a gap).
-//      Any problem stops construction here.
-//   2. Names, over the cleaned lineages: a name is under more than one name at the rank
-//      above it (its parent).
+// Construction throws TaxonomyProblemsError from three passes, each giving the number of problems,
+// the first 10 in input order, and the input they are in. Each stops construction when it finds
+// any, and within a pass the taxonomy is checked first:
+//   1. Rows, each relation's checked in full before anything is cleaned: a feature_id is empty
+//      or repeated; a rank value is empty, starts or ends with whitespace, starts with a rank
+//      prefix ("p__Bacillota") or contains ';'; a rank is NULL while a deeper rank is not (a
+//      gap). An id may be in both relations.
+//   2. Names, over the cleaned lineages: a name is under more than one name at the rank above it
+//      (its parent) within one relation.
+//   3. Compatibility (kTaxonomyAndPins), pin by pin. A pinned id's taxonomy row names, at a rank
+//      both name, a name that does not hold its pin's: the pinned name, or the pinned name with a
+//      suffix of capital letters ("Foo_A" holds "Foo"), a species comparing its genus part so and
+//      the rest exactly. One problem per pin, at the first such rank. Then a name the taxonomy
+//      has is under another parent in the pin: one problem per name.
 // It also throws std::invalid_argument, without a count, for an empty bad-name token, and for
 // more distinct names at one rank than NameId can number.
 //
-// Cleaning, per row: the first rank whose value contains a bad-name token, and every rank
-// below it, become missing; then a lineage missing its domain or its phylum becomes missing
+// Cleaning, per row and per pin: the first rank whose value contains a bad-name token, and every
+// rank below it, become missing; then a lineage missing its domain or its phylum becomes missing
 // entirely (the row is non-informative). The bad-name cut runs first so that a lineage cut back to
 // its domain is emptied too. tax2tree differs: it empties only the bad rank, which leaves a
 // gap; its min-informative rule tests the phylum alone, before the bad-name filter; and its
@@ -206,6 +245,9 @@ private:
 	std::array<std::vector<NameId>, kLineageRanks.size()> parent_;
 	std::vector<LineageTruncation> truncations_;
 	std::vector<size_t> wiped_rows_;
+	std::vector<std::string> pin_feature_ids_;
+	// kLineageRanks.size() NameIds per pin.
+	std::vector<NameId> pin_names_;
 	std::vector<LineageTruncation> pin_truncations_;
 	std::vector<size_t> wiped_pins_;
 };

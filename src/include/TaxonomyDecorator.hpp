@@ -257,26 +257,6 @@ struct Backfill {
 // `assignment` must come from AssignNames over an index built on `tree` and `store`.
 Backfill BackfillNames(const NameAssignment &assignment, const TaxonomyStore &store, const TreeIndex &tree);
 
-// The characters a polyphyletic suffix is made of, after its underscore. tax2tree uses two classes
-// (t2t/nlevel.py:860-861 at b737947), and so does each stage here that reads suffixes:
-//   - kLetters, capital letters, as GTDB writes "Bacillus_A": promotion, sibling recovery and
-//     binomial correction. Uniquing's numbers ("Foo_1") are no suffix to them.
-//   - kLettersAndDigits, capital letters and digits: correction against the taxonomy, which takes a
-//     number from an earlier decoration as a suffix too. So are a taxonomy's own numbers: to
-//     correction, SILVA's "Prevotella_7" and "Prevotella_9" are one taxon, as they are to tax2tree.
-enum class SuffixClass { kLetters, kLettersAndDigits };
-
-// A name without its polyphyletic suffix: a trailing underscore and one or more characters of
-// `suffix`'s class. "Bacillus_A" and "Bacillus_AB" give "Bacillus" in both classes, and "Foo_1" and
-// "Foo_A1" give "Foo" in kLettersAndDigits only. A name without one is returned whole, as is a name
-// that is nothing but one ("_A"); lower-case letters are no suffix, so "Candidatus_Foo" is returned
-// whole. Only the last underscore is looked at, so "A_B_C" gives "A_B". tax2tree's patterns are
-// anchored only at the start: its letters pattern finds a suffix in "Foo_A1" and
-// "Candidatus_Foo", and its letters-and-digits pattern takes the base up to the first character
-// outside [a-zA-Z0-9-], so "Candidatus_Foo" has the base "Candidatus" there, and raises on a name
-// that starts with another one, such as "[Eubacterium]".
-std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix);
-
 // Whether two names at `rank` (a kLineageRanks index) are one taxon, polyphyletic suffixes aside
 // (tax2tree's equal_ignoring_polyphyletic): their PolyphyleticBase in kLettersAndDigits are equal,
 // so "Foo_A", "Foo_B", "Foo_1" and "Foo" all match. A species name is split at its first space into
@@ -451,11 +431,6 @@ std::string FormatLabel(const std::vector<LabelPart> &label);
 // its leading "<who>: ", for a caller that words the error in its own name. A message without that
 // prefix comes back whole.
 std::string ErrorReason(std::string_view message, std::string_view who);
-
-// The rank (a kLineageRanks index) whose names are a genus part, then the rest of the name after a
-// space; the one binomial correction rewrites.
-inline constexpr size_t kSpeciesRank = 6;
-static_assert(kLineageRanks[kSpeciesRank].letter == 's', "kSpeciesRank is the species");
 
 // A species name binomial correction rewrote on a node.
 struct BinomialCorrection {

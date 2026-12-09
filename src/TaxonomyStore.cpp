@@ -1,7 +1,9 @@
 #include "TaxonomyStore.hpp"
 
 #include <algorithm>
+#include <array>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 
 namespace miint {
@@ -53,11 +55,12 @@ public:
 		count_++;
 	}
 
-	void ThrowIfAny() const {
+	// Throws the problems as `relation`'s, if there are any.
+	void ThrowIfAny(TaxonomyRelation relation) const {
 		if (count_ == 0) {
 			return;
 		}
-		throw TaxonomyProblemsError(count_, listed_);
+		throw TaxonomyProblemsError(relation, count_, listed_);
 	}
 
 private:
@@ -83,11 +86,105 @@ std::string FormatProblems(size_t count, const std::vector<std::string> &listed,
 	return message;
 }
 
+// How what() names the input a TaxonomyProblemsError's problems are in.
+const char *RelationText(TaxonomyRelation relation) {
+	switch (relation) {
+	case TaxonomyRelation::kTaxonomy:
+		return "taxonomy";
+	case TaxonomyRelation::kPins:
+		return "pins";
+	case TaxonomyRelation::kTaxonomyAndPins:
+		return "taxonomy and pins";
+	}
+	throw std::invalid_argument("RelationText: unknown relation");
+}
+
+// Adds the problems FindRowViolations finds in `rows`, in its order. A repeated id is one problem,
+// at its first row, however often it repeats.
+void AddRowProblems(const std::vector<TaxonomyRow> &rows, Problems &problems) {
+	std::unordered_set<std::string_view> repeated;
+	for (const auto &v : FindRowViolations(rows)) {
+		const auto &id = rows[v.row].feature_id;
+		const auto &ranks = rows[v.row].ranks;
+		switch (v.kind) {
+		case TaxonomyViolationKind::InvalidId:
+			problems.Add("row " + std::to_string(v.row + 1) + " has an empty feature_id");
+			break;
+		case TaxonomyViolationKind::DuplicateId:
+			if (repeated.insert(id).second) {
+				problems.Add(RowText(id, v.row) + " appears " + std::to_string(v.count) + " times");
+			}
+			break;
+		case TaxonomyViolationKind::InvalidValue:
+			problems.Add(RowText(id, v.row) + ", column '" + kLineageRanks[v.rank].column + "': value '" +
+			             *ranks[v.rank] + "' " + v.reason);
+			break;
+		case TaxonomyViolationKind::Gap:
+			problems.Add(RowText(id, v.row) + ": '" + kLineageRanks[v.rank].column + "' is NULL but deeper rank '" +
+			             kLineageRanks[v.deeper].column + "' is not");
+			break;
+		}
+	}
+}
+
+// The names above `rank`, "[d__A; p__B]": joined with "; " as tax2tree writes labels, for reading.
+// (FormatLineage writes lineages for parsing.)
+std::string BracketedLineage(const std::array<std::string_view, kRanks> &names, size_t rank) {
+	std::string lineage = "[";
+	for (size_t r = 0; r < rank; r++) {
+		lineage += (r == 0 ? "" : "; ") + std::string(1, kLineageRanks[r].letter) + "__" + std::string(names[r]);
+	}
+	return lineage + "]";
+}
+
+// Adds a problem for each name FindMultipleParents finds under more than one parent in `rows`,
+// read to `depths`, showing the lineage above the name in the first row under each parent.
+void AddMultipleParentProblems(const std::vector<TaxonomyRow> &rows, const std::vector<size_t> &depths,
+                               Problems &problems) {
+	for (const auto &label : FindMultipleParents(rows, &depths)) {
+		const auto &by_parent = label.rows_by_parent;
+		const size_t listed = std::min(by_parent.size(), kMaxListedParents);
+		std::string problem = "'" + *rows[by_parent[0][0]].ranks[label.rank] + "' (" +
+		                      kLineageRanks[label.rank].column + ") is under " + std::to_string(by_parent.size()) +
+		                      " different " + kLineageRanks[label.rank - 1].column + " names:";
+		for (size_t p = 0; p < listed; p++) {
+			const auto &ranks = rows[by_parent[p][0]].ranks;
+			std::array<std::string_view, kRanks> above;
+			for (size_t r = 0; r < label.rank; r++) {
+				above[r] = *ranks[r];
+			}
+			problem += (p == 0 ? " " : ", ") + BracketedLineage(above, label.rank);
+		}
+		if (by_parent.size() > listed) {
+			problem += ", and " + std::to_string(by_parent.size() - listed) + " more";
+		}
+		problems.Add(std::move(problem));
+	}
+}
+
+// Whether `name` at `rank` holds the pinned name `pinned` (G2): it is the pinned name, or the
+// pinned name with a polyphyletic suffix of capital letters, as GTDB's "Foo_A" is one of the clades
+// "Foo" was split into. A species compares its genus part so, and the rest of its name exactly. It
+// runs one way: "Foo" does not hold "Foo_A", nor "Foo_B" "Foo_A". In an input, digits are part of
+// the name, so "Foo_2" does not hold "Foo".
+bool HoldsPinnedName(size_t rank, std::string_view name, std::string_view pinned) {
+	const auto holds = [](std::string_view n, std::string_view p) {
+		return n == p || PolyphyleticBase(n, SuffixClass::kLetters) == p;
+	};
+	if (rank != kSpeciesRank) {
+		return holds(name, pinned);
+	}
+	// A name with no space is all genus part, with an empty rest.
+	const auto [genus, rest] = SplitSpecies(name).value_or(std::pair {name, std::string_view {}});
+	const auto [pinned_genus, pinned_rest] = SplitSpecies(pinned).value_or(std::pair {pinned, std::string_view {}});
+	return holds(genus, pinned_genus) && rest == pinned_rest;
+}
+
 } // namespace
 
-TaxonomyProblemsError::TaxonomyProblemsError(size_t count, std::vector<std::string> listed)
-    : std::invalid_argument("taxonomy: " + FormatProblems(count, listed, "")), count_(count),
-      listed_(std::move(listed)) {
+TaxonomyProblemsError::TaxonomyProblemsError(TaxonomyRelation relation, size_t count, std::vector<std::string> listed)
+    : std::invalid_argument(std::string(RelationText(relation)) + ": " + FormatProblems(count, listed, "")),
+      count_(count), listed_(std::move(listed)), relation_(relation) {
 }
 
 std::string TaxonomyProblemsError::Message(const std::string &note) const {
@@ -109,6 +206,28 @@ const std::vector<std::string> &DefaultBadNameTokens() {
 	    "unidentified",         "cluster",       "isolate",    "environmental samples",
 	    "incertae sedis",       "incertae_sedis"};
 	return tokens;
+}
+
+std::optional<std::pair<std::string_view, std::string_view>> SplitSpecies(std::string_view name) {
+	const size_t space = name.find(' ');
+	if (space == std::string_view::npos) {
+		return std::nullopt;
+	}
+	return std::pair {name.substr(0, space), name.substr(space + 1)};
+}
+
+std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix) {
+	const size_t underscore = name.rfind('_');
+	if (underscore == std::string_view::npos || underscore == 0 || underscore + 1 == name.size()) {
+		return name;
+	}
+	const std::string_view tail = name.substr(underscore + 1);
+	const bool digits = suffix == SuffixClass::kLettersAndDigits;
+	// ASCII ranges rather than std::isupper and std::isdigit, whose answers depend on the locale.
+	const bool in_class = std::all_of(tail.begin(), tail.end(), [digits](char c) {
+		return (c >= 'A' && c <= 'Z') || (digits && c >= '0' && c <= '9');
+	});
+	return in_class ? name.substr(0, underscore) : name;
 }
 
 const char *TaxonomyViolationKindName(TaxonomyViolationKind kind) {
@@ -245,8 +364,6 @@ std::vector<MultipleParents> FindMultipleParents(const std::vector<TaxonomyRow> 
 
 TaxonomyStore::TaxonomyStore(const std::vector<TaxonomyRow> &rows, const std::vector<std::string> &bad_name_tokens,
                              const std::vector<TaxonomyRow> &pins) {
-	// M5b A1 stub: pins are ignored.
-	(void)pins;
 	std::vector<std::string> lower_tokens;
 	for (const auto &token : bad_name_tokens) {
 		if (token.empty()) {
@@ -256,119 +373,145 @@ TaxonomyStore::TaxonomyStore(const std::vector<TaxonomyRow> &rows, const std::ve
 		AsciiLower(token, lower_tokens.back());
 	}
 
-	// Row checks: ids, values, gaps. Each row is checked in full before any is cleaned.
+	// Row checks: ids, values, gaps. Each relation's rows are checked in full before any is
+	// cleaned.
+	Problems row_problems;
+	AddRowProblems(rows, row_problems);
+	row_problems.ThrowIfAny(TaxonomyRelation::kTaxonomy);
+	AddRowProblems(pins, row_problems);
+	row_problems.ThrowIfAny(TaxonomyRelation::kPins);
+
 	feature_ids_.reserve(rows.size());
 	for (const auto &row : rows) {
 		feature_ids_.push_back(row.feature_id);
 	}
-	// Each id's first row.
+	// Each id's row: ids are unique and not empty now.
 	for (size_t i = 0; i < feature_ids_.size(); i++) {
-		if (!feature_ids_[i].empty()) {
-			row_of_id_.emplace(feature_ids_[i], i);
-		}
+		row_of_id_.emplace(feature_ids_[i], i);
+	}
+	pin_feature_ids_.reserve(pins.size());
+	for (const auto &pin : pins) {
+		pin_feature_ids_.push_back(pin.feature_id);
 	}
 
-	Problems problems;
-	for (const auto &v : FindRowViolations(rows)) {
-		const auto &id = feature_ids_[v.row];
-		const auto &ranks = rows[v.row].ranks;
-		switch (v.kind) {
-		case TaxonomyViolationKind::InvalidId:
-			problems.Add("row " + std::to_string(v.row + 1) + " has an empty feature_id");
-			break;
-		case TaxonomyViolationKind::DuplicateId:
-			// One problem per repeated id, at its first row, however often it repeats.
-			if (row_of_id_.at(id) == v.row) {
-				problems.Add(RowText(id, v.row) + " appears " + std::to_string(v.count) + " times");
-			}
-			break;
-		case TaxonomyViolationKind::InvalidValue:
-			problems.Add(RowText(id, v.row) + ", column '" + kLineageRanks[v.rank].column + "': value '" +
-			             *ranks[v.rank] + "' " + v.reason);
-			break;
-		case TaxonomyViolationKind::Gap:
-			problems.Add(RowText(id, v.row) + ": '" + kLineageRanks[v.rank].column + "' is NULL but deeper rank '" +
-			             kLineageRanks[v.deeper].column + "' is not");
-			break;
-		}
-	}
-	problems.ThrowIfAny();
-
-	// Clean, intern and link each lineage to its parent names.
-	names_.assign(rows.size() * kRanks, kMissingName);
+	// Cleans each lineage of `in` and interns its names into `names`, kRanks per lineage, linking
+	// each name to its parent. A name keeps the first parent it is seen with; the checks below find
+	// any second one. Returns each lineage's cleaned depth: its ranks from there down are missing.
 	std::array<std::unordered_map<std::string, NameId>, kRanks> name_ids;
-	// Each row's cleaned depth: its ranks from there down are missing.
-	std::vector<size_t> depths(rows.size());
-
 	std::string lower;
-	for (size_t i = 0; i < rows.size(); i++) {
-		const auto &ranks = rows[i].ranks;
-		// With no gaps, the present ranks are a prefix of the lineage.
-		size_t depth = 0;
-		while (depth < kRanks && ranks[depth]) {
-			depth++;
-		}
-		const size_t given_depth = depth;
+	auto clean = [&](const std::vector<TaxonomyRow> &in, std::vector<NameId> &names,
+	                 std::vector<LineageTruncation> &truncations, std::vector<size_t> &wiped) {
+		names.assign(in.size() * kRanks, kMissingName);
+		std::vector<size_t> depths(in.size());
+		for (size_t i = 0; i < in.size(); i++) {
+			const auto &ranks = in[i].ranks;
+			// With no gaps, the present ranks are a prefix of the lineage.
+			size_t depth = 0;
+			while (depth < kRanks && ranks[depth]) {
+				depth++;
+			}
+			const size_t given_depth = depth;
 
-		for (size_t r = 0; r < depth && !lower_tokens.empty(); r++) {
-			AsciiLower(*ranks[r], lower);
-			for (size_t t = 0; t < lower_tokens.size(); t++) {
-				if (lower.find(lower_tokens[t]) != std::string::npos) {
-					truncations_.push_back({i, r, bad_name_tokens[t]});
-					depth = r;
+			for (size_t r = 0; r < depth && !lower_tokens.empty(); r++) {
+				AsciiLower(*ranks[r], lower);
+				for (size_t t = 0; t < lower_tokens.size(); t++) {
+					if (lower.find(lower_tokens[t]) != std::string::npos) {
+						truncations.push_back({i, r, bad_name_tokens[t]});
+						depth = r;
+						break;
+					}
+				}
+			}
+			if (depth < 2) {
+				if (given_depth > 0) {
+					wiped.push_back(i);
+				}
+				depth = 0;
+			}
+			depths[i] = depth;
+
+			for (size_t r = 0; r < depth; r++) {
+				const NameId parent = r == 0 ? kMissingName : names[i * kRanks + r - 1];
+				auto [it, inserted] = name_ids[r].try_emplace(*ranks[r], static_cast<NameId>(name_text_[r].size()));
+				const NameId name = it->second;
+				if (inserted) {
+					if (name == kMissingName) {
+						throw std::invalid_argument("taxonomy: more than " + std::to_string(kMissingName) +
+						                            " distinct names at rank '" + kLineageRanks[r].column + "'");
+					}
+					name_text_[r].push_back(*ranks[r]);
+					parent_[r].push_back(parent);
+				}
+				names[i * kRanks + r] = name;
+			}
+		}
+		return depths;
+	};
+
+	// Parents are checked over the cleaned lineages, so a placeholder that cleaning removed cannot
+	// conflict. The taxonomy is interned first, so its NameIds are the ones it has without pins,
+	// and the names it has are those below taxonomy_names at each rank, each with its taxonomy
+	// parent.
+	Problems name_problems;
+	const auto depths = clean(rows, names_, truncations_, wiped_rows_);
+	AddMultipleParentProblems(rows, depths, name_problems);
+	name_problems.ThrowIfAny(TaxonomyRelation::kTaxonomy);
+	std::array<size_t, kRanks> taxonomy_names;
+	for (size_t r = 0; r < kRanks; r++) {
+		taxonomy_names[r] = name_text_[r].size();
+	}
+	const auto pin_depths = clean(pins, pin_names_, pin_truncations_, wiped_pins_);
+	AddMultipleParentProblems(pins, pin_depths, name_problems);
+	name_problems.ThrowIfAny(TaxonomyRelation::kPins);
+
+	// Compatibility, pin by pin: the pinned id's taxonomy row against the pin (G1, rule 3), then
+	// each name the taxonomy has against its parent there (rule 1). Within the pins each name now
+	// has one parent, so rule 2 holds.
+	Problems conflicts;
+	// Rule 1's conflicts already listed, so that one is one problem however many pins repeat it.
+	std::array<std::vector<bool>, kRanks> reported;
+	for (size_t r = 0; r < kRanks; r++) {
+		reported[r].assign(taxonomy_names[r], false);
+	}
+	for (size_t p = 0; p < pins.size(); p++) {
+		if (const auto row = FindRow(pin_feature_ids_[p])) {
+			for (size_t r = 0; r < kRanks; r++) {
+				const NameId have = Name(*row, r);
+				const NameId pinned = PinName(p, r);
+				if (have == kMissingName || pinned == kMissingName) {
+					break;
+				}
+				if (!HoldsPinnedName(r, name_text_[r][have], name_text_[r][pinned])) {
+					conflicts.Add(RowText(pin_feature_ids_[p], p) + " is pinned to '" + name_text_[r][pinned] + "' (" +
+					              kLineageRanks[r].column + "), but its taxonomy row names '" + name_text_[r][have] +
+					              "'");
 					break;
 				}
 			}
 		}
-		if (depth < 2) {
-			if (given_depth > 0) {
-				wiped_rows_.push_back(i);
+		for (size_t r = 1; r < kRanks; r++) {
+			const NameId name = PinName(p, r);
+			if (name == kMissingName) {
+				break;
 			}
-			depth = 0;
-		}
-		depths[i] = depth;
-
-		for (size_t r = 0; r < depth; r++) {
-			const NameId parent = r == 0 ? kMissingName : names_[i * kRanks + r - 1];
-			auto [it, inserted] = name_ids[r].try_emplace(*ranks[r], static_cast<NameId>(name_text_[r].size()));
-			const NameId name = it->second;
-			if (inserted) {
-				if (name == kMissingName) {
-					throw std::invalid_argument("taxonomy: more than " + std::to_string(kMissingName) +
-					                            " distinct names at rank '" + kLineageRanks[r].column + "'");
-				}
-				name_text_[r].push_back(*ranks[r]);
-				// The first parent seen. A name with a second one fails the check below.
-				parent_[r].push_back(parent);
+			if (name >= taxonomy_names[r] || reported[r][name] || parent_[r][name] == PinName(p, r - 1)) {
+				continue;
 			}
-			names_[i * kRanks + r] = name;
+			reported[r][name] = true;
+			std::array<std::string_view, kRanks> in_taxonomy;
+			std::array<std::string_view, kRanks> in_pins;
+			NameId above = name;
+			for (size_t a = r; a-- > 0;) {
+				above = parent_[a + 1][above];
+				in_taxonomy[a] = name_text_[a][above];
+				in_pins[a] = name_text_[a][PinName(p, a)];
+			}
+			conflicts.Add("'" + name_text_[r][name] + "' (" + kLineageRanks[r].column + ") is under different " +
+			              kLineageRanks[r - 1].column + " names in the taxonomy " + BracketedLineage(in_taxonomy, r) +
+			              " and in the pins " + BracketedLineage(in_pins, r));
 		}
 	}
-
-	// Parents are checked over the cleaned lineages, so a placeholder that cleaning removed
-	// cannot conflict.
-	for (const auto &label : FindMultipleParents(rows, &depths)) {
-		const auto &by_parent = label.rows_by_parent;
-		const size_t listed = std::min(by_parent.size(), kMaxListedParents);
-		std::string problem = "'" + *rows[by_parent[0][0]].ranks[label.rank] + "' (" +
-		                      kLineageRanks[label.rank].column + ") is under " + std::to_string(by_parent.size()) +
-		                      " different " + kLineageRanks[label.rank - 1].column + " names:";
-		for (size_t p = 0; p < listed; p++) {
-			// The lineage above the name in the first row under this parent, joined with "; " as
-			// tax2tree writes labels, for reading. (FormatLineage writes lineages for parsing.)
-			const size_t row = by_parent[p][0];
-			std::string lineage;
-			for (size_t r = 0; r < label.rank; r++) {
-				lineage += (r == 0 ? "" : "; ") + std::string(1, kLineageRanks[r].letter) + "__" + *rows[row].ranks[r];
-			}
-			problem += (p == 0 ? " [" : ", [") + lineage + "]";
-		}
-		if (by_parent.size() > listed) {
-			problem += ", and " + std::to_string(by_parent.size() - listed) + " more";
-		}
-		problems.Add(std::move(problem));
-	}
-	problems.ThrowIfAny();
+	conflicts.ThrowIfAny(TaxonomyRelation::kTaxonomyAndPins);
 }
 
 size_t TaxonomyStore::RowCount() const {
@@ -415,21 +558,20 @@ const std::vector<size_t> &TaxonomyStore::WipedRows() const {
 	return wiped_rows_;
 }
 
-// M5b A1 stubs: there are no pins.
 size_t TaxonomyStore::PinCount() const {
-	return 0;
+	return pin_feature_ids_.size();
 }
 
-const std::string &TaxonomyStore::PinFeatureId(size_t) const {
-	throw std::logic_error("TaxonomyStore::PinFeatureId: not implemented");
+const std::string &TaxonomyStore::PinFeatureId(size_t pin) const {
+	return pin_feature_ids_[pin];
 }
 
-NameId TaxonomyStore::PinName(size_t, size_t) const {
-	throw std::logic_error("TaxonomyStore::PinName: not implemented");
+NameId TaxonomyStore::PinName(size_t pin, size_t rank) const {
+	return pin_names_[pin * kRanks + rank];
 }
 
-bool TaxonomyStore::IsPinInformative(size_t) const {
-	throw std::logic_error("TaxonomyStore::IsPinInformative: not implemented");
+bool TaxonomyStore::IsPinInformative(size_t pin) const {
+	return PinName(pin, 0) != kMissingName;
 }
 
 const std::vector<LineageTruncation> &TaxonomyStore::PinTruncations() const {
