@@ -48,7 +48,7 @@ CREATE TABLE oracle AS SELECT * FROM read_csv('data/hmmer/hmmsearch_oracle.tsv.g
 query I
 SELECT count(*) FROM oracle;
 ----
-738
+941
 
 # Two reals within 4 units in the last place of a FLOAT, at a magnitude of at least 1.
 statement ok
@@ -769,6 +769,33 @@ query II
 SELECT (SELECT count(*) FROM as_domtblout('result')), (SELECT count(*) FROM as_tblout('result'));
 ----
 13	13
+
+# --- A DNA search ---
+
+# MADE1, a DNA model, against its seed sequences, each followed by its reverse complement
+# (data/hmmer/README.md): hmmsearch searches only the strand it is given, so each strand is a
+# sequence of its own. MADE1 is a miniature inverted-repeat element, so both strands are reported.
+statement ok
+CREATE VIEW made1_model AS SELECT * FROM models WHERE hmm_name = 'MADE1';
+
+statement ok
+CREATE TABLE made1_seeds AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/MADE1_seeds.fa');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('made1_seeds', 'made1_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-MADE1_seeds', 'default');
+----
+
+query TT
+SELECT * FROM cli_mismatches('result', 'MADE1-MADE1_seeds');
+----
+
+query II
+SELECT (SELECT count(*) FROM as_domtblout('result')), (SELECT count(*) FROM as_tblout('result'));
+----
+203	200
 
 # --- Z: the number of sequences searched ---
 

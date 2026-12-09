@@ -644,6 +644,9 @@ TEST_CASE("HMMER search - each setting gives HMMER's rows for its option", "[hmm
 	for (const auto &filter : filters) {
 		runs.emplace_back(Pair {"Pkinase-globins45", "Pkinase", "globins45"}, filter.first, filter.second);
 	}
+	// A DNA search: MADE1 against its seed sequences, each followed by its
+	// reverse complement, as hmmsearch searches only the strand it is given.
+	runs.emplace_back(Pair {"MADE1-MADE1_seeds", "MADE1", "MADE1_seeds"}, "default", "");
 
 	size_t rows = 0;
 	for (const auto &run : runs) {

@@ -12,13 +12,16 @@
 #                             and with each other character hmmsearch's FASTA reader takes inserted
 #                             after its residue 70: the gap synonyms '.' and '_', '*', '~', and the
 #                             ambiguity codes and rare residues X B Z J U O.
+#   MADE1_seeds.fa            the 100 seed sequences of HMMER's tutorial/MADE1.sto (ext/hmmer),
+#                             without their gaps, each followed by its reverse complement (<name>_rc):
+#                             hmmsearch searches only the strand it is given.
 #   hmmsearch_oracle.tsv.gz   every run's rows from the oracle, at full precision: one row per
 #                             domain of each reported sequence, with the run's pair, name and
 #                             hmmsearch options in front. gzip -n, so the bytes depend only on
 #                             the rows.
 #   hmmsearch_domtblout.tsv.gz, hmmsearch_tblout.tsv.gz
 #                             hmmsearch's --domtblout and --tblout for each pair's default
-#                             run, and for globins4 against residues.fa, without the comment
+#                             run (MADE1's included), and for globins4 against residues.fa, without the comment
 #                             lines (which name paths and the date): each line as hmmsearch
 #                             writes it, with the pair in front. gzip -n.
 #
@@ -26,7 +29,8 @@
 # the parameter stands for. Then, on Pkinase against globins45 (where nothing passes the
 # filters by default), the three filter thresholds and the bias filter, from "loose" (all
 # three thresholds 0.5), with one threshold put back to its default, or the bias filter
-# off. A run hmmsearch refuses (a cutoff the model lacks) has no rows.
+# off. A run hmmsearch refuses (a cutoff the model lacks) has no rows. Last, a DNA search: MADE1
+# against MADE1_seeds.fa, by default.
 set -euo pipefail
 ORACLE=$1
 HMMSEARCH=$2
@@ -34,7 +38,25 @@ D=data/hmmer
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-for m in globins4 fn3 Pkinase; do gzip -dc "$D/$m.hmm.gz" > "$TMP/$m.hmm"; done
+for m in globins4 fn3 Pkinase MADE1; do gzip -dc "$D/$m.hmm.gz" > "$TMP/$m.hmm"; done
+
+# The seeds: each sequence's rows of the alignment, joined in order, without gaps.
+awk '
+	BEGIN { split("A T C G a t c g", p, " "); for (i = 1; i < 8; i += 2) { comp[p[i]] = p[i + 1]; comp[p[i + 1]] = p[i] } }
+	/^#/ || /^\/\// || NF == 0 { next }
+	NF != 2 { print "unexpected line: " $0 > "/dev/stderr"; exit 1 }
+	{ if (!($1 in seq)) order[++n] = $1; seq[$1] = seq[$1] $2 }
+	END {
+		for (k = 1; k <= n; k++) {
+			s = seq[order[k]]; gsub(/[-._~]/, "", s); rc = ""
+			for (i = length(s); i >= 1; i--) {
+				c = substr(s, i, 1)
+				if (!(c in comp)) { print "unexpected residue " c " in " order[k] > "/dev/stderr"; exit 1 }
+				rc = rc comp[c]
+			}
+			print ">" order[k]; print s; print ">" order[k] "_rc"; print rc
+		}
+	}' ext/hmmer/tutorial/MADE1.sto > "$D/MADE1_seeds.fa"
 
 PARAMETERS=(
 	"default|"
@@ -83,6 +105,7 @@ for pair in globins4:globins45 fn3:7LESS_DROME Pkinase:7LESS_DROME; do
 	for p in "${PARAMETERS[@]}"; do run "${pair%%:*}" "${pair#*:}" "${p%%|*}" "${p#*|}"; done
 done
 for p in "${FILTERS[@]}"; do run Pkinase globins45 "${p%%|*}" "${p#*|}"; done
+run MADE1 MADE1_seeds default ""
 
 { printf 'pair\trun\toptions\t%s\n' "$HEADER"; cat "$TMP/rows.tsv"; } | gzip -n -9 > "$D/hmmsearch_oracle.tsv.gz"
 
@@ -100,7 +123,7 @@ awk -v chars='. _ * ~ X B Z J U O' -v labels='dot underscore star tilde X B Z J 
 
 printf 'pair\tline\n' > "$TMP/domtblout.tsv"
 printf 'pair\tline\n' > "$TMP/tblout.tsv"
-for pair in globins4:globins45 fn3:7LESS_DROME Pkinase:7LESS_DROME globins4:residues; do
+for pair in globins4:globins45 fn3:7LESS_DROME Pkinase:7LESS_DROME globins4:residues MADE1:MADE1_seeds; do
 	model=${pair%%:*} targets=${pair#*:}
 	"$HMMSEARCH" --noali -o /dev/null --tblout "$TMP/tbl" --domtblout "$TMP/domtbl" "$TMP/$model.hmm" "$D/$targets.fa"
 	for t in domtbl tbl; do
