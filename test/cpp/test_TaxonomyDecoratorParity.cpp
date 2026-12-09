@@ -75,6 +75,34 @@
 // 18. Binomial correction compares bases exactly, skips a species with no space and includes the
 //     root; tax2tree matches by substring and at the first underscore, raises on a species with no
 //     space, and skips the root. Every species in the fixture has a space, and the root no label.
+//
+// Decorate with pins runs on a fourth fixture, data/tax2tree/pins/, made by the same script: a
+// name-holder above every tip, then tax2tree's stages with a secondary taxonomy, which
+// backfill_from_secondary injects between backfill_names_gap and commonname_promotion, then the
+// third fixture's stages. With CorrectDecoration after it, it must give every internal node
+// tax2tree's label and every tip tax2tree's lineage, numbers aside. Differences 1 to 18 apply there
+// too, and these, which pins bring (DESIGN-tax2tree §6.5); the generator leaves out each pin, or
+// rejects each draw, that hits one, and provenance.txt counts them:
+//
+// 19. Every rank from the domain to the pin's deepest binds, so a pin the path disagrees with at or
+//     above the anchor is not injected; tax2tree injects below the anchor without comparing the
+//     ranks above. The generator compares them as InjectPins does and leaves out such a pin.
+// 20. Pins must be compatible with the taxonomy, and each pinned tip's row with its pin; tax2tree
+//     takes any secondary taxonomy. The fixture's pins are their tips' own lineages, extended to
+//     the species with new names, each under one parent, so all are compatible.
+// 21. Correction judges a label whose deepest name only a pin gives against the hierarchy the
+//     taxonomy and the pins form together; tax2tree skips it. The generator also runs tax2tree's
+//     comparison against that hierarchy, and rejects a draw where the two remove different labels.
+// 22. Injection fills the ranks below the anchor whatever its rank; tax2tree starts at the species,
+//     and skips a path that ends in one. The fixture has no strain, so a pin under a species anchor
+//     has nothing to inject in either.
+// 23. A tip with no labeled ancestor gets its whole pin; tax2tree skips it. The generator leaves
+//     such a pin out.
+// 24. Every other tip below the tip's parent must agree with the names injected; tax2tree compares
+//     only the pinned tips' deepest names. A name-holder above every tip leaves each parent one
+//     tip.
+// 25. After correction each pin is checked (CheckPins); tax2tree checks none. The check changes no
+//     label, so it does not enter the comparison.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -100,6 +128,7 @@ namespace {
 const std::string kDir = "data/tax2tree/assign_names/";
 const std::string kDecorateDir = "data/tax2tree/decorate/";
 const std::string kCorrectDir = "data/tax2tree/correct/";
+const std::string kPinsDir = "data/tax2tree/pins/";
 
 using Rows = std::vector<std::vector<std::string>>;
 
@@ -188,22 +217,19 @@ std::vector<std::string> LineageLines(const TreeIndex &tree, const Rows &tree_ro
 	return out;
 }
 
-// A case's taxonomy store, and the counting index over its tree with each named tip's row.
+// A case's taxonomy store, the counting index over its tree with each named tip's row, and the
+// store row and pin each node carries.
 struct FixtureCase {
 	TaxonomyStore store;
 	CladeCountIndex index;
+	std::vector<std::optional<size_t>> row_of_node;
+	std::vector<std::optional<size_t>> pin_of_node;
 };
 
-FixtureCase LoadCase(const Rows &tree_rows, const Rows &taxonomy_rows) {
-	std::vector<uint32_t> parent(tree_rows.size());
-	for (uint32_t v = 0; v < tree_rows.size(); v++) {
-		const auto &fields = tree_rows[v];
-		REQUIRE(ToIndex(fields[0]) == v);
-		parent[v] = fields[1].empty() ? TreeIndex::NO_PARENT : ToIndex(fields[1]);
-	}
-
+// Rows of a taxonomy table, its case dropped: feature_id, then the eight rank columns.
+std::vector<TaxonomyRow> TaxonomyRows(const Rows &table) {
 	std::vector<TaxonomyRow> rows;
-	for (const auto &fields : taxonomy_rows) {
+	for (const auto &fields : table) {
 		TaxonomyRow taxonomy_row {fields[0], {}};
 		for (size_t r = 0; r < kLineageRanks.size(); r++) {
 			if (!fields[1 + r].empty()) {
@@ -212,13 +238,35 @@ FixtureCase LoadCase(const Rows &tree_rows, const Rows &taxonomy_rows) {
 		}
 		rows.push_back(std::move(taxonomy_row));
 	}
-	TaxonomyStore store(rows);
+	return rows;
+}
+
+// `pin_rows`, when given, are the case's pins, in the taxonomy's form.
+FixtureCase LoadCase(const Rows &tree_rows, const Rows &taxonomy_rows, const Rows *pin_rows = nullptr) {
+	std::vector<uint32_t> parent(tree_rows.size());
+	for (uint32_t v = 0; v < tree_rows.size(); v++) {
+		const auto &fields = tree_rows[v];
+		REQUIRE(ToIndex(fields[0]) == v);
+		parent[v] = fields[1].empty() ? TreeIndex::NO_PARENT : ToIndex(fields[1]);
+	}
+
+	TaxonomyStore store(TaxonomyRows(taxonomy_rows), DefaultBadNameTokens(),
+	                    pin_rows ? TaxonomyRows(*pin_rows) : std::vector<TaxonomyRow> {});
+	std::map<std::string, size_t> pin_of_id;
+	for (size_t pin = 0; pin < store.PinCount(); pin++) {
+		pin_of_id.emplace(store.PinFeatureId(pin), pin);
+	}
 	std::vector<std::optional<size_t>> row_of_node(tree_rows.size());
-	size_t rows_on_tips = 0;
+	std::vector<std::optional<size_t>> pin_of_node(tree_rows.size());
+	size_t rows_on_tips = 0, pins_on_tips = 0;
 	for (uint32_t v = 0; v < tree_rows.size(); v++) {
 		if (!tree_rows[v][2].empty()) {
 			row_of_node[v] = store.FindRow(tree_rows[v][2]);
 			rows_on_tips += row_of_node[v].has_value();
+			if (const auto pin = pin_of_id.find(tree_rows[v][2]); pin != pin_of_id.end()) {
+				pin_of_node[v] = pin->second;
+				pins_on_tips++;
+			}
 		}
 	}
 	// Every taxonomy row is a tip's, and cleaning keeps every lineage whole (difference 3).
@@ -229,8 +277,12 @@ FixtureCase LoadCase(const Rows &tree_rows, const Rows &taxonomy_rows) {
 	for (size_t row = 0; row < store.RowCount(); row++) {
 		REQUIRE(store.IsInformative(row));
 	}
+	// Likewise every pin is a tip's, and cleaning keeps every pin whole.
+	REQUIRE(pins_on_tips == store.PinCount());
+	REQUIRE(store.PinTruncations().empty());
+	REQUIRE(store.WipedPins().empty());
 	CladeCountIndex index(TreeIndex::Build(parent, std::vector<double>(parent.size(), 1.0)), store, row_of_node);
-	return {std::move(store), std::move(index)};
+	return {std::move(store), std::move(index), std::move(row_of_node), std::move(pin_of_node)};
 }
 
 } // namespace
@@ -342,6 +394,67 @@ TEST_CASE("Decorate and EmitLineages match tax2tree on the committed fixture", "
 	CHECK(lineages_compared > 500);
 }
 
+namespace {
+// Each edge's length from a tree table's branch_length column; the root's is empty.
+std::vector<std::optional<double>> LengthsOf(const Rows &tree_rows) {
+	std::vector<std::optional<double>> lengths(tree_rows.size());
+	for (uint32_t v = 0; v < tree_rows.size(); v++) {
+		if (!tree_rows[v][3].empty()) {
+			lengths[v] = std::stod(tree_rows[v][3]);
+		}
+	}
+	return lengths;
+}
+
+// What the comparisons of CorrectDecoration's results with a fixture covered.
+struct CorrectedCounts {
+	size_t labels = 0, lineages = 0, numbers = 0, recovered = 0, removed = 0, rewritten = 0;
+};
+
+// Checks a case's CorrectDecoration result against the fixture: the names it numbered, then the
+// labels and every tip's lineage with those numbers taken off (difference 15). `numbered` is the
+// case's rows of numbered.tsv.gz, or nullptr when tax2tree numbered nothing in it.
+void CheckCorrected(const CorrectedDecoration &corrected, const TreeIndex &tree, const Rows &tree_rows,
+                    const Rows &labels, const Rows &lineages, const Rows *numbered, CorrectedCounts &counts) {
+	const uint32_t n = static_cast<uint32_t>(tree_rows.size());
+	REQUIRE(corrected.labels.size() == n);
+	counts.recovered += corrected.recovered.size();
+	counts.removed += corrected.removals.size();
+	counts.rewritten += corrected.binomials.size();
+
+	// Each numbered name back as it was (difference 15), and the numbered names as the expected
+	// file lists them, by node, then rank.
+	auto unnumbered = corrected.labels;
+	std::vector<std::string> observed_numbered;
+	for (const auto &numbering : corrected.numbered) {
+		for (auto &part : unnumbered[numbering.node]) {
+			if (part.rank == numbering.rank) {
+				CHECK(part.name == numbering.name + "_" + std::to_string(numbering.number));
+				part.name = numbering.name;
+			}
+		}
+		observed_numbered.push_back(Line(numbering.node, numbering.rank, numbering.name));
+	}
+	const auto expected_numbered = numbered ? Joined(*numbered) : std::vector<std::string> {};
+	CHECK(observed_numbered == expected_numbered);
+	counts.numbers += expected_numbered.size();
+
+	std::vector<std::string> observed_labels;
+	for (uint32_t v = 0; v < n; v++) {
+		if (!unnumbered[v].empty()) {
+			observed_labels.push_back(std::to_string(v) + "\t" + test::PartText(unnumbered[v]));
+		}
+	}
+	const auto expected_labels = Joined(labels);
+	CHECK(observed_labels == expected_labels);
+	counts.labels += expected_labels.size();
+
+	const auto expected_lineages = Joined(lineages);
+	CHECK(LineageLines(tree, tree_rows, unnumbered) == expected_lineages);
+	counts.lineages += expected_lineages.size();
+}
+} // namespace
+
 TEST_CASE("CorrectDecoration matches tax2tree on the committed fixture", "[taxonomy_decorator]") {
 	const auto cases = ReadTsvGz(kCorrectDir + "cases.tsv.gz");
 	REQUIRE(cases.size() == 21);
@@ -354,8 +467,7 @@ TEST_CASE("CorrectDecoration matches tax2tree on the committed fixture", "[taxon
 	for (const auto *table : {&trees, &taxonomies, &labels, &lineages}) {
 		REQUIRE(table->size() == cases.size());
 	}
-	size_t labels_compared = 0, lineages_compared = 0, numbers_compared = 0;
-	size_t recovered = 0, removed = 0, rewritten = 0;
+	CorrectedCounts counts;
 	bool hand_built = false;
 	for (const auto &row : cases) {
 		REQUIRE(row.size() == 2);
@@ -369,63 +481,87 @@ TEST_CASE("CorrectDecoration matches tax2tree on the committed fixture", "[taxon
 		REQUIRE(lineages.count(name) == 1);
 
 		const auto &tree_rows = trees.at(name);
-		const uint32_t n = static_cast<uint32_t>(tree_rows.size());
 		const auto fixture = LoadCase(tree_rows, taxonomies.at(name));
 		const TaxonomyStore &store = fixture.store;
 		const CladeCountIndex &index = fixture.index;
-		std::vector<std::optional<double>> lengths(n);
-		for (uint32_t v = 0; v < n; v++) {
-			if (!tree_rows[v][3].empty()) {
-				lengths[v] = std::stod(tree_rows[v][3]);
-			}
-		}
 
 		const auto decorated = Decorate(index, store, min_count);
 		// No case hits an inversion (difference 7).
 		CHECK(decorated.inverted.empty());
-		const auto corrected = CorrectDecoration(decorated.labels, store, index.Tree(), {true, true, true}, lengths);
-		REQUIRE(corrected.labels.size() == n);
-		recovered += corrected.recovered.size();
-		removed += corrected.removals.size();
-		rewritten += corrected.binomials.size();
-
-		// Each numbered name back as it was (difference 15), and the numbered names as the expected
-		// file lists them, by node, then rank.
-		auto unnumbered = corrected.labels;
-		std::vector<std::string> observed_numbered;
-		for (const auto &numbering : corrected.numbered) {
-			for (auto &part : unnumbered[numbering.node]) {
-				if (part.rank == numbering.rank) {
-					CHECK(part.name == numbering.name + "_" + std::to_string(numbering.number));
-					part.name = numbering.name;
-				}
-			}
-			observed_numbered.push_back(Line(numbering.node, numbering.rank, numbering.name));
-		}
-		const auto expected_numbered = numbered.count(name) ? Joined(numbered.at(name)) : std::vector<std::string> {};
-		CHECK(observed_numbered == expected_numbered);
-		numbers_compared += expected_numbered.size();
-
-		std::vector<std::string> observed_labels;
-		for (uint32_t v = 0; v < n; v++) {
-			if (!unnumbered[v].empty()) {
-				observed_labels.push_back(std::to_string(v) + "\t" + test::PartText(unnumbered[v]));
-			}
-		}
-		const auto expected_labels = Joined(labels.at(name));
-		CHECK(observed_labels == expected_labels);
-		labels_compared += expected_labels.size();
-
-		const auto expected_lineages = Joined(lineages.at(name));
-		CHECK(LineageLines(index.Tree(), tree_rows, unnumbered) == expected_lineages);
-		lineages_compared += expected_lineages.size();
+		const auto corrected =
+		    CorrectDecoration(decorated.labels, store, index.Tree(), {true, true, true}, LengthsOf(tree_rows));
+		CheckCorrected(corrected, index.Tree(), tree_rows, labels.at(name), lineages.at(name),
+		               numbered.count(name) ? &numbered.at(name) : nullptr, counts);
 	}
 	// The fixture must exercise every stage, or agreement shows little.
 	CHECK(hand_built);
-	CHECK(labels_compared > 150);
-	CHECK(lineages_compared > 1000);
-	CHECK(numbers_compared > 50);
-	CHECK(recovered > 0);
-	CHECK(removed > 0);
-	CHECK(rewritten > 0);
+	CHECK(counts.labels > 150);
+	CHECK(counts.lineages > 1000);
+	CHECK(counts.numbers > 50);
+	CHECK(counts.recovered > 0);
+	CHECK(counts.removed > 0);
+	CHECK(counts.rewritten > 0);
+}
+
+TEST_CASE("Decorate with pins, then CorrectDecoration, match tax2tree on the committed fixture",
+          "[taxonomy_decorator]") {
+	const auto cases = ReadTsvGz(kPinsDir + "cases.tsv.gz");
+	REQUIRE(cases.size() == 21);
+	const auto trees = ByCase(ReadTsvGz(kPinsDir + "trees.tsv.gz"), 5);
+	const auto taxonomies = ByCase(ReadTsvGz(kPinsDir + "taxonomy.tsv.gz"), 2 + kLineageRanks.size());
+	const auto pins = ByCase(ReadTsvGz(kPinsDir + "pins.tsv.gz"), 2 + kLineageRanks.size());
+	const auto labels = ByCase(ReadTsvGz(kPinsDir + "expected_labels.tsv.gz"), 3);
+	const auto lineages = ByCase(ReadTsvGz(kPinsDir + "expected_lineages.tsv.gz"), 2 + kLineageRanks.size());
+	// A case tax2tree numbered nothing in has no rows here.
+	const auto numbered = ByCase(ReadTsvGz(kPinsDir + "numbered.tsv.gz"), 4);
+	for (const auto *table : {&trees, &taxonomies, &pins, &labels, &lineages}) {
+		REQUIRE(table->size() == cases.size());
+	}
+	CorrectedCounts counts;
+	size_t pinned = 0, injected = 0;
+	bool hand_built = false;
+	for (const auto &row : cases) {
+		REQUIRE(row.size() == 2);
+		const std::string &name = row[0];
+		const uint32_t min_count = ToIndex(row[1]);
+		INFO(name << ", min_count " << min_count);
+		hand_built = hand_built || name == "gtdb";
+		REQUIRE(trees.count(name) == 1);
+		REQUIRE(taxonomies.count(name) == 1);
+		REQUIRE(pins.count(name) == 1);
+		REQUIRE(labels.count(name) == 1);
+		REQUIRE(lineages.count(name) == 1);
+
+		const auto &tree_rows = trees.at(name);
+		const auto fixture = LoadCase(tree_rows, taxonomies.at(name), &pins.at(name));
+		const TaxonomyStore &store = fixture.store;
+		const CladeCountIndex &index = fixture.index;
+
+		const auto decorated = Decorate(index, store, min_count, fixture.row_of_node, fixture.pin_of_node);
+		// No case hits an inversion (difference 7).
+		CHECK(decorated.inverted.empty());
+		// The generator kept only pins tax2tree and InjectPins treat alike, so every pin is
+		// injected or already held (differences 19 and 23); a name-holder above every tip keeps any
+		// other tip from its parent (difference 24).
+		REQUIRE(decorated.pins.size() == store.PinCount());
+		for (const auto &pin : decorated.pins) {
+			CHECK((pin.outcome == PinInjectionOutcome::kInjected || pin.outcome == PinInjectionOutcome::kAlreadyHeld));
+			injected += pin.outcome == PinInjectionOutcome::kInjected;
+		}
+		pinned += store.PinCount();
+		const auto corrected =
+		    CorrectDecoration(decorated.labels, store, index.Tree(), {true, true, true}, LengthsOf(tree_rows));
+		CheckCorrected(corrected, index.Tree(), tree_rows, labels.at(name), lineages.at(name),
+		               numbered.count(name) ? &numbered.at(name) : nullptr, counts);
+	}
+	// The fixture must inject pins, and exercise the stages after, or agreement shows little.
+	CHECK(hand_built);
+	CHECK(pinned > 150);
+	CHECK(injected > 100);
+	CHECK(counts.labels > 300);
+	CHECK(counts.lineages > 1000);
+	CHECK(counts.numbers > 50);
+	CHECK(counts.recovered > 0);
+	CHECK(counts.removed > 0);
+	CHECK(counts.rewritten > 0);
 }

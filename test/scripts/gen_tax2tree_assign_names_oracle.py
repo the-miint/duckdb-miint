@@ -101,6 +101,24 @@ Outputs, under data/tax2tree/correct/, in the same form:
   provenance.txt            the versions, what each stage did, the draws rejected by the
                             difference each hit, and the command
 
+A fourth fixture, for decoration with pins (Decorate, which runs InjectPins, then
+CorrectDecoration; test/cpp/test_TaxonomyDecoratorParity.cpp again), draws its random cases as the
+third does, splices a name-holder above every tip as tax2tree's --add-nameholder does, and pins
+about a third of the tips with a lineage to that lineage, extended to the species with new names
+(extend_pin). It runs tax2tree's stages as `t2t decorate --secondary-taxonomy` does: the fold,
+set_preliminary_name_and_rank, make_consensus_tree, backfill_names_gap, backfill_from_secondary,
+commonname_promotion, then the third fixture's stages. A pin that hits a difference at injection
+(screen_pin) is left out before tax2tree runs; a draw that hits another, or keeps no pin, is drawn
+again; provenance.txt counts both. The script stops when tax2tree injects other names than
+InjectPins would. The hand-built case pins a species the taxonomy lacks, which promotion moves up,
+and must leave no pin out.
+
+Outputs, under data/tax2tree/pins/, the tables of data/tax2tree/correct/, with trees.tsv.gz holding
+the name-holders, and:
+  pins.tsv.gz               case, feature_id, then the eight rank columns: the pins kept
+  provenance.txt            the versions, what each stage did, the pins left out and the draws
+                            rejected by the difference each hit, and the command
+
 Usage, from the repository root:
   conda run -n miint-beta-oracle python -I test/scripts/gen_tax2tree_assign_names_oracle.py \\
       --tax2tree PATH_TO_TAX2TREE_CHECKOUT
@@ -122,6 +140,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUTDIR = os.path.normpath(os.path.join(HERE, "..", "..", "data", "tax2tree", "assign_names"))
 DECORATE_OUTDIR = os.path.normpath(os.path.join(HERE, "..", "..", "data", "tax2tree", "decorate"))
 CORRECT_OUTDIR = os.path.normpath(os.path.join(HERE, "..", "..", "data", "tax2tree", "correct"))
+PINS_OUTDIR = os.path.normpath(os.path.join(HERE, "..", "..", "data", "tax2tree", "pins"))
 SEED = 20261117
 N_CASES = 20
 # Random cases in the decoration fixture: the assign_names cases that keep clear of every difference, then
@@ -129,6 +148,8 @@ N_CASES = 20
 N_DECORATE = 20
 # Random cases in the correction fixture; the hand-built case comes on top.
 N_CORRECT = 20
+# Random cases in the pins fixture; the hand-built case comes on top.
+N_PINS = 20
 MAX_ATTEMPTS = 1000
 RANK_LETTERS = "dpcofgs"
 COLUMNS = ["domain", "phylum", "class", "order", "family", "genus", "species", "strain"]
@@ -394,6 +415,13 @@ def run_decorate(nl, tree, tipname_map):
     tax2tree writes an empty "x__"), the differences from miint the case hits (empty for a case
     the fixture can use), and counts of what the case exercises.
     """
+    differences = run_backfill(nl, tree, tipname_map)
+    return run_promote(nl, tree, differences)
+
+
+def run_backfill(nl, tree, tipname_map):
+    """The first of run_decorate's stages: set_preliminary_name_and_rank, make_consensus_tree,
+    backfill_names_gap. Returns the differences from miint they hit, as a set, for run_promote."""
     differences = set()
     inverted_below_domain = False
     nl.set_preliminary_name_and_rank(tree)
@@ -418,6 +446,13 @@ def run_decorate(nl, tree, tipname_map):
         nl.backfill_names_gap(tree, lookup)
     if bool(printed.getvalue()) != inverted_below_domain:
         raise RuntimeError("tax2tree's report of inverted nodes disagrees with the generator's")
+    return differences
+
+
+def run_promote(nl, tree, differences):
+    """The rest of run_decorate's stages, after run_backfill and, in the pins fixture, the secondary
+    backfill: commonname_promotion, pull_consensus_strings. Returns what run_decorate returns, the
+    differences added to those given."""
     backfilled = {node.idx: len(node.BackFillNames) for node in tree.non_tips(include_self=True)}
 
     merges = 0
@@ -586,10 +621,12 @@ def miint_binomial(genus, species):
     return f"{genus} {epithet}" if poly_base(genus_part) == poly_base(genus) else species
 
 
-def run_correct(nl, tree, tipname_map):
+def run_correct(nl, tree, tipname_map, pin_map=None):
     """tax2tree's stages after promotion, unchanged and in `t2t decorate` order, recovery on:
     recover_from_polyphyletic_sibling, correct_decorated, make_names_unique,
-    correct_species_binomial, pull_consensus_strings.
+    correct_species_binomial, pull_consensus_strings. `pin_map`, the pins' consensus map in the pins
+    fixture, adds their names to those the suffix patterns must read alike (difference 13), and
+    its hierarchy to the one a label is judged against (difference 21).
 
     Returns each internal node's final label by index and each tip's names by tip name, both with
     make_names_unique's numbers taken off; the (index, rank, name) it numbered, the name as the
@@ -599,7 +636,8 @@ def run_correct(nl, tree, tipname_map):
     if tree.name:
         return (None, None, None, ["10. a labeled root (miint compares rank by rank and corrects the root)"], stats)
     differences = set()
-    names = {(r, part[3:]) for lineage in tipname_map.values() for r, part in enumerate(lineage) if part and part[3:]}
+    all_lineages = [*tipname_map.values(), *(pin_map or {}).values()]
+    names = {(r, part[3:]) for lineage in all_lineages for r, part in enumerate(lineage) if part and part[3:]}
     if not all(parsed_alike(nl, r, name) for r, name in names):
         differences.add("13. a name the suffix patterns read otherwise (miint parses one suffix, at the end)")
     nodes = {node.idx: node for node in tree.non_tips(include_self=True)}
@@ -614,6 +652,14 @@ def run_correct(nl, tree, tipname_map):
 
     contree, _ = nl.make_consensus_tree(tipname_map.values())
     in_preorder = removals_in_preorder(nl, tree, contree)
+    if pin_map:
+        # tax2tree skips a label whose deepest name its taxonomy lacks; miint judges it against the
+        # hierarchy the taxonomy and the pins form.
+        combined, _ = nl.make_consensus_tree(all_lineages)
+        if removals_in_preorder(nl, tree, combined) != in_preorder:
+            differences.add(
+                "21. a label whose deepest name only a pin gives (miint judges it against the taxonomy and the pins)"
+            )
     nl.correct_decorated(tree, contree)
     corrected = labels()
     removed = set(recovered) - set(corrected)
@@ -842,9 +888,9 @@ CORRECT_TREE = (
 )
 
 
-def correct_case():
+def correct_case(tree=CORRECT_TREE, lineages=CORRECT_LINEAGES):
     """The hand-built correction case as draw_case gives a random one, numbered in preorder, plus its
-    tip names and lengths."""
+    tip names and lengths; or another hand-built tree in its form."""
     tree_rows, lineage_of, names, lengths, post = [], {}, {}, {}, []
 
     def visit(node, parent):
@@ -857,14 +903,223 @@ def correct_case():
             _, genome, key = node
             names[idx] = genome
             if key is not None:
-                lineage_of[idx] = CORRECT_LINEAGES[key]
+                lineage_of[idx] = lineages[key]
         else:
             for child in node[1]:
                 visit(child, idx)
         post.append(idx)
 
-    visit(CORRECT_TREE, None)
+    visit(tree, None)
     return tree_rows, lineage_of, names, lengths, post
+
+
+def postorder_of(tree_rows):
+    """The indices of a tree given as (index, parent index, is_tip) rows in postorder, each node's
+    children by ascending index, as build_skbio_tree appends them."""
+    children = {}
+    root = None
+    for idx, parent, _ in sorted(tree_rows):
+        if parent is None:
+            root = idx
+        else:
+            children.setdefault(parent, []).append(idx)
+    order = []
+    stack = [(root, False)]
+    while stack:
+        v, expanded = stack.pop()
+        if expanded:
+            order.append(v)
+            continue
+        stack.append((v, True))
+        for child in reversed(children.get(v, [])):
+            stack.append((child, False))
+    return order
+
+
+def splice_holders(tree_rows, lineage_of, names, lengths):
+    """The tree with a name-holder above every tip, as tax2tree's --add-nameholder makes one: a node
+    whose edge has length 0, the tip below it keeping its name and edge. The holder takes the tip's
+    index, so siblings keep their order, and the tip a new one after every node. Returns the tree
+    rows, lineages, tip names (each tip's name as before) and lengths, by the new indices, and the
+    postorder."""
+    moved = {}
+    for idx, _, is_tip in sorted(tree_rows):
+        if is_tip:
+            moved[idx] = len(tree_rows) + len(moved)
+    rows = [(idx, parent, False) for idx, parent, _ in tree_rows]
+    new_lengths = {idx: 0.0 if idx in moved else length for idx, length in lengths.items()}
+    new_names = {}
+    for old, new in moved.items():
+        rows.append((new, old, True))
+        new_lengths[new] = lengths[old]
+        new_names[new] = tip_name(names, old)
+    new_lineages = {moved[idx]: lineage for idx, lineage in lineage_of.items()}
+    rows.sort()
+    return rows, new_lineages, new_names, new_lengths, postorder_of(rows)
+
+
+# The share of the tips with a lineage that a random case pins, before screening.
+PIN_RATE = 0.3
+
+
+def extend_pin(lineage, extensions):
+    """A tip's lineage as a pin, extended to the species: each rank it lacks takes the one child
+    the pins give its parent, <side><rank>p<j> for the j-th parent at that rank to need one, and a
+    species a binomial of its genus, "<genus> p<j>". `extensions` maps (rank, parent) to that child,
+    shared by a case's pins. Every name a pin adds is new and has one parent, so the pins are
+    compatible with the taxonomy and with each other (difference 20). tax2tree's secondary taxonomy
+    must reach the species: it reads each tip's secondary parent as its deepest name."""
+    pin = list(lineage)
+    for r in range(1, len(RANK_LETTERS)):
+        if pin[r] is None:
+            key = (r, pin[r - 1])
+            if key not in extensions:
+                j = sum(1 for rank, _ in extensions if rank == r)
+                extensions[key] = f"{pin[5]} p{j}" if r == 6 else f"{pin[0][0]}{r}p{j}"
+            pin[r] = extensions[key]
+    return pin
+
+
+def holds_pinned(rank, name, pinned):
+    """HoldsPinnedName on bare names: equal, or the pinned name with a letters suffix; a species
+    compares its genus part so and the rest of its name exactly."""
+
+    def holds(n, p):
+        return n == p or poly_base(n) == p
+
+    if rank != 6:
+        return holds(name, pinned)
+    genus, _, rest = name.partition(" ")
+    pinned_genus, _, pinned_rest = pinned.partition(" ")
+    return holds(genus, pinned_genus) and rest == pinned_rest
+
+
+def screen_pin(tip, pin):
+    """The difference from miint a pin hits at injection, InjectPins against tax2tree's
+    backfill_from_secondary, or None; and the anchor. Reads the labels backfill_names_gap left on
+    the tip's ancestors. With a name-holder above every tip, the parent's other tips (difference 24)
+    never come into it, and with no strain in the fixture, neither does a species anchor (difference
+    22): there both inject nothing."""
+    held = {}
+    nearest = None
+    for a in tip.ancestors():
+        for part in a.BackFillNames:
+            # Walking up, a shallower holder of a rank overwrites a deeper one, as EmitLineages
+            # reads.
+            held[RANK_LETTERS.index(part[0])] = part[3:]
+        if a.BackFillNames and nearest is None:
+            nearest = RANK_LETTERS.index(a.BackFillNames[-1][0])
+    if nearest is None:
+        return "23. a pinned tip with no labeled ancestor (miint injects the whole pin)", None
+    # tax2tree anchors on its nearest labeled ancestor's deepest name, miint on the deepest name on
+    # the path; only inverted ranks (difference 7), which the draws keep clear of, part the two.
+    if nearest != max(held):
+        raise RuntimeError(f"{tip.name}: the nearest labeled ancestor is not the deepest on the path")
+    for r in range(nearest + 1):
+        if r not in held or not holds_pinned(r, held[r], pin[r]):
+            return "19. a pin its path disagrees with (miint does not inject it)", nearest
+    return None, nearest
+
+
+def run_pins(nl, skbio, tree_rows, lineage_of, names, lengths, postorder, min_count, draw_pins):
+    """tax2tree's stages, unchanged and in `t2t decorate` order, with a secondary taxonomy: the fold
+    (run_tax2tree), set_preliminary_name_and_rank, make_consensus_tree, backfill_names_gap,
+    backfill_from_secondary, then run_promote's and run_correct's stages, recovery on.
+
+    `draw_pins` gives the candidate pins, by tip index, once backfill_names_gap has run; each is
+    screened (screen_pin), and those that hit a difference are left out. Returns the final labels,
+    lineages and numbered names as run_correct does, the pins kept, the differences the case hits
+    (empty for a case the fixture can use), the pins left out by the difference each hit, and
+    counts of what the case exercises."""
+    left_out = {}
+    tax2tree_names, _, tree, tipname_map = run_tax2tree(nl, tree_rows, lineage_of, postorder, min_count, names, lengths)
+    if tax2tree_names is None:
+        return None, None, None, None, ["1. equal F1 from different counts"], left_out, None
+    differences = run_backfill(nl, tree, tipname_map)
+    if differences:
+        return None, None, None, None, sorted(differences), left_out, None
+
+    tips = {node.name: node for node in tree.tips()}
+    pins = {}
+    anchors = {}
+    for idx, pin in sorted(draw_pins().items()):
+        difference, anchor = screen_pin(tips[tip_name(names, idx)], pin)
+        if difference:
+            left_out[difference] = left_out.get(difference, 0) + 1
+        else:
+            pins[idx] = pin
+            anchors[idx] = anchor
+    if not pins:
+        return None, None, None, None, ["no pin kept"], left_out, None
+
+    # The secondary taxonomy as `t2t decorate --secondary-taxonomy` builds it.
+    pin_map = nl.load_consensus_map(consensus_lines(pins, names), False)
+    secondary = skbio.TreeNode.from_taxonomy(list(pin_map.items()))
+    for node in secondary.non_tips(include_self=False):
+        node.Rank = nl.RANK_ORDER.index(node.name[0])
+    before = {node.idx: list(node.BackFillNames) for node in tree.non_tips(include_self=True)}
+    nl.backfill_from_secondary(tree, secondary)
+    # tax2tree must have put on each pinned tip's holder the pin's names below the anchor, as
+    # InjectPins does, and changed nothing else.
+    expected = dict(before)
+    taxonomy_names = {part for lineage in tipname_map.values() for part in lineage}
+    injected = {}
+    for idx, pin in pins.items():
+        holder = tips[tip_name(names, idx)].parent.idx
+        added = [f"{RANK_LETTERS[r]}__{pin[r]}" for r in range(anchors[idx] + 1, len(RANK_LETTERS))]
+        expected[holder] = before[holder] + added
+        if added:
+            injected[holder] = added
+    after = {node.idx: list(node.BackFillNames) for node in tree.non_tips(include_self=True)}
+    if after != expected:
+        raise RuntimeError("backfill_from_secondary injected other names than InjectPins would")
+
+    _, _, differences, _ = run_promote(nl, tree, set())
+    if differences:
+        return None, None, None, None, differences, left_out, None
+    nodes = {node.idx: node for node in tree.non_tips(include_self=True)}
+    moved_up = sum(1 for holder, added in injected.items() if not set(added) <= set(nodes[holder].BackFillNames))
+    labels, lineages, numbered, differences, stats = run_correct(nl, tree, tipname_map, pin_map)
+    stats.update(
+        {
+            "pins": len(pins),
+            "injections": len(injected),
+            "names injected": sum(len(added) for added in injected.values()),
+            "pin-only names injected": sum(
+                1 for added in injected.values() for part in added if part not in taxonomy_names
+            ),
+            "injected names promoted": moved_up,
+        }
+    )
+    return labels, lineages, numbered, pins, differences, left_out, stats
+
+
+# The hand-built pins case: the hand-built correction tree, with a name-holder above every tip, and
+# a clade of two Bacillus genomes whose taxonomy stops at the genus. They are pinned to Bacillus
+# pumilus, a species the taxonomy lacks: tax2tree puts it on each genome's holder, below the genus
+# Bacillaceae's node holds, and promotion moves it up to their clade. Correction judges that label,
+# whose deepest name only the pins give (difference 21); it agrees. A B. subtilis genome and an
+# archaeal one are pinned to their own lineages, which their paths already hold.
+PINS_LINEAGES = {**CORRECT_LINEAGES, "pumilus": [*CORRECT_BACILLALES, "Bacillaceae", "Bacillus", None]}
+PINS = {
+    "G900000001": CORRECT_LINEAGES["subtilis"],
+    "G900000030": [*PINS_LINEAGES["pumilus"][:6], "Bacillus pumilus"],
+    "G900000031": [*PINS_LINEAGES["pumilus"][:6], "Bacillus pumilus"],
+    "G900000025": CORRECT_LINEAGES["smithii"],
+}
+
+
+def pins_tree():
+    """The hand-built correction tree with the pumilus clade in Bacillaceae's."""
+    bacteria = CORRECT_TREE[1][0]
+    bacillota = bacteria[1][0]
+    bacillales = bacillota[1][0]
+    bacillaceae = bacillales[1][0]
+    bacillaceae = (bacillaceae[0], [*bacillaceae[1], (0.02, correct_tips("pumilus", 30, 2))])
+    bacillales = (bacillales[0], [bacillaceae, *bacillales[1][1:]])
+    bacillota = (bacillota[0], [bacillales, *bacillota[1][1:]])
+    bacteria = (bacteria[0], [bacillota, *bacteria[1][1:]])
+    return (CORRECT_TREE[0], [bacteria, *CORRECT_TREE[1][1:]])
 
 
 # The golden case: Greengenes-shaped, with GTDB-style names and genome ids. Two domains, so the
@@ -1091,6 +1346,7 @@ def main():
 
     write_decorate_fixture(nl, skbio, numpy, tax2tree, decorated)
     write_correct_fixture(nl, skbio, numpy, tax2tree)
+    write_pins_fixture(nl, skbio, numpy, tax2tree)
 
 
 def write_decorate_fixture(nl, skbio, numpy, tax2tree, decorated):
@@ -1206,6 +1462,55 @@ def write_decorate_fixture(nl, skbio, numpy, tax2tree, decorated):
             )
 
 
+def write_corrected_tables(outdir, kept):
+    """The tables the correction and pins fixtures share, from their kept cases, each
+    (name, min_count, tree_rows, lineage_of, names, lengths, labels, lineages, numbered, stats, ...)."""
+    os.makedirs(outdir, exist_ok=True)
+    write_tsv_gz(os.path.join(outdir, "cases.tsv.gz"), ["case", "min_count"], [(c[0], c[1]) for c in kept])
+    write_tsv_gz(
+        os.path.join(outdir, "trees.tsv.gz"),
+        ["case", "node_index", "parent_index", "name", "branch_length"],
+        [
+            (name, idx, parent, tip_name(names, idx) if is_tip else None, lengths.get(idx))
+            for name, _, tree_rows, _, names, lengths, *_ in kept
+            for idx, parent, is_tip in tree_rows
+        ],
+    )
+    write_tsv_gz(
+        os.path.join(outdir, "taxonomy.tsv.gz"),
+        ["case", "feature_id", *COLUMNS],
+        [
+            (name, tip_name(names, idx), *lineage_of[idx], None)
+            for name, _, _, lineage_of, names, *_ in kept
+            for idx in sorted(lineage_of)
+        ],
+    )
+    write_tsv_gz(
+        os.path.join(outdir, "expected_labels.tsv.gz"),
+        ["case", "node_index", "label"],
+        [(name, idx, labels[idx]) for name, _, _, _, _, _, labels, *_ in kept for idx in sorted(labels)],
+    )
+    write_tsv_gz(
+        os.path.join(outdir, "expected_lineages.tsv.gz"),
+        ["case", "feature_id", *COLUMNS],
+        [
+            (name, tip_name(names, idx), *lineages[tip_name(names, idx)], None)
+            for name, _, tree_rows, _, names, _, _, lineages, *_ in kept
+            for idx, _, is_tip in tree_rows
+            if is_tip
+        ],
+    )
+    write_tsv_gz(
+        os.path.join(outdir, "numbered.tsv.gz"),
+        ["case", "node_index", "rank", "name"],
+        [
+            (name, idx, COLUMNS[rank], text)
+            for name, *_, numbered, _ in [c[:10] for c in kept]
+            for idx, rank, text in numbered
+        ],
+    )
+
+
 def write_correct_fixture(nl, skbio, numpy, tax2tree):
     """The correction fixture: N_CORRECT random cases drawn under their own names (cor00, ...),
     each the first draw that hits no difference from miint, and the hand-built case."""
@@ -1254,46 +1559,7 @@ def write_correct_fixture(nl, skbio, numpy, tax2tree):
         for what, count in stats.items():
             totals[what] = totals.get(what, 0) + count
 
-    os.makedirs(CORRECT_OUTDIR, exist_ok=True)
-    write_tsv_gz(os.path.join(CORRECT_OUTDIR, "cases.tsv.gz"), ["case", "min_count"], [(c[0], c[1]) for c in kept])
-    write_tsv_gz(
-        os.path.join(CORRECT_OUTDIR, "trees.tsv.gz"),
-        ["case", "node_index", "parent_index", "name", "branch_length"],
-        [
-            (name, idx, parent, tip_name(names, idx) if is_tip else None, lengths.get(idx))
-            for name, _, tree_rows, _, names, lengths, *_ in kept
-            for idx, parent, is_tip in tree_rows
-        ],
-    )
-    write_tsv_gz(
-        os.path.join(CORRECT_OUTDIR, "taxonomy.tsv.gz"),
-        ["case", "feature_id", *COLUMNS],
-        [
-            (name, tip_name(names, idx), *lineage_of[idx], None)
-            for name, _, _, lineage_of, names, *_ in kept
-            for idx in sorted(lineage_of)
-        ],
-    )
-    write_tsv_gz(
-        os.path.join(CORRECT_OUTDIR, "expected_labels.tsv.gz"),
-        ["case", "node_index", "label"],
-        [(name, idx, labels[idx]) for name, _, _, _, _, _, labels, *_ in kept for idx in sorted(labels)],
-    )
-    write_tsv_gz(
-        os.path.join(CORRECT_OUTDIR, "expected_lineages.tsv.gz"),
-        ["case", "feature_id", *COLUMNS],
-        [
-            (name, tip_name(names, idx), *lineages[tip_name(names, idx)], None)
-            for name, _, tree_rows, _, names, _, _, lineages, *_ in kept
-            for idx, _, is_tip in tree_rows
-            if is_tip
-        ],
-    )
-    write_tsv_gz(
-        os.path.join(CORRECT_OUTDIR, "numbered.tsv.gz"),
-        ["case", "node_index", "rank", "name"],
-        [(name, idx, COLUMNS[rank], text) for name, *_, numbered, _ in kept for idx, rank, text in numbered],
-    )
+    write_corrected_tables(CORRECT_OUTDIR, kept)
 
     with open(os.path.join(CORRECT_OUTDIR, "provenance.txt"), "w", newline="\n") as f:
         f.write("Generated by test/scripts/gen_tax2tree_assign_names_oracle.py.\n")
@@ -1321,6 +1587,109 @@ def write_correct_fixture(nl, skbio, numpy, tax2tree):
                 f"{name}: {len(tree_rows)} nodes, {tips} tips, {len(lineage_of)} with a lineage, min_count {min_count}, "
                 f"{len(labels)} labels; {stats['recoveries']} recoveries, {stats['removals']} removals, "
                 f"{stats['binomial rewrites']} binomial rewrites, {stats['numbered names']} numbered names\n"
+            )
+
+
+def write_pins_fixture(nl, skbio, numpy, tax2tree):
+    """The pins fixture: N_PINS random cases drawn under their own names (pin00, ...), each the
+    first draw that hits no difference from miint and keeps a pin, and the hand-built case."""
+    kept = []
+    rejected = {}
+    left_out = {}
+    for k in range(N_PINS):
+        name = f"pin{k:02d}"
+        for attempt in range(MAX_ATTEMPTS):
+            rng = case_rng(name, attempt)
+            tree_rows, lineage_of, postorder = draw_correct_case(rng)
+            min_count = rng.choice([1, 2])
+            lengths = draw_lengths(rng, tree_rows)
+            tree_rows, lineage_of, names, lengths, postorder = splice_holders(tree_rows, lineage_of, None, lengths)
+
+            def draw_pins():
+                extensions = {}
+                return {
+                    idx: extend_pin(lineage, extensions)
+                    for idx, lineage in sorted(lineage_of.items())
+                    if rng.random() < PIN_RATE
+                }
+
+            labels, lineages, numbered, pins, differences, case_left_out, stats = run_pins(
+                nl, skbio, tree_rows, lineage_of, names, lengths, postorder, min_count, draw_pins
+            )
+            if not differences:
+                for difference, count in case_left_out.items():
+                    left_out[difference] = left_out.get(difference, 0) + count
+                kept.append(
+                    (name, min_count, tree_rows, lineage_of, names, lengths, labels, lineages, numbered, stats, pins)
+                )
+                break
+            for difference in differences:
+                rejected[difference] = rejected.get(difference, 0) + 1
+        else:
+            sys.exit(f"{name}: no draw in {MAX_ATTEMPTS} keeps clear of every difference")
+
+    tree_rows, lineage_of, names, lengths, postorder = correct_case(pins_tree(), PINS_LINEAGES)
+    tree_rows, lineage_of, names, lengths, postorder = splice_holders(tree_rows, lineage_of, names, lengths)
+    idx_of = {tip: idx for idx, tip in names.items()}
+    labels, lineages, numbered, pins, differences, case_left_out, stats = run_pins(
+        nl, skbio, tree_rows, lineage_of, names, lengths, postorder, 2, lambda: {idx_of[g]: p for g, p in PINS.items()}
+    )
+    if differences or case_left_out or not stats["injected names promoted"] or not stats["pin-only names injected"]:
+        sys.exit(
+            f"gtdb: hits {differences}, leaves pins out ({case_left_out}) or lacks a promoted, pin-only injection "
+            f"({stats}); change the hand-built tree"
+        )
+    kept.append(("gtdb", 2, tree_rows, lineage_of, names, lengths, labels, lineages, numbered, stats, pins))
+
+    totals = {}
+    for case in kept:
+        for what, count in case[9].items():
+            totals[what] = totals.get(what, 0) + count
+
+    write_corrected_tables(PINS_OUTDIR, kept)
+    write_tsv_gz(
+        os.path.join(PINS_OUTDIR, "pins.tsv.gz"),
+        ["case", "feature_id", *COLUMNS],
+        [
+            (name, tip_name(names, idx), *pins[idx], None)
+            for name, _, _, _, names, *_, pins in kept
+            for idx in sorted(pins)
+        ],
+    )
+
+    with open(os.path.join(PINS_OUTDIR, "provenance.txt"), "w", newline="\n") as f:
+        f.write("Generated by test/scripts/gen_tax2tree_assign_names_oracle.py.\n")
+        f.write(f"tax2tree: commit {git(['rev-parse', 'HEAD'], tax2tree)}, no tracked changes\n")
+        f.write(f"scikit-bio {skbio.__version__}, numpy {numpy.__version__}, Python {platform.python_version()}\n")
+        f.write(f"seed {SEED}, {len(kept) - 1} random cases and the hand-built case gtdb\n")
+        f.write(
+            f"exercised: {totals['pins']} pins, {totals['injections']} injections of {totals['names injected']} "
+            f"names ({totals['pin-only names injected']} only the pins give), {totals['injected names promoted']} "
+            f"injections promotion moved up; {totals['recoveries']} recoveries, {totals['removals']} removals, "
+            f"{totals['binomial rewrites']} binomial rewrites, {totals['numbered names']} numbered names\n"
+        )
+        f.write(
+            "command: conda run -n miint-beta-oracle python -I test/scripts/gen_tax2tree_assign_names_oracle.py "
+            "--tax2tree PATH_TO_TAX2TREE_CHECKOUT\n"
+        )
+        f.write(
+            "\nPins left out of the cases kept, by the difference from miint each hits, numbered as in the header "
+            "of test/cpp/test_TaxonomyDecoratorParity.cpp:\n"
+        )
+        for difference in sorted(left_out, key=lambda d: (int(d.split(".")[0]), d)):
+            f.write(f"{difference}: {left_out[difference]}\n")
+        f.write("\nDraws rejected, by the difference from miint each hits (a draw can hit several):\n")
+        for difference in sorted(rejected, key=lambda d: (int(d.split(".")[0]) if d[0].isdigit() else 99, d)):
+            f.write(f"{difference}: {rejected[difference]}\n")
+        f.write("\n")
+        for name, min_count, tree_rows, lineage_of, _, _, labels, _, _, stats, pins in kept:
+            tips = sum(1 for row in tree_rows if row[2])
+            f.write(
+                f"{name}: {len(tree_rows)} nodes, {tips} tips, {len(lineage_of)} with a lineage, {len(pins)} pinned, "
+                f"min_count {min_count}, {len(labels)} labels; {stats['injections']} injections, "
+                f"{stats['injected names promoted']} moved up; {stats['recoveries']} recoveries, "
+                f"{stats['removals']} removals, {stats['binomial rewrites']} binomial rewrites, "
+                f"{stats['numbered names']} numbered names\n"
             )
 
 
