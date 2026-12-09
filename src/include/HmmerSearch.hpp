@@ -94,10 +94,13 @@ struct DomainHit {
 	int64_t envelope_stop_position;
 };
 
+// Work on the items in [begin, end).
+using RangeWork = std::function<void(size_t begin, size_t end)>;
+
 // Runs <work>(begin, end) over ranges that together cover [0, <n>) exactly
 // once, perhaps at the same time on several threads, and returns once every
 // range is done, throwing the exception a range threw.
-using ForEach = std::function<void(size_t n, const std::function<void(size_t begin, size_t end)> &work)>;
+using ForEach = std::function<void(size_t n, const RangeWork &work)>;
 
 // A search's models, set up once and shared by every thread's Searcher, which
 // only reads them: each model's profile, configured as hmmsearch configures it,

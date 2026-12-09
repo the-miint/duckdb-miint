@@ -37,6 +37,7 @@ using miint::hmmer::FloatList;
 using miint::hmmer::FloatLists;
 using miint::hmmer::Model;
 using miint::hmmer::ModelRow;
+using miint::hmmer::RangeWork;
 using miint::hmmer::TransitionsRow;
 
 constexpr const char *FN = "search_sequences_hmmsearch";
@@ -350,7 +351,7 @@ ModelRow RowAt(const std::vector<RecursiveUnifiedVectorFormat> &columns, idx_t i
 class ItemsTask : public BaseExecutorTask {
 public:
 	ItemsTask(TaskExecutor &executor, ClientContext &context, std::atomic<size_t> &next, size_t n,
-	          const std::function<void(size_t, size_t)> &work)
+	          const RangeWork &work)
 	    : BaseExecutorTask(executor), context(context), next(next), n(n), work(work) {
 	}
 
@@ -369,14 +370,15 @@ private:
 	ClientContext &context;
 	std::atomic<size_t> &next;
 	const size_t n;
-	const std::function<void(size_t, size_t)> &work;
+	const RangeWork &work;
 };
 
 // Runs <work> over [0, n), one item at a time, on DuckDB's threads (the calling
 // one too), checking for an interrupt before each item; throws the first error
-// once every task has stopped. Model sizes vary a hundredfold, so items are
-// handed out one by one rather than in equal ranges.
-void ForEachItem(ClientContext &context, size_t n, const std::function<void(size_t, size_t)> &work) {
+// once every task has stopped. Models differ in size by hundreds of times
+// (Pfam's run from 7 to 2443 nodes), so items are handed out one by one rather
+// than in equal ranges.
+void ForEachItem(ClientContext &context, size_t n, const RangeWork &work) {
 	TaskExecutor executor(context);
 	std::atomic<size_t> next {0};
 	const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
@@ -390,8 +392,8 @@ void ForEachItem(ClientContext &context, size_t n, const std::function<void(size
 
 // Every model of the models table, each row checked and built. One streamed
 // read: only a chunk of rows is held at a time, besides the models. A chunk's
-// rows are built across threads, and the first bad row in the table's order is
-// the one reported.
+// rows are built across threads, each row's error kept in its place, so that
+// the first bad row in the table's order is the one reported.
 std::vector<Model> ReadModels(ClientContext &context, const BindData &bind) {
 	std::vector<std::pair<std::string, LogicalType>> read;
 	for (const char *column : MODEL_COLUMNS) {
@@ -405,27 +407,21 @@ std::vector<Model> ReadModels(ClientContext &context, const BindData &bind) {
 			Vector::RecursiveToUnifiedFormat(chunk.data[c], columns[c]);
 		}
 		std::vector<std::optional<Model>> built(chunk.size());
-		std::mutex lock;
-		idx_t bad_row = chunk.size();
-		std::string bad;
+		std::vector<std::string> errors(chunk.size());
 		ForEachItem(context, chunk.size(), [&](size_t begin, size_t end) {
 			for (size_t i = begin; i < end; i++) {
 				try {
 					built[i].emplace(miint::hmmer::BuildModel(RowAt(columns, i)));
 				} catch (const miint::hmmer::ModelRowError &e) {
-					std::lock_guard<std::mutex> guard(lock);
-					if (i < bad_row) {
-						bad_row = i;
-						bad = e.what();
-					}
+					errors[i] = e.what();
 				}
 			}
 		});
-		if (bad_row < chunk.size()) {
-			throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, bad);
-		}
-		for (auto &model : built) {
-			models.push_back(std::move(*model));
+		for (idx_t i = 0; i < chunk.size(); i++) {
+			if (!built[i]) {
+				throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, errors[i]);
+			}
+			models.push_back(std::move(*built[i]));
 		}
 	};
 	ReadRelation(context, FN, bind.models, read, consume, "models table");
@@ -591,7 +587,7 @@ unique_ptr<GlobalTableFunctionState> SearchSequencesHmmsearchTableFunction::Init
 	try {
 		gstate->models = make_uniq<miint::hmmer::SearchModels>(
 		    std::move(models), bind.options,
-		    [&context](size_t n, const std::function<void(size_t, size_t)> &work) { ForEachItem(context, n, work); });
+		    [&context](size_t n, const RangeWork &work) { ForEachItem(context, n, work); });
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, e.what());
 	}

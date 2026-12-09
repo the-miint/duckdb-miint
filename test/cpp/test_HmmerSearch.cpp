@@ -47,6 +47,7 @@ using miint::hmmer::FloatLists;
 using miint::hmmer::Initialize;
 using miint::hmmer::Model;
 using miint::hmmer::ModelRow;
+using miint::hmmer::RangeWork;
 using miint::hmmer::Searcher;
 using miint::hmmer::SearchModels;
 using miint::hmmer::SearchOptions;
@@ -888,7 +889,7 @@ TEST_CASE("HMMER search - setup converts the models in the caller's ranges, on s
 	models.push_back(FixtureModel("fn3"));
 	models.push_back(FixtureModel("Pkinase"));
 	std::vector<size_t> calls; // each for_each call's n
-	const auto for_each = [&](size_t n, const std::function<void(size_t, size_t)> &work) {
+	const auto for_each = [&](size_t n, const RangeWork &work) {
 		calls.push_back(n);
 		std::vector<std::exception_ptr> errors(n);
 		std::vector<std::thread> threads;
