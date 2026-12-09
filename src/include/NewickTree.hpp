@@ -271,6 +271,12 @@ public:
 	//   edge_id; merged intermediate edge_ids are dropped. Branch-length
 	//   summation treats NaN (unspecified) as 0, but a chain that is entirely
 	//   NaN stays NaN (topology-only trees are preserved).
+	// - keep_root=true (with collapse=true): collapse as above, but keep the
+	//   original root even when the kept tips' LCA lies below it; the LCA's edge
+	//   then carries the summed chain up to the root, so every root-to-tip
+	//   distance is the input tree's. UniFrac needs this: the edge above the LCA
+	//   counts in its denominator. It adds at most one node over plain collapse.
+	//   With collapse=false the root is always kept, so it has no effect.
 	//
 	// `keep_names` is matched against tip names only (internal-node labels do
 	// not count). A name matching no tip is "missing": if ignore_missing is
@@ -281,7 +287,7 @@ public:
 	// given, it receives, for each node of the returned tree, the index in this tree of the node it
 	// came from (no node twice), so a caller can carry per-node data the tree does not hold.
 	NewickTree shear(const std::unordered_set<std::string> &keep_names, bool collapse, bool ignore_missing,
-	                 std::vector<uint32_t> *source = nullptr) const;
+	                 std::vector<uint32_t> *source = nullptr, bool keep_root = false) const;
 
 	// ========================================================================
 	// Resolution (make multifurcations bifurcating)

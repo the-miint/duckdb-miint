@@ -1058,7 +1058,7 @@ std::runtime_error MissingTips(const char *who, std::vector<std::string> missing
 } // namespace
 
 NewickTree NewickTree::shear(const std::unordered_set<std::string> &keep_names, bool collapse, bool ignore_missing,
-                             std::vector<uint32_t> *source) const {
+                             std::vector<uint32_t> *source, bool keep_root) const {
 	const uint32_t n = static_cast<uint32_t>(nodes_.size());
 
 	// Map tip name -> tip node indices (only leaves; internal labels do not
@@ -1139,8 +1139,10 @@ NewickTree NewickTree::shear(const std::unordered_set<std::string> &keep_names, 
 	} else {
 		// collapse=true: a marked node is "retained" iff it is a tip or has >= 2
 		// marked children; single-child internal nodes are dropped and their
-		// edges merged. Count marked children (every marked non-root node's
-		// parent is marked, by construction of the upward closure).
+		// edges merged. With keep_root the root is retained too, so the chain
+		// above the LCA merges into the LCA's edge instead of being dropped.
+		// Count marked children (every marked non-root node's parent is marked,
+		// by construction of the upward closure).
 		std::vector<uint32_t> marked_child_count(n, 0);
 		for (uint32_t i = 0; i < n; ++i) {
 			if (marked[i] && nodes_[i].parent != NO_PARENT) {
@@ -1148,7 +1150,8 @@ NewickTree NewickTree::shear(const std::unordered_set<std::string> &keep_names, 
 			}
 		}
 		auto retained = [&](uint32_t node) -> bool {
-			return marked[node] && (nodes_[node].children.empty() || marked_child_count[node] >= 2);
+			return marked[node] && (nodes_[node].children.empty() || marked_child_count[node] >= 2 ||
+			                        (keep_root && nodes_[node].parent == NO_PARENT));
 		};
 
 		for (uint32_t i = 0; i < n; ++i) {
@@ -1167,8 +1170,9 @@ NewickTree NewickTree::shear(const std::unordered_set<std::string> &keep_names, 
 				cur = nodes_[cur].parent;
 			}
 
-			// cur == NO_PARENT -> i is the LCA of the kept tips, i.e. the new
-			// root; it has no incoming edge, so its branch length is dropped.
+			// cur == NO_PARENT -> i is the root of the result (the LCA of the
+			// kept tips, or with keep_root the original root); it has no
+			// incoming edge, so its branch length is dropped.
 			double branch_length = cur == NO_PARENT ? std::numeric_limits<double>::quiet_NaN() : merged.value();
 			emit(i, branch_length, cur);
 		}
@@ -1186,7 +1190,7 @@ NewickTree NewickTree::shear(const std::unordered_set<std::string> &keep_names, 
 	}
 
 	// Provably unreachable (there is always exactly one no-parent node: the
-	// original root when collapse=false, the kept-tips' LCA when collapse=true),
+	// original root when collapse=false or keep_root, the kept-tips' LCA otherwise),
 	// but guard loudly rather than leave root_ as an out-of-bounds sentinel.
 	if (result.root_ == NO_PARENT) {
 		throw std::runtime_error("shear: internal error, no root produced");

@@ -1,0 +1,122 @@
+# name: test/sql/pcoa_negative_axis_warning.test
+# description: pcoa, unifrac_pcoa and the progressive PCoA functions warn when a returned axis is a negative-eigenvalue mode rather than a PCoA axis.
+# group: [sql]
+
+require miint
+
+require-env UNIFRAC_AVAILABLE
+
+# ── why: PCoA's axes are the LARGEST POSITIVE eigenvalues of the centered Gram
+#    matrix. The FSVD backend ranks modes by |eigenvalue| and reports magnitudes, so
+#    when the distances are far enough from Euclidean that a negative eigenvalue
+#    outranks a kept positive one, it returns that mode as an axis with a positive
+#    eigenvalue, and nothing in the output says so. Small negative eigenvalues are
+#    routine for ecological distances and safe to ignore, so the warning follows
+#    scikit-bio's pcoa (warn_neg_eigval = 0.01): only a returned axis whose signed
+#    eigenvalue is below -1% of the largest reported one is reported. ──
+
+# K3,3 shortest-path distances (2 within a side, 1 across). Signed spectrum, from a
+# dense eigensolve: 2, 2, 2, 2, 0, -2.5, so one axis returns the -2.5 mode.
+statement ok
+CREATE TABLE k33 AS
+SELECT a.i AS sample_a, b.i AS sample_b,
+       CASE WHEN (a.i < 3) = (b.i < 3) THEN 2.0 ELSE 1.0 END AS distance
+FROM range(6) a(i), range(6) b(i) WHERE a.i < b.i;
+
+# Unweighted UniFrac on a unit four-tip star, one sample per two-tip subset. Signed
+# spectrum 1/2, 1/2, 1/2, 0, -1/18, -1/18: a fourth axis returns a -1/18 mode,
+# 11% of the largest eigenvalue.
+statement ok
+CREATE TABLE star AS SELECT * FROM (VALUES
+  (0, 'A', 1.0, NULL::BIGINT, 4), (1, 'B', 1.0, NULL, 4), (2, 'C', 1.0, NULL, 4),
+  (3, 'D', 1.0, NULL, 4), (4, 'root', NULL, NULL, NULL)
+) t(node_index, name, branch_length, edge_id, parent_index);
+
+statement ok
+CREATE TABLE pairs AS
+SELECT a.name || b.name AS sample_id, unnest([a.name, b.name]) AS feature_id, 1.0 AS value
+FROM star a, star b
+WHERE a.name < b.name AND a.parent_index IS NOT NULL AND b.parent_index IS NOT NULL;
+
+# ── controls: nothing to report ──
+# Euclidean points in a plane (rank 2). A third axis is numerically zero, with
+# whatever sign fp32 noise gives it; that is not a negative mode.
+statement ok
+CREATE TABLE pts AS SELECT * FROM (VALUES
+  (0, 0.0, 0.0), (1, 1.0, 0.0), (2, 0.0, 1.0), (3, 2.0, 1.0),
+  (4, 1.0, 3.0), (5, 3.0, 2.0), (6, 2.0, 2.5), (7, 0.5, 2.0)
+) v(id, x, y);
+
+statement ok
+CREATE TABLE plane AS
+SELECT p.id AS sample_a, q.id AS sample_b, sqrt((p.x - q.x) ^ 2 + (p.y - q.y) ^ 2) AS distance
+FROM pts p, pts q WHERE p.id < q.id;
+
+statement ok
+SELECT count(*) FROM pcoa('plane', n_dims := 3, seed := 42);
+
+statement ok
+SELECT count(*) FROM progressive_pcoa_from_distances('plane', n_anchors := 5, n_dims := 3, batch_size := 2, seed := 42);
+
+# Real-shaped UniFrac: small negative eigenvalues (the most negative is 0.3% of the
+# largest) that three axes never reach.
+statement ok
+CREATE TABLE gg_tree AS SELECT * FROM read_newick('data/unifrac/gg_otu_tree.nwk');
+
+statement ok
+CREATE TABLE ft40 AS
+SELECT 's' || s AS sample_id, 'GG_OTU_' || (f + 1) AS feature_id, (1 + (s * 7 + f * 13) % 11)::DOUBLE AS value
+FROM range(40) t(s), range(5) u(f);
+
+statement ok
+SELECT count(*) FROM unifrac_pcoa('ft40', 'gg_tree', n_dims := 3, seed := 42);
+
+statement ok
+SELECT count(*) FROM progressive_pcoa_from_unifrac('ft40', 'gg_tree', n_dims := 3, n_anchors := 15, batch_size := 12,
+    seed := 42);
+
+query I
+SELECT count(*) FROM miint_warnings() WHERE message LIKE '%negative-eigenvalue mode%';
+----
+0
+
+# ── each function reports the axis, its signed and reported eigenvalues, and the
+#    largest reported one for scale ──
+statement ok
+SELECT count(*) FROM pcoa('k33', n_dims := 1, seed := 42);
+
+query I
+SELECT count(*) FROM miint_warnings()
+WHERE message LIKE 'pcoa: axis 0 is a negative-eigenvalue mode%' AND message LIKE '%signed eigenvalue -2.5%'
+  AND message LIKE '%reported as 2.5%';
+----
+1
+
+statement ok
+SELECT count(*) FROM unifrac_pcoa('pairs', 'star', variant := 'unweighted', n_dims := 4, seed := 42);
+
+query I
+SELECT count(*) FROM miint_warnings()
+WHERE message LIKE 'unifrac_pcoa (iteration 0): axis 3 is a negative-eigenvalue mode%'
+  AND message LIKE '%signed eigenvalue -0.0555%';
+----
+1
+
+statement ok
+SELECT count(*) FROM progressive_pcoa_from_distances('k33', n_anchors := 6, n_dims := 1, seed := 42);
+
+query I
+SELECT count(*) FROM miint_warnings()
+WHERE message LIKE 'progressive_pcoa_from_distances: the anchor reference ordination returned axis 0 as a negative-eigenvalue mode%';
+----
+1
+
+statement ok
+SELECT count(*) FROM progressive_pcoa_from_unifrac('pairs', 'star', variant := 'unweighted', n_anchors := 6,
+    n_dims := 4, seed := 42);
+
+query I
+SELECT count(*) FROM miint_warnings()
+WHERE message LIKE 'progressive_pcoa_from_unifrac: the anchor reference ordination returned axis 3 as a negative-eigenvalue mode%';
+----
+1

@@ -50,14 +50,18 @@ using ::miint::procrustes::ProcrustesFit;
 // (so a seeded run is reproducible and identical at any worker count), and an
 // unseeded run gets a fresh non-negative seed per call instead of reaching for
 // skbb's process-global generator, which concurrent workers would race on.
+//
+// `neg_out` receives the block's negative-eigenvalue axis, if it returned one (see
+// NegativeAxis); the block matrix is still intact here, so the check needs no copy.
 std::vector<double> PcoaBlock(const DistanceBlock &block, uint32_t d, int seed, int omp_threads,
-                              std::vector<double> *eig_out, std::vector<double> *prop_out) {
+                              std::vector<double> *eig_out, std::vector<double> *prop_out, NegativeAxis &neg_out) {
 	const uint32_t m = static_cast<uint32_t>(block.ids.size());
 	std::vector<float> eig(d), samples(static_cast<size_t>(m) * d), prop(d);
 	{
 		miint::unifrac::ComputeCallScope skbb(omp_threads, seed);
 		skbb_pcoa_fsvd_fp32(m, block.matrix.data(), d, skbb.seed(), eig.data(), samples.data(), prop.data());
 	}
+	neg_out = FindNegativeAxis(block.matrix.data(), /*is_distances=*/true, m, samples.data(), eig.data(), d);
 	std::vector<double> coords(static_cast<size_t>(m) * d);
 	for (size_t i = 0; i < coords.size(); ++i) {
 		coords[i] = static_cast<double>(samples[i]);
@@ -112,6 +116,59 @@ size_t ResolveWorkers(uint32_t batch_workers) {
 }
 
 } // namespace
+
+NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, const float *coords,
+                              const float *eigvals, uint32_t d) {
+	// y = each axis centered. For the Gram form y'Gy = sum_ij G_ij y_i y_j (G is
+	// already centered, so centering y changes nothing); for distances,
+	// G = -1/2 J D^2 J gives y'Gy = sum_ij (-1/2 d_ij^2) y_i y_j with y centered.
+	std::vector<double> y(static_cast<size_t>(n) * d);
+	for (uint32_t k = 0; k < d; ++k) {
+		double mean = 0.0;
+		for (uint32_t i = 0; i < n; ++i) {
+			mean += coords[static_cast<size_t>(i) * d + k];
+		}
+		mean /= n;
+		for (uint32_t i = 0; i < n; ++i) {
+			y[static_cast<size_t>(i) * d + k] = coords[static_cast<size_t>(i) * d + k] - mean;
+		}
+	}
+	std::vector<double> quad(d, 0.0), norm2(d, 0.0), row(d);
+	for (uint32_t i = 0; i < n; ++i) {
+		std::fill(row.begin(), row.end(), 0.0);
+		const float *mat_row = mat + static_cast<size_t>(i) * n;
+		for (uint32_t j = 0; j < n; ++j) {
+			const double v = is_distances ? -0.5 * static_cast<double>(mat_row[j]) * mat_row[j] : mat_row[j];
+			const double *yj = y.data() + static_cast<size_t>(j) * d;
+			for (uint32_t k = 0; k < d; ++k) {
+				row[k] += v * yj[k];
+			}
+		}
+		const double *yi = y.data() + static_cast<size_t>(i) * d;
+		for (uint32_t k = 0; k < d; ++k) {
+			quad[k] += yi[k] * row[k];
+			norm2[k] += yi[k] * yi[k];
+		}
+	}
+
+	NegativeAxis found;
+	for (uint32_t k = 0; k < d; ++k) {
+		found.largest = std::max(found.largest, static_cast<double>(eigvals[k]));
+	}
+	for (uint32_t k = 0; k < d; ++k) {
+		if (norm2[k] <= 0.0) {
+			continue; // an all-equal axis has no direction to test
+		}
+		const double signed_value = quad[k] / norm2[k];
+		if (signed_value < -kNegativeAxisTolerance * found.largest &&
+		    (found.axis < 0 || signed_value < found.signed_value)) {
+			found.axis = static_cast<int32_t>(k);
+			found.signed_value = signed_value;
+			found.reported = static_cast<double>(eigvals[k]);
+		}
+	}
+	return found;
+}
 
 uint32_t ChooseWaveWidth(size_t n_anchors, uint32_t batch_size, uint32_t n_workers, uint64_t budget_bytes,
                          size_t n_batches) {
@@ -330,7 +387,8 @@ std::vector<ProgressiveCoord> ProgressivePcoaRun::Start() {
 	// Reference coordinates in ref_block_.ids order. This is also where the reported
 	// eigenvalues / proportions come from (the anchor ordination — a documented
 	// caveat: they describe the anchors, not the full data).
-	ref_coords_ = PcoaBlock(ref_block_, d_, seed_, n_threads_, &eigvals_, &proportion_explained_);
+	ref_coords_ =
+	    PcoaBlock(ref_block_, d_, seed_, n_threads_, &eigvals_, &proportion_explained_, reference_negative_axis_);
 
 	// Emit the reference anchor coordinates once, standardized into the shared
 	// frame. ApplyToReference uses only the fit's reference translate/norm, which
@@ -368,7 +426,8 @@ BatchOutput ProgressivePcoaRun::RunOneBatch(size_t start, size_t end, int32_t ba
 	const DistanceBlock blk = get_block_(req);
 	ValidateBlockMatchesRequest(blk, req, "batch");
 	const uint32_t m = static_cast<uint32_t>(blk.ids.size());
-	const std::vector<double> batch_coords = PcoaBlock(blk, d_, seed_, omp_threads, nullptr, nullptr);
+	NegativeAxis negative_axis;
+	const std::vector<double> batch_coords = PcoaBlock(blk, d_, seed_, omp_threads, nullptr, nullptr, negative_axis);
 
 	// id → batch row index.
 	std::unordered_map<std::string, uint32_t> batch_row;
@@ -410,6 +469,7 @@ BatchOutput ProgressivePcoaRun::RunOneBatch(size_t start, size_t end, int32_t ba
 		out.diag.batch = batch_index;
 		out.diag.n_samples = static_cast<uint32_t>(end - start);
 		out.diag.anchor_m2 = Disparity(ref_std.data(), anchor_fit.data(), a_, d_);
+		out.diag.negative_axis = negative_axis;
 	}
 
 	// This batch's non-anchor rows (raw), then mapped into the reference frame.
@@ -544,6 +604,7 @@ ProgressivePcoaResult RunProgressivePcoa(const std::vector<std::string> &anchor_
 	result.coords = run.Start();
 	result.eigvals = run.eigvals();
 	result.proportion_explained = run.proportion_explained();
+	result.reference_negative_axis = run.reference_negative_axis();
 	result.coords.reserve(static_cast<size_t>(anchor_ids.size() + remaining_ids.size()) * n_dims);
 	result.batches.reserve(run.n_batches());
 	while (!run.Done()) {

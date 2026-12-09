@@ -158,6 +158,56 @@ TEST_CASE("shear collapse drops nodes above the LCA", "[NewickTree][shear]") {
 }
 
 // ============================================================================
+// collapse=true, keep_root=true : collapse, but never re-root
+// ============================================================================
+
+// WHY: UniFrac is defined on the rooted tree it is given. The edge above the kept
+// tips' common ancestor is shared by every sample, and its length still counts in
+// the denominator, so a caller computing UniFrac must not lose it. Collapsing
+// unary chains is still wanted: without it every pruned ancestor stays as a node.
+TEST_CASE("shear collapse with keep_root keeps the root and the edge above the LCA", "[NewickTree][shear]") {
+	auto tree = miint::NewickTree::parse(kTreeWithLengths);
+
+	// Keep A, B: the LCA is G. Plain collapse would make G the root (3 nodes); here
+	// the root stays and G's edge carries the merged chain G->H->root, 3 + 5 = 8.
+	auto out = tree.shear(names_of({"A", "B"}), /*collapse=*/true, /*ignore_missing=*/false, /*source=*/nullptr,
+	                      /*keep_root=*/true);
+
+	REQUIRE(out.num_nodes() == 4); // root, G, A, B
+	REQUIRE(out.name(out.root()) == "root");
+	REQUIRE(std::isnan(out.branch_length(out.root())));
+	REQUIRE(out.parent(idx(out, "G")) == out.root());
+	REQUIRE(out.branch_length(idx(out, "G")) == Catch::Approx(8.0));
+	REQUIRE(out.find_node_by_name("H") == std::nullopt);
+	// root-to-tip distances are those of the input tree: A is 1 + 3 + 5 from the root
+	REQUIRE(out.branch_length(idx(out, "A")) + out.branch_length(idx(out, "G")) == Catch::Approx(9.0));
+}
+
+TEST_CASE("shear keep_root changes nothing when the LCA is already the root", "[NewickTree][shear]") {
+	auto tree = miint::NewickTree::parse(kTreeWithLengths);
+
+	auto out = tree.shear(names_of({"A", "D"}), /*collapse=*/true, /*ignore_missing=*/false, /*source=*/nullptr,
+	                      /*keep_root=*/true);
+
+	REQUIRE(out.num_nodes() == 3); // root, A, D: as with plain collapse
+	REQUIRE(out.name(out.root()) == "root");
+	REQUIRE(out.branch_length(idx(out, "A")) == Catch::Approx(9.0));
+	REQUIRE(out.branch_length(idx(out, "D")) == Catch::Approx(14.0));
+}
+
+TEST_CASE("shear keep_root to a single tip keeps the tip's distance to the root", "[NewickTree][shear]") {
+	auto tree = miint::NewickTree::parse(kTreeWithLengths);
+
+	auto out = tree.shear(names_of({"C"}), /*collapse=*/true, /*ignore_missing=*/false, /*source=*/nullptr,
+	                      /*keep_root=*/true);
+
+	REQUIRE(out.num_nodes() == 2); // root, C
+	REQUIRE(out.name(out.root()) == "root");
+	REQUIRE(out.parent(idx(out, "C")) == out.root());
+	REQUIRE(out.branch_length(idx(out, "C")) == Catch::Approx(9.0)); // 4 + 5
+}
+
+// ============================================================================
 // Multifurcations, degenerate cases
 // ============================================================================
 
