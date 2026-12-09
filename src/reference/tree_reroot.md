@@ -4,7 +4,7 @@
 <!-- manual:description -->
 Root a tree on the edge a set of tips chooses: above their lowest common ancestor, or, when that is the root, above the other tips'.
 
-[Taxonomy decoration](#decorate-with-a-taxonomy) names a tree's clades, and which groups of tips are clades depends on where the tree is rooted. A tree inferred without a root is written with an arbitrary one. This function roots it where you choose, on the edge above a set of tips, such as an outgroup or one domain's genomes. It is tax2tree's `reroot` step, as a function you apply to the tree before decorating it.
+[Taxonomy decoration](taxonomy.md#decorate-with-a-taxonomy) names a tree's clades, and which groups of tips are clades depends on where the tree is rooted. A tree inferred without a root is written with an arbitrary one. This function roots it where you choose, on the edge above a set of tips, such as an outgroup or one domain's genomes. It is tax2tree's `reroot` step, as a function you apply to the tree before decorating it.
 
 **Function signature**:
 

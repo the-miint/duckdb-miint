@@ -66,6 +66,7 @@ The docs are organized by task. Full index: **[docs/table_of_contents.md](docs/t
 | Amplicon & community | [Quality control](docs/qc.md), [denoising](docs/denoising.md), [chimera checking](docs/chimera.md), [clustering](docs/clustering.md), [search](docs/search.md) |
 | Classification & abundance | [Taxonomic classification](docs/classification.md) (RYpe), [profiling & feature tables](docs/profiling.md) (sylph, Woltka OGU) |
 | [Phylogeny](docs/phylogeny.md) & [diversity](docs/diversity.md) | FastTree, placement resolution; UniFrac, Faith PD, PCoA/PERMANOVA |
+| [Taxonomy](docs/taxonomy.md) | NCBI taxonomy and lineages, lineage-string parsing, taxonomy checks, GTDB labels and metadata, tax2tree decoration |
 | Public repositories | [EBI/ENA](docs/insdc_ena.md) and [NCBI](docs/insdc_ncbi.md) fetch & submission |
 | [Mass spectrometry & MassQL](docs/massql.md) | MassQL query language, `read_mzml`/`read_mzxml`, helper macros, formula functions |
 | [Utilities](docs/utilities.md) | Sequence helpers (reverse complement, IUPAC→regex, split), versions/diagnostics, optional-tool install |
