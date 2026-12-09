@@ -56,6 +56,14 @@ SELECT COUNT(DISTINCT sample_accession) FROM sample_attrs;
 ----
 1
 
+# ---- Whitespace around an accession is trimmed ----
+# Untrimmed, the accession would be refused before the request (it holds characters an
+# accession cannot), so the same rows back show it was trimmed.
+query I
+SELECT (SELECT COUNT(*) FROM read_ena_attributes([E' SAMEA3610311\t'])) = (SELECT COUNT(*) FROM sample_attrs);
+----
+true
+
 # ---- A filter on tag only removes rows ----
 # Tags are the names the submitter wrote in the sample XML, and a WHERE on tag
 # returns exactly the matching rows of the unfiltered scan. The Portal API

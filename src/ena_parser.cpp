@@ -2,41 +2,53 @@
 #include "expat_runner.hpp"
 #include <expat.h>
 #include <cstdlib>
+#include <array>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 namespace miint {
 
 // ---- Accession type detection ----
 
+static constexpr std::array<std::string_view, 6> STUDY_PREFIXES {"PRJNA", "PRJEB", "PRJDB", "ERP", "SRP", "DRP"};
+static constexpr std::array<std::string_view, 3> SAMPLE_PREFIXES {"SAMN", "SAME", "SAMD"};
+static constexpr std::array<std::string_view, 3> RUN_PREFIXES {"SRR", "ERR", "DRR"};
+static constexpr std::array<std::string_view, 3> EXPERIMENT_PREFIXES {"SRX", "ERX", "DRX"};
+
+// True when `accession` is one of `prefixes`, then, if `letter_after_prefix`, an optional
+// upper-case letter, then one or more digits and nothing else.
+template <size_t N>
+static bool IsAccessionOf(const std::string &accession, const std::array<std::string_view, N> &prefixes,
+                          bool letter_after_prefix = false) {
+	for (const auto prefix : prefixes) {
+		if (accession.compare(0, prefix.size(), prefix) != 0) {
+			continue;
+		}
+		size_t body = prefix.size();
+		if (letter_after_prefix && body < accession.size() && accession[body] >= 'A' && accession[body] <= 'Z') {
+			body++;
+		}
+		if (body < accession.size() && accession.find_first_not_of("0123456789", body) == std::string::npos) {
+			return true;
+		}
+	}
+	return false;
+}
+
 ENAAccessionType ENAParser::DetectAccessionType(const std::string &accession) {
-	if (accession.empty()) {
-		return ENAAccessionType::UNKNOWN;
-	}
-
-	// Study: PRJNA*, PRJEB*, PRJDB*, ERP*, SRP*, DRP*
-	if (accession.rfind("PRJNA", 0) == 0 || accession.rfind("PRJEB", 0) == 0 || accession.rfind("PRJDB", 0) == 0) {
+	if (IsAccessionOf(accession, STUDY_PREFIXES)) {
 		return ENAAccessionType::STUDY;
 	}
-	if (accession.rfind("ERP", 0) == 0 || accession.rfind("SRP", 0) == 0 || accession.rfind("DRP", 0) == 0) {
-		return ENAAccessionType::STUDY;
-	}
-
-	// Sample: SAMN*, SAME*, SAMD*
-	if (accession.rfind("SAMN", 0) == 0 || accession.rfind("SAME", 0) == 0 || accession.rfind("SAMD", 0) == 0) {
+	if (IsAccessionOf(accession, SAMPLE_PREFIXES, true)) {
 		return ENAAccessionType::SAMPLE;
 	}
-
-	// Run: SRR*, ERR*, DRR*
-	if (accession.rfind("SRR", 0) == 0 || accession.rfind("ERR", 0) == 0 || accession.rfind("DRR", 0) == 0) {
+	if (IsAccessionOf(accession, RUN_PREFIXES)) {
 		return ENAAccessionType::RUN;
 	}
-
-	// Experiment: SRX*, ERX*, DRX*
-	if (accession.rfind("SRX", 0) == 0 || accession.rfind("ERX", 0) == 0 || accession.rfind("DRX", 0) == 0) {
+	if (IsAccessionOf(accession, EXPERIMENT_PREFIXES)) {
 		return ENAAccessionType::EXPERIMENT;
 	}
-
 	return ENAAccessionType::UNKNOWN;
 }
 

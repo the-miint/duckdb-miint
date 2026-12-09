@@ -57,7 +57,6 @@ namespace miint::test {
 
 constexpr size_t kRankCount = kLineageRanks.size();
 constexpr size_t kStrainRank = kRankCount - 1;
-constexpr size_t kSpeciesRank = kRankCount - 2;
 
 // A tree, the taxonomy rows, and the row each node carries (tips only; nullopt for none).
 struct TaxonomyCase {
@@ -488,6 +487,15 @@ struct BackfillCoverage {
 		return missing;
 	}
 };
+
+// A text label as "g__G1; s__S1", in the order it lists its names.
+inline std::string PartText(const std::vector<LabelPart> &label) {
+	std::string text;
+	for (const auto &[rank, name] : label) {
+		text += (text.empty() ? "" : "; ") + std::string(1, kLineageRanks[rank].letter) + "__" + name;
+	}
+	return text;
+}
 
 // The name at `rank` in the label of `holder`, a node EmitLineages gave as a rank's holder; empty
 // for kNone.

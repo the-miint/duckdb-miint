@@ -265,7 +265,7 @@ unique_ptr<LocalTableFunctionState> ReadHmmTableFunction::InitLocal(ExecutionCon
 // HMMER's, a FASTA file say, in memory.
 //
 // As ScanLines does, each thread reads its files one at a time, start to end, and a chunk holds
-// one file's rows only, so the filepath column is constant.
+// one file's rows only, which FinishLineScanChunk relies on.
 void ReadHmmTableFunction::Execute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<LineScanData>();
 	auto &global = data_p.global_state->Cast<LineScanGlobalState>();
@@ -273,7 +273,6 @@ void ReadHmmTableFunction::Execute(ClientContext &context, TableFunctionInput &d
 
 	idx_t row = 0;
 	idx_t chunk_bytes = 0;
-	std::string chunk_path = local.file ? local.file->path : std::string();
 
 	auto read_model = [&]() {
 		local.models_read++;
@@ -303,7 +302,6 @@ void ReadHmmTableFunction::Execute(ClientContext &context, TableFunctionInput &d
 			if (row > 0 || !ClaimNextFile(context, data, global, local)) {
 				break;
 			}
-			chunk_path = local.file->path;
 			local.record.clear();
 			local.models_read = 0;
 		}
@@ -331,10 +329,7 @@ void ReadHmmTableFunction::Execute(ClientContext &context, TableFunctionInput &d
 			read_model();
 		}
 	}
-	if (data.include_filepath && row > 0) {
-		SetResultVectorFilepath(output.data[output.ColumnCount() - 1], chunk_path);
-	}
-	output.SetChildCardinality(row);
+	FinishLineScanChunk(data, global, local, output, row);
 }
 
 LogicalType ReadHmmTableFunction::ColumnType(const std::string &name) {

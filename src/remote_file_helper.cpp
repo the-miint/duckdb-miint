@@ -1,5 +1,6 @@
 #include "remote_file_helper.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <random>
@@ -19,14 +20,23 @@ namespace miint {
 
 // ===== ResolvedFileSet =====
 
+// Removes a temp file, or a temp directory and what is in it. Best-effort.
+static void RemoveTemp(const std::string &path) noexcept {
+	if (std::remove(path.c_str()) == 0) {
+		return;
+	}
+#ifdef MIINT_STATIC_BUILD
+	try {
+		duckdb::FileSystem::CreateLocal()->RemoveDirectory(path);
+	} catch (...) {
+	}
+#endif
+}
+
 ResolvedFileSet::~ResolvedFileSet() {
 	for (auto &f : files_) {
 		if (f.is_temp) {
-			try {
-				std::remove(f.local_path.c_str());
-			} catch (...) {
-				// Exception-safe: best-effort cleanup
-			}
+			RemoveTemp(f.local_path);
 		}
 	}
 }
@@ -80,6 +90,14 @@ bool RemoteFileHelper::IsRemotePath(const std::string &path) {
 	return false;
 }
 
+bool RemoteFileHelper::ReadThroughFileSystem(const std::string &path) {
+#ifdef __EMSCRIPTEN__
+	return true;
+#else
+	return IsRemotePath(path);
+#endif
+}
+
 ResolvedFile RemoteFileHelper::ResolveToLocal(const std::string &path) {
 	if (IsRemotePath(path)) {
 		throw std::runtime_error(
@@ -113,49 +131,101 @@ std::string RemoteFileHelper::GetTempDirectory(duckdb::ClientContext &context) {
 }
 
 static std::string GenerateTempFileName() {
-	// Seed from real entropy to avoid collisions across concurrent threads
+	// The call count keeps names unique within the process (WASM's clock is coarse, and it has one
+	// thread); the clock and thread seed only tell apart processes sharing the temp directory.
 	auto seed = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) ^
 	            (std::hash<std::thread::id> {}(std::this_thread::get_id()) * 2654435761ULL);
 	std::mt19937_64 rng(seed);
 	auto rand_val = rng();
-	return duckdb::StringUtil::Format("miint_%016llx.tmp", static_cast<unsigned long long>(rand_val));
+	static std::atomic<uint64_t> calls {0};
+	return duckdb::StringUtil::Format("miint_%016llx_%llu.tmp", static_cast<unsigned long long>(rand_val),
+	                                  static_cast<unsigned long long>(calls++));
 }
 
-ResolvedFile RemoteFileHelper::ResolveToLocal(duckdb::FileSystem &fs, duckdb::ClientContext &context,
-                                              const std::string &path) {
-	if (!IsRemotePath(path)) {
-		return {path, false};
-	}
-
-	using duckdb::FileOpenFlags;
-	auto source = fs.OpenFile(path, FileOpenFlags(FileOpenFlags::FILE_FLAGS_READ));
-
-	auto temp_dir = GetTempDirectory(context);
+// A new temp path, for a file or a directory, on the file system the C library sees (`local_fs`).
+static std::string NewLocalTempPath(duckdb::ClientContext &context, duckdb::FileSystem &local_fs) {
+#ifdef __EMSCRIPTEN__
+	// Not the temp_directory duckdb-wasm sets (js_buffer://tmp): that is in its own file table.
+	const std::string temp_dir = "/tmp";
+#else
+	auto temp_dir = RemoteFileHelper::GetTempDirectory(context);
+#endif
 	// DuckDB creates the temp directory lazily when the buffer manager spills;
 	// a pure-read workload may never trigger that path, so ensure it exists
 	// before we try to write. Recursive form handles user-configured nested
 	// paths (e.g. SET temp_directory = '/var/run/myapp/nested/tmp').
-	fs.CreateDirectoriesRecursive(temp_dir);
-	auto temp_path = fs.JoinPath(temp_dir, GenerateTempFileName());
+	local_fs.CreateDirectoriesRecursive(temp_dir);
+	return local_fs.JoinPath(temp_dir, GenerateTempFileName());
+}
 
-	try {
-		auto dest = fs.OpenFile(
-		    temp_path, FileOpenFlags(FileOpenFlags::FILE_FLAGS_WRITE | FileOpenFlags::FILE_FLAGS_FILE_CREATE_NEW));
-
-		auto buffer = duckdb::unique_ptr<char[]>(new char[DOWNLOAD_BUFFER_SIZE]);
-		while (true) {
-			auto bytes_read = source->Read(buffer.get(), DOWNLOAD_BUFFER_SIZE);
-			if (bytes_read == 0) {
-				break;
-			}
-			dest->Write(buffer.get(), bytes_read);
+static void CopyFile(duckdb::FileSystem &src_fs, const std::string &src, duckdb::FileSystem &dest_fs,
+                     const std::string &dest) {
+	using duckdb::FileOpenFlags;
+	auto source = src_fs.OpenFile(src, FileOpenFlags(FileOpenFlags::FILE_FLAGS_READ));
+	auto out = dest_fs.OpenFile(
+	    dest, FileOpenFlags(FileOpenFlags::FILE_FLAGS_WRITE | FileOpenFlags::FILE_FLAGS_FILE_CREATE_NEW));
+	auto buffer = duckdb::unique_ptr<char[]>(new char[DOWNLOAD_BUFFER_SIZE]);
+	while (true) {
+		auto bytes_read = source->Read(buffer.get(), DOWNLOAD_BUFFER_SIZE);
+		if (bytes_read == 0) {
+			break;
 		}
-		dest->Close();
+		out->Write(buffer.get(), bytes_read);
+	}
+	out->Close();
+}
+
+// Copies `src` to `dest`: the file, or, when `src` names no file but has files under it (a directory,
+// or a prefix of duckdb-wasm's flat file table), each of them to the same relative path under `dest`.
+static void CopyTree(duckdb::FileSystem &src_fs, const std::string &src, duckdb::FileSystem &dest_fs,
+                     const std::string &dest) {
+	if (!src_fs.FileExists(src)) {
+		const auto prefix = duckdb::StringUtil::EndsWith(src, "/") ? src : src + "/";
+		// A file system that cannot list (httpfs refuses a glob over plain http) has no tree here: the
+		// copy below then fails naming `src`.
+		duckdb::vector<duckdb::OpenFileInfo> files;
+		try {
+			files = src_fs.Glob(prefix + "**");
+		} catch (const std::exception &) {
+		}
+		if (!files.empty()) {
+			for (const auto &file : files) {
+				if (src_fs.DirectoryExists(file.path)) {
+					continue;
+				}
+				if (!duckdb::StringUtil::StartsWith(file.path, prefix)) {
+					throw duckdb::IOException("Cannot copy '%s': its file '%s' is not under it", src, file.path);
+				}
+				const auto to = dest + "/" + file.path.substr(prefix.size());
+				dest_fs.CreateDirectoriesRecursive(to.substr(0, to.rfind('/')));
+				CopyFile(src_fs, file.path, dest_fs, to);
+			}
+			return;
+		}
+	}
+	CopyFile(src_fs, src, dest_fs, dest);
+}
+
+ResolvedFile RemoteFileHelper::ResolveToLocal(duckdb::FileSystem &fs, duckdb::ClientContext &context,
+                                              const std::string &path) {
+	if (!ReadThroughFileSystem(path)) {
+		return {path, false};
+	}
+#ifdef __EMSCRIPTEN__
+	// The copy is for the C library, which sees the local file system (Emscripten's MEMFS), not `fs`,
+	// which is duckdb-wasm's own.
+	auto local_fs = duckdb::FileSystem::CreateLocal();
+	auto &dest_fs = *local_fs;
+#else
+	auto &dest_fs = fs;
+#endif
+	auto temp_path = NewLocalTempPath(context, dest_fs);
+	try {
+		CopyTree(fs, path, dest_fs, temp_path);
 	} catch (...) {
-		std::remove(temp_path.c_str());
+		RemoveTemp(temp_path);
 		throw;
 	}
-
 	return {temp_path, true};
 }
 
@@ -166,6 +236,31 @@ ResolvedFileSet RemoteFileHelper::ResolveAllToLocal(duckdb::FileSystem &fs, duck
 		result.Add(ResolveToLocal(fs, context, path));
 	}
 	return result;
+}
+
+// ===== LocalOutput =====
+
+LocalOutput::LocalOutput(duckdb::FileSystem &fs, duckdb::ClientContext &context, std::string target)
+    : LocalOutput(fs, context, target, RemoteFileHelper::ReadThroughFileSystem(target)) {
+}
+
+LocalOutput::LocalOutput(duckdb::FileSystem &fs, duckdb::ClientContext &context, std::string target, bool stage)
+    : fs_(fs), target_(std::move(target)), path_(target_), staged_(stage) {
+	if (staged_) {
+		path_ = NewLocalTempPath(context, *duckdb::FileSystem::CreateLocal());
+	}
+}
+
+LocalOutput::~LocalOutput() {
+	if (staged_) {
+		RemoveTemp(path_);
+	}
+}
+
+void LocalOutput::Commit() {
+	if (staged_) {
+		CopyTree(*duckdb::FileSystem::CreateLocal(), path_, fs_, target_);
+	}
 }
 
 #endif // MIINT_STATIC_BUILD

@@ -1,0 +1,435 @@
+# name: test/sql/line_scan_batch_index.test
+# description: With insertion order kept, what read_paf and read_gfa feed an order-keeping consumer comes out in file order, then line order, at 1 and at 8 threads: a CREATE TABLE AS and a query's result keep it, read_gfa_segments and read_gfa_links keep it, and an order-kept COPY CSV of a glob writes the source's records in that order; at 8 threads, a LIMIT above a filter, a materialized CTE, an order-kept COPY to Parquet and a row-level sample keep it too, with md5s pinned at commit de8fc74f. Each source spans more files than threads, files of two chunks, and a file with no records in the middle. A multi-file scan feeds DuckDB's batch sinks and a one-file scan declares no batch index. read_hmm fills chunks in its own loop and is built only with HMMER, so its batch index is tested on its own.
+# group: [sql]
+
+require miint
+
+require parquet
+
+# read_paf and read_gfa share one scan (src/include/line_file_scan.hpp), so one file tests both. Each source is 12
+# files, 10 to 21: two-digit numbers sort as the files are claimed. File 15 holds no records, so a thread that claims it
+# claims the next file for the same chunk. Every record names its file and its place in it, and the inputs are derived
+# from md5 and arithmetic only, so they are the same on every platform and DuckDB version (hash() is not).
+
+# --- PAF: 11 files of 2,100 to 2,900 records, so each spans two chunks of 2,048 rows, and an empty file 15 ---
+# Unmapped records ('*' strand and target), both strands, minimap2 tags read into columns (tp, NM, de) and one that
+# stays in the tags map (zz).
+statement ok
+CREATE TABLE paf_src AS
+SELECT k, i, unmapped, 'f' || k || '_' || i AS read_id,
+       concat_ws(E'\t', 'f' || k || '_' || i, qlen::VARCHAR,
+                 CASE WHEN unmapped THEN '0' ELSE qs::VARCHAR END,
+                 CASE WHEN unmapped THEN '0' ELSE qe::VARCHAR END,
+                 CASE WHEN unmapped THEN '*' WHEN (i + k) % 3 = 0 THEN '-' ELSE '+' END,
+                 CASE WHEN unmapped THEN '*' ELSE 'ref' || lpad(((i * 7 + k) % 20)::VARCHAR, 2, '0') END,
+                 CASE WHEN unmapped THEN '0' ELSE '100000' END,
+                 CASE WHEN unmapped THEN '0' ELSE ts::VARCHAR END,
+                 CASE WHEN unmapped THEN '0' ELSE (ts + qe - qs)::VARCHAR END,
+                 CASE WHEN unmapped THEN '0' ELSE (qe - qs - (i + k) % 9)::VARCHAR END,
+                 CASE WHEN unmapped THEN '0' ELSE (qe - qs)::VARCHAR END,
+                 CASE WHEN unmapped THEN '0' ELSE ((i + k) % 61)::VARCHAR END,
+                 'tp:A:' || CASE WHEN i % 11 = 0 THEN 'S' ELSE 'P' END,
+                 'NM:i:' || ((i + k) % 9),
+                 CASE WHEN i % 5 = 0 THEN 'de:f:0.' || lpad(((i * 31 + k) % 10000)::VARCHAR, 4, '0') END,
+                 CASE WHEN i % 7 = 0 THEN 'zz:Z:f' || k END) AS line
+FROM (SELECT k, i, (i + k) % 20 = 0 AS unmapped, 1000 + (i * 7 + k) % 500 AS qlen, (i * 13) % 50 AS qs,
+             1000 - (i + k) % 40 AS qe, (i * 37 + k * 101) % 90000 AS ts
+      FROM range(10, 22) a(k), range(0, 2900) b(i)
+      WHERE i < CASE WHEN k = 15 THEN 0 ELSE 2100 + 400 * (k % 3) END);
+
+loop k 10 22
+
+statement ok
+COPY (SELECT line FROM paf_src WHERE k = {k} ORDER BY i)
+TO '{TEST_DIR}/lsb_paf_{k}.paf' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+endloop
+
+# --- GFA: 11 files of 2,100 to 2,900 lines, a comment every 50 lines, and file 15 of 30 comment lines ---
+# An H line, then S records (with a sequence or '*', some with an LN tag) and L records; every record carries a zz tag
+# naming its file and line. A file of 2,100 lines holds 2,058 records, so each spans two chunks.
+statement ok
+CREATE TABLE gfa_src AS
+SELECT k, l, rtype, rtype <> '#' AS is_record, 'f' || k || '_' || l AS id,
+       CASE rtype
+           WHEN '#' THEN '# comment f' || k || ' line ' || l
+           WHEN 'H' THEN concat_ws(E'\t', 'H', 'VN:Z:1.0', 'zz:Z:f' || k || '_' || l)
+           WHEN 'L' THEN concat_ws(E'\t', 'L', 's' || k || '_' || (l - 2), '+', 's' || k || '_' || (l - 1),
+                                   CASE WHEN l % 2 = 0 THEN '-' ELSE '+' END, ((l + k) % 20)::VARCHAR || 'M',
+                                   CASE WHEN l % 7 = 0 THEN 'NM:i:' || (l % 5) END, 'zz:Z:f' || k || '_' || l)
+           ELSE concat_ws(E'\t', 'S', 's' || k || '_' || l, seq,
+                          CASE WHEN l % 4 = 0 AND seq <> '*' THEN 'LN:i:' || length(seq) END,
+                          'zz:Z:f' || k || '_' || l)
+       END AS line
+FROM (SELECT k, l,
+             CASE WHEN k = 15 OR l % 50 = 25 THEN '#' WHEN l = 0 THEN 'H' WHEN l % 3 = 2 THEN 'L' ELSE 'S' END AS rtype,
+             CASE WHEN l % 13 = 0 THEN '*'
+                  ELSE left(repeat(translate(md5(k || '_' || l), '0123456789abcdef', 'ACGTACGTACGTACGT'), 2),
+                            8 + (l * 7 + k) % 40) END AS seq
+      FROM range(10, 22) a(k), range(0, 2900) b(l)
+      WHERE l < CASE WHEN k = 15 THEN 30 ELSE 2100 + 400 * (k % 3) END);
+
+loop k 10 22
+
+statement ok
+COPY (SELECT line FROM gfa_src WHERE k = {k} ORDER BY l)
+TO '{TEST_DIR}/lsb_gfa_{k}.gfa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM paf_src), (SELECT count(*) FROM gfa_src WHERE is_record);
+----
+27900	27342
+
+# The bytes each order-kept COPY CSV below must write: the same records sorted into file order, then line order. The
+# ORDER BY fixes that order whatever the reader's batch index does, so the unsorted COPYs below match these files only
+# if the scan keeps the order. The filepath is left out of the files, as it names the test's directory.
+statement ok
+COPY (SELECT * EXCLUDE (filepath) FROM read_paf('{TEST_DIR}/lsb_paf_*.paf', include_filepath = true)
+      ORDER BY filepath, split_part(read_id, '_', 2)::INTEGER)
+TO '{TEST_DIR}/lsb_paf_expected.csv' (FORMAT CSV);
+
+statement ok
+COPY (SELECT * EXCLUDE (filepath) FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa', include_filepath = true)
+      ORDER BY filepath, line_number)
+TO '{TEST_DIR}/lsb_gfa_expected.csv' (FORMAT CSV);
+
+foreach thr 1 8
+
+statement ok
+SET threads={thr};
+
+# --- CREATE TABLE AS keeps file order, then line order ---
+# rowid follows insertion order, so row n of the table must be record n of the source in (file, line) order, and each
+# row's filepath must name the file its record came from.
+
+statement ok
+CREATE OR REPLACE TABLE paf_ctas AS
+SELECT filepath, read_id FROM read_paf('{TEST_DIR}/lsb_paf_*.paf', include_filepath = true);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE c.read_id IS DISTINCT FROM s.read_id)
+FROM paf_ctas c FULL JOIN (SELECT read_id, row_number() OVER (ORDER BY k, i) - 1 AS pos FROM paf_src) s
+ON c.rowid = s.pos;
+----
+27900	0
+
+query I
+SELECT count(*) FROM paf_ctas
+WHERE split_part(read_id, '_', 1) IS DISTINCT FROM 'f' || regexp_extract(filepath, 'lsb_paf_(\d+)\.paf$', 1);
+----
+0
+
+statement ok
+CREATE OR REPLACE TABLE gfa_ctas AS
+SELECT filepath, line_number, tags['zz'] AS id FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa', include_filepath = true);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE c.id IS DISTINCT FROM s.id)
+FROM gfa_ctas c FULL JOIN (SELECT id, row_number() OVER (ORDER BY k, l) - 1 AS pos FROM gfa_src WHERE is_record) s
+ON c.rowid = s.pos;
+----
+27342	0
+
+query I
+SELECT count(*) FROM gfa_ctas
+WHERE id IS DISTINCT FROM 'f' || regexp_extract(filepath, 'lsb_gfa_(\d+)\.gfa$', 1) || '_' || (line_number - 1);
+----
+0
+
+# --- A query's result keeps the order ---
+# At 8 threads DuckDB collects a query's result by batch index, so this catches a wrong index; a missing one would
+# still keep the order, on one thread. The sources' (file, line) orders hash the same, below the loop.
+
+query I
+SELECT read_id FROM read_paf('{TEST_DIR}/lsb_paf_*.paf')
+----
+27900 values hashing to 6c5e77604aed7d7bd7f5888d2c255b70
+
+query I
+SELECT tags['zz'] FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa')
+----
+27342 values hashing to 34606672d28f0020cd1f9836711953a2
+
+query I
+SELECT segment_id FROM read_gfa_segments('{TEST_DIR}/lsb_gfa_*.gfa')
+----
+18217 values hashing to 6dcdf2c3bf7aecbe0c3a6007ad5f1cf8
+
+query I
+SELECT tags['zz'] FROM read_gfa_links('{TEST_DIR}/lsb_gfa_*.gfa')
+----
+9114 values hashing to 40a363c473f2590f0f77612ac78b2ddc
+
+# --- COPY CSV writes the same order ---
+
+statement ok
+COPY (FROM read_paf('{TEST_DIR}/lsb_paf_*.paf')) TO '{TEST_DIR}/lsb_paf_{thr}.csv' (FORMAT CSV);
+
+query II
+SELECT md5(content), md5(content) = (SELECT md5(content) FROM read_text('{TEST_DIR}/lsb_paf_expected.csv'))
+FROM read_text('{TEST_DIR}/lsb_paf_{thr}.csv');
+----
+49395e65aa9a5cde1626659016a638a7	true
+
+statement ok
+COPY (FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa')) TO '{TEST_DIR}/lsb_gfa_{thr}.csv' (FORMAT CSV);
+
+query II
+SELECT md5(content), md5(content) = (SELECT md5(content) FROM read_text('{TEST_DIR}/lsb_gfa_expected.csv'))
+FROM read_text('{TEST_DIR}/lsb_gfa_{thr}.csv');
+----
+264d101e6f02027ebb716965b29f4a00	true
+
+endloop
+
+query I
+SELECT read_id FROM paf_src ORDER BY k, i
+----
+27900 values hashing to 6c5e77604aed7d7bd7f5888d2c255b70
+
+query I
+SELECT id FROM gfa_src WHERE is_record ORDER BY k, l
+----
+27342 values hashing to 34606672d28f0020cd1f9836711953a2
+
+query I
+SELECT 's' || k || '_' || l FROM gfa_src WHERE rtype = 'S' ORDER BY k, l
+----
+18217 values hashing to 6dcdf2c3bf7aecbe0c3a6007ad5f1cf8
+
+query I
+SELECT id FROM gfa_src WHERE rtype = 'L' ORDER BY k, l
+----
+9114 values hashing to 40a363c473f2590f0f77612ac78b2ddc
+
+# --- With order kept, several files feed DuckDB's batch sinks ---
+# DuckDB uses them only over a source with a batch index (docs/internals/duckdb-engine-notes.md, "Output order costs
+# threads and memory").
+
+statement ok
+SET threads=8;
+
+query II
+EXPLAIN CREATE TABLE ex AS FROM read_paf('{TEST_DIR}/lsb_paf_*.paf');
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+statement ok
+CREATE TABLE paf_ins AS SELECT * FROM read_paf('{TEST_DIR}/lsb_paf_10.paf') LIMIT 0;
+
+query II
+EXPLAIN INSERT INTO paf_ins SELECT * FROM read_paf('{TEST_DIR}/lsb_paf_*.paf');
+----
+physical_plan	<REGEX>:.*Batch Insert.*
+
+query II
+EXPLAIN COPY (FROM read_paf('{TEST_DIR}/lsb_paf_*.paf')) TO '{TEST_DIR}/lsb_ex.csv' (FORMAT CSV);
+----
+physical_plan	<REGEX>:.*Batch Copy To File.*
+
+query II
+EXPLAIN COPY (FROM read_paf('{TEST_DIR}/lsb_paf_*.paf')) TO '{TEST_DIR}/lsb_ex.parquet' (FORMAT PARQUET);
+----
+physical_plan	<REGEX>:.*Batch Copy To File.*
+
+# Two files keep it.
+query II
+EXPLAIN CREATE TABLE ex AS FROM read_paf(['{TEST_DIR}/lsb_paf_10.paf', '{TEST_DIR}/lsb_paf_11.paf']);
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+query II
+EXPLAIN CREATE TABLE ex AS FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa');
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+statement ok
+CREATE TABLE gfa_ins AS SELECT * FROM read_gfa('{TEST_DIR}/lsb_gfa_10.gfa') LIMIT 0;
+
+query II
+EXPLAIN INSERT INTO gfa_ins SELECT * FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa');
+----
+physical_plan	<REGEX>:.*Batch Insert.*
+
+query II
+EXPLAIN COPY (FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa')) TO '{TEST_DIR}/lsb_ex.csv' (FORMAT CSV);
+----
+physical_plan	<REGEX>:.*Batch Copy To File.*
+
+query II
+EXPLAIN COPY (FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa')) TO '{TEST_DIR}/lsb_ex.parquet' (FORMAT PARQUET);
+----
+physical_plan	<REGEX>:.*Batch Copy To File.*
+
+query II
+EXPLAIN CREATE TABLE ex AS FROM read_gfa(['{TEST_DIR}/lsb_gfa_10.gfa', '{TEST_DIR}/lsb_gfa_11.gfa']);
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+# The macros over read_gfa keep it.
+query II
+EXPLAIN CREATE TABLE ex AS FROM read_gfa_segments('{TEST_DIR}/lsb_gfa_*.gfa');
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+query II
+EXPLAIN CREATE TABLE ex AS FROM read_gfa_links('{TEST_DIR}/lsb_gfa_*.gfa');
+----
+physical_plan	<REGEX>:.*Batch Create Table As.*
+
+# --- Other consumers that keep order by the batch index ---
+# Over several files, a LIMIT above a filter (the line-scan readers take no filter pushdown) plans DuckDB's batch
+# limit, not the streaming one a one-file scan gets, and a materialized CTE keeps the order by batch index too; each
+# result hashes as the source's rows in (file, line) order do, in the query after it.
+
+query II
+EXPLAIN SELECT read_id FROM read_paf('{TEST_DIR}/lsb_paf_*.paf') WHERE strand <> '*' LIMIT 3000;
+----
+physical_plan	<REGEX>:.*Limit.*
+
+query II
+EXPLAIN SELECT read_id FROM read_paf('{TEST_DIR}/lsb_paf_*.paf') WHERE strand <> '*' LIMIT 3000;
+----
+physical_plan	<!REGEX>:.*Streaming Limit.*
+
+query I
+SELECT read_id FROM read_paf('{TEST_DIR}/lsb_paf_*.paf') WHERE strand <> '*' LIMIT 3000
+----
+3000 values hashing to 365fc7d7fa1879873c337a15e8adae32
+
+query I
+SELECT read_id FROM paf_src WHERE NOT unmapped ORDER BY k, i LIMIT 3000
+----
+3000 values hashing to 365fc7d7fa1879873c337a15e8adae32
+
+query II
+EXPLAIN SELECT tags['zz'] FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa') WHERE record_type = 'S' LIMIT 3000;
+----
+physical_plan	<REGEX>:.*Limit.*
+
+query II
+EXPLAIN SELECT tags['zz'] FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa') WHERE record_type = 'S' LIMIT 3000;
+----
+physical_plan	<!REGEX>:.*Streaming Limit.*
+
+query I
+SELECT tags['zz'] FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa') WHERE record_type = 'S' LIMIT 3000
+----
+3000 values hashing to a6362a8d7368a31400b99ada62a87f58
+
+query I
+SELECT id FROM gfa_src WHERE rtype = 'S' ORDER BY k, l LIMIT 3000
+----
+3000 values hashing to a6362a8d7368a31400b99ada62a87f58
+
+query I
+WITH x AS MATERIALIZED (SELECT read_id FROM read_paf('{TEST_DIR}/lsb_paf_*.paf')) SELECT read_id FROM x
+----
+27900 values hashing to 6c5e77604aed7d7bd7f5888d2c255b70
+
+query I
+WITH x AS MATERIALIZED (SELECT tags['zz'] AS id FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa')) SELECT id FROM x
+----
+27342 values hashing to 34606672d28f0020cd1f9836711953a2
+
+# An order-kept COPY to Parquet writes the source's (file, line) order.
+statement ok
+COPY (SELECT read_id FROM read_paf('{TEST_DIR}/lsb_paf_*.paf')) TO '{TEST_DIR}/lsb_paf.parquet' (FORMAT PARQUET);
+
+query I
+SELECT read_id FROM read_parquet('{TEST_DIR}/lsb_paf.parquet', file_row_number = true) ORDER BY file_row_number
+----
+27900 values hashing to 6c5e77604aed7d7bd7f5888d2c255b70
+
+statement ok
+COPY (SELECT tags['zz'] AS id FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa')) TO '{TEST_DIR}/lsb_gfa.parquet' (FORMAT PARQUET);
+
+query I
+SELECT id FROM read_parquet('{TEST_DIR}/lsb_gfa.parquet', file_row_number = true) ORDER BY file_row_number
+----
+27342 values hashing to 34606672d28f0020cd1f9836711953a2
+
+# A sample keeps the order of the rows it keeps. Which rows a row-level sample keeps varies from run to run, so the
+# sample is stored (rowid follows insertion order) and checked for rows that come before the row stored ahead of them in
+# the source's (file, line) order, with enough rows from enough files that a misordered sample would show.
+
+statement ok
+CREATE TABLE paf_sample AS
+SELECT read_id FROM read_paf('{TEST_DIR}/lsb_paf_*.paf') USING SAMPLE 10 PERCENT (bernoulli);
+
+query II
+SELECT count(*) > 2000, count(DISTINCT s.k) = 11 FROM paf_sample JOIN paf_src s USING (read_id);
+----
+true	true
+
+query I
+SELECT count(*) FROM (
+    SELECT s.k * 100000 + s.i AS pos, lag(s.k * 100000 + s.i) OVER (ORDER BY t.rowid) AS prev
+    FROM paf_sample t JOIN paf_src s USING (read_id))
+WHERE pos < prev;
+----
+0
+
+statement ok
+CREATE TABLE gfa_sample AS
+SELECT tags['zz'] AS id FROM read_gfa('{TEST_DIR}/lsb_gfa_*.gfa') USING SAMPLE 10 PERCENT (bernoulli);
+
+query II
+SELECT count(*) > 2000, count(DISTINCT s.k) = 11 FROM gfa_sample JOIN gfa_src s USING (id);
+----
+true	true
+
+query I
+SELECT count(*) FROM (
+    SELECT s.k * 100000 + s.l AS pos, lag(s.k * 100000 + s.l) OVER (ORDER BY t.rowid) AS prev
+    FROM gfa_sample t JOIN gfa_src s USING (id))
+WHERE pos < prev;
+----
+0
+
+# --- A one-file scan declares no batch index ---
+# ScanBatchIndex::KeepForSeveralFiles says why: a file, a list of one file, and a glob that matches one file. Each
+# reader's first query shows that its plan names its sink, so its <!REGEX> ones cannot pass on an empty plan. The line-scan
+# readers refuse stdin, so it is not a case here.
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_paf('{TEST_DIR}/lsb_paf_10.paf');
+----
+physical_plan	<REGEX>:.*Create Table As.*
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_paf('{TEST_DIR}/lsb_paf_10.paf');
+----
+physical_plan	<!REGEX>:.*Batch.*
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_paf(['{TEST_DIR}/lsb_paf_10.paf']);
+----
+physical_plan	<!REGEX>:.*Batch.*
+
+query II
+EXPLAIN COPY (FROM read_paf('{TEST_DIR}/lsb_paf_21*.paf')) TO '{TEST_DIR}/lsb_ex1.csv' (FORMAT CSV);
+----
+physical_plan	<!REGEX>:.*Batch.*
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_gfa('{TEST_DIR}/lsb_gfa_10.gfa');
+----
+physical_plan	<REGEX>:.*Create Table As.*
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_gfa('{TEST_DIR}/lsb_gfa_10.gfa');
+----
+physical_plan	<!REGEX>:.*Batch.*
+
+query II
+EXPLAIN CREATE TABLE ex1 AS FROM read_gfa(['{TEST_DIR}/lsb_gfa_10.gfa']);
+----
+physical_plan	<!REGEX>:.*Batch.*
+
+query II
+EXPLAIN COPY (FROM read_gfa('{TEST_DIR}/lsb_gfa_21*.gfa')) TO '{TEST_DIR}/lsb_ex1.csv' (FORMAT CSV);
+----
+physical_plan	<!REGEX>:.*Batch.*

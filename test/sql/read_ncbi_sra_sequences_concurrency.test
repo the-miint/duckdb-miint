@@ -1,0 +1,118 @@
+# name: test/sql/read_ncbi_sra_sequences_concurrency.test
+# description: a remote run is read through many range requests at once, and its rows are read_sra's on the local file
+# group: [sql]
+
+require httpfs
+
+require miint
+
+require-env MIINT_HTTPS_TEST_URL
+
+# Why this matters: NCBI's bucket answers a range request in about 100 ms. Read one request at a
+# time, a 15 MB run (DRR274142) took 48 s against 2.2 s for a plain download of the same object,
+# and more DuckDB threads did not help. A remote run must be fetched by several requests at once,
+# so its read is bound by bandwidth, not by latency.
+#
+# The test server's /track/<tag>/<ms>/ paths (test/scripts/range_http_server.py) hold each range
+# request for <ms> ms, as a distant server would, and record how many were in flight at once under
+# <tag>; /stats/<tag> reports that. 16 KiB fetch blocks spread each fixture over dozens of blocks,
+# so a reader has blocks to fetch ahead of it (the default 2 MiB block holds a whole fixture).
+
+statement ok
+SET miint_sra_fetch_block_size = 16384;
+
+statement ok
+SET threads = 8;
+
+statement ok
+SET miint_sra_run_url = '{MIINT_HTTPS_TEST_URL}/track/ncbi8/25/sra/{acc}.sra';
+
+statement ok
+CREATE TABLE remote AS
+SELECT * FROM read_ncbi_sra_sequences(['SRR32151205', 'SRR24770212', 'SRR4424282']);
+
+# Requests overlapped: with 8 threads the pool keeps up to 8 in flight. One at a time (1) is the
+# latency-bound read this function exists to replace.
+query I
+SELECT max_in_flight >= 4 FROM read_csv('{MIINT_HTTPS_TEST_URL}/stats/ncbi8');
+----
+true
+
+# Fetching in blocks, out of order and ahead of the decoder, must not change a byte: the rows equal
+# read_sra's on the same objects on disk, which read_sra.test holds to fasterq-dump's output. Each
+# read crosses block boundaries here, which the default block size never does on these fixtures.
+statement ok
+CREATE TABLE local AS
+SELECT * FROM read_sra(['data/sra/SRR32151205.sra', 'data/sra/SRR24770212.sra', 'data/sra/SRR4424282.sra']);
+
+query II
+SELECT count(*), count(*) FILTER (WHERE r.read_id IS DISTINCT FROM l.read_id OR r.sequence_index IS DISTINCT FROM l.sequence_index
+                                  OR r.comment IS DISTINCT FROM l.comment
+                                  OR r.sequence1 IS DISTINCT FROM l.sequence1 OR r.sequence2 IS DISTINCT FROM l.sequence2
+                                  OR r.qual1 IS DISTINCT FROM l.qual1 OR r.qual2 IS DISTINCT FROM l.qual2
+                                  OR r.run_accession IS DISTINCT FROM l.run_accession)
+FROM (SELECT rowid AS pos, * FROM remote) r FULL JOIN (SELECT rowid AS pos, * FROM local) l USING (pos);
+----
+3311	0
+
+# read_sra on a URL goes through the same fetching, so a caller holding a URL gets the same speed.
+query I
+SELECT count(*) FROM read_sra('{MIINT_HTTPS_TEST_URL}/track/sra8/25/sra/SRR32151205.sra');
+----
+1690
+
+query I
+SELECT max_in_flight >= 4 FROM read_csv('{MIINT_HTTPS_TEST_URL}/stats/sra8');
+----
+true
+
+# The requests in flight follow DuckDB's threads setting: on one thread there is one. This also
+# shows the server's count tells a serial read from a concurrent one, so the checks above can fail.
+statement ok
+SET threads = 1;
+
+statement ok
+SET miint_sra_run_url = '{MIINT_HTTPS_TEST_URL}/track/ncbi1/25/sra/{acc}.sra';
+
+query I
+SELECT count(*) FROM read_ncbi_sra_sequences('SRR4424282');
+----
+3
+
+query I
+SELECT max_in_flight FROM read_csv('{MIINT_HTTPS_TEST_URL}/stats/ncbi1');
+----
+1
+
+# A negative block size fails the query, as miint_sra_spots_per_unit does; 0 is the default.
+statement ok
+SET miint_sra_fetch_block_size = -1;
+
+statement error
+SELECT count(*) FROM read_ncbi_sra_sequences('SRR4424282');
+----
+miint_sra_fetch_block_size must be >= 0
+
+statement ok
+RESET miint_sra_fetch_block_size;
+
+# The default, 2 MiB, is also the largest block allowed: it is accepted when set explicitly.
+statement ok
+SET miint_sra_fetch_block_size = 2097152;
+
+query I
+SELECT count(*) FROM read_ncbi_sra_sequences('SRR4424282');
+----
+3
+
+# Larger blocks are refused rather than raising the read-ahead cache, whose bound is set in blocks.
+statement ok
+SET miint_sra_fetch_block_size = 2097153;
+
+statement error
+SELECT count(*) FROM read_ncbi_sra_sequences('SRR4424282');
+----
+miint_sra_fetch_block_size must be at most 2097152
+
+statement ok
+RESET miint_sra_fetch_block_size;

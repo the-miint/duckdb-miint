@@ -1,4 +1,5 @@
 #include "rype_index_create.hpp"
+#include "remote_file_helper.hpp"
 #include "catalog_utils.hpp"
 #include "rype_common.hpp"
 
@@ -361,8 +362,9 @@ unique_ptr<GlobalTableFunctionState> RypeIndexCreateTableFunction::InitGlobal(Cl
 
 	auto chunk_mux = make_uniq<WindowedChunkStream>(conn, chunk_quoted, std::move(windows), STANDARD_VECTOR_SIZE);
 
+	miint::LocalOutput output(FileSystem::GetFileSystem(context), context, bind_data.output_path);
 	int rc =
-	    rype_index_build_from_arrow(bind_data.output_path.c_str(), &chunk_mux->stream, &mapping_wrapper->stream,
+	    rype_index_build_from_arrow(output.Path().c_str(), &chunk_mux->stream, &mapping_wrapper->stream,
 	                                static_cast<size_t>(bind_data.k), static_cast<size_t>(bind_data.w), bind_data.salt,
 	                                bind_data.orient ? 1 : 0, static_cast<size_t>(bind_data.max_memory));
 
@@ -375,6 +377,7 @@ unique_ptr<GlobalTableFunctionState> RypeIndexCreateTableFunction::InitGlobal(Cl
 		throw IOException("rype_index_create failed to build '%s': %s", bind_data.output_path,
 		                  RypeErrorText(rype_get_last_error()));
 	}
+	output.Commit();
 
 	return gstate;
 }

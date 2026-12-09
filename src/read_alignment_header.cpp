@@ -1,10 +1,13 @@
 #include "read_alignment_header.hpp"
 #include "SAMReader.hpp"
+#include "hfile_duckdb.hpp"
 #include "remote_file_helper.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
+#include "miint_function_reference.hpp"
 
 // htslib comes in via SAMReader.hpp, which owns the SAMFilePtr/SAMHeaderPtr RAII
 // wrappers used below (note the version-prefixed include path this tree uses).
@@ -26,9 +29,8 @@ unique_ptr<FunctionData> ReadAlignmentHeaderTableFunction::Bind(ClientContext &c
 		throw InvalidInputException("read_alignment_header: path cannot be empty");
 	}
 
-	// Local paths only, by design. read_alignments streams remote files through
-	// hfile_duckdb_open; that plumbing is deliberately not duplicated here, so say
-	// so plainly instead of failing deeper with an htslib open error.
+	// Local paths only, by design: say so plainly instead of failing deeper with an
+	// htslib open error. read_alignments streams remote files.
 	if (miint::RemoteFileHelper::IsRemotePath(data->path)) {
 		throw InvalidInputException("read_alignment_header: remote paths are not supported ('%s'). Download the file "
 		                            "first, or read its records with read_alignments, which does stream remotely.",
@@ -55,7 +57,7 @@ unique_ptr<GlobalTableFunctionState> ReadAlignmentHeaderTableFunction::InitGloba
 	// Raw htslib rather than SAMReader: SAMReader keeps its sam_hdr_t private with
 	// no accessor, and its require_references modes would reject a zero-@SQ header.
 	// This mirrors the header probe already in read_alignments.cpp.
-	miint::SAMFilePtr fp(sam_open(data.path.c_str(), "r"));
+	auto fp = miint::sam_open_through(FileSystem::GetFileSystem(context), data.path);
 	if (!fp) {
 		throw IOException("Failed to open alignment file: " + data.path);
 	}
@@ -110,11 +112,16 @@ void ReadAlignmentHeaderTableFunction::Execute(ClientContext &, TableFunctionInp
 }
 
 TableFunction ReadAlignmentHeaderTableFunction::GetFunction() {
-	return TableFunction("read_alignment_header", {LogicalType::VARCHAR}, Execute, Bind, InitGlobal, InitLocal);
+	auto tf = TableFunction("read_alignment_header", {LogicalType::VARCHAR}, Execute, Bind, InitGlobal, InitLocal);
+	tf.GetSignature().GetParameter(0).SetName("path");
+	return tf;
 }
 
 void ReadAlignmentHeaderTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(GetFunction());
+	CreateTableFunctionInfo info(GetFunction());
+	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	info.descriptions.push_back(::miint::reference::read_alignment_header());
+	loader.RegisterFunction(std::move(info));
 }
 
 } // namespace duckdb

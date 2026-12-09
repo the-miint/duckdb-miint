@@ -219,6 +219,13 @@ It checks one of three things:
 - `expect_error`: it fails with an error containing this text.
 - neither (setup): it succeeds.
 
+`{DATA}` in a step's SQL is the repository's `data/` directory: an http URL in
+the browser, its path natively. A relative path names a file in the database's
+own file system, which starts empty in both modes (native runs in a fresh
+working directory). A step's `register`, `{name: path under data/}`, puts those
+files at those names before its SQL runs: registered buffers in the browser,
+copies natively.
+
 After every step, in both modes, the database must still answer
 `SELECT 'alive'`; a step after which it does not fails, and the run stops there.
 The first committed step, `self_check_expected_error`, raises an error on

@@ -10,7 +10,7 @@ Start with [installation](installation.md), or choose a task below. For function
 ## Public data repositories
 
 - [EBI/ENA](insdc_ena.md) - Interaction with EBI/ENA including submission and fetching of data.
-- [NCBI](insdc_ncbi.md) - Interaction with NCBI including fetching of data and the NCBI taxonomy (tree, name classes, lineages, retired/deleted-taxid handling), parsing `d__…; p__…` lineage strings into the shared lineage schema, checking a taxonomy (`feature_id` and that schema's rank columns) for gaps, repeated ids and names under more than one parent, mapping NCBI ranks to its columns, and splitting GTDB labels into base names and suffixes; GTDB's genome metadata and the genomes that failed its quality checks.
+- [NCBI](insdc_ncbi.md) - Interaction with NCBI including fetching of data, reading SRA runs from NCBI's cloud copy, the NCBI taxonomy (tree, name classes, lineages, retired/deleted-taxid handling), parsing `d__…; p__…` lineage strings into the shared lineage schema, checking a taxonomy (`feature_id` and that schema's rank columns) for gaps, repeated ids and names under more than one parent, mapping NCBI ranks to its columns, and splitting GTDB labels into base names and suffixes; GTDB's genome metadata and the genomes that failed its quality checks.
 
 ## Alignment
 
@@ -37,7 +37,7 @@ Start with [installation](installation.md), or choose a task below. For function
 
 ## Phylogeny & diversity
 
-- [Phylogeny estimation](phylogeny.md) - Phylogenetic estimation, placement of query sequences onto a backbone and index building (krepp), tree manipulation (shear, resolve multifurcations/placements, name-holders, promote to multifurcation), the nearest target tip per query and group, node depths, lowest common ancestors and ancestors, and comparative methods (independent contrasts, ancestral state reconstruction: Brownian-motion, parsimony, and Mk maximum likelihood).
+- [Phylogeny estimation](phylogeny.md) - Phylogenetic estimation, placement of query sequences onto a backbone and index building (krepp), tree manipulation (shear, resolve multifurcations/placements, reroot, name-holders, promote to multifurcation), taxonomy decoration (tax2tree: labels, diagnostics, scores, and tip lineages from a labeled tree), the nearest target tip per query and group, node depths, lowest common ancestors and ancestors, and comparative methods (independent contrasts, ancestral state reconstruction: Brownian-motion, parsimony, and Mk maximum likelihood).
 - [Alpha and beta diversity](diversity.md) - Methods to compute and analyze alpha and beta diversity, including rarefaction, non-phylogenetic community distances, ordination (PCoA) and Procrustes alignment, sample clustering, and the two-sample Kolmogorov-Smirnov test.
 - [Community simulation](simulation.md) - Generate synthetic gradient / clustered OTU tables with known ground truth for benchmarking resemblance and ordination methods.
 - [scikit-bio methods](scikit_bio.md) - Statistics computed by scikit-bio itself, through skb-arrow, such as the Mantel test's permutation p-value and ANCOM-BC differential abundance.

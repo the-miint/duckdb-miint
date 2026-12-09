@@ -245,9 +245,9 @@ SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_lineages('lt_u
 feature_id	UUID
 
 # =============================================================================
-# A rank named twice on a path. Decoration never nests two names at one rank, except where a
-# name was placed inside a clade already named deeper (an inversion, which tree_decorate_diagnostics
-# reports); another tool's labels can do it anywhere. Which name the tips below belong to is then
+# A rank named twice on a path. Decoration never leaves two names at one rank on a path: where a
+# name was placed inside a clade already named deeper (an inversion), correction removes the label
+# (tree_decorate_diagnostics reports it as label_removed); another tool's labels can do it anywhere. Which name the tips below belong to is then
 # a guess, so it is an error, even when the two names are the same, unless the caller lets the
 # shallower name win, as tax2tree does.
 # =============================================================================
@@ -431,7 +431,7 @@ SELECT node_index, name, CASE WHEN node_index = 9 THEN NULL ELSE parent_index EN
 statement error
 SELECT * FROM tree_lineages('lt_two_roots');
 ----
-<REGEX>:.*tree_lineages: the tree 'lt_two_roots' cannot be.*
+<REGEX>:.*tree_lineages: the tree 'lt_two_roots' cannot be read: the tree has 2 roots; a tree has exactly one.*
 
 statement error
 SELECT * FROM tree_lineages(NULL);

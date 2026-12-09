@@ -9,10 +9,12 @@
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 #include "duckdb/function/copy_function.hpp"
 #include "H5Cpp.h"
+#include <algorithm>
 #include <chrono>
 #include <iomanip>
 #include <sstream>
 #include <limits>
+#include <vector>
 
 namespace duckdb {
 
@@ -121,6 +123,11 @@ static unique_ptr<FunctionData> BiomCopyBind(ClientContext &context, CopyFunctio
 			result->id = values[0].ToString();
 		} else if (key == "generated_by") {
 			result->generated_by = values[0].ToString();
+			// An empty ID needs no such check: biom-format accepts it
+			if (result->generated_by.empty()) {
+				throw BinderException("COPY FORMAT BIOM: GENERATED_BY must not be empty; biom-format rejects a file "
+				                      "whose generated-by is empty");
+			}
 		} else {
 			ThrowUnreadCopyOption("BIOM", key);
 		}
@@ -316,22 +323,20 @@ static string GetCurrentTimestamp() {
 	return oss.str();
 }
 
+// A fixed-length string type needs a size of at least 1, so an empty value gets 1 byte and reads back empty.
+static void WriteScalarStringAttribute(H5::Group &group, const string &name, const string &value) {
+	H5::StrType type(H5::PredType::C_S1, std::max<size_t>(value.size(), 1));
+	H5::Attribute attribute = group.createAttribute(name, type, H5::DataSpace(H5S_SCALAR));
+	attribute.write(type, value);
+}
+
 static void WriteRootAttributes(H5::H5File &file, size_t nnz, size_t n_features, size_t n_samples, const string &id,
                                 const string &generated_by) {
 	H5::Group root = file.openGroup("/");
-
-	// creation-date
-	string creation_date = GetCurrentTimestamp();
-	H5::StrType str_type(H5::PredType::C_S1, creation_date.size());
 	H5::DataSpace scalar_space(H5S_SCALAR);
-	H5::Attribute attr_date = root.createAttribute("creation-date", str_type, scalar_space);
-	attr_date.write(str_type, creation_date);
 
-	// format-url
-	string format_url = "http://biom-format.org";
-	H5::StrType url_type(H5::PredType::C_S1, format_url.size());
-	H5::Attribute attr_url = root.createAttribute("format-url", url_type, scalar_space);
-	attr_url.write(url_type, format_url);
+	WriteScalarStringAttribute(root, "creation-date", GetCurrentTimestamp());
+	WriteScalarStringAttribute(root, "format-url", "http://biom-format.org");
 
 	// format-version
 	hsize_t dims[1] = {2};
@@ -340,15 +345,8 @@ static void WriteRootAttributes(H5::H5File &file, size_t nnz, size_t n_features,
 	int version[2] = {2, 1};
 	attr_version.write(H5::PredType::NATIVE_INT, version);
 
-	// generated-by
-	H5::StrType gen_type(H5::PredType::C_S1, generated_by.size());
-	H5::Attribute attr_gen = root.createAttribute("generated-by", gen_type, scalar_space);
-	attr_gen.write(gen_type, generated_by);
-
-	// id
-	H5::StrType id_type(H5::PredType::C_S1, id.size());
-	H5::Attribute attr_id = root.createAttribute("id", id_type, scalar_space);
-	attr_id.write(id_type, id);
+	WriteScalarStringAttribute(root, "generated-by", generated_by);
+	WriteScalarStringAttribute(root, "id", id);
 
 	// nnz
 	H5::Attribute attr_nnz = root.createAttribute("nnz", H5::PredType::NATIVE_INT64, scalar_space);
@@ -361,11 +359,9 @@ static void WriteRootAttributes(H5::H5File &file, size_t nnz, size_t n_features,
 	int64_t shape[2] = {static_cast<int64_t>(n_features), static_cast<int64_t>(n_samples)};
 	attr_shape.write(H5::PredType::NATIVE_INT64, shape);
 
-	// type (empty string)
-	string type_str = "";
-	H5::StrType type_type(H5::PredType::C_S1, 1);
-	H5::Attribute attr_type = root.createAttribute("type", type_type, scalar_space);
-	attr_type.write(type_type, type_str);
+	// type: a label, not a claim about what the table holds. `biom validate-table` refuses an empty type and any
+	// outside the BIOM spec's list, generic "Table" included.
+	WriteScalarStringAttribute(root, "type", "OTU table");
 }
 
 static void WriteStringDataset(H5::Group &group, const string &name, const std::vector<std::string> &data,
@@ -470,8 +466,22 @@ static void BiomCopyFinalize(ClientContext &context, FunctionData &bind_data, Gl
 	// HDF5 throws H5::Exception, which is not a std::exception, so it is rethrown naming the file and why
 	// rather than reaching DuckDB as an unknown exception.
 	try {
-		// Create HDF5 file
+#ifdef __EMSCRIPTEN__
+		// In the browser, files belong to DuckDB (duckdb-wasm serves them), not to the C library HDF5 writes
+		// through: the file is built in memory and its bytes are written through DuckDB's file system below.
+		// duckdb-wasm cannot open a file exclusively (it makes a new file one byte long, and an exclusive open
+		// keeps that byte), so a target made since bind is refused here, as native H5F_ACC_EXCL refuses it, though
+		// not atomically.
+		auto &fs = FileSystem::GetFileSystem(context);
+		if (!gstate.replace_existing && fs.FileExists(gstate.file_path)) {
+			throw IOException("COPY FORMAT BIOM: cannot write '%s': File exists", gstate.file_path);
+		}
+		H5::FileAccPropList in_memory;
+		in_memory.setCore(1 << 20, false);
+		H5::H5File file(gstate.file_path, H5F_ACC_TRUNC, H5::FileCreatPropList::DEFAULT, in_memory);
+#else
 		H5::H5File file(gstate.file_path, gstate.replace_existing ? H5F_ACC_TRUNC : H5F_ACC_EXCL);
+#endif
 
 		// Write root attributes
 		WriteRootAttributes(file, nnz, n_features, n_samples, fdata.id, fdata.generated_by);
@@ -500,9 +510,26 @@ static void BiomCopyFinalize(ClientContext &context, FunctionData &bind_data, Gl
 		                    fdata.use_compression);
 		WriteNumericDataset(file, miint::SAMPLE_INDPTR, csc.indptr, H5::PredType::NATIVE_INT32, fdata.use_compression);
 
+#ifdef __EMSCRIPTEN__
+		// The in-memory file's bytes, once HDF5 has written everything it holds
+		file.flush(H5F_SCOPE_GLOBAL);
+		auto size = H5Fget_file_image(file.getId(), nullptr, 0);
+		if (size < 0) {
+			throw H5::FileIException("H5Fget_file_image", "H5Fget_file_image failed");
+		}
+		std::vector<char> image(static_cast<size_t>(size));
+		if (H5Fget_file_image(file.getId(), image.data(), image.size()) != size) {
+			throw H5::FileIException("H5Fget_file_image", "H5Fget_file_image failed");
+		}
+		file.close();
+		auto out = fs.OpenFile(gstate.file_path, FileFlags::FILE_FLAGS_WRITE | FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+		out->Write(image.data(), image.size());
+		out->Close();
+#else
 		// Every object in the file is closed by now, so this close writes what HDF5 still holds, and a failure
 		// throws here; with an object open, HDF5 would put the write off until that object's destructor.
 		file.close();
+#endif
 	} catch (const H5::Exception &e) {
 		// The call the exception names, and the cause the recorder took as the first HDF5 call failed
 		throw IOException("COPY FORMAT BIOM: cannot write '%s': %s", gstate.file_path,

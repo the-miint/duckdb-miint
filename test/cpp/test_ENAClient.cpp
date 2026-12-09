@@ -45,6 +45,30 @@ TEST_CASE("ENAClient accession type detection", "[ena]") {
 		CHECK(miint::ENAParser::DetectAccessionType("NC_001416.1") == miint::ENAAccessionType::UNKNOWN);
 		CHECK(miint::ENAParser::DetectAccessionType("GCF_000005845.2") == miint::ENAAccessionType::UNKNOWN);
 	}
+
+	// A sample accession may carry one letter between SAME/SAMD/SAMN and its digits
+	// (SAMEA, SAMEG); ENA resolves the DDBJ forms (PRJDB, DRP, SAMD, DRR, DRX) too.
+	SECTION("Sample accessions with a letter after the prefix") {
+		CHECK(miint::ENAParser::DetectAccessionType("SAMEG330234") == miint::ENAAccessionType::SAMPLE);
+		CHECK(miint::ENAParser::DetectAccessionType("SAMD01818724") == miint::ENAAccessionType::SAMPLE);
+		CHECK(miint::ENAParser::DetectAccessionType("PRJDB40364") == miint::ENAAccessionType::STUDY);
+	}
+
+	// The whole string has to be an accession, not only its start: anything else would be
+	// sent to ENA as that kind, and ENA's answer, not miint, would report the mistake.
+	SECTION("A known prefix alone is not an accession") {
+		auto prefix = GENERATE("PRJNA", "PRJEB", "PRJDB", "ERP", "SRP", "DRP", "SAMN", "SAME", "SAMEA", "SAMD", "SRR",
+		                       "ERR", "DRR", "SRX", "ERX", "DRX");
+		CAPTURE(prefix);
+		CHECK(miint::ENAParser::DetectAccessionType(prefix) == miint::ENAAccessionType::UNKNOWN);
+	}
+
+	SECTION("A body that is not all digits is not an accession") {
+		auto accession = GENERATE("PRJEBxyz", "PRJEB11419x", "ERR10747a67", "SAMEAB3271045", "SAMEa3271045",
+		                          "SRX-7123456", "DRR 000001", "PRJEB11419,PRJNA1", "ERR1074767;ERR1074768");
+		CAPTURE(accession);
+		CHECK(miint::ENAParser::DetectAccessionType(accession) == miint::ENAAccessionType::UNKNOWN);
+	}
 }
 
 // ---- Step 1.2: URL construction ----

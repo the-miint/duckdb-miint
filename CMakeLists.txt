@@ -55,11 +55,9 @@ option(MIINT_ENABLE_LIBDEFLATE "Build htslib bgzf with libdeflate (Linux only)"
 # why in a few words; the full reason is in that feature's cmake/deps file.
 if(EMSCRIPTEN)
   # curl: no network stack, and unresolved side-module imports trap at call
-  # time. HDF5: its C++ static members become unresolvable GOT.mem imports.
-  # MAFFT: 2-4 MB stack frames overrun duckdb-wasm's 1 MB stack. The rest rely
-  # on POSIX processes, files or threads the browser lacks.
+  # time. MAFFT: 2-4 MB stack frames overrun duckdb-wasm's 1 MB stack. The rest
+  # rely on POSIX processes, files or threads the browser lacks.
   set(MIINT_ENABLE_CURL OFF)
-  set(MIINT_ENABLE_HDF5 OFF)
   set(MIINT_ENABLE_SORTMERNA OFF)
   set(MIINT_ENABLE_SYLPH OFF)
   set(MIINT_ENABLE_GPL_BOUNDARY OFF)
@@ -67,7 +65,7 @@ if(EMSCRIPTEN)
   set(MIINT_ENABLE_MAFFT OFF)
   message(
     STATUS
-      "Emscripten detected: disabling libcurl, HDF5, SortMeRNA, sylph, gpl-boundary, krepp, and MAFFT (WASM-incompatible)"
+      "Emscripten detected: disabling libcurl, SortMeRNA, sylph, gpl-boundary, krepp, and MAFFT (WASM-incompatible)"
   )
 elseif(WIN32)
   # All of these rely on POSIX APIs (mkdtemp, process pipes, shm, autotools);
@@ -266,6 +264,7 @@ list(
   src/deblur.cpp
   src/deblur_table_function.cpp
   src/duckdb_seq_stream.cpp
+  src/insdc_accession_kind.cpp
   src/ena_alias_check.cpp
   src/ena_checklist.cpp
   src/ena_client.cpp
@@ -431,6 +430,7 @@ list(
   src/tree_nearest_tip.cpp
   src/tree_node_depths.cpp
   src/tree_promote_to_multifurcation.cpp
+  src/tree_reroot.cpp
   src/tree_resolve_multifurcations.cpp
   src/tree_resolve_placement.cpp
   src/tree_table_reader.cpp
@@ -608,6 +608,7 @@ list(
   test/cpp/test_qc_algorithms.cpp
   test/cpp/test_QualScore.cpp
   test/cpp/test_RemoteFileHelper.cpp
+  test/cpp/test_Reroot.cpp
   test/cpp/test_ResolveMultifurcations.cpp
   test/cpp/test_sam_style_tags.cpp
   test/cpp/test_SAMReader.cpp
@@ -624,6 +625,7 @@ list(
   test/cpp/test_SraCodecs.cpp
   test/cpp/test_SraColumn.cpp
   test/cpp/test_SraName.cpp
+  test/cpp/test_SraPrefetch.cpp
   test/cpp/test_SraRun.cpp
   test/cpp/test_SraSpots.cpp
   test/cpp/test_taxdump_archive.cpp
@@ -753,14 +755,19 @@ if(BUILD_UNITTESTS)
     test/cpp/test_ReadFastxBatchIndex.cpp
     test/cpp/test_ReadSequencesSamBatchIndex.cpp
     test/cpp/test_ReadAlignmentsBatchIndex.cpp
-    test/cpp/test_ReadSraHttpStatus.cpp)
-  # They include SequenceReader.hpp or hfile_duckdb.hpp, whose declarations
+    test/cpp/test_LineScanBatchIndex.cpp
+    test/cpp/test_ReadSraHttpStatus.cpp
+    test/cpp/test_LocalOutput.cpp)
+  # They include SequenceReader.hpp, hfile_duckdb.hpp, remote_file_helper.hpp or
+  # duckdb_seq_stream.hpp (through line_file_scan.hpp), whose declarations
   # depend on MIINT_STATIC_BUILD: compiled as the miint they link was, or the
   # two disagree on the classes.
   set_source_files_properties(
     test/cpp/test_ReadFastxBatchIndex.cpp
     test/cpp/test_ReadSequencesSamBatchIndex.cpp
     test/cpp/test_ReadAlignmentsBatchIndex.cpp
+    test/cpp/test_LineScanBatchIndex.cpp
+    test/cpp/test_LocalOutput.cpp
     PROPERTIES COMPILE_DEFINITIONS MIINT_STATIC_BUILD)
   target_link_libraries(tests_duckdb Catch2::Catch2WithMain duckdb_static)
   link_extension_libraries(tests_duckdb "")
@@ -768,12 +775,23 @@ if(BUILD_UNITTESTS)
   if(UNIX)
     target_sources(tests_duckdb PRIVATE test/cpp/test_CopySamWriteFailure.cpp)
   endif()
+  if(MIINT_ENABLE_HDF5)
+    target_sources(tests_duckdb
+                   PRIVATE test/cpp/test_CopyBiomRootAttributes.cpp)
+  endif()
   if(MIINT_ENABLE_HDF5 AND UNIX)
     target_sources(tests_duckdb PRIVATE test/cpp/test_CopyBiomWriteFailure.cpp)
   endif()
   if(MIINT_ENABLE_KREPP)
     target_sources(tests_duckdb
                    PRIVATE test/cpp/test_PlaceKreppParallelSink.cpp)
+  endif()
+  if(MIINT_ENABLE_HMMER)
+    # MIINT_STATIC_BUILD, as for the batch-index tests above.
+    target_sources(tests_duckdb PRIVATE test/cpp/test_ReadHmmBatchIndex.cpp)
+    set_source_files_properties(
+      test/cpp/test_ReadHmmBatchIndex.cpp PROPERTIES COMPILE_DEFINITIONS
+                                                     MIINT_STATIC_BUILD)
   endif()
   # Only where libomp is linked statically, the one runtime that can fail it. It
   # compiles its own `omp critical`, so it needs the flag Apple Clang accepts.

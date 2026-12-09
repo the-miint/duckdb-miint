@@ -8,6 +8,17 @@ namespace miint::reference {
 // clang-format off
 inline constexpr char documentation_root[] = "https://the-miint.github.io/duckdb-miint";
 
+inline duckdb::FunctionDescription insdc_accession_kind() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Classify an accession as a study, sample, run or experiment, as the ENA read functions do, without a request. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/insdc_ena/#insdc-accession-kind";
+	doc.examples = {
+	    "SELECT insdc_accession_kind('PRJEB11419');\n-- study"
+	};
+	return doc;
+}
+
 inline duckdb::FunctionDescription parse_gff_attributes() {
 	duckdb::FunctionDescription doc;
 	doc.description = "Parse a GFF3 attribute string into a map of keys to values. Full documentation: ";
@@ -30,6 +41,29 @@ inline duckdb::FunctionDescription prodigal_proteins() {
 	return doc;
 }
 
+inline duckdb::FunctionDescription read_alignment_header() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Read the reference names and lengths from a local SAM or BAM header in header order. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/reading/#read_alignment_headerpath";
+	doc.examples = {
+	    "SELECT tid, reference, length FROM read_alignment_header('reads.bam') ORDER BY tid;"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription read_alignments() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Read SAM and BAM alignment records. Use `include_seq_qual` to return sequence and quality scores. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/reading/#sam-and-bam";
+	doc.examples = {
+	    "SELECT * FROM 'alignments.sam';\nSELECT * FROM 'alignments.bam';",
+	    "SELECT read_id, sequence, qual FROM read_alignments('alignments.sam', include_seq_qual = true);"
+	};
+	return doc;
+}
+
 inline duckdb::FunctionDescription read_fastx() {
 	duckdb::FunctionDescription doc;
 	doc.description = "Read FASTA and FASTQ files, including paired-end reads. Pass a path, a glob, or a list of literal paths. Full documentation: ";
@@ -38,6 +72,30 @@ inline duckdb::FunctionDescription read_fastx() {
 	doc.examples = {
 	    "SELECT * FROM 'sequences.fasta';\nSELECT * FROM 'reads.fastq.gz';",
 	    "SELECT * FROM read_fastx('R1.fastq', sequence2 = 'R2.fastq');"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription read_paf() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Read Pairwise Mapping Format (PAF) alignment records with 1-based half-open query and target intervals. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/reading/#paf";
+	doc.examples = {
+	    "SELECT * FROM 'alignments.paf';\nSELECT * FROM 'alignments.paf.gz';",
+	    "SELECT * FROM read_paf('samples/*.paf.gz', include_filepath = true);"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription read_sequences_sam() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Read SAM, BAM, and uBAM sequences in the same column layout as `read_fastx`. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/reading/#read_sequences_samfilename";
+	doc.examples = {
+	    "SELECT read_id, sequence1, qual1 FROM read_sequences_sam('reads.bam');",
+	    "SELECT * FROM read_sequences_sam('samples/*.bam', include_filepath = true);"
 	};
 	return doc;
 }
@@ -53,6 +111,39 @@ inline duckdb::FunctionDescription search_sequences_hmmsearch() {
 	return doc;
 }
 
+inline duckdb::FunctionDescription tree_decorate() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Label a tree's internal nodes with the taxonomy names of the tips below them, as tax2tree's decorate does, and return the tree. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/phylogeny/#decorate-with-a-taxonomy";
+	doc.examples = {
+	    "CREATE TABLE backbone AS SELECT * FROM read_newick('backbone.nwk');\nCREATE TABLE taxonomy AS\nSELECT column0 AS feature_id, unnest(parse_lineage(column1))\nFROM read_csv('taxonomy.tsv', delim = '\\t', header = false);\nSELECT node_index, label FROM tree_decorate('backbone', 'taxonomy') WHERE label IS NOT NULL;"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription tree_decorate_diagnostics() {
+	duckdb::FunctionDescription doc;
+	doc.description = "What decorating a tree with a taxonomy passed over or changed, one row per event: lineages cut, ids on one side only, names placed nowhere, labels removed, names renamed. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/phylogeny/#decoration-diagnostics";
+	doc.examples = {
+	    "SELECT kind, count(*) FROM tree_decorate_diagnostics('backbone', 'taxonomy') GROUP BY kind;"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription tree_decorate_scores() {
+	duckdb::FunctionDescription doc;
+	doc.description = "The node each taxonomy name was placed on when decorating a tree, with its F-measure and the counts behind it. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/phylogeny/#decoration-scores";
+	doc.examples = {
+	    "SELECT rank, name, node_index, f1 FROM tree_decorate_scores('backbone', 'taxonomy') WHERE f1 < 0.9;"
+	};
+	return doc;
+}
+
 inline duckdb::FunctionDescription tree_insert_name_holders() {
 	duckdb::FunctionDescription doc;
 	doc.description = "Put an unnamed, zero-length node above every tip of a tree, so a taxon that one tip holds has a node to be named on. Full documentation: ";
@@ -64,6 +155,17 @@ inline duckdb::FunctionDescription tree_insert_name_holders() {
 	return doc;
 }
 
+inline duckdb::FunctionDescription tree_lineages() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Each tip's lineage, in the shared lineage schema's eight rank columns, read from the taxonomy labels on the internal nodes above it. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/phylogeny/#lineages-from-a-labeled-tree";
+	doc.examples = {
+	    "CREATE TABLE decorated AS SELECT * FROM tree_decorate('backbone', 'taxonomy');\nSELECT * FROM tree_lineages('decorated');"
+	};
+	return doc;
+}
+
 inline duckdb::FunctionDescription tree_promote_to_multifurcation() {
 	duckdb::FunctionDescription doc;
 	doc.description = "Move a node's taxonomy label up past the fragments placed on its edge, so they take its name (tax2tree's promote_to_multifurcation). Full documentation: ";
@@ -71,6 +173,17 @@ inline duckdb::FunctionDescription tree_promote_to_multifurcation() {
 	doc.description += "/phylogeny/#promote-to-multifurcation";
 	doc.examples = {
 	    "CREATE TABLE placed AS SELECT * FROM tree_resolve_placement('decorated', 'placements');\nSELECT * FROM tree_promote_to_multifurcation('placed', 'placements');"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription tree_reroot() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Root a tree on the edge a set of tips chooses: above their lowest common ancestor, or, when that is the root, above the other tips'. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/phylogeny/#reroot";
+	doc.examples = {
+	    "CREATE TABLE backbone AS SELECT * FROM read_newick('backbone.nwk');\nCREATE TABLE archaea AS SELECT feature_id AS name FROM taxonomy WHERE domain = 'Archaea';\nSELECT * FROM tree_reroot('backbone', 'archaea');"
 	};
 	return doc;
 }

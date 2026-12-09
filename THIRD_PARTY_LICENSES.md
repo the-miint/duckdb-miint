@@ -1696,9 +1696,10 @@ code was developed with reference to them, or because they generated committed
 golden data used by the parity tests. This mirrors the Biopython entry above,
 where a reference-only consultation is likewise recorded.
 
-All nine Python projects are distributed under the 3-clause BSD license; the
+All nine Python packages are distributed under the 3-clause BSD license; the
 shared license text appears once at the end of this section with each project's
-copyright notice listed alongside it.
+copyright notice listed alongside it. CPython, under the PSF License, carries
+its own text in its entry.
 
 ### cogent3 (and its predecessor PyCogent)
 
@@ -1886,6 +1887,11 @@ in scikit-bio's own test data. No scikit-bio code is vendored, translated
 line-by-line, or executed by miint at any point — see `data/mmvec/README.md` for
 the full derivation.
 
+`RecoverPolyphyleticNames` (`src/TaxonomyDecorator.cpp`) sums a path's edges in
+the order `TreeNode.distance` does, so that it chooses between polyphyletic
+names as tax2tree, which measures with it, does. scikit-bio 0.7.3 was executed
+under tax2tree to generate the goldens under `data/tax2tree/`.
+
 - Repository: https://github.com/scikit-bio/scikit-bio
 - Version referenced: 0.7.3
 - License: `BSD-3-Clause` — Copyright (c) 2013--, scikit-bio development team
@@ -1940,10 +1946,11 @@ community-wide culture-independent microbial source tracking", Nature Methods,
 ### tax2tree (biocore/tax2tree)
 
 The reference for miint's taxonomy decoration. `src/TaxonomyDecorator.cpp`
-reimplements its algorithms from `t2t/nlevel.py` (name placement, backfill,
-promotion, lineage emission, and `promote_to_multifurcation`);
+reimplements the stages `t2t decorate` runs, from `t2t/nlevel.py`, all but
+`backfill_from_secondary`, and its `promote_to_multifurcation`;
 `NewickTree::insert_name_holders` (`src/NewickTree.cpp`) follows its
-`_add_nameholders` (`scripts/t2t`); and the default bad-name tokens in
+`_add_nameholders` (`scripts/t2t`); `NewickTree::reroot` (`src/NewickTree.cpp`)
+follows its `reroot` (`t2t/util.py`); and the default bad-name tokens in
 `src/TaxonomyStore.cpp` are its `BAD_NAMES` list, in its order. Executed at
 `b737947` to generate the committed goldens under `data/tax2tree/` that
 `test/cpp/test_TaxonomyDecoratorParity.cpp` reads; each folder's
@@ -1961,6 +1968,71 @@ Probst, A.; Andersen, G. L.; Knight, R.; and Hugenholtz, P. (2012) "An improved
 Greengenes taxonomy with explicit ranks for ecological and evolutionary analyses
 of bacteria and archaea", The ISME Journal, 6(3), 610-618.
 doi: 10.1038/ismej.2011.139
+
+### CPython (python/cpython)
+
+`PythonSum` (`src/TaxonomyDecorator.cpp`) follows the float path of CPython's
+`builtin_sum_impl` (`Python/bltinmodule.c` at v3.12.0) step for step:
+Neumaier's compensated summation, with the compensation added once at the end,
+and only when it is finite. `RecoverPolyphyleticNames` sums a path's branch
+lengths with it, so that it breaks ties between polyphyletic names as tax2tree
+does: tax2tree measures with scikit-bio's `TreeNode.distance`, which sums with
+Python's `sum()`. The changes made, as clause 3 below asks: only that summation
+step is carried over, rewritten in C++ for doubles; no other part of Python is
+used. No code is vendored or linked.
+
+- Repository: https://github.com/python/cpython
+- Version referenced: v3.12.0 (the parity fixtures were generated with 3.12.13)
+- License: `PSF-2.0` — Copyright (c) 2001-2023 Python Software Foundation; All
+  Rights Reserved
+
+#### Python Software Foundation License Version 2
+
+1. This LICENSE AGREEMENT is between the Python Software Foundation
+("PSF"), and the Individual or Organization ("Licensee") accessing and
+otherwise using this software ("Python") in source or binary form and
+its associated documentation.
+
+2. Subject to the terms and conditions of this License Agreement, PSF hereby
+grants Licensee a nonexclusive, royalty-free, world-wide license to reproduce,
+analyze, test, perform and/or display publicly, prepare derivative works,
+distribute, and otherwise use Python alone or in any derivative version,
+provided, however, that PSF's License Agreement and PSF's notice of copyright,
+i.e., "Copyright (c) 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009, 2010,
+2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023 Python Software Foundation;
+All Rights Reserved" are retained in Python alone or in any derivative version
+prepared by Licensee.
+
+3. In the event Licensee prepares a derivative work that is based on
+or incorporates Python or any part thereof, and wants to make
+the derivative work available to others as provided herein, then
+Licensee hereby agrees to include in any such work a brief summary of
+the changes made to Python.
+
+4. PSF is making Python available to Licensee on an "AS IS"
+basis.  PSF MAKES NO REPRESENTATIONS OR WARRANTIES, EXPRESS OR
+IMPLIED.  BY WAY OF EXAMPLE, BUT NOT LIMITATION, PSF MAKES NO AND
+DISCLAIMS ANY REPRESENTATION OR WARRANTY OF MERCHANTABILITY OR FITNESS
+FOR ANY PARTICULAR PURPOSE OR THAT THE USE OF PYTHON WILL NOT
+INFRINGE ANY THIRD PARTY RIGHTS.
+
+5. PSF SHALL NOT BE LIABLE TO LICENSEE OR ANY OTHER USERS OF PYTHON
+FOR ANY INCIDENTAL, SPECIAL, OR CONSEQUENTIAL DAMAGES OR LOSS AS
+A RESULT OF MODIFYING, DISTRIBUTING, OR OTHERWISE USING PYTHON,
+OR ANY DERIVATIVE THEREOF, EVEN IF ADVISED OF THE POSSIBILITY THEREOF.
+
+6. This License Agreement will automatically terminate upon a material
+breach of its terms and conditions.
+
+7. Nothing in this License Agreement shall be deemed to create any
+relationship of agency, partnership, or joint venture between PSF and
+Licensee.  This License Agreement does not grant permission to use PSF
+trademarks or trade name in a trademark sense to endorse or promote
+products or services of Licensee, or any third party.
+
+8. By copying, installing or otherwise using Python, Licensee
+agrees to be bound by the terms and conditions of this License
+Agreement.
 
 ### species_abund_sim / ord_survey (Kuczynski et al. 2010 reference code)
 

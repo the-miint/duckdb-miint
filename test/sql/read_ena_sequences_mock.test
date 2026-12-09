@@ -13,7 +13,9 @@ require-env MIINT_ENA_PORTAL_URL_BASE
 # run_tests.sh points the Portal API at test/scripts/ena_webin_mock.py. It
 # answers ERR1074767 with ENA's metadata for that run and a fastq_ftp naming
 # data/ena/ERR1074767.fastq.gz on the mock, whose size and md5 it computes from
-# the file, and ERR9999999 with the same file under a wrong md5. The live tests
+# the file; ERR9999999 with the same file under a wrong md5; ERR9999998 with the
+# same file and no md5; and ERR9999997 as a PAIRED run with no md5, that file
+# first and an empty one second. The live tests
 # of the same function run only with MIINT_ENA_LIVE_TEST=1.
 
 # Every read arrives once, each with the run's accessions from the Portal row:
@@ -99,3 +101,47 @@ SELECT count(*) >= 1 FROM miint_warnings()
 WHERE message LIKE '%skipped run ''ERR9999999''%finish/transfer completion failed: read_ena_sequences: md5 mismatch for %';
 ----
 true
+
+# A file the Portal reported no md5 for cannot be checked. It reads in full, and the
+# skipped check is reported, so a caller can tell an unchecked run from a checked one.
+# Turning the check off is the caller's own choice and is not reported.
+query I
+SELECT count(*) FROM read_ena_sequences('ERR9999998', verify_md5 => false);
+----
+20939
+
+query I
+SELECT count(*) FROM miint_warnings()
+WHERE message LIKE '%md5 verification skipped for run ''ERR9999998''%';
+----
+0
+
+query I
+SELECT count(*) FROM read_ena_sequences('ERR9999998');
+----
+20939
+
+query I
+SELECT count(*) FROM miint_warnings()
+WHERE message LIKE '%md5 verification skipped for run ''ERR9999998'' — no fastq_md5 for file ''%/fastq/ERR1074767.fastq.gz'' (ENA reported none, or not one per file)';
+----
+1
+
+# A paired run whose second file is empty is reopened as single-end. Each file's
+# unchecked md5 is reported once, though the first file is opened twice.
+query II
+SELECT count(*), count(sequence2) FROM read_ena_sequences('ERR9999997');
+----
+20939	0
+
+query I
+SELECT count(*) FROM miint_warnings()
+WHERE message LIKE '%md5 verification skipped for run ''ERR9999997'' — no fastq_md5 for file ''%/fastq/ERR9999997_1.fastq.gz''%';
+----
+1
+
+query I
+SELECT count(*) FROM miint_warnings()
+WHERE message LIKE '%md5 verification skipped for run ''ERR9999997'' — no fastq_md5 for file ''%/fastq/ERR9999997_2.fastq.gz''%';
+----
+1

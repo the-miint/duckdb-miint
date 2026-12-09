@@ -253,6 +253,9 @@ static unique_ptr<FunctionData> UBAMCopyBind(ClientContext &context, CopyFunctio
 struct UBAMCopyGlobalState : public GlobalFunctionData {
 	mutex lock;
 	string file_path;
+	// Where htslib writes: file_path, or in WASM a temp file Finalize copies to it. Declared before
+	// sam_file, so it outlives it.
+	unique_ptr<miint::LocalOutput> output;
 	SAMFilePtr sam_file;
 	SAMHeaderPtr header;
 };
@@ -264,7 +267,8 @@ static unique_ptr<GlobalFunctionData> UBAMCopyInitializeGlobal(ClientContext &co
 	gstate->file_path = file_path;
 
 	string mode = fdata.compression_level >= 0 ? "wb" + std::to_string(fdata.compression_level) : "wb";
-	gstate->sam_file = SAMFilePtr(sam_open(file_path.c_str(), mode.c_str()));
+	gstate->output = make_uniq<miint::LocalOutput>(FileSystem::GetFileSystem(context), context, file_path);
+	gstate->sam_file = SAMFilePtr(sam_open(gstate->output->Path().c_str(), mode.c_str()));
 	if (!gstate->sam_file) {
 		throw IOException("Failed to open file for writing: " + file_path);
 	}
@@ -512,6 +516,7 @@ static void UBAMCopyFinalize(ClientContext &context, FunctionData &bind_data, Gl
 	auto &gstate = gstate_p.Cast<UBAMCopyGlobalState>();
 	lock_guard<mutex> glock(gstate.lock);
 	CloseSAMCopyFile(gstate.sam_file.release(), "UBAM", gstate.file_path);
+	gstate.output->Commit();
 }
 
 //===--------------------------------------------------------------------===//

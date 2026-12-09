@@ -1,0 +1,695 @@
+# name: test/sql/tree_reroot.test
+# description: tree_reroot roots a tree on the edge a set of tips chooses
+# group: [sql]
+
+require miint
+
+# A backbone built or downloaded with an arbitrary root has to be rooted where its taxonomy puts
+# it before decoration names its clades (tax2tree's reroot). The root goes on the edge above the
+# LCA of a set of tips, or, when that LCA is the root, above the LCA of every other tip. Rerooting
+# keeps the unrooted splits and, where lengths are known, every tip-to-tip path length; lengths and
+# edge ids follow edges, names stay on nodes, and the nodes on the reversed path, which now span
+# other tips, lose theirs.
+
+# =============================================================================
+# ((a,b)c,d)e and (f,g)h under a binary root r, every node numbered. read_newick numbers in
+# postorder: a=0, b=1, c=2, d=3, e=4, f=5, g=6, h=7, r=8.
+# =============================================================================
+
+statement ok
+COPY (SELECT '(((a:1{0},b:2{1})c:3{2},d:4{3})e:5{4},(f:6{5},g:7{6})h:8{7})r:0{8};')
+TO '{TEST_DIR}/rt.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE rt AS SELECT * FROM read_newick('{TEST_DIR}/rt.nwk');
+
+statement ok
+CREATE TABLE rt_ab AS SELECT * FROM (VALUES ('a'), ('b')) AS t(name);
+
+# Rooted on c's edge: the new root, numbered last, halves it; e, under the new root, takes the
+# upper half and the number 8 + 1, and loses its name; r, left with h alone, is spliced out, h
+# taking e's old 5 on top of its 8. r's row is gone, and the number its splice frees (4) is not
+# reused: the new root gets 8 + 2.
+query ITRIIT
+SELECT node_index, name, branch_length, edge_id, parent_index, is_tip
+FROM tree_reroot('rt', 'rt_ab') ORDER BY node_index;
+----
+0	a	1.0	0	2	true
+1	b	2.0	1	2	true
+2	c	1.5	2	8	false
+3	d	4.0	3	4	true
+4	(empty)	1.5	9	8	false
+5	f	6.0	5	7	true
+6	g	7.0	6	7	true
+7	h	13.0	7	4	false
+8	(empty)	NULL	10	NULL	false
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_reroot('rt', 'rt_ab'));
+----
+node_index	BIGINT
+name	VARCHAR
+branch_length	DOUBLE
+edge_id	BIGINT
+parent_index	BIGINT
+is_tip	BOOLEAN
+
+# Why: rerooting changes nothing the tree measures. With every length known, every tip-to-tip path
+# keeps its length.
+statement ok
+CREATE TABLE rt_out AS SELECT * FROM tree_reroot('rt', 'rt_ab');
+
+statement ok
+CREATE TABLE rt_pairs AS SELECT x.name AS a, y.name AS b FROM rt x, rt y WHERE x.is_tip AND y.is_tip AND x.name < y.name;
+
+query I
+SELECT count(*) FROM tree_lca('rt', 'rt_pairs') before JOIN tree_lca('rt_out', 'rt_pairs') after USING (a, b)
+WHERE before.distance = after.distance;
+----
+10
+
+# =============================================================================
+# The edge. {d, f, g} span the root; the other tips, {a, b}, are a clade, and the edge above it
+# divides the tree as {d, f, g} would: the same tree as {a, b} gives.
+# =============================================================================
+
+statement ok
+CREATE TABLE rt_dfg AS SELECT * FROM (VALUES ('d'), ('f'), ('g')) AS t(name);
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM tree_reroot('rt', 'rt_dfg') EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_ab'))
+    UNION ALL
+    (SELECT * FROM tree_reroot('rt', 'rt_ab') EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_dfg')));
+----
+0
+
+# One tip roots on its own edge.
+statement ok
+CREATE TABLE rt_d AS SELECT 'd' AS name;
+
+query ITRII
+SELECT node_index, name, branch_length, edge_id, parent_index FROM tree_reroot('rt', 'rt_d') ORDER BY node_index;
+----
+0	a	1.0	0	2
+1	b	2.0	1	2
+2	c	3.0	2	4
+3	d	2.0	3	8
+4	(empty)	2.0	9	8
+5	f	6.0	5	7
+6	g	7.0	6	7
+7	h	13.0	7	4
+8	(empty)	NULL	10	NULL
+
+# {a, f} span the root, and so do the other tips: no edge divides them. Every tip leaves no other
+# side.
+statement ok
+CREATE TABLE rt_af AS SELECT * FROM (VALUES ('a'), ('f')) AS t(name);
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_af');
+----
+<REGEX>:.*tree_reroot.*both the root.*
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_af', allow_nonmonophyletic := true);
+----
+<REGEX>:.*tree_reroot.*both the root.*
+
+statement ok
+CREATE TABLE rt_all AS SELECT name FROM rt WHERE is_tip;
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_all');
+----
+<REGEX>:.*tree_reroot.*every tip is a target.*
+
+# =============================================================================
+# Monophyly. {a, d} meet at e, whose side also holds b: a foreign tip, so {a, d} would be no clade
+# of the rerooted tree. tax2tree roots there silently; here it is an error naming b, unless
+# allow_nonmonophyletic. {a, f, g} span the root and the other tips {b, d} meet at e, whose side
+# holds a: a stray target. Both, allowed, root on e's edge.
+# =============================================================================
+
+statement ok
+CREATE TABLE rt_ad AS SELECT * FROM (VALUES ('a'), ('d')) AS t(name);
+
+statement ok
+CREATE TABLE rt_afg AS SELECT * FROM (VALUES ('a'), ('f'), ('g')) AS t(name);
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_ad');
+----
+<REGEX>:.*tree_reroot.*not monophyletic.*1 foreign tip\(s\).*'b'.*0 stray tip\(s\).*
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_afg');
+----
+<REGEX>:.*tree_reroot.*not monophyletic.*0 foreign tip\(s\).*1 stray tip\(s\).*'a'.*
+
+# e keeps its name: it spans the same tips. r takes the upper half and is spliced out with h.
+query ITRII
+SELECT node_index, name, branch_length, edge_id, parent_index
+FROM tree_reroot('rt', 'rt_ad', allow_nonmonophyletic := true) ORDER BY node_index;
+----
+0	a	1.0	0	2
+1	b	2.0	1	2
+2	c	3.0	2	4
+3	d	4.0	3	4
+4	e	2.5	4	8
+5	f	6.0	5	7
+6	g	7.0	6	7
+7	h	10.5	7	8
+8	(empty)	NULL	10	NULL
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM tree_reroot('rt', 'rt_afg', allow_nonmonophyletic := true)
+     EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_ad', allow_nonmonophyletic := true))
+    UNION ALL
+    (SELECT * FROM tree_reroot('rt', 'rt_ad', allow_nonmonophyletic := true)
+     EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_afg', allow_nonmonophyletic := true)));
+----
+0
+
+# =============================================================================
+# The old root and other single-child nodes.
+# =============================================================================
+
+# Three children: r keeps d and e after giving up c's side, so it stays, nameless, on the upper
+# half of c's edge with the number 5 + 1.
+statement ok
+COPY (SELECT '((a:1{0},b:2{1})c:3{2},d:4{3},e:5{4})r:0{5};')
+TO '{TEST_DIR}/rt3.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE rt3 AS SELECT * FROM read_newick('{TEST_DIR}/rt3.nwk');
+
+query ITRII
+SELECT node_index, name, branch_length, edge_id, parent_index FROM tree_reroot('rt3', 'rt_ab') ORDER BY node_index;
+----
+0	a	1.0	0	2
+1	b	2.0	1	2
+2	c	1.5	2	6
+3	d	4.0	3	5
+4	e	5.0	4	5
+5	(empty)	1.5	6	6
+6	(empty)	NULL	7	NULL
+
+# A root with one child (f, above e, the LCA of every tip) would end up a nameless leaf, an extra
+# tip. It is dropped: its edge is on no tip-to-tip path. e, then the root, is spliced out with d.
+statement ok
+COPY (SELECT '(((a:1{0},b:2{1})c:3{2},d:4{3})e:5{4})f:6{5};')
+TO '{TEST_DIR}/rt_chain.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE rt_chain AS SELECT * FROM read_newick('{TEST_DIR}/rt_chain.nwk');
+
+query ITRII
+SELECT node_index, name, branch_length, edge_id, parent_index FROM tree_reroot('rt_chain', 'rt_ab') ORDER BY node_index;
+----
+0	a	1.0	0	2
+1	b	2.0	1	2
+2	c	1.5	2	4
+3	d	5.5	3	4
+4	(empty)	NULL	7	NULL
+
+# The root, for choosing the edge, is e, the LCA of every tip, not f above it: {a, d} meet at e,
+# so the other tip, b, chooses the edge.
+query ITRII
+SELECT node_index, name, branch_length, edge_id, parent_index FROM tree_reroot('rt_chain', 'rt_ad') ORDER BY node_index;
+----
+0	a	1.0	0	2
+1	b	1.0	1	4
+2	(empty)	1.0	6	4
+3	d	7.0	3	2
+4	(empty)	NULL	7	NULL
+
+# When only the dropped nodes have no number, every node returned is numbered, so the new edge and
+# the new root are too: krepp wants {N} on every node or none.
+statement ok
+COPY (SELECT '((((a:1{0},b:1{1})c:1{2},(d:1{3},e:1{4})f:1{5})g:1{6})top:1);')
+TO '{TEST_DIR}/rt_chain_unnumbered.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE rt_chain_unnumbered AS SELECT * FROM read_newick('{TEST_DIR}/rt_chain_unnumbered.nwk');
+
+query III
+SELECT count(*), count(edge_id), max(edge_id) FROM tree_reroot('rt_chain_unnumbered', 'rt_ab');
+----
+7	7	8
+
+# A missing length stays missing on both halves, and a splice counts it as 0 beside a known one.
+# With no node numbered, the new edge and the new root get no number either.
+statement ok
+COPY (SELECT '(((a:1,b:2)c,d:4)e:5,(f:6,g:7)h)r;')
+TO '{TEST_DIR}/rt_nolen.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE rt_nolen AS SELECT * FROM read_newick('{TEST_DIR}/rt_nolen.nwk');
+
+query ITRII
+SELECT node_index, name, branch_length, edge_id, parent_index FROM tree_reroot('rt_nolen', 'rt_ab') ORDER BY node_index;
+----
+0	a	1.0	NULL	2
+1	b	2.0	NULL	2
+2	c	NULL	NULL	8
+3	d	4.0	NULL	4
+4	(empty)	NULL	NULL	8
+5	f	6.0	NULL	7
+6	g	7.0	NULL	7
+7	h	5.0	NULL	4
+8	(empty)	NULL	NULL	NULL
+
+# Partly numbered: a number here would not make the tree whole, and krepp wants {N} on every node
+# or none, so the new edge and the new root get none.
+statement ok
+CREATE TABLE rt_part AS SELECT * REPLACE (CASE WHEN node_index = 8 THEN NULL ELSE edge_id END AS edge_id) FROM rt;
+
+query II
+SELECT node_index, edge_id FROM tree_reroot('rt_part', 'rt_ab') WHERE node_index IN (4, 8) ORDER BY node_index;
+----
+4	NULL
+8	NULL
+
+# Why: a fully numbered backbone stays fully numbered, each number once, so krepp can index the
+# rerooted tree written as Newick.
+statement ok
+COPY (SELECT * FROM tree_reroot('rt', 'rt_ab')) TO '{TEST_DIR}/rt_rerooted.nwk' (FORMAT NEWICK);
+
+query III
+SELECT count(*), count(edge_id), count(DISTINCT edge_id) FROM read_newick('{TEST_DIR}/rt_rerooted.nwk');
+----
+9	9	9
+
+query I
+SELECT count(*) FROM (
+    (SELECT name, branch_length, edge_id, is_tip FROM read_newick('{TEST_DIR}/rt_rerooted.nwk')
+     EXCEPT ALL SELECT name, branch_length, edge_id, is_tip FROM tree_reroot('rt', 'rt_ab'))
+    UNION ALL
+    (SELECT name, branch_length, edge_id, is_tip FROM tree_reroot('rt', 'rt_ab')
+     EXCEPT ALL SELECT name, branch_length, edge_id, is_tip FROM read_newick('{TEST_DIR}/rt_rerooted.nwk')));
+----
+0
+
+# The input's node_index need not be dense: its nodes keep their order, numbered densely.
+statement ok
+CREATE TABLE rt_sparse AS SELECT node_index * 10 + 5 AS node_index, name, branch_length, edge_id,
+    parent_index * 10 + 5 AS parent_index
+FROM rt;
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM tree_reroot('rt_sparse', 'rt_ab') EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_ab'))
+    UNION ALL
+    (SELECT * FROM tree_reroot('rt', 'rt_ab') EXCEPT ALL SELECT * FROM tree_reroot('rt_sparse', 'rt_ab')));
+----
+0
+
+# =============================================================================
+# Labels stay on nodes, as names do: the nodes on the reversed path and the new root have none.
+# =============================================================================
+
+statement ok
+CREATE TABLE rt_lab AS SELECT *, 'lab_' || name AS label FROM rt;
+
+query ITT
+SELECT node_index, name, label FROM tree_reroot('rt_lab', 'rt_ab') ORDER BY node_index;
+----
+0	a	lab_a
+1	b	lab_b
+2	c	lab_c
+3	d	lab_d
+4	(empty)	NULL
+5	f	lab_f
+6	g	lab_g
+7	h	lab_h
+8	(empty)	NULL
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_reroot('rt_lab', 'rt_ab')) WHERE column_name = 'label';
+----
+label	VARCHAR
+
+# =============================================================================
+# Typed trees keep `name`'s type, and tips of any id type match tip names by their text. The tips
+# a, b, d, f, g are 1, 2, 4, 6, 7; internal nodes have no name.
+# =============================================================================
+
+statement ok
+CREATE TABLE rt_big AS SELECT node_index, CASE WHEN is_tip THEN ascii(name) - 96 END::BIGINT AS name,
+    branch_length, edge_id, parent_index
+FROM rt;
+
+statement ok
+CREATE TABLE rt_big_ab AS SELECT * FROM (VALUES (1::BIGINT), (2::BIGINT)) AS t(name);
+
+query III
+SELECT node_index, name, edge_id FROM tree_reroot('rt_big', 'rt_big_ab') ORDER BY node_index;
+----
+0	1	0
+1	2	1
+2	NULL	2
+3	4	3
+4	NULL	9
+5	6	5
+6	7	6
+7	NULL	7
+8	NULL	10
+
+query T
+SELECT DISTINCT typeof(name) FROM tree_reroot('rt_big', 'rt_big_ab');
+----
+BIGINT
+
+# VARCHAR tips name the BIGINT tree's tips by their text.
+statement ok
+CREATE TABLE rt_text_ab AS SELECT * FROM (VALUES ('1'), ('2')) AS t(name);
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM tree_reroot('rt_big', 'rt_text_ab') EXCEPT ALL SELECT * FROM tree_reroot('rt_big', 'rt_big_ab'))
+    UNION ALL
+    (SELECT * FROM tree_reroot('rt_big', 'rt_big_ab') EXCEPT ALL SELECT * FROM tree_reroot('rt_big', 'rt_text_ab')));
+----
+0
+
+# And BIGINT tips name a VARCHAR tree's tips by their text: 1 and 2 name the tips '1' and '2'.
+statement ok
+CREATE TABLE rt_digits AS SELECT * REPLACE (CASE name WHEN 'a' THEN '1' WHEN 'b' THEN '2' ELSE name END AS name) FROM rt;
+
+query ITI
+SELECT node_index, name, edge_id FROM tree_reroot('rt_digits', 'rt_big_ab') WHERE node_index IN (0, 1, 2, 8)
+ORDER BY node_index;
+----
+0	1	0
+1	2	1
+2	c	2
+8	(empty)	10
+
+statement ok
+CREATE TABLE rt_uuid AS SELECT node_index,
+    CASE WHEN name IS NOT NULL THEN ('00000000-0000-0000-0000-00000000000' || name)::UUID END AS name,
+    branch_length, edge_id, parent_index
+FROM rt_big;
+
+statement ok
+CREATE TABLE rt_uuid_ab AS SELECT ('00000000-0000-0000-0000-00000000000' || name)::UUID AS name FROM rt_big_ab;
+
+query ITI
+SELECT node_index, name, edge_id FROM tree_reroot('rt_uuid', 'rt_uuid_ab') WHERE node_index IN (0, 2, 4, 8)
+ORDER BY node_index;
+----
+0	00000000-0000-0000-0000-000000000001	0
+2	NULL	2
+4	NULL	9
+8	NULL	10
+
+query T
+SELECT DISTINCT typeof(name) FROM tree_reroot('rt_uuid', 'rt_uuid_ab');
+----
+UUID
+
+# =============================================================================
+# Tips that name no tip: an error naming them, unless ignore_missing. An internal node's name is no
+# tip's. NULL names are skipped, and no tip left is an error.
+# =============================================================================
+
+statement ok
+CREATE TABLE rt_abzz AS SELECT * FROM (VALUES ('a'), ('b'), ('zz'), (NULL)) AS t(name);
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_abzz');
+----
+<REGEX>:.*tree_reroot.*1 requested tip name\(s\) not found as tips in the tree: 'zz'.*
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM tree_reroot('rt', 'rt_abzz', ignore_missing := true) EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_ab'))
+    UNION ALL
+    (SELECT * FROM tree_reroot('rt', 'rt_ab') EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_abzz', ignore_missing := true)));
+----
+0
+
+# A name on several rows counts once.
+statement ok
+CREATE TABLE rt_aab AS SELECT * FROM (VALUES ('a'), ('a'), ('b')) AS t(name);
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM tree_reroot('rt', 'rt_aab') EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_ab'))
+    UNION ALL
+    (SELECT * FROM tree_reroot('rt', 'rt_ab') EXCEPT ALL SELECT * FROM tree_reroot('rt', 'rt_aab')));
+----
+0
+
+statement ok
+CREATE TABLE rt_c AS SELECT 'c' AS name;
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_c');
+----
+<REGEX>:.*tree_reroot.*not found as tips in the tree: 'c'.*
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_c', ignore_missing := true);
+----
+<REGEX>:.*tree_reroot.*no tips from the requested set.*
+
+statement ok
+CREATE TABLE rt_none AS SELECT name FROM rt_ab WHERE false;
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_none');
+----
+<REGEX>:.*tree_reroot.*no tips from the requested set.*
+
+# Tips are matched by name, so a name on two tips would make the targets ambiguous.
+statement ok
+CREATE TABLE rt_dup AS SELECT * REPLACE (CASE WHEN name = 'g' THEN 'f' ELSE name END AS name) FROM rt;
+
+statement error
+SELECT * FROM tree_reroot('rt_dup', 'rt_ab');
+----
+<REGEX>:.*tree_reroot.*'f' is on 2 tips.*
+
+# A tip with no name cannot be matched, and two would look like one name on two tips: refused, as the
+# other functions that match tips by name refuse it. NULL in a typed tree is no name too.
+statement ok
+COPY (SELECT '((,)c,(d,e)f)r;') TO '{TEST_DIR}/rt_unnamed.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE rt_unnamed AS SELECT * FROM read_newick('{TEST_DIR}/rt_unnamed.nwk');
+
+statement ok
+CREATE TABLE rt_de AS SELECT * FROM (VALUES ('d'), ('e')) AS t(name);
+
+statement error
+SELECT * FROM tree_reroot('rt_unnamed', 'rt_de');
+----
+<REGEX>:.*tree_reroot.*2 tip\(s\) without a name.*
+
+statement ok
+CREATE TABLE rt_big_null AS SELECT * REPLACE (CASE WHEN name = 7 THEN NULL ELSE name END AS name) FROM rt_big;
+
+statement error
+SELECT * FROM tree_reroot('rt_big_null', 'rt_big_ab');
+----
+<REGEX>:.*tree_reroot.*1 tip\(s\) without a name.*
+
+# =============================================================================
+# Each relation is read exactly once, at execution. The volatility sits in a column each read must
+# evaluate (docs/internals/reading-tables-views.md), and it is inert.
+# =============================================================================
+
+statement ok
+CREATE SEQUENCE rt_tree_seq START 1;
+
+statement ok
+CREATE SEQUENCE rt_tips_seq START 1;
+
+statement ok
+CREATE VIEW rt_tree_volatile AS SELECT node_index + 0 * nextval('rt_tree_seq') AS node_index, name, branch_length,
+    edge_id, parent_index
+FROM rt;
+
+statement ok
+CREATE VIEW rt_tips_volatile AS SELECT name || left('', 0 * nextval('rt_tips_seq')) AS name FROM rt_ab;
+
+statement ok
+EXPLAIN SELECT * FROM tree_reroot('rt_tree_volatile', 'rt_tips_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_reroot('rt_tree_volatile', 'rt_tips_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_reroot('rt', 'rt_ab'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+# The tree's 9 rows and the tips' 2, each once.
+query II
+SELECT currval('rt_tree_seq'), currval('rt_tips_seq');
+----
+9	2
+
+# Planning reads no rows of either relation.
+statement ok
+CREATE VIEW rt_tree_boom AS SELECT CAST(error('tree read at planning') AS BIGINT) AS node_index, name, parent_index
+FROM rt;
+
+statement ok
+CREATE VIEW rt_tips_boom AS SELECT CAST(error('tips read at planning') AS VARCHAR) AS name FROM rt_ab;
+
+statement ok
+EXPLAIN SELECT * FROM tree_reroot('rt_tree_boom', 'rt_ab');
+
+statement ok
+EXPLAIN SELECT * FROM tree_reroot('rt', 'rt_tips_boom');
+
+statement error
+SELECT * FROM tree_reroot('rt_tree_boom', 'rt_ab');
+----
+tree read at planning
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_tips_boom');
+----
+tips read at planning
+
+# =============================================================================
+# Output types are fixed at bind. A view can change type without a catalog change (one over a file
+# that is rewritten, under a prepared statement), so each read checks its types against the bound
+# ones: a tree's names read in another type would be emitted under the wrong one, and tip names
+# read as text they no longer hold would choose the wrong edge.
+# =============================================================================
+
+statement ok
+COPY (SELECT * FROM rt_big) TO '{TEST_DIR}/rt_prep_tree.csv';
+
+statement ok
+CREATE VIEW prep_rt AS SELECT * FROM read_csv('{TEST_DIR}/rt_prep_tree.csv');
+
+statement ok
+PREPARE prep_rt_tree AS SELECT node_index, edge_id FROM tree_reroot('prep_rt', 'rt_big_ab') WHERE node_index = 8;
+
+query II
+EXECUTE prep_rt_tree;
+----
+8	10
+
+statement ok
+COPY (SELECT * REPLACE ('x' || name AS name) FROM rt_big) TO '{TEST_DIR}/rt_prep_tree.csv';
+
+statement error
+EXECUTE prep_rt_tree;
+----
+<REGEX>:.*tree_reroot: column 'name' of tree table 'prep_rt' is VARCHAR now but was BIGINT when the statement was bound.*
+
+statement ok
+COPY (SELECT name FROM rt_big_ab) TO '{TEST_DIR}/rt_prep_tips.csv';
+
+statement ok
+CREATE VIEW prep_rt_tips AS SELECT * FROM read_csv('{TEST_DIR}/rt_prep_tips.csv');
+
+statement ok
+PREPARE prep_rt_tips_stmt AS SELECT node_index, edge_id FROM tree_reroot('rt_big', 'prep_rt_tips') WHERE node_index = 8;
+
+query II
+EXECUTE prep_rt_tips_stmt;
+----
+8	10
+
+statement ok
+COPY (SELECT 'x' || name AS name FROM rt_big_ab) TO '{TEST_DIR}/rt_prep_tips.csv';
+
+statement error
+EXECUTE prep_rt_tips_stmt;
+----
+<REGEX>:.*tree_reroot: column 'name' of tips table 'prep_rt_tips' is VARCHAR now but was BIGINT when the statement was bound.*
+
+# =============================================================================
+# Errors: the tree is checked as every function that returns a tree checks it; the tips need a
+# `name` of an id type.
+# =============================================================================
+
+statement error
+SELECT * FROM tree_reroot(NULL, 'rt_ab');
+----
+<REGEX>:.*tree_reroot: the tree must be a relation name, not NULL.*
+
+statement error
+SELECT * FROM tree_reroot('rt', NULL);
+----
+<REGEX>:.*tree_reroot: the tips must be a relation name, not NULL.*
+
+statement error
+SELECT * FROM tree_reroot('nope', 'rt_ab');
+----
+does not exist
+
+statement error
+SELECT * FROM tree_reroot('rt', 'nope');
+----
+does not exist
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt');
+----
+<REGEX>:.*tree_reroot: 'rt' is the tree table; pass the tips as a relation of their own.*
+
+statement ok
+CREATE TABLE rt_tips_noname AS SELECT name AS tip FROM rt_ab;
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_tips_noname');
+----
+<REGEX>:.*tree_reroot: tips table 'rt_tips_noname' has no 'name' column.*
+
+statement ok
+CREATE TABLE rt_tips_int AS SELECT 1::INTEGER AS name;
+
+statement error
+SELECT * FROM tree_reroot('rt', 'rt_tips_int');
+----
+<REGEX>:.*tree_reroot: names in the tips table 'rt_tips_int' must be VARCHAR, BIGINT, or UUID, but they are INTEGER.*
+
+statement ok
+CREATE TABLE rt_no_parent AS SELECT node_index, name FROM rt;
+
+statement error
+SELECT * FROM tree_reroot('rt_no_parent', 'rt_ab');
+----
+<REGEX>:.*rt_no_parent.*parent_index.*
+
+statement ok
+CREATE TABLE rt_int_name AS SELECT node_index, node_index::INTEGER AS name, parent_index FROM rt;
+
+statement error
+SELECT * FROM tree_reroot('rt_int_name', 'rt_ab');
+----
+<REGEX>:.*tree_reroot: tip names must be VARCHAR, BIGINT, or UUID, but they are INTEGER.*
+
+statement ok
+CREATE TABLE rt_int_label AS SELECT node_index, name, parent_index, 1 AS label FROM rt;
+
+statement error
+SELECT * FROM tree_reroot('rt_int_label', 'rt_ab');
+----
+<REGEX>:.*tree_reroot: tree table 'rt_int_label' column 'label' must be VARCHAR, got INTEGER.*
+
+statement ok
+CREATE TABLE rt_empty AS SELECT * FROM rt WHERE false;
+
+statement error
+SELECT * FROM tree_reroot('rt_empty', 'rt_ab');
+----
+<REGEX>:.*Tree table 'rt_empty' is empty.*
+
+statement ok
+CREATE TABLE rt_two_roots AS SELECT node_index, name, CASE WHEN node_index = 2 THEN NULL ELSE parent_index END AS parent_index
+FROM rt;
+
+statement error
+SELECT * FROM tree_reroot('rt_two_roots', 'rt_ab');
+----
+<REGEX>:.*Failed to build tree from 'rt_two_roots'.*

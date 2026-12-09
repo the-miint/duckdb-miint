@@ -37,6 +37,44 @@
 // 9. Polyphyletic merges. Decorate merges only a name and its own variant (Bacillus with
 //    Bacillus_A); tax2tree merges any name with one that contains it and has a capital-letter
 //    suffix somewhere (Baci with Bacillus_A).
+//
+// CorrectDecoration runs on a third fixture, data/tax2tree/correct/, made by the same script from
+// tax2tree's stages after promotion, recovery on (recover_from_polyphyletic_sibling,
+// correct_decorated, make_names_unique, correct_species_binomial, pull_consensus_strings), and must
+// give every internal node tax2tree's label and every tip tax2tree's lineage, numbers aside, and
+// number the names tax2tree numbered. Differences 1 to 9 apply there too, and these; the generator
+// leaves out each draw that hits one, and provenance.txt counts them:
+//
+// 10. A labeled root. Correction compares rank by rank, the root's label included, and judges the
+//     root's own label; tax2tree leaves the root's label out of every path, compares by position and
+//     never judges the root, so under a root named d__X it removes every label below.
+//     Its recovery also fails on a root holding a name with a polyphyletic form elsewhere. Each tree
+//     joins two halves, each with its own domain, under an unlabeled root.
+// 11. Paths as corrected. Correction judges each node against its path as the removals above it left
+//     it, so a label relying on a removed one goes too, and one in conflict only with it stays;
+//     tax2tree compares with every path as it was before any removal. The generator runs tax2tree's
+//     comparison on the paths as corrected, and leaves out a draw where the two remove other labels.
+// 12. A rank held twice on a path is a conflict; tax2tree has no ranks to see it. Only an inversion
+//     holds one, and difference 7 leaves those out.
+// 13. Suffixes. One parser takes one suffix, at the end of the name; tax2tree's patterns are anchored
+//     at the start (Candidatus_Foo has the base Candidatus) and raise on [Eubacterium]. The random
+//     names have no underscore but their own letters suffix (L5x0_A), and the generator leaves out a
+//     draw with a name the two read otherwise.
+// 14. Recovery measures paths only to choose between two or more forms, and a missing length on one
+//     is an error; tax2tree measures every candidate holding a form, and scikit-bio raises on any
+//     missing length.
+//     Every edge has a length. A path is summed as scikit-bio sums it, the node's edges up and then
+//     the candidate's, compensated as Python's sum is since 3.12, so ties fall alike.
+// 15. Uniquing appends 1, 2, ... in preorder, skipping a name already taken; tax2tree appends node
+//     ids. The expected labels and lineages have tax2tree's numbers taken off, numbered.tsv.gz lists
+//     the names it numbered, and this test takes CorrectDecoration's numbers off the same way.
+// 16. Binomial correction comes before uniquing; tax2tree numbers first, so a number can land inside
+//     a binomial, and a species that a rewrite makes equal to another node's goes unnumbered.
+// 17. Binomial correction reads the genus on the node's own label too; tax2tree reads ancestors
+//     only.
+// 18. Binomial correction compares bases exactly, skips a species with no space and includes the
+//     root; tax2tree matches by substring and at the first underscore, raises on a species with no
+//     space, and skips the root. Every species in the fixture has a space, and the root no label.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -61,6 +99,7 @@ namespace {
 
 const std::string kDir = "data/tax2tree/assign_names/";
 const std::string kDecorateDir = "data/tax2tree/decorate/";
+const std::string kCorrectDir = "data/tax2tree/correct/";
 
 using Rows = std::vector<std::vector<std::string>>;
 
@@ -116,6 +155,37 @@ uint32_t ToIndex(const std::string &field) {
 // "node_index<TAB>rank<TAB>name", the expected file's line for one assigned name.
 std::string Line(uint32_t node, size_t rank, const std::string &name) {
 	return std::to_string(node) + "\t" + kLineageRanks[rank].column + "\t" + name;
+}
+
+// Each row's fields joined by tabs: the lines of an expected file, its case field dropped.
+std::vector<std::string> Joined(const Rows &rows) {
+	std::vector<std::string> out;
+	for (const auto &fields : rows) {
+		std::string line = fields[0];
+		for (size_t i = 1; i < fields.size(); i++) {
+			line += "\t" + fields[i];
+		}
+		out.push_back(std::move(line));
+	}
+	return out;
+}
+
+// Every tip's lineage from `labels`, by node, as the generator writes them and EmitLineages lists
+// them: the tip's name, then the name at each rank. Checks that no rank is held twice on a path.
+std::vector<std::string> LineageLines(const TreeIndex &tree, const Rows &tree_rows,
+                                      const std::vector<std::vector<LabelPart>> &labels) {
+	const auto emitted = EmitLineages(tree, labels);
+	REQUIRE(emitted.tips.size() == emitted.holders.size());
+	CHECK(emitted.repeats.empty());
+	std::vector<std::string> out;
+	for (size_t i = 0; i < emitted.tips.size(); i++) {
+		std::string line = tree_rows[emitted.tips[i]][2];
+		for (size_t r = 0; r < kLineageRanks.size(); r++) {
+			line += "\t" + test::HolderName(labels, emitted.holders[i][r], r);
+		}
+		out.push_back(std::move(line));
+	}
+	return out;
 }
 
 // A case's taxonomy store, and the counting index over its tree with each named tip's row.
@@ -254,35 +324,15 @@ TEST_CASE("Decorate and EmitLineages match tax2tree on the committed fixture", "
 			}
 			parsed[v] = ParseNodeLabel(text);
 		}
-		std::vector<std::string> expected_labels;
+		const auto expected_labels = Joined(labels.at(name));
 		for (const auto &fields : labels.at(name)) {
-			expected_labels.push_back(fields[0] + "\t" + fields[1]);
 			multi_rank_labels += fields[1].find(';') != std::string::npos;
 		}
 		CHECK(observed_labels == expected_labels);
 		labels_compared += expected_labels.size();
 
-		// Every tip, by node, as the generator writes them and EmitLineages lists them.
-		const auto emitted = EmitLineages(index.Tree(), parsed);
-		REQUIRE(emitted.tips.size() == emitted.holders.size());
-		CHECK(emitted.repeats.empty());
-		std::vector<std::string> observed_lineages;
-		for (size_t i = 0; i < emitted.tips.size(); i++) {
-			std::string line = tree_rows[emitted.tips[i]][2];
-			for (size_t r = 0; r < kLineageRanks.size(); r++) {
-				line += "\t" + test::HolderName(parsed, emitted.holders[i][r], r);
-			}
-			observed_lineages.push_back(line);
-		}
-		std::vector<std::string> expected_lineages;
-		for (const auto &fields : lineages.at(name)) {
-			std::string line = fields[0];
-			for (size_t r = 1; r < fields.size(); r++) {
-				line += "\t" + fields[r];
-			}
-			expected_lineages.push_back(line);
-		}
-		CHECK(observed_lineages == expected_lineages);
+		const auto expected_lineages = Joined(lineages.at(name));
+		CHECK(LineageLines(index.Tree(), tree_rows, parsed) == expected_lineages);
 		lineages_compared += expected_lineages.size();
 	}
 	// The fixture must label nodes, many with several ranks, or agreement shows little.
@@ -290,4 +340,92 @@ TEST_CASE("Decorate and EmitLineages match tax2tree on the committed fixture", "
 	CHECK(labels_compared > 100);
 	CHECK(multi_rank_labels > 30);
 	CHECK(lineages_compared > 500);
+}
+
+TEST_CASE("CorrectDecoration matches tax2tree on the committed fixture", "[taxonomy_decorator]") {
+	const auto cases = ReadTsvGz(kCorrectDir + "cases.tsv.gz");
+	REQUIRE(cases.size() == 21);
+	const auto trees = ByCase(ReadTsvGz(kCorrectDir + "trees.tsv.gz"), 5);
+	const auto taxonomies = ByCase(ReadTsvGz(kCorrectDir + "taxonomy.tsv.gz"), 2 + kLineageRanks.size());
+	const auto labels = ByCase(ReadTsvGz(kCorrectDir + "expected_labels.tsv.gz"), 3);
+	const auto lineages = ByCase(ReadTsvGz(kCorrectDir + "expected_lineages.tsv.gz"), 2 + kLineageRanks.size());
+	// A case tax2tree numbered nothing in has no rows here.
+	const auto numbered = ByCase(ReadTsvGz(kCorrectDir + "numbered.tsv.gz"), 4);
+	for (const auto *table : {&trees, &taxonomies, &labels, &lineages}) {
+		REQUIRE(table->size() == cases.size());
+	}
+	size_t labels_compared = 0, lineages_compared = 0, numbers_compared = 0;
+	size_t recovered = 0, removed = 0, rewritten = 0;
+	bool hand_built = false;
+	for (const auto &row : cases) {
+		REQUIRE(row.size() == 2);
+		const std::string &name = row[0];
+		const uint32_t min_count = ToIndex(row[1]);
+		INFO(name << ", min_count " << min_count);
+		hand_built = hand_built || name == "gtdb";
+		REQUIRE(trees.count(name) == 1);
+		REQUIRE(taxonomies.count(name) == 1);
+		REQUIRE(labels.count(name) == 1);
+		REQUIRE(lineages.count(name) == 1);
+
+		const auto &tree_rows = trees.at(name);
+		const uint32_t n = static_cast<uint32_t>(tree_rows.size());
+		const auto fixture = LoadCase(tree_rows, taxonomies.at(name));
+		const TaxonomyStore &store = fixture.store;
+		const CladeCountIndex &index = fixture.index;
+		std::vector<std::optional<double>> lengths(n);
+		for (uint32_t v = 0; v < n; v++) {
+			if (!tree_rows[v][3].empty()) {
+				lengths[v] = std::stod(tree_rows[v][3]);
+			}
+		}
+
+		const auto decorated = Decorate(index, store, min_count);
+		// No case hits an inversion (difference 7).
+		CHECK(decorated.inverted.empty());
+		const auto corrected = CorrectDecoration(decorated.labels, store, index.Tree(), {true, true, true}, lengths);
+		REQUIRE(corrected.labels.size() == n);
+		recovered += corrected.recovered.size();
+		removed += corrected.removals.size();
+		rewritten += corrected.binomials.size();
+
+		// Each numbered name back as it was (difference 15), and the numbered names as the expected
+		// file lists them, by node, then rank.
+		auto unnumbered = corrected.labels;
+		std::vector<std::string> observed_numbered;
+		for (const auto &numbering : corrected.numbered) {
+			for (auto &part : unnumbered[numbering.node]) {
+				if (part.rank == numbering.rank) {
+					CHECK(part.name == numbering.name + "_" + std::to_string(numbering.number));
+					part.name = numbering.name;
+				}
+			}
+			observed_numbered.push_back(Line(numbering.node, numbering.rank, numbering.name));
+		}
+		const auto expected_numbered = numbered.count(name) ? Joined(numbered.at(name)) : std::vector<std::string> {};
+		CHECK(observed_numbered == expected_numbered);
+		numbers_compared += expected_numbered.size();
+
+		std::vector<std::string> observed_labels;
+		for (uint32_t v = 0; v < n; v++) {
+			if (!unnumbered[v].empty()) {
+				observed_labels.push_back(std::to_string(v) + "\t" + test::PartText(unnumbered[v]));
+			}
+		}
+		const auto expected_labels = Joined(labels.at(name));
+		CHECK(observed_labels == expected_labels);
+		labels_compared += expected_labels.size();
+
+		const auto expected_lineages = Joined(lineages.at(name));
+		CHECK(LineageLines(index.Tree(), tree_rows, unnumbered) == expected_lineages);
+		lineages_compared += expected_lineages.size();
+	}
+	// The fixture must exercise every stage, or agreement shows little.
+	CHECK(hand_built);
+	CHECK(labels_compared > 150);
+	CHECK(lineages_compared > 1000);
+	CHECK(numbers_compared > 50);
+	CHECK(recovered > 0);
+	CHECK(removed > 0);
+	CHECK(rewritten > 0);
 }

@@ -29,7 +29,8 @@ FASTQ, FASTA and NEWICK write a path with a URI scheme other than `file://` (`s3
 - [NEWICK](#newick) - Write Newick phylogenetic trees
 - [GFF](#gff) - Write GFF3 annotations, and Prodigal's GFF from `predict_genes`, as lines for `FORMAT CSV`
 
-### FASTQ 
+<!-- BEGIN REFERENCE: copy_fastq -->
+### FASTQ
 
 Write query results to FASTQ format files. Requires `read_id`, `sequence1`, and `qual1` columns from `read_fastx` output.
 
@@ -68,7 +69,7 @@ The writer treats the NULL mate columns from a single-end read as single-end inp
 
 **Compression**
 
-Local gzip output uses BGZF (block gzip via HTSlib), which standard gzip tools can read. It uses DuckDB's thread count, does not change the record order (see "Threads, order and memory" below), supports block indexing, and runs about 10× faster than single-threaded gzip on multi-core hosts. Lower compression levels are faster and produce larger files. Remote targets use single-threaded gzip. `COMPRESSION_LEVEL` is available only for local gzip output.
+Local gzip output uses BGZF (block gzip via HTSlib), which standard gzip tools can read. It uses DuckDB's thread count, does not change the record order (see "Threads, order and memory" below), supports block indexing, and runs about 10× faster than single-threaded gzip on multi-core hosts. Lower compression levels are faster and produce larger files. Remote targets, and every target in WASM, use single-threaded gzip. `COMPRESSION_LEVEL` is available only for local gzip output, so not in WASM.
 
 **Single-end vs paired-end output:**
 
@@ -134,6 +135,7 @@ TO 'sorted.fastq' (FORMAT FASTQ);
 COPY (SELECT * FROM read_fastx('run_*.fastq.gz'))
 TO 'all_runs.fastq.gz' (FORMAT FASTQ, PRESERVE_ORDER true);
 ```
+<!-- END REFERENCE: copy_fastq -->
 
 <!-- BEGIN REFERENCE: copy_fasta -->
 ### FASTA
@@ -173,7 +175,7 @@ TO 'output.fasta' (FORMAT FASTA);
 
 **Compression**
 
-Local gzip output uses BGZF (block gzip via HTSlib), which standard gzip tools can read. It uses DuckDB's thread count, does not change the record order (see "Threads, order and memory" below), supports block indexing, and runs about 10× faster than single-threaded gzip on multi-core hosts. Lower compression levels are faster and produce larger files. Remote targets use single-threaded gzip. `COMPRESSION_LEVEL` is available only for local gzip output.
+Local gzip output uses BGZF (block gzip via HTSlib), which standard gzip tools can read. It uses DuckDB's thread count, does not change the record order (see "Threads, order and memory" below), supports block indexing, and runs about 10× faster than single-threaded gzip on multi-core hosts. Lower compression levels are faster and produce larger files. Remote targets, and every target in WASM, use single-threaded gzip. `COMPRESSION_LEVEL` is available only for local gzip output, so not in WASM.
 
 `LINE_WIDTH` wraps the sequence only. The last line may be shorter, and an exact multiple of the width adds no empty line.
 
@@ -216,6 +218,7 @@ TO 'genomes_sorted.fasta.gz' (FORMAT FASTA);
 Prodigal's `-a` (proteins) and `-d` (gene nucleotides) FASTA, from `predict_genes`, are written with this format and the [`prodigal_proteins` and `prodigal_genes`](gene_prediction.md#writing-prodigals-fasta) macros.
 <!-- END REFERENCE: copy_fasta -->
 
+<!-- BEGIN REFERENCE: copy_sam -->
 ###  SAM and BAM
 
 Write query results to SAM or BAM format files. Requires all mandatory SAM columns from `read_alignments` output.
@@ -425,7 +428,9 @@ TO 'output.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_table', SEQUENCE_DATA 'seque
 - Reference lengths must be provided explicitly when writing headers - they cannot be inferred from the data
 - All optional tags present in the input are preserved in the output
 - BAM files always require headers (binary format specification)
+<!-- END REFERENCE: copy_sam -->
 
+<!-- BEGIN REFERENCE: copy_ubam -->
 ### UBAM
 
 Write query results to an **unaligned reads BAM** (uBAM): reads with SEQ/QUAL and no reference alignment. This is the BAM counterpart of `FORMAT FASTQ` — it takes the same `read_id`/`sequence1`/`qual1` columns — and exists for tools that require a BAM (rather than FASTQ) input for unaligned reads, e.g. PacBio's `lima`, which selects CCS-vs-CLR demultiplexing from the input **format**.
@@ -488,7 +493,9 @@ TO 'by_zmw.bam' (FORMAT UBAM, READ_GROUP {ID: 'qiita', PL: 'PACBIO'}, TAGS {zm: 
 ```
 
 Round-trip via `read_sequences_sam('out.bam')` returns `read_id`/`sequence1`/`qual1` (with `read_id` as VARCHAR, as for the FASTQ writer).
+<!-- END REFERENCE: copy_ubam -->
 
+<!-- BEGIN REFERENCE: copy_biom -->
 ### BIOM
 
 Write query results to BIOM (Biological Observation Matrix) format files. BIOM is an HDF5-based format commonly used for representing OGU/OTU/ASV tables in microbiome analyses.
@@ -505,7 +512,7 @@ An id is written as its text, as `read_id` is elsewhere: BIGINT in decimal, UUID
 
 BIOM is written to local files only; a remote target is refused. `PARTITION_BY` and `PER_THREAD_OUTPUT` write `.biom` files, each a complete table of its own rows: one per thread, and one or more per partition (DuckDB starts another file for a partition when more partitions are open than `partitioned_write_max_open_files`), so a (feature, sample) pair can be split across files. DuckDB leaves the partition columns out of the rows it writes unless `WRITE_PARTITION_COLUMNS true`, so partitioning by `sample_id` or `feature_id` needs it.
 
-A target file that already exists is refused, and so is one made between `PREPARE` and `EXECUTE`; the file is left as it was. The error is `Cannot overwrite existing file`, or `H5Fcreate failed: File exists` when DuckDB does not bind the COPY again at `EXECUTE`. `USE_TMP_FILE true`, which has DuckDB rename a temporary file over the target, is refused when the COPY runs. With `PARTITION_BY` or `PER_THREAD_OUTPUT` and `OVERWRITE_OR_IGNORE`, a file of the same name already in the directory is replaced, as that option asks. A write that fails partway, on a full disk for example, fails the COPY with an IO Error naming the file, the HDF5 call that failed and the system's reason, such as `No space left on device`, and DuckDB removes the file the failed COPY created.
+A target file that already exists is refused, and so is one made between `PREPARE` and `EXECUTE`; the file is left as it was. The error is `Cannot overwrite existing file`, or one ending `File exists` when DuckDB does not bind the COPY again at `EXECUTE`. `USE_TMP_FILE true`, which has DuckDB rename a temporary file over the target, is refused when the COPY runs. With `PARTITION_BY` or `PER_THREAD_OUTPUT` and `OVERWRITE_OR_IGNORE`, a file of the same name already in the directory is replaced, as that option asks. A write that fails partway, on a full disk for example, fails the COPY with an IO Error naming the file, the HDF5 call that failed and the system's reason, such as `No space left on device`, and DuckDB removes the file the failed COPY created.
 
 **Parameters:**
 
@@ -513,12 +520,15 @@ A target file that already exists is refused, and so is one made between `PREPAR
 - `ID` (default: 'No Table ID'): Custom table identifier for BIOM metadata
 - `GENERATED_BY` (default: 'miint'): Tool/version string for provenance tracking
 
+`ID` may be empty (`ID ''`), which writes an empty attribute. An empty `GENERATED_BY` is refused, because biom-format rejects a file whose generated-by is empty.
+
 **Behavior:**
 
 - **Automatic deduplication**: Duplicate (feature_id, sample_id) pairs are automatically summed
-- **Sparse optimization**: Zero values are automatically removed from output
+- **Zeros**: A cell whose value, after duplicates are summed, is exactly zero (`0.0` or `-0.0`) is left out, as the sparse format leaves it implicit. Every other value is written, as biom-format writes it: negative, tiny (such as `1e-12`), NaN and infinite values alike. Duplicates are summed in no fixed order with no tolerance, so the last bits of a sum can differ between runs, and duplicates that cancel only in exact arithmetic, such as `0.1`, `0.2` and `-0.3`, leave a rounding residue (here of order `1e-17`) that is written
 - **Ordering**: Feature and sample IDs appear in order of first occurrence in the input data
 - **NULL handling**: NULL values in any required column cause an error
+- **Table type**: The file's `type` is always "OTU table", one of the types the BIOM spec lists, so `biom validate-table` accepts the file. It does not describe what the table holds
 
 **Examples:**
 ```sql
@@ -565,9 +575,9 @@ TO 'counts.biom' (FORMAT BIOM, COMPRESSION 'gzip');
 -- Process multiple BAM files and export
 CREATE VIEW all_samples AS
     SELECT *, 'sample1' AS sample_id FROM read_alignments('sample1.bam')
-    UNION ALL
+    UNION ALL BY NAME
     SELECT *, 'sample2' AS sample_id FROM read_alignments('sample2.bam')
-    UNION ALL
+    UNION ALL BY NAME
     SELECT *, 'sample3' AS sample_id FROM read_alignments('sample3.bam');
 
 COPY (
@@ -624,7 +634,9 @@ TO 'sparse.biom' (FORMAT BIOM);
 - The format automatically handles very large feature/sample counts
 - Feature and sample metadata columns are not currently supported (data only)
 - The output follows BIOM format specification v2.1
+<!-- END REFERENCE: copy_biom -->
 
+<!-- BEGIN REFERENCE: copy_newick -->
 ## Newick
 
 Write query results to Newick phylogenetic tree format. Reconstructs a tree from tabular node data and serializes to standard Newick format.
@@ -790,7 +802,9 @@ SELECT * FROM read_newick('copy.nwk');
 - Branch lengths are included after colon (`:0.123`)
 - Edge IDs are included in braces when EDGE_IDS=true (`{0}`)
 - Tree is terminated with semicolon (`;`)
+<!-- END REFERENCE: copy_newick -->
 
+<!-- BEGIN REFERENCE: copy_gff -->
 ## GFF
 
 `COPY ... TO 'out.gff' (FORMAT GFF)` writes GFF, a line per row. A path ending in `.gff` is FORMAT GFF without saying so. The rows are made into lines in SQL and DuckDB's CSV writer writes them (as DuckDB's own `FORMAT JSON` does), so `COMPRESSION` (and gzip for a path ending in `.gz`), `PARTITION_BY`, `FILE_EXTENSION`, `OVERWRITE`, `OVERWRITE_OR_IGNORE`, `FILENAME_PATTERN`, `USE_TMP_FILE` and `RETURN_FILES` are the CSV writer's. Options that would break the file (`APPEND`, `PER_THREAD_OUTPUT`, `FILE_SIZE_BYTES`, `WRITE_PARTITION_COLUMNS`, `PRESERVE_ORDER`, and CSV's own) are refused, and so is `PARTITION_PATH`. The lines come out in the query's order, and the count COPY returns is the lines written, the version and header lines included.
@@ -826,3 +840,4 @@ COPY genes TO 'genes.gff' (FORMAT GFF, DIALECT 'prodigal');
 -- A file per genome, each as the Prodigal CLI would write it for that genome alone
 COPY genes TO 'gff_by_bin' (FORMAT GFF, DIALECT 'prodigal', PARTITION_BY (genome_id));
 ```
+<!-- END REFERENCE: copy_gff -->

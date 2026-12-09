@@ -41,8 +41,10 @@ Behavior:
     each queried run in _READ_RUNS, with fastq_ftp pointing back
     at this mock's /fastq/ and the size and md5 computed from the file. The
     aspera and submitted-file fields are empty, so nothing reaches EBI.
-    MD5_MISMATCH_RUN gets ERR1074767's file with a wrong md5. A PAIRED run
-    lists one file per mate, separated by ";", as ENA does.
+    MD5_MISMATCH_RUN gets ERR1074767's file with a wrong md5, NO_MD5_RUN the
+    same file with no md5, and EMPTY_R2_RUN that file and an empty one as a
+    PAIRED run with no md5. A PAIRED run lists one file per mate, separated
+    by ";", as ENA does.
   - On GET or HEAD to /fastq/<file>, serves that file from data/ena/, a
     `Range: bytes=FIRST-LAST` GET with 206 as ENA's file servers do. A file in
     _FASTQ_FAULTS has a GET whose range covers a listed byte offset reset
@@ -119,6 +121,9 @@ _READ_RUNS = {
 # A run whose reported md5 does not match its file.
 MD5_MISMATCH_RUN = "ERR9999999"
 _READ_RUNS[MD5_MISMATCH_RUN] = dict(_READ_RUNS["ERR1074767"], fastq_md5="0" * 32)
+# A run whose Portal row has no md5.
+NO_MD5_RUN = "ERR9999998"
+_READ_RUNS[NO_MD5_RUN] = dict(_READ_RUNS["ERR1074767"], fastq_md5="")
 
 # Runs served from copies of ERR1074767's file (1,376,946 bytes) whose
 # connections drop mid-body: _FASTQ_FAULTS maps a served name to its
@@ -144,6 +149,17 @@ for _run, _names in _FAULT_RUN_FILES.items():
         library_layout="PAIRED" if len(_names) == 2 else "SINGLE",
         fastq_file=";".join(_names),
     )
+# A PAIRED run with no md5 whose second file is empty, which read_ena_sequences
+# reopens as single-end.
+EMPTY_R2_RUN = "ERR9999997"
+_FASTQ_ALIASES[f"{EMPTY_R2_RUN}_1.fastq.gz"] = "ERR1074767.fastq.gz"
+_FASTQ_ALIASES[f"{EMPTY_R2_RUN}_2.fastq.gz"] = "empty.fastq.gz"
+_READ_RUNS[EMPTY_R2_RUN] = dict(
+    _READ_RUNS["ERR1074767"],
+    library_layout="PAIRED",
+    fastq_file=f"{EMPTY_R2_RUN}_1.fastq.gz;{EMPTY_R2_RUN}_2.fastq.gz",
+    fastq_md5="",
+)
 _fault_cuts: dict[tuple[str, int], int] = {}
 _fault_stats: dict[str, dict[str, int]] = {}
 _NO_FAULTS = {"ranged": 0, "full": 0, "cuts": 0, "errors": 0}

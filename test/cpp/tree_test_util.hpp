@@ -1,14 +1,19 @@
 #pragma once
 
+#include <catch2/catch_test_macros.hpp>
+
 #include "NewickTree.hpp"
 #include "TreeIndex.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace miint::test {
@@ -24,16 +29,50 @@ constexpr uint32_t kNoParent = TreeIndex::NO_PARENT;
 
 static_assert(TreeIndex::NO_PARENT == NewickTree::NO_PARENT, "both trees mark the root the same way");
 
+// Two branch lengths are the same when equal, or both unknown (NaN).
+inline bool SameLength(double a, double b) {
+	return (std::isnan(a) && std::isnan(b)) || a == b;
+}
+
+// One node of an expected NewickTree: its name, length, edge id, parent and children, in order.
+struct Expected {
+	std::string name;
+	double length;
+	std::optional<int64_t> edge_id;
+	uint32_t parent;
+	std::vector<uint32_t> children;
+};
+
+// The tree is exactly `expected`, node by node.
+inline void CheckNodes(const NewickTree &tree, const std::vector<Expected> &expected) {
+	REQUIRE(tree.num_nodes() == expected.size());
+	for (uint32_t v = 0; v < expected.size(); v++) {
+		INFO("node " << v);
+		CHECK(tree.name(v) == expected[v].name);
+		CHECK(SameLength(tree.branch_length(v), expected[v].length));
+		CHECK(tree.edge_id(v) == expected[v].edge_id);
+		CHECK(tree.parent(v) == expected[v].parent);
+		CHECK(tree.children(v) == expected[v].children);
+	}
+}
+
+// A parsed Newick tree's parents and lengths.
+inline TreeArrays arrays_of(const NewickTree &tree) {
+	const uint32_t n = static_cast<uint32_t>(tree.num_nodes());
+	TreeArrays t;
+	t.parent.resize(n);
+	t.length.resize(n);
+	for (uint32_t v = 0; v < n; ++v) {
+		t.parent[v] = tree.parent(v);
+		t.length[v] = tree.branch_length(v);
+	}
+	return t;
+}
+
 // The index of a parsed Newick tree, through the same validation as any other input.
 inline TreeIndex index_of(const NewickTree &tree) {
-	const uint32_t n = static_cast<uint32_t>(tree.num_nodes());
-	std::vector<uint32_t> parent(n);
-	std::vector<double> length(n);
-	for (uint32_t v = 0; v < n; ++v) {
-		parent[v] = tree.parent(v);
-		length[v] = tree.branch_length(v);
-	}
-	return TreeIndex::Build(parent, length);
+	const auto t = arrays_of(tree);
+	return TreeIndex::Build(t.parent, t.length);
 }
 
 // ---------------------------------------------------------------------------
