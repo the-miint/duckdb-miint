@@ -603,19 +603,148 @@ std::string FormatLabel(const std::vector<LabelPart> &label) {
 	return out;
 }
 
-// M5b A3 stub: injects nothing and records nothing.
-Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &, const TreeIndex &,
-                     const std::vector<std::optional<size_t>> &, const std::vector<std::optional<size_t>> &) {
-	return {std::move(labels), {}};
+Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
+                     const std::vector<std::optional<size_t>> &row_of_node,
+                     const std::vector<std::optional<size_t>> &pin_of_node) {
+	const size_t n = tree.size();
+	if (labels.size() != n || row_of_node.size() != n || pin_of_node.size() != n) {
+		throw std::invalid_argument(
+		    "InjectPins: " + std::to_string(labels.size()) + " labels, " + std::to_string(row_of_node.size()) +
+		    " rows and " + std::to_string(pin_of_node.size()) + " pins for a tree of " + std::to_string(n) + " nodes");
+	}
+	constexpr uint32_t kNone = PinInjection::kNone;
+	std::vector<PinInjection> pins(store.PinCount(), {PinInjectionOutcome::kNoTip, kNone, kNone, 0, kNone});
+	for (uint32_t v = 0; v < n; v++) {
+		if (row_of_node[v] && *row_of_node[v] >= store.RowCount()) {
+			throw std::invalid_argument("InjectPins: node " + std::to_string(v) + " carries row " +
+			                            std::to_string(*row_of_node[v]) + ", but the store has " +
+			                            std::to_string(store.RowCount()));
+		}
+		if (!pin_of_node[v]) {
+			continue;
+		}
+		const size_t pin = *pin_of_node[v];
+		if (pin >= store.PinCount()) {
+			throw std::invalid_argument("InjectPins: node " + std::to_string(v) + " carries pin " +
+			                            std::to_string(pin) + ", but the store has " +
+			                            std::to_string(store.PinCount()));
+		}
+		const std::string named = "InjectPins: pin '" + store.PinFeatureId(pin) + "' is on ";
+		if (!tree.is_tip(v)) {
+			throw std::invalid_argument(named + "internal node " + std::to_string(v));
+		}
+		if (pins[pin].tip != kNone) {
+			throw std::invalid_argument(named + "nodes " + std::to_string(pins[pin].tip) + " and " + std::to_string(v));
+		}
+		pins[pin].tip = v;
+		// An informative pin's outcome is set below, once its tip is reached.
+		pins[pin].outcome = store.IsPinInformative(pin) ? PinInjectionOutcome::kInjected : PinInjectionOutcome::kEmpty;
+	}
+	if (store.PinCount() == 0) {
+		return {std::move(labels), std::move(pins)};
+	}
+
+	// The name a tip gives at `rank`, and whether it is its pin's: a tip whose pin cleaning emptied
+	// is read as unpinned, by its row.
+	const auto named_at = [&](uint32_t tip, size_t rank) -> std::pair<NameId, bool> {
+		if (pin_of_node[tip] && store.IsPinInformative(*pin_of_node[tip])) {
+			return {store.PinName(*pin_of_node[tip], rank), true};
+		}
+		return {row_of_node[tip] ? store.Name(*row_of_node[tip], rank) : kMissingName, false};
+	};
+	const auto node_at = PreorderNodes(tree);
+	for (uint32_t tip = 0; tip < n; tip++) {
+		if (!pin_of_node[tip] || pins[*pin_of_node[tip]].outcome == PinInjectionOutcome::kEmpty) {
+			continue;
+		}
+		const size_t pin = *pin_of_node[tip];
+		auto &record = pins[pin];
+		const uint32_t parent = tree.parent(tip);
+		if (parent == TreeIndex::NO_PARENT) {
+			record.outcome = PinInjectionOutcome::kNoParent;
+			continue;
+		}
+		// The path's name at each rank, its shallowest holder's, and the ranks to the anchor.
+		std::array<uint32_t, kRanks> holder;
+		holder.fill(kNone);
+		std::array<NameId, kRanks> held {};
+		size_t below_anchor = 0;
+		for (uint32_t a = parent; a != TreeIndex::NO_PARENT; a = tree.parent(a)) {
+			for (const auto &part : labels[a]) {
+				holder[part.rank] = a;
+				held[part.rank] = part.name;
+				below_anchor = std::max(below_anchor, part.rank + 1);
+			}
+		}
+		size_t depth = 0;
+		while (depth < kRanks && store.PinName(pin, depth) != kMissingName) {
+			depth++;
+		}
+
+		bool agrees = true;
+		for (size_t r = 0; r < std::min(below_anchor, depth); r++) {
+			if (holder[r] == kNone ||
+			    !HoldsPinnedName(r, store.NameText(r, held[r]), store.NameText(r, store.PinName(pin, r)))) {
+				record = {PinInjectionOutcome::kDisagrees, tip, holder[r], r, kNone};
+				agrees = false;
+				break;
+			}
+		}
+		if (!agrees) {
+			continue;
+		}
+		if (below_anchor >= depth) {
+			record.outcome = PinInjectionOutcome::kAlreadyHeld;
+			continue;
+		}
+
+		// The first other tip below the parent, in preorder, that does not name what would be put
+		// above it, and the rank.
+		const auto blocker = [&]() -> std::optional<std::pair<uint32_t, size_t>> {
+			for (uint32_t p = tree.pre(parent); p <= tree.last(parent); p++) {
+				const uint32_t other = node_at[p];
+				if (other == tip || !tree.is_tip(other)) {
+					continue;
+				}
+				for (size_t r = below_anchor; r < depth; r++) {
+					const NameId name = store.PinName(pin, r);
+					const auto [other_name, pinned] = named_at(other, r);
+					const bool agrees_at_r =
+					    pinned ? other_name == name
+					           : other_name == kMissingName ||
+					                 HoldsPinnedName(r, store.NameText(r, other_name), store.NameText(r, name));
+					if (!agrees_at_r) {
+						return std::pair {other, r};
+					}
+				}
+			}
+			return std::nullopt;
+		}();
+		if (blocker) {
+			record = {PinInjectionOutcome::kParentHoldsOtherNames, tip, parent, blocker->second, blocker->first};
+			continue;
+		}
+		for (size_t r = below_anchor; r < depth; r++) {
+			labels[parent].push_back({r, store.PinName(pin, r)});
+		}
+		record = {PinInjectionOutcome::kInjected, tip, parent, below_anchor, kNone};
+	}
+	return {std::move(labels), std::move(pins)};
 }
 
 DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store, uint32_t min_count,
-                        const std::vector<std::optional<size_t>> &, const std::vector<std::optional<size_t>> &) {
-	// M5b A3 stub: pins are not injected.
+                        const std::vector<std::optional<size_t>> &row_of_node,
+                        const std::vector<std::optional<size_t>> &pin_of_node) {
 	auto assignment = AssignNames(index, min_count);
 	auto backfill = BackfillNames(assignment, store, index.Tree());
+	std::vector<PinInjection> pins;
+	if (store.PinCount() > 0) {
+		auto injection = InjectPins(std::move(backfill.labels), store, index.Tree(), row_of_node, pin_of_node);
+		backfill.labels = std::move(injection.labels);
+		pins = std::move(injection.pins);
+	}
 	auto labels = PromoteCommonNames(std::move(backfill.labels), store, index.Tree());
-	return {std::move(assignment), std::move(labels), std::move(backfill.inverted), {}};
+	return {std::move(assignment), std::move(labels), std::move(backfill.inverted), std::move(pins)};
 }
 
 namespace {
@@ -964,10 +1093,87 @@ EmittedLineages EmitLineages(const TreeIndex &tree, const std::vector<std::vecto
 	return out;
 }
 
-// M5b A3 stub: checks nothing.
-std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &, const CorrectedDecoration &, const EmittedLineages &,
-                                const TaxonomyStore &, const TreeIndex &) {
-	return {};
+std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &injections, const CorrectedDecoration &corrected,
+                                const EmittedLineages &emitted, const TaxonomyStore &store, const TreeIndex &tree) {
+	if (injections.size() != store.PinCount()) {
+		throw std::invalid_argument("CheckPins: " + std::to_string(injections.size()) + " injections for " +
+		                            std::to_string(store.PinCount()) + " pins");
+	}
+	RequireLabelPerNode("CheckPins", corrected.labels.size(), tree);
+	constexpr uint32_t kNone = PinCheck::kNone;
+	// The name each part uniquing numbered had before it, by node and rank.
+	std::unordered_map<uint64_t, const std::string *> unnumbered;
+	for (const auto &numbering : corrected.numbered) {
+		unnumbered.emplace(uint64_t(numbering.node) * kRanks + numbering.rank, &numbering.name);
+	}
+	// Why a pin injected or already held is not held at `rank` (see CheckPins).
+	const auto loss_at = [&](uint32_t tip, size_t rank) -> std::pair<PinLoss, size_t> {
+		const auto on_path = [&](uint32_t v) {
+			return v != tip && tree.is_ancestor_or_self(v, tip);
+		};
+		for (size_t i = 0; i < corrected.recovered.size(); i++) {
+			if (corrected.recovered[i].rank == rank && on_path(corrected.recovered[i].node)) {
+				return {PinLoss::kNameRecovered, i};
+			}
+		}
+		std::optional<size_t> shallowest;
+		for (size_t i = 0; i < corrected.removals.size(); i++) {
+			const auto &removal = corrected.removals[i];
+			if (on_path(removal.node) && removal.label.front().rank <= rank &&
+			    (!shallowest || tree.depth(removal.node) < tree.depth(corrected.removals[*shallowest].node))) {
+				shallowest = i;
+			}
+		}
+		if (shallowest) {
+			return {PinLoss::kLabelRemoved, *shallowest};
+		}
+		return {PinLoss::kDiffers, 0};
+	};
+
+	std::vector<PinCheck> checks;
+	checks.reserve(injections.size());
+	for (size_t pin = 0; pin < injections.size(); pin++) {
+		const auto &injection = injections[pin];
+		PinCheck check {PinCheckOutcome::kHeld, 0, kNone, PinLoss::kDiffers, 0};
+		if (injection.outcome == PinInjectionOutcome::kNoTip || injection.outcome == PinInjectionOutcome::kEmpty) {
+			check.outcome =
+			    injection.outcome == PinInjectionOutcome::kNoTip ? PinCheckOutcome::kNoTip : PinCheckOutcome::kEmpty;
+			checks.push_back(check);
+			continue;
+		}
+		const auto found = std::lower_bound(emitted.tips.begin(), emitted.tips.end(), injection.tip);
+		if (found == emitted.tips.end() || *found != injection.tip) {
+			throw std::invalid_argument("CheckPins: pinned tip " + std::to_string(injection.tip) +
+			                            " has no emitted lineage");
+		}
+		const auto &holders = emitted.holders[found - emitted.tips.begin()];
+		for (size_t r = 0; r < kRanks && store.PinName(pin, r) != kMissingName; r++) {
+			const std::string &pinned = store.NameText(r, store.PinName(pin, r));
+			const uint32_t holder = holders[r];
+			const std::string *name = nullptr;
+			if (holder != EmittedLineages::kNone) {
+				const auto before = unnumbered.find(uint64_t(holder) * kRanks + r);
+				name = before != unnumbered.end() ? before->second : &PartAt(corrected.labels[holder], r)->name;
+			}
+			if (name && *name == pinned) {
+				continue;
+			}
+			if (name && HoldsPinnedName(r, *name, pinned)) {
+				if (check.outcome == PinCheckOutcome::kHeld) {
+					check = {PinCheckOutcome::kHeldAsForm, r, holder, PinLoss::kDiffers, 0};
+				}
+				continue;
+			}
+			const bool injected = injection.outcome == PinInjectionOutcome::kInjected ||
+			                      injection.outcome == PinInjectionOutcome::kAlreadyHeld;
+			const auto [loss, record] =
+			    injected ? loss_at(injection.tip, r) : std::pair {PinLoss::kNotInjected, size_t(0)};
+			check = {PinCheckOutcome::kNotHeld, r, holder, loss, record};
+			break;
+		}
+		checks.push_back(check);
+	}
+	return checks;
 }
 
 std::string ErrorReason(std::string_view message, std::string_view who) {

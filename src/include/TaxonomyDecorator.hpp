@@ -302,9 +302,9 @@ enum class PinInjectionOutcome {
 	// At `rank`, at or above the anchor, the path's name, on `node`, does not hold the pin's, or no
 	// label on the path holds the rank (`node` is kNone).
 	kDisagrees,
-	// `other_tip`, below `node` (the tip's parent), would take at `rank` a name it does not name:
-	// its pin names another there, or none, or its taxonomy row, when it has no pin, names one that
-	// does not hold the pin's.
+	// `other_tip`, the first in preorder below `node` (the tip's parent), would take at `rank` a
+	// name it does not name: its pin names another there, or none, or its taxonomy row, when it has
+	// no pin, names one that does not hold the pin's. A pin cleaning emptied counts as none.
 	kParentHoldsOtherNames,
 	// The tip is the root, so no node above it can take a name.
 	kNoParent,
@@ -676,7 +676,8 @@ struct PinCheck {
 // the path holding that rank or a shallower one (the shallowest such); or nothing did. One check
 // per pin of the store, by pin. `injections` is InjectPins' record and `corrected`
 // CorrectDecoration's result from its labels, and `emitted` is EmitLineages over corrected.labels
-// and `tree`.
+// and `tree`. Throws std::invalid_argument when `injections` is not one per pin of the store, when
+// corrected.labels differ in size from `tree`, or when a pinned tip has no emitted lineage.
 std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &injections, const CorrectedDecoration &corrected,
                                 const EmittedLineages &emitted, const TaxonomyStore &store, const TreeIndex &tree);
 
