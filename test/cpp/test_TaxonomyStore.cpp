@@ -9,6 +9,7 @@
 
 using namespace miint;
 using Catch::Matchers::ContainsSubstring;
+using Catch::Matchers::StartsWith;
 
 namespace {
 enum Rank : size_t { kDomain, kPhylum, kClass, kOrder, kFamily, kGenus, kSpecies, kStrain };
@@ -558,4 +559,257 @@ TEST_CASE("FindMultipleParents reads only the ranks above each row's depth", "[t
 	CHECK(FindMultipleParents(rows, &wiped).empty());
 	const std::vector<size_t> whole {8, 8};
 	CHECK(Describe(rows, FindMultipleParents(rows, &whole)) == Lines {"family 'fA': 'oA' [0]; 'oB' [1]"});
+}
+
+// --- Pins ----------------------------------------------------------------------------------
+//
+// Pins are known lineages for listed tips (DESIGN-tax2tree §6.5), a second relation of the
+// taxonomy's schema. The store checks and cleans them as it does the taxonomy, and requires the two
+// to form one hierarchy, so that injection and correction can judge every name against it.
+
+namespace {
+// The pin's cleaned name at `rank`, or "<missing>".
+std::string PinText(const TaxonomyStore &store, size_t pin, size_t rank) {
+	NameId name = store.PinName(pin, rank);
+	return name == kMissingName ? "<missing>" : store.NameText(rank, name);
+}
+
+// How many pins a store over `rows` and `pins` holds: a check that it builds and read the pins.
+size_t PinsTaken(const std::vector<TaxonomyRow> &rows, const std::vector<TaxonomyRow> &pins) {
+	TaxonomyStore store(rows, DefaultBadNameTokens(), pins);
+	return store.PinCount();
+}
+
+struct Thrown {
+	TaxonomyRelation relation;
+	std::string message;
+};
+
+// The problems a store over `rows` and `pins` throws: the input they are in, and what(). The test
+// fails if the store builds.
+Thrown ProblemsOf(const std::vector<TaxonomyRow> &rows, const std::vector<TaxonomyRow> &pins) {
+	try {
+		TaxonomyStore store(rows, DefaultBadNameTokens(), pins);
+	} catch (const TaxonomyProblemsError &e) {
+		return {e.Relation(), e.what()};
+	}
+	FAIL("the store built: no problem was found");
+	return {};
+}
+} // namespace
+
+// Placement reads the taxonomy alone, so a pin adds no row and leaves the row of the tip it pins as
+// it was. A pin's names share the taxonomy's NameIds, so injection compares them with labels as
+// the other stages do, and a name only a pin gives has its parent, so correction can judge a
+// label holding it (D13).
+TEST_CASE("TaxonomyStore keeps the pins apart from the taxonomy's rows", "[taxonomy_store]") {
+	const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B", "C", "D", "E", "F", "F g"}),
+	                                     Row("G2", {"A", "B", "C", "D", "E", "F"})};
+	const std::vector<TaxonomyRow> pins {Row("G2", {"A", "B", "C", "D", "E", "F", "F h"}),
+	                                     Row("P1", {"A", "B", "C", "D", "E", "H"})};
+	const TaxonomyStore plain(rows);
+	const TaxonomyStore store(rows, DefaultBadNameTokens(), pins);
+	CHECK(plain.PinCount() == 0);
+
+	REQUIRE(store.RowCount() == 2);
+	CHECK(store.FeatureId(1) == "G2");
+	CHECK_FALSE(store.FindRow("P1").has_value());
+	for (size_t row = 0; row < rows.size(); row++) {
+		for (size_t rank = 0; rank < kLineageRanks.size(); rank++) {
+			INFO("row " << row << ", rank " << rank);
+			CHECK(Text(store, row, rank) == Text(plain, row, rank));
+		}
+	}
+
+	REQUIRE(store.PinCount() == 2);
+	CHECK(store.PinFeatureId(0) == "G2");
+	CHECK(store.PinFeatureId(1) == "P1");
+	CHECK(PinText(store, 0, kSpecies) == "F h");
+	CHECK(PinText(store, 1, kGenus) == "H");
+	CHECK(PinText(store, 1, kSpecies) == "<missing>");
+	CHECK(store.IsPinInformative(0));
+	CHECK(store.PinName(0, kGenus) == store.Name(0, kGenus));
+
+	const NameId h = store.PinName(1, kGenus);
+	REQUIRE(h != kMissingName);
+	const NameId parent = store.Parent(kGenus, h);
+	REQUIRE(parent != kMissingName);
+	CHECK(store.NameText(kFamily, parent) == "E");
+}
+
+// The taxonomy and the pins must form one hierarchy (G1, rule 1): a pin that put one of the
+// taxonomy's names under another parent would hold a tip to a lineage the taxonomy says does not
+// exist. It is an input error, as a name under two parents in the taxonomy is, and it says which
+// relation gave each parent.
+TEST_CASE("TaxonomyStore rejects a pin that puts a taxonomy name under another parent", "[taxonomy_store]") {
+	const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B", "C", "D", "E1", "Foo"})};
+	SECTION("the error names the name, its rank, and each relation's lineage above it") {
+		const auto thrown = ProblemsOf(rows, {Row("P1", {"A", "B", "C", "D", "E2", "Foo"})});
+		CHECK(thrown.relation == TaxonomyRelation::kTaxonomyAndPins);
+		CHECK_THAT(thrown.message, StartsWith("taxonomy and pins: 1 problem:"));
+		CHECK_THAT(thrown.message, ContainsSubstring("'Foo' (genus) is under different family names in the taxonomy "
+		                                             "[d__A; p__B; c__C; o__D; f__E1] and in the pins "
+		                                             "[d__A; p__B; c__C; o__D; f__E2]"));
+	}
+	SECTION("a domain is a parent too") {
+		const auto thrown = ProblemsOf(rows, {Row("P1", {"Z", "B"})});
+		CHECK(thrown.relation == TaxonomyRelation::kTaxonomyAndPins);
+		CHECK_THAT(thrown.message, ContainsSubstring("'B' (phylum) is under different domain names in the taxonomy "
+		                                             "[d__A] and in the pins [d__Z]"));
+	}
+	SECTION("a conflict is one problem, however many pins repeat it") {
+		const auto thrown = ProblemsOf(
+		    rows, {Row("P1", {"A", "B", "C", "D", "E2", "Foo"}), Row("P2", {"A", "B", "C", "D", "E2", "Foo"})});
+		CHECK_THAT(thrown.message, StartsWith("taxonomy and pins: 1 problem:"));
+	}
+	SECTION("a pin under the taxonomy's parents is no problem") {
+		CHECK(PinsTaken(rows, {Row("P1", {"A", "B", "C", "D", "E1", "Foo", "Foo x"})}) == 1);
+	}
+}
+
+// A name the pins give must have one parent across them (G1, rule 2), so that walking Parent() from
+// it gives one lineage. The pins then disagree with themselves, whatever the taxonomy says, so the
+// problem is theirs, as a taxonomy's own conflict is the taxonomy's, and taxonomy_violations over
+// the pins lists it.
+TEST_CASE("TaxonomyStore rejects pins that put a name under two parents", "[taxonomy_store]") {
+	SECTION("a name only the pins have") {
+		const auto thrown = ProblemsOf({Row("G1", {"A", "B"})}, {Row("P1", {"A", "B", "C", "D", "E1", "Foo"}),
+		                                                         Row("P2", {"A", "B", "C", "D", "E2", "Foo"})});
+		CHECK(thrown.relation == TaxonomyRelation::kPins);
+		CHECK_THAT(thrown.message, StartsWith("pins: 1 problem:"));
+		CHECK_THAT(thrown.message, ContainsSubstring("'Foo' (genus) is under 2 different family names: "
+		                                             "[d__A; p__B; c__C; o__D; f__E1], "
+		                                             "[d__A; p__B; c__C; o__D; f__E2]"));
+	}
+	SECTION("a name the taxonomy has too, under one of the two") {
+		const auto thrown =
+		    ProblemsOf({Row("G1", {"A", "B", "C", "D", "E1", "Foo"})},
+		               {Row("P1", {"A", "B", "C", "D", "E1", "Foo"}), Row("P2", {"A", "B", "C", "D", "E2", "Foo"})});
+		CHECK(thrown.relation == TaxonomyRelation::kPins);
+	}
+}
+
+// Pins are read as the taxonomy is (S1): a repeated id, a gap or a value that is not a bare name
+// would read as two lineages or none. The problems are the pins', so a caller points at
+// taxonomy_violations over the pins. The taxonomy is checked first.
+TEST_CASE("TaxonomyStore checks the pins' rows as it checks the taxonomy's", "[taxonomy_store]") {
+	const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B"})};
+	SECTION("the problems are the pins', in the taxonomy's words") {
+		const auto thrown = ProblemsOf(rows, {Row("P1", {"A", "B"}), Row("P1", {"A", "C"}),
+		                                      Row("P2", {"A", std::nullopt, "C"}), Row("P3", {"A", " B"})});
+		CHECK(thrown.relation == TaxonomyRelation::kPins);
+		CHECK_THAT(thrown.message, StartsWith("pins: 3 problems:"));
+		CHECK_THAT(thrown.message, ContainsSubstring("feature_id 'P1' appears 2 times"));
+		CHECK_THAT(thrown.message,
+		           ContainsSubstring("feature_id 'P2': 'phylum' is NULL but deeper rank 'class' is not"));
+		CHECK_THAT(thrown.message,
+		           ContainsSubstring("feature_id 'P3', column 'phylum': value ' B' starts or ends with whitespace"));
+	}
+	SECTION("a taxonomy with problems is reported first") {
+		const auto thrown = ProblemsOf({Row("G1", {"A", " B"})}, {Row("P1", {"A", " B"})});
+		CHECK(thrown.relation == TaxonomyRelation::kTaxonomy);
+		CHECK_THAT(thrown.message, StartsWith("taxonomy: 1 problem:"));
+	}
+	SECTION("an id in both is no repeat: a pin is for a tip the taxonomy may also name") {
+		CHECK(PinsTaken(rows, {Row("G1", {"A", "B", "C"})}) == 1);
+	}
+}
+
+// A pinned tip's own taxonomy row must agree with its pin (G1, rule 3), or the tip would be placed
+// by one lineage and held to another. They agree when, at every rank both name, the row names the
+// pinned name or a polyphyletic form of it (G2): GTDB's g__Foo_A is one of the clades g__Foo was
+// split into, so it holds a pin of g__Foo. Either may go deeper than the other.
+TEST_CASE("TaxonomyStore rejects a pinned id whose taxonomy row disagrees with its pin", "[taxonomy_store]") {
+	SECTION("a different name at a rank both name") {
+		const auto thrown =
+		    ProblemsOf({Row("G1", {"A", "B", "C", "D", "E", "Bar"}), Row("G2", {"A", "B", "C", "D", "E", "Foo"})},
+		               {Row("G1", {"A", "B", "C", "D", "E", "Foo", "Foo x"})});
+		CHECK(thrown.relation == TaxonomyRelation::kTaxonomyAndPins);
+		CHECK_THAT(thrown.message, StartsWith("taxonomy and pins: 1 problem:"));
+		CHECK_THAT(thrown.message,
+		           ContainsSubstring("feature_id 'G1' is pinned to 'Foo' (genus), but its taxonomy row names 'Bar'"));
+	}
+	SECTION("the pin may go deeper than the row, and the row deeper than the pin") {
+		const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B", "C", "D", "E", "Foo"}),
+		                                     Row("G2", {"A", "B", "C", "D", "E", "Foo", "Foo y"})};
+		CHECK(PinsTaken(rows, {Row("G1", {"A", "B", "C", "D", "E", "Foo", "Foo x"}),
+		                       Row("G2", {"A", "B", "C", "D", "E", "Foo"})}) == 2);
+	}
+	SECTION("a polyphyletic form agrees, at the genus and in a species' genus part") {
+		CHECK(PinsTaken({Row("G1", {"A", "B", "C", "D", "E", "Foo_A", "Foo_A x"})},
+		                {Row("G1", {"A", "B", "C", "D", "E", "Foo", "Foo x"})}) == 1);
+	}
+	SECTION("the form rule runs one way, and a species' rest must be equal") {
+		struct Case {
+			std::string why;
+			std::string row_genus;
+			std::optional<std::string> row_species;
+			std::string pin_genus;
+			std::optional<std::string> pin_species;
+			std::string problem;
+		};
+		// The last case: numbers are aside only where decoration added them. In an input they are
+		// part of the name.
+		const std::vector<Case> cases {{"backwards: Foo is not a form of Foo_A", "Foo", std::nullopt, "Foo_A",
+		                                std::nullopt, "is pinned to 'Foo_A' (genus), but its taxonomy row names 'Foo'"},
+		                               {"sideways: Foo_B is not a form of Foo_A", "Foo_B", std::nullopt, "Foo_A",
+		                                std::nullopt,
+		                                "is pinned to 'Foo_A' (genus), but its taxonomy row names 'Foo_B'"},
+		                               {"the epithets differ", "Foo_A", "Foo_A y", "Foo", "Foo x",
+		                                "is pinned to 'Foo x' (species), but its taxonomy row names 'Foo_A y'"},
+		                               {"a digit suffix is not a form", "Foo_2", std::nullopt, "Foo", std::nullopt,
+		                                "is pinned to 'Foo' (genus), but its taxonomy row names 'Foo_2'"}};
+		for (const auto &c : cases) {
+			INFO(c.why);
+			const auto thrown = ProblemsOf({Row("G1", {"A", "B", "C", "D", "E", c.row_genus, c.row_species})},
+			                               {Row("G1", {"A", "B", "C", "D", "E", c.pin_genus, c.pin_species})});
+			CHECK(thrown.relation == TaxonomyRelation::kTaxonomyAndPins);
+			CHECK_THAT(thrown.message, StartsWith("taxonomy and pins: 1 problem:"));
+			CHECK_THAT(thrown.message, ContainsSubstring("feature_id 'G1' " + c.problem));
+		}
+	}
+	SECTION("the two are compared as cleaned") {
+		// The row's family is a placeholder, so the row names no family to disagree with.
+		CHECK(PinsTaken({Row("G1", {"A", "B", "C", "D", "uncultured E", "Foo"})},
+		                {Row("G1", {"A", "B", "C", "D", "E2", "Foo"})}) == 1);
+	}
+}
+
+// Pins are cleaned as the taxonomy is, as tax2tree cleans its secondary taxonomy (plan §2): a
+// placeholder is no name to hold a tip to. The cuts are recorded apart from the taxonomy's, for the
+// diagnostics' pin_truncated and pin_wiped.
+TEST_CASE("TaxonomyStore cleans pins as it cleans the taxonomy", "[taxonomy_store]") {
+	const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B", "C", "D", "E1", "Foo"})};
+	SECTION("a pin is truncated at its first bad name, and the cut recorded") {
+		TaxonomyStore store(rows, DefaultBadNameTokens(),
+		                    {Row("P1", {"A", "B", "C", "D", "uncultured family", "Bar", "Bar x"})});
+		REQUIRE(store.PinCount() == 1);
+		CHECK(PinText(store, 0, kOrder) == "D");
+		CHECK(PinText(store, 0, kFamily) == "<missing>");
+		CHECK(PinText(store, 0, kGenus) == "<missing>");
+		REQUIRE(store.PinTruncations().size() == 1);
+		CHECK(store.PinTruncations()[0].row == 0);
+		CHECK(store.PinTruncations()[0].rank == kFamily);
+		CHECK(store.PinTruncations()[0].token == "uncultured");
+		CHECK(store.Truncations().empty());
+	}
+	SECTION("the caller's tokens apply to the pins too") {
+		TaxonomyStore store(rows, {"candidatus"}, {Row("P1", {"A", "B", "C", "Candidatus Foo"})});
+		REQUIRE(store.PinCount() == 1);
+		CHECK(PinText(store, 0, kOrder) == "<missing>");
+	}
+	SECTION("a pin left without a domain or a phylum is wiped") {
+		TaxonomyStore store(rows, DefaultBadNameTokens(),
+		                    {Row("P1", {"A", "unclassified Bacteria", "C"}), Row("P2", {"A"}), Row("P3", {})});
+		REQUIRE(store.PinCount() == 3);
+		CHECK_FALSE(store.IsPinInformative(0));
+		CHECK_FALSE(store.IsPinInformative(1));
+		// All NULL from the start: nothing to hold, and nothing was removed.
+		CHECK_FALSE(store.IsPinInformative(2));
+		CHECK(store.WipedPins() == std::vector<size_t> {0, 1});
+		CHECK(store.WipedRows().empty());
+	}
+	SECTION("a name cleaning removed from a pin cannot conflict") {
+		CHECK(PinsTaken(rows, {Row("P1", {"A", "B", "C", "D", "uncultured E2", "Foo"})}) == 1);
+	}
 }

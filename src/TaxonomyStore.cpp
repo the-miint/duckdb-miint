@@ -94,6 +94,10 @@ std::string TaxonomyProblemsError::Message(const std::string &note) const {
 	return FormatProblems(count_, listed_, note);
 }
 
+TaxonomyRelation TaxonomyProblemsError::Relation() const {
+	return relation_;
+}
+
 const std::vector<std::string> &DefaultBadNameTokens() {
 	// BAD_NAMES in biocore/tax2tree's t2t/nlevel.py, in its order. The first token that
 	// matches is the one recorded, so "environmental samples" is recorded as
@@ -239,7 +243,10 @@ std::vector<MultipleParents> FindMultipleParents(const std::vector<TaxonomyRow> 
 	return found;
 }
 
-TaxonomyStore::TaxonomyStore(const std::vector<TaxonomyRow> &rows, const std::vector<std::string> &bad_name_tokens) {
+TaxonomyStore::TaxonomyStore(const std::vector<TaxonomyRow> &rows, const std::vector<std::string> &bad_name_tokens,
+                             const std::vector<TaxonomyRow> &pins) {
+	// M5b A1 stub: pins are ignored.
+	(void)pins;
 	std::vector<std::string> lower_tokens;
 	for (const auto &token : bad_name_tokens) {
 		if (token.empty()) {
@@ -406,6 +413,31 @@ const std::vector<LineageTruncation> &TaxonomyStore::Truncations() const {
 
 const std::vector<size_t> &TaxonomyStore::WipedRows() const {
 	return wiped_rows_;
+}
+
+// M5b A1 stubs: there are no pins.
+size_t TaxonomyStore::PinCount() const {
+	return 0;
+}
+
+const std::string &TaxonomyStore::PinFeatureId(size_t) const {
+	throw std::logic_error("TaxonomyStore::PinFeatureId: not implemented");
+}
+
+NameId TaxonomyStore::PinName(size_t, size_t) const {
+	throw std::logic_error("TaxonomyStore::PinName: not implemented");
+}
+
+bool TaxonomyStore::IsPinInformative(size_t) const {
+	throw std::logic_error("TaxonomyStore::IsPinInformative: not implemented");
+}
+
+const std::vector<LineageTruncation> &TaxonomyStore::PinTruncations() const {
+	return pin_truncations_;
+}
+
+const std::vector<size_t> &TaxonomyStore::WipedPins() const {
+	return wiped_pins_;
 }
 
 } // namespace miint

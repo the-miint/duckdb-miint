@@ -94,6 +94,10 @@ struct LineageTruncation {
 	std::string token;
 };
 
+// Which input a TaxonomyStore's problems are in: the taxonomy, the pins, or the two together (a
+// pin incompatible with the taxonomy).
+enum class TaxonomyRelation { kTaxonomy, kPins, kTaxonomyAndPins };
+
 // What TaxonomyStore throws for a taxonomy's problems (the two counted passes its comment lists)
 // and for nothing else, so a caller can tell them from its other errors. taxonomy_violations
 // lists every such problem: the row pass is FindRowViolations, as in taxonomy_violations; the
@@ -102,7 +106,8 @@ struct LineageTruncation {
 // taxonomy_violations checks.
 class TaxonomyProblemsError : public std::invalid_argument {
 public:
-	// `count` problems, the first of which are `listed`. what() is "taxonomy: " then Message("").
+	// `count` problems, the first of which are `listed`. what() is "<relation>: " then Message(""),
+	// the relation being "taxonomy", "pins" or "taxonomy and pins".
 	TaxonomyProblemsError(size_t count, std::vector<std::string> listed);
 
 	// "<n> problem(s)<note>:", or "<n> problems<note>; the first <k>:" when some are not listed,
@@ -110,9 +115,13 @@ public:
 	// says so in `note`.
 	std::string Message(const std::string &note) const;
 
+	// The input the problems are in, so that a caller can name it and point at what lists them.
+	TaxonomyRelation Relation() const;
+
 private:
 	size_t count_;
 	std::vector<std::string> listed_;
+	TaxonomyRelation relation_ = TaxonomyRelation::kTaxonomy;
 };
 
 // A taxonomy's lineages, validated, cleaned and interned per rank, with each name's parent.
@@ -140,8 +149,10 @@ private:
 // not a NameId.
 class TaxonomyStore {
 public:
+	// `pins` are known lineages for listed tips, a second relation of the same schema.
 	explicit TaxonomyStore(const std::vector<TaxonomyRow> &rows,
-	                       const std::vector<std::string> &bad_name_tokens = DefaultBadNameTokens());
+	                       const std::vector<std::string> &bad_name_tokens = DefaultBadNameTokens(),
+	                       const std::vector<TaxonomyRow> &pins = {});
 
 	// Not copyable: row_of_id_ views the strings in feature_ids_, and a copy's views would
 	// still point into the original. A move keeps the vector's buffer, so its views stay valid.
@@ -173,6 +184,18 @@ public:
 	// all NULL from the start is non-informative but not listed: nothing was removed.
 	const std::vector<size_t> &WipedRows() const;
 
+	// The pins, in input order. Placement never reads them: RowCount, FeatureId, FindRow and Name
+	// read the taxonomy's rows alone. A pin's names are interned with the taxonomy's, so the same
+	// text at a rank is one NameId in both.
+	size_t PinCount() const;
+	const std::string &PinFeatureId(size_t pin) const;
+	// The pin's cleaned name at `rank`, or kMissingName.
+	NameId PinName(size_t pin, size_t rank) const;
+	bool IsPinInformative(size_t pin) const;
+	// As Truncations and WipedRows, for the pins; LineageTruncation::row is the pin.
+	const std::vector<LineageTruncation> &PinTruncations() const;
+	const std::vector<size_t> &WipedPins() const;
+
 private:
 	std::vector<std::string> feature_ids_;
 	std::unordered_map<std::string_view, size_t> row_of_id_;
@@ -183,6 +206,8 @@ private:
 	std::array<std::vector<NameId>, kLineageRanks.size()> parent_;
 	std::vector<LineageTruncation> truncations_;
 	std::vector<size_t> wiped_rows_;
+	std::vector<LineageTruncation> pin_truncations_;
+	std::vector<size_t> wiped_pins_;
 };
 
 } // namespace miint
