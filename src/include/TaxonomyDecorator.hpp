@@ -289,17 +289,87 @@ std::vector<NodeLabel> PromoteCommonNames(std::vector<NodeLabel> labels, const T
 // ("d__Bacteria", "s__Escherichia coli"), joined by "; ". An empty label gives "".
 std::string FormatLabel(const NodeLabel &label, const TaxonomyStore &store);
 
-// Decoration: AssignNames, then BackfillNames, then PromoteCommonNames.
+// What InjectPins did with one pin. A pinned tip's path is its ancestors, from its parent to the
+// root; the path's name at a rank is the one its shallowest label holding the rank gives, as
+// EmitLineages reads it, and the anchor is the deepest rank a label on the path holds.
+enum class PinInjectionOutcome {
+	// The pin's names below the anchor were appended to the label of `node`, the tip's parent,
+	// `rank` being the shallowest of them.
+	kInjected,
+	// The path holds every rank the pin names, each with a name that holds the pin's
+	// (HoldsPinnedName): there was nothing to inject.
+	kAlreadyHeld,
+	// At `rank`, at or above the anchor, the path's name, on `node`, does not hold the pin's, or no
+	// label on the path holds the rank (`node` is kNone).
+	kDisagrees,
+	// `other_tip`, below `node` (the tip's parent), would take at `rank` a name it does not name:
+	// its pin names another there, or none, or its taxonomy row, when it has no pin, names one that
+	// does not hold the pin's.
+	kParentHoldsOtherNames,
+	// The tip is the root, so no node above it can take a name.
+	kNoParent,
+	// No tip carries the pin.
+	kNoTip,
+	// Cleaning left the pin no lineage (TaxonomyStore::IsPinInformative).
+	kEmpty,
+};
+
+struct PinInjection {
+	static constexpr uint32_t kNone = UINT32_MAX;
+	PinInjectionOutcome outcome;
+	// The tip carrying the pin; kNone for kNoTip.
+	uint32_t tip;
+	// As the outcome says; kNone and 0 where it says nothing.
+	uint32_t node;
+	size_t rank;
+	uint32_t other_tip;
+
+	bool operator==(const PinInjection &) const = default;
+};
+
+struct Injection {
+	// One label per node.
+	std::vector<NodeLabel> labels;
+	// One per pin of the store, by pin.
+	std::vector<PinInjection> pins;
+};
+
+// Injects pins (DESIGN-tax2tree §6.5) into the labels BackfillNames gave a tree's nodes. For each
+// pinned tip, by ascending node, the pin's names below the anchor are appended to its parent's
+// label when the path holds the pin's name at every rank from the domain to the anchor, and every
+// other tip below the parent agrees with the names: a pinned tip's pin names each of them, and an
+// unpinned tip's row names nothing at their ranks or a name that holds them. A tip whose path holds
+// no name gets its whole pin. Each pin reads the labels as the pins before it left them, so a
+// second tip pinned to the same names under one parent finds them held. tax2tree's
+// backfill_from_secondary differs: it starts below the deepest name of the tip's nearest labeled
+// ancestor and compares none of the ranks above; it injects nothing for a tip with no labeled
+// ancestor or whose anchor is a species; and it refuses a parent whose pinned tips have more than
+// one deepest name, reading no taxonomy row.
+// `row_of_node` and `pin_of_node` have one entry per node of `tree`: the store row (as the
+// CladeCountIndex was given) and the store pin a tip carries, or nullopt. Throws
+// std::invalid_argument when `labels`, `row_of_node` or `pin_of_node` differ in size from `tree`,
+// for a row or pin out of range, and for a pin on an internal node or on two tips.
+Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
+                     const std::vector<std::optional<size_t>> &row_of_node,
+                     const std::vector<std::optional<size_t>> &pin_of_node);
+
+// Decoration: AssignNames, then BackfillNames, then InjectPins when the store has pins, then
+// PromoteCommonNames.
 struct DecorateResult {
 	NameAssignment assignment;
 	// One label per node, after promotion.
 	std::vector<NodeLabel> labels;
 	// The inversions BackfillNames recorded.
 	std::vector<InvertedBackfill> inverted;
+	// InjectPins' record, one per pin of the store.
+	std::vector<PinInjection> pins;
 };
 
-// Throws std::invalid_argument when min_count is 0.
-DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store, uint32_t min_count);
+// `row_of_node` and `pin_of_node` are InjectPins', read only when the store has pins. Throws
+// std::invalid_argument when min_count is 0.
+DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store, uint32_t min_count,
+                        const std::vector<std::optional<size_t>> &row_of_node = {},
+                        const std::vector<std::optional<size_t>> &pin_of_node = {});
 
 // A name sibling recovery replaced: at `rank` of `node`'s label, `from` became `to`.
 struct NameRecovery {
@@ -555,6 +625,60 @@ struct EmittedLineages {
 // std::invalid_argument when `labels` and `tree` differ in size, or when an internal node's label
 // holds a rank twice or a rank past the last.
 EmittedLineages EmitLineages(const TreeIndex &tree, const std::vector<std::vector<LabelPart>> &labels);
+
+// Whether a pinned tip's emitted lineage holds its pin.
+enum class PinCheckOutcome {
+	// Every rank from the domain to the pin's deepest holds the pin's name as written.
+	kHeld,
+	// Every such rank holds the pin's name, and at least one as a polyphyletic form of it
+	// (HoldsPinnedName); `rank` is the first.
+	kHeldAsForm,
+	// At `rank`, the first that fails, the emitted name does not hold the pin's, or there is none.
+	kNotHeld,
+	// No tip carries the pin.
+	kNoTip,
+	// Cleaning left the pin no lineage, so it holds a tip to nothing.
+	kEmpty,
+};
+
+// Why a pin is not held, from the records of the stages that touched the tip's path.
+enum class PinLoss {
+	// InjectPins did not inject it; its PinInjection says why.
+	kNotInjected,
+	// Correction removed a label on the path: `record` indexes CorrectedDecoration::removals.
+	kLabelRemoved,
+	// Recovery renamed the path's name at `rank`: `record` indexes CorrectedDecoration::recovered.
+	kNameRecovered,
+	// No record explains it: the output names another name at `rank`, or none.
+	kDiffers,
+};
+
+struct PinCheck {
+	static constexpr uint32_t kNone = UINT32_MAX;
+	PinCheckOutcome outcome;
+	// kHeldAsForm and kNotHeld: the rank the outcome names, and the node whose label gives the tip
+	// its emitted name there (kNone for none). 0 and kNone otherwise.
+	size_t rank;
+	uint32_t node;
+	// kNotHeld only.
+	PinLoss loss;
+	size_t record;
+
+	bool operator==(const PinCheck &) const = default;
+};
+
+// The final check (DESIGN-tax2tree §6.5): each pinned tip's emitted lineage against its pin, from
+// the domain to the pin's deepest rank, the ranks below being free. An emitted name holds the
+// pinned one by HoldsPinnedName, once the number MakeNamesUnique gave it, if any, is taken off
+// (CorrectedDecoration::numbered lists them), so "p__Firmicutes_2" holds a pin of p__Firmicutes. A
+// pin not held is explained, at its first failing rank, by the first that applies: InjectPins did
+// not inject it; recovery renamed the name at that rank on the path; correction removed a label on
+// the path holding that rank or a shallower one (the shallowest such); or nothing did. One check
+// per pin of the store, by pin. `injections` is InjectPins' record and `corrected`
+// CorrectDecoration's result from its labels, and `emitted` is EmitLineages over corrected.labels
+// and `tree`.
+std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &injections, const CorrectedDecoration &corrected,
+                                const EmittedLineages &emitted, const TaxonomyStore &store, const TreeIndex &tree);
 
 // tax2tree's promote_to_multifurcation (t2t/nlevel.py:1332-1385 at b737947), for a tree with placements resolved
 // into it: an internal node's label moves to its parent when the parent has no label and two

@@ -603,11 +603,19 @@ std::string FormatLabel(const std::vector<LabelPart> &label) {
 	return out;
 }
 
-DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store, uint32_t min_count) {
+// M5b A3 stub: injects nothing and records nothing.
+Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &, const TreeIndex &,
+                     const std::vector<std::optional<size_t>> &, const std::vector<std::optional<size_t>> &) {
+	return {std::move(labels), {}};
+}
+
+DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store, uint32_t min_count,
+                        const std::vector<std::optional<size_t>> &, const std::vector<std::optional<size_t>> &) {
+	// M5b A3 stub: pins are not injected.
 	auto assignment = AssignNames(index, min_count);
 	auto backfill = BackfillNames(assignment, store, index.Tree());
 	auto labels = PromoteCommonNames(std::move(backfill.labels), store, index.Tree());
-	return {std::move(assignment), std::move(labels), std::move(backfill.inverted)};
+	return {std::move(assignment), std::move(labels), std::move(backfill.inverted), {}};
 }
 
 namespace {
@@ -954,6 +962,12 @@ EmittedLineages EmitLineages(const TreeIndex &tree, const std::vector<std::vecto
 		return std::tie(a.node, a.rank) < std::tie(b.node, b.rank);
 	});
 	return out;
+}
+
+// M5b A3 stub: checks nothing.
+std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &, const CorrectedDecoration &, const EmittedLineages &,
+                                const TaxonomyStore &, const TreeIndex &) {
+	return {};
 }
 
 std::string ErrorReason(std::string_view message, std::string_view who) {

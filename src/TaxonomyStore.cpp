@@ -162,24 +162,6 @@ void AddMultipleParentProblems(const std::vector<TaxonomyRow> &rows, const std::
 	}
 }
 
-// Whether `name` at `rank` holds the pinned name `pinned` (G2): it is the pinned name, or the
-// pinned name with a polyphyletic suffix of capital letters, as GTDB's "Foo_A" is one of the clades
-// "Foo" was split into. A species compares its genus part so, and the rest of its name exactly. It
-// runs one way: "Foo" does not hold "Foo_A", nor "Foo_B" "Foo_A". In an input, digits are part of
-// the name, so "Foo_2" does not hold "Foo".
-bool HoldsPinnedName(size_t rank, std::string_view name, std::string_view pinned) {
-	const auto holds = [](std::string_view n, std::string_view p) {
-		return n == p || PolyphyleticBase(n, SuffixClass::kLetters) == p;
-	};
-	if (rank != kSpeciesRank) {
-		return holds(name, pinned);
-	}
-	// A name with no space is all genus part, with an empty rest.
-	const auto [genus, rest] = SplitSpecies(name).value_or(std::pair {name, std::string_view {}});
-	const auto [pinned_genus, pinned_rest] = SplitSpecies(pinned).value_or(std::pair {pinned, std::string_view {}});
-	return holds(genus, pinned_genus) && rest == pinned_rest;
-}
-
 } // namespace
 
 TaxonomyProblemsError::TaxonomyProblemsError(TaxonomyRelation relation, size_t count, std::vector<std::string> listed)
@@ -214,6 +196,19 @@ std::optional<std::pair<std::string_view, std::string_view>> SplitSpecies(std::s
 		return std::nullopt;
 	}
 	return std::pair {name.substr(0, space), name.substr(space + 1)};
+}
+
+bool HoldsPinnedName(size_t rank, std::string_view name, std::string_view pinned) {
+	const auto holds = [](std::string_view n, std::string_view p) {
+		return n == p || PolyphyleticBase(n, SuffixClass::kLetters) == p;
+	};
+	if (rank != kSpeciesRank) {
+		return holds(name, pinned);
+	}
+	// A name with no space is all genus part, with an empty rest.
+	const auto [genus, rest] = SplitSpecies(name).value_or(std::pair {name, std::string_view {}});
+	const auto [pinned_genus, pinned_rest] = SplitSpecies(pinned).value_or(std::pair {pinned, std::string_view {}});
+	return holds(genus, pinned_genus) && rest == pinned_rest;
 }
 
 std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix) {

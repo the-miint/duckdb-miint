@@ -125,6 +125,13 @@ std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix);
 // when it has no space.
 std::optional<std::pair<std::string_view, std::string_view>> SplitSpecies(std::string_view name);
 
+// Whether `name` at `rank` holds the pinned name `pinned` (G2): it is the pinned name, or the
+// pinned name with a polyphyletic suffix of capital letters, as GTDB's "Foo_A" is one of the clades
+// "Foo" was split into. A species compares its genus part so, and the rest of its name exactly. It
+// runs one way: "Foo" does not hold "Foo_A", nor "Foo_B" "Foo_A". Digits are part of the name, so
+// "Foo_2" does not hold "Foo"; a caller takes off a number decoration added first, as CheckPins does.
+bool HoldsPinnedName(size_t rank, std::string_view name, std::string_view pinned);
+
 // Which input a TaxonomyStore's problems are in: the taxonomy, the pins, or the two together (a
 // pin incompatible with the taxonomy).
 enum class TaxonomyRelation { kTaxonomy, kPins, kTaxonomyAndPins };

@@ -2961,3 +2961,469 @@ TEST_CASE("PromoteToMultifurcation rejects inputs of the wrong size", "[taxonomy
 	CHECK_THROWS_AS(PromoteToMultifurcation(tree, labels, FragmentsAt(2, {})), std::invalid_argument);
 	CHECK_THROWS_AS(PromoteToMultifurcation(tree, labels, FragmentsAt(3, {}), &ids), std::invalid_argument);
 }
+
+// --- Pins ------------------------------------------------------------------------------------
+//
+// Pins are known lineages for listed tips (DESIGN-tax2tree §6.5). InjectPins puts a pin's names on
+// its tip's parent after gap backfill; CheckPins holds each pinned tip's output to its pin after
+// correction.
+
+namespace {
+using Texts = std::vector<std::string>;
+
+// A tree given by parent pointers, with taxonomy rows and pins on its tips. The row and the pin on
+// tip v have the id "T<v>"; at most one pin, listed at kNoParent, is on no tip.
+struct PinCase {
+	TaxonomyStore store;
+	TreeIndex tree;
+	std::vector<std::optional<size_t>> row_of_node;
+	std::vector<std::optional<size_t>> pin_of_node;
+};
+
+// The rows `lineages` give, each recorded in `of_node` at its tip.
+std::vector<TaxonomyRow> RowsOn(size_t nodes, const Lineages &lineages, std::vector<std::optional<size_t>> &of_node) {
+	std::vector<TaxonomyRow> rows;
+	of_node.assign(nodes, std::nullopt);
+	for (const auto &[tip, lineage] : lineages) {
+		TaxonomyRow row {tip == kNoParent ? "unplaced" : "T" + std::to_string(tip), {}};
+		std::copy(lineage.begin(), lineage.end(), row.ranks.begin());
+		if (tip != kNoParent) {
+			of_node[tip] = rows.size();
+		}
+		rows.push_back(std::move(row));
+	}
+	return rows;
+}
+
+PinCase MakePinCase(const std::vector<uint32_t> &parent, const Lineages &rows, const Lineages &pins) {
+	std::vector<std::optional<size_t>> row_of_node;
+	std::vector<std::optional<size_t>> pin_of_node;
+	const auto taxonomy = RowsOn(parent.size(), rows, row_of_node);
+	const auto pinned = RowsOn(parent.size(), pins, pin_of_node);
+	return {TaxonomyStore(taxonomy, DefaultBadNameTokens(), pinned), TreeOf(parent), std::move(row_of_node),
+	        std::move(pin_of_node)};
+}
+
+// InjectPins on labels from text; unlisted nodes have empty labels.
+Injection InjectInto(const PinCase &c, std::initializer_list<std::pair<uint32_t, std::string>> labels) {
+	return InjectPins(LabelsOf(c.store, c.tree.size(), labels), c.store, c.tree, c.row_of_node, c.pin_of_node);
+}
+
+const std::string kToF1 = "d__D1; p__P1; c__C1; o__O1; f__F1";
+
+std::string NodeOrNone(uint32_t v) {
+	return v == PinInjection::kNone ? "-" : std::to_string(v);
+}
+
+std::string RankLetter(size_t rank) {
+	return rank < kLineageRanks.size() ? std::string(1, kLineageRanks[rank].letter) : "?";
+}
+
+// "5: injected 3 g": the tip, then the outcome with the node and rank it names, then any other tip.
+Texts InjectionTexts(const std::vector<PinInjection> &pins) {
+	Texts out;
+	for (const auto &p : pins) {
+		std::string text = NodeOrNone(p.tip) + ": ";
+		switch (p.outcome) {
+		case PinInjectionOutcome::kInjected:
+			text += "injected " + NodeOrNone(p.node) + " " + RankLetter(p.rank);
+			break;
+		case PinInjectionOutcome::kAlreadyHeld:
+			text += "held";
+			break;
+		case PinInjectionOutcome::kDisagrees:
+			text += "disagrees " + NodeOrNone(p.node) + " " + RankLetter(p.rank);
+			break;
+		case PinInjectionOutcome::kParentHoldsOtherNames:
+			text += "others " + NodeOrNone(p.node) + " " + RankLetter(p.rank) + " " + NodeOrNone(p.other_tip);
+			break;
+		case PinInjectionOutcome::kNoParent:
+			text += "no parent";
+			break;
+		case PinInjectionOutcome::kNoTip:
+			text += "no tip";
+			break;
+		case PinInjectionOutcome::kEmpty:
+			text += "empty";
+			break;
+		}
+		out.push_back(std::move(text));
+	}
+	return out;
+}
+
+// "held", "form g 3", "not held s 3, recovered 0": the outcome, the rank and node it names, and why
+// a pin is not held, with the index of the record that says so.
+Texts CheckTexts(const std::vector<PinCheck> &checks) {
+	Texts out;
+	for (const auto &check : checks) {
+		const std::string at = RankLetter(check.rank) + " " + NodeOrNone(check.node);
+		switch (check.outcome) {
+		case PinCheckOutcome::kHeld:
+			out.push_back("held");
+			break;
+		case PinCheckOutcome::kHeldAsForm:
+			out.push_back("form " + at);
+			break;
+		case PinCheckOutcome::kNotHeld: {
+			std::string why;
+			switch (check.loss) {
+			case PinLoss::kNotInjected:
+				why = "not injected";
+				break;
+			case PinLoss::kLabelRemoved:
+				why = "removed " + std::to_string(check.record);
+				break;
+			case PinLoss::kNameRecovered:
+				why = "recovered " + std::to_string(check.record);
+				break;
+			case PinLoss::kDiffers:
+				why = "differs";
+				break;
+			}
+			out.push_back("not held " + at + ", " + why);
+			break;
+		}
+		case PinCheckOutcome::kNoTip:
+			out.push_back("no tip");
+			break;
+		case PinCheckOutcome::kEmpty:
+			out.push_back("empty");
+			break;
+		}
+	}
+	return out;
+}
+
+struct PinRun {
+	Injection injection;
+	CorrectedDecoration corrected;
+	std::vector<PinCheck> checks;
+};
+
+// InjectPins on labels from text, CorrectDecoration with `options` (every length 1), then
+// CheckPins.
+PinRun RunPins(const PinCase &c, std::initializer_list<std::pair<uint32_t, std::string>> labels,
+               const CorrectionOptions &options = {}) {
+	auto injection = InjectInto(c, labels);
+	auto corrected = CorrectDecoration(injection.labels, c.store, c.tree, options,
+	                                   std::vector<std::optional<double>>(c.tree.size(), 1.0));
+	const auto emitted = EmitLineages(c.tree, corrected.labels);
+	auto checks = CheckPins(injection.pins, corrected, emitted, c.store, c.tree);
+	return {std::move(injection), std::move(corrected), std::move(checks)};
+}
+} // namespace
+
+// A name can only be placed on an internal node, so a pin's names go on its tip's parent, below the
+// deepest name its path holds; the names above are the path's, which agree with the pin.
+TEST_CASE("InjectPins appends a pin's names below the anchor to the tip's parent", "[taxonomy_decorator]") {
+	const auto c =
+	    MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {6, UnderF1({"Foo"})}}, {{5, UnderF1({"Foo", "Foo bar"})}});
+	SECTION("below a family an ancestor holds") {
+		const auto injection = InjectInto(c, {{kU, kToF1}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 3 g"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(11, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}}));
+	}
+	SECTION("below a genus the parent holds") {
+		const auto injection = InjectInto(c, {{kU, kToF1}, {kA, "g__Foo"}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 3 s"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(11, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}}));
+	}
+}
+
+// D15. With no name on the path there is nothing for the pin to disagree with, so the parent takes
+// the whole pin: a lone long branch pinned to a known genome is the main use (§6.5's worked
+// example). tax2tree injects nothing there.
+TEST_CASE("InjectPins gives a tip with no name above it its whole pin", "[taxonomy_decorator]") {
+	const auto c = MakePinCase(kUvTree, {}, {{5, UnderF1({"Foo", "Foo bar"})}});
+	const auto injection = InjectInto(c, {});
+	CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 3 d"});
+	CHECK(LabelTexts(injection.labels, c.store) == TextsOf(11, {{kA, kToF1 + "; g__Foo; s__Foo bar"}}));
+}
+
+// D14. Injection fills the ranks below the anchor whatever its rank, so a strain pin under a
+// species adds the strain. tax2tree starts at the species, and skips a path that already ends in
+// one.
+TEST_CASE("InjectPins injects below a species anchor", "[taxonomy_decorator]") {
+	const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo", "Foo bar"})}, {6, UnderF1({"Foo", "Foo bar"})}},
+	                           {{5, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}});
+	const auto injection = InjectInto(c, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}});
+	CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 3 t"});
+	CHECK(LabelTexts(injection.labels, c.store) ==
+	      TextsOf(11, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar; t__Foo bar s1"}}));
+}
+
+// A path that holds the pin needs nothing. Pins are injected one at a time, by ascending tip, each
+// reading the labels the ones before it left, so a second tip pinned to the names the first put on
+// their parent finds them there, whatever order the pins were given in.
+TEST_CASE("InjectPins injects nothing where the path holds the pin", "[taxonomy_decorator]") {
+	SECTION("to the pin's deepest rank, or past it") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {7, UnderF1({"Foo"})}},
+		                           {{5, UnderF1({"Foo", "Foo bar"})}, {7, UnderF1({"Foo"})}});
+		const auto injection = InjectInto(c, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}, {kB, "g__Foo; s__Foo bar"}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: held", "7: held"});
+		CHECK(LabelTexts(injection.labels, c.store) ==
+		      TextsOf(11, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}, {kB, "g__Foo; s__Foo bar"}}));
+	}
+	SECTION("two tips pinned to one species under one parent") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {6, UnderF1({"Foo"})}},
+		                           {{6, UnderF1({"Foo", "Foo bar"})}, {5, UnderF1({"Foo", "Foo bar"})}});
+		const auto injection = InjectInto(c, {{kU, kToF1}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"6: held", "5: injected 3 g"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(11, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}}));
+	}
+}
+
+// D11. Every rank from the domain to the pin's deepest binds, so a path naming another genus, or no
+// family, above the tip is no place for the pin's species: the tip would be held to a lineage the
+// tree contradicts. tax2tree injects below the anchor without comparing the ranks above it.
+TEST_CASE("InjectPins does not inject a pin its path disagrees with", "[taxonomy_decorator]") {
+	const auto c = MakePinCase(kUvTree, {{5, UnderF1({})}, {7, UnderF1({"Bar"})}}, {{5, UnderF1({"Foo", "Foo bar"})}});
+	SECTION("another name at the anchor") {
+		const auto injection = InjectInto(c, {{kU, kToF1}, {kV, "g__Bar"}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: disagrees 1 g"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(11, {{kU, kToF1}, {kV, "g__Bar"}}));
+	}
+	SECTION("no name at a rank above the anchor") {
+		const auto injection = InjectInto(c, {{kU, "d__D1; p__P1; c__C1; o__O1"}, {kV, "g__Foo"}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: disagrees - f"});
+		CHECK(LabelTexts(injection.labels, c.store) ==
+		      TextsOf(11, {{kU, "d__D1; p__P1; c__C1; o__O1"}, {kV, "g__Foo"}}));
+	}
+}
+
+// D16. A name on the parent covers every tip below it, so a pin goes on only when each of them
+// agrees with the names: another pinned tip's pin must name each of them, and an unpinned tip's row
+// must name nothing at their ranks or a name that holds them (a polyphyletic form). Otherwise the
+// parent holds tips of other names, and name-holders would give the tip a parent of its own.
+// tax2tree compares only the pinned tips' deepest names.
+TEST_CASE("InjectPins does not inject onto a parent holding tips of other names", "[taxonomy_decorator]") {
+	SECTION("a pinned tip of another species") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {6, UnderF1({"Foo"})}},
+		                           {{5, UnderF1({"Foo", "Foo bar"})}, {6, UnderF1({"Foo", "Foo qux"})}});
+		const auto injection = InjectInto(c, {{kU, kToF1}, {kA, "g__Foo"}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: others 3 s 6", "6: others 3 s 5"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(11, {{kU, kToF1}, {kA, "g__Foo"}}));
+	}
+	SECTION("a pinned tip whose pin stops above the names") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {6, UnderF1({"Foo"})}},
+		                           {{5, UnderF1({"Foo", "Foo bar"})}, {6, UnderF1({"Foo"})}});
+		const auto injection = InjectInto(c, {{kU, kToF1}, {kA, "g__Foo"}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: others 3 s 6", "6: held"});
+	}
+	SECTION("an unpinned tip whose row names another species") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {6, UnderF1({"Foo", "Foo qux"})}},
+		                           {{5, UnderF1({"Foo", "Foo bar"})}});
+		const auto injection = InjectInto(c, {{kU, kToF1}, {kA, "g__Foo"}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: others 3 s 6"});
+	}
+	// u(0) --- p(1) +-- t2
+	//               +-- q(3) +-- t4, t5
+	const std::vector<uint32_t> nested {kNoParent, 0, 1, 1, 3, 3};
+	SECTION("a tip further below the parent") {
+		const auto c = MakePinCase(nested, {{5, UnderF1({"Foo", "Foo qux"})}}, {{2, UnderF1({"Foo", "Foo bar"})}});
+		const auto injection = InjectInto(c, {{0, kToF1 + "; g__Foo"}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"2: others 1 s 5"});
+	}
+	SECTION("unpinned tips whose rows name a form of the names, or nothing there") {
+		const auto c = MakePinCase(nested, {{4, UnderF1({"Foo_A", "Foo_A bar"})}, {5, UnderF1({})}},
+		                           {{2, UnderF1({"Foo", "Foo bar"})}});
+		const auto injection = InjectInto(c, {{0, kToF1}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"2: injected 1 g"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(6, {{0, kToF1}, {1, "g__Foo; s__Foo bar"}}));
+	}
+}
+
+// A pin InjectPins cannot place is recorded, so that the final check and the diagnostics can say
+// why.
+TEST_CASE("InjectPins records a pin on no tip, an emptied pin and a pinned root", "[taxonomy_decorator]") {
+	SECTION("on no tip, or emptied by cleaning") {
+		const auto c = MakePinCase(kUvTree, {}, {{kNoParent, UnderF1({"Foo"})}, {5, {"D1", "unclassified P1"}}});
+		const auto injection = InjectInto(c, {});
+		CHECK(InjectionTexts(injection.pins) == Texts {"-: no tip", "5: empty"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(11, {}));
+	}
+	SECTION("the tip is the root") {
+		const auto c = MakePinCase({kNoParent}, {}, {{0, UnderF1({"Foo"})}});
+		CHECK(InjectionTexts(InjectInto(c, {}).pins) == Texts {"0: no parent"});
+	}
+}
+
+// InjectPins reads its inputs by node, so inputs made for another tree are an error, not a read
+// past an end; and a pin on two tips, or on an internal node, would hold more than one tip, or a
+// clade, to one tip's lineage.
+TEST_CASE("InjectPins rejects inputs for another tree and misplaced pins", "[taxonomy_decorator]") {
+	const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}}, {{5, UnderF1({"Foo"})}});
+	const auto labels = LabelsOf(c.store, 11, {});
+	auto rows = c.row_of_node;
+	auto pins = c.pin_of_node;
+	SECTION("sizes") {
+		CHECK_THROWS_WITH(InjectPins(LabelsOf(c.store, 10, {}), c.store, c.tree, rows, pins),
+		                  "InjectPins: 10 labels, 11 rows and 11 pins for a tree of 11 nodes");
+		rows.resize(12);
+		CHECK_THROWS_WITH(InjectPins(labels, c.store, c.tree, rows, pins),
+		                  "InjectPins: 11 labels, 12 rows and 11 pins for a tree of 11 nodes");
+		CHECK_THROWS_WITH(InjectPins(labels, c.store, c.tree, c.row_of_node, std::vector<std::optional<size_t>>(10)),
+		                  "InjectPins: 11 labels, 11 rows and 10 pins for a tree of 11 nodes");
+	}
+	SECTION("a pin on two tips") {
+		pins[6] = 0;
+		CHECK_THROWS_WITH(InjectPins(labels, c.store, c.tree, rows, pins), "InjectPins: pin 'T5' is on nodes 5 and 6");
+	}
+	SECTION("a pin on an internal node") {
+		pins[5] = std::nullopt;
+		pins[kA] = 0;
+		CHECK_THROWS_WITH(InjectPins(labels, c.store, c.tree, rows, pins),
+		                  "InjectPins: pin 'T5' is on internal node 3");
+	}
+	SECTION("a row or pin out of range") {
+		pins[6] = 1;
+		CHECK_THROWS_WITH(InjectPins(labels, c.store, c.tree, rows, pins),
+		                  "InjectPins: node 6 carries pin 1, but the store has 1");
+		rows[7] = 4;
+		CHECK_THROWS_WITH(InjectPins(labels, c.store, c.tree, rows, c.pin_of_node),
+		                  "InjectPins: node 7 carries row 4, but the store has 1");
+	}
+}
+
+// Pins go in after gap backfill and before promotion, as tax2tree's driver runs them, so promotion
+// sees the injected names. Here the root's only labeled descendant is x, so promotion moves x's
+// injected names up to the root down to the family, leaving x the genus. Injected after promotion,
+// they would all stay on x, and the root would stop at the phylum.
+TEST_CASE("Decorate injects pins between backfill and promotion", "[taxonomy_decorator]") {
+	// root(0) +-- x(1) +-- t3, t4  D1; P1 (t3 pinned to D1; P1; C1; O1; F1; G1)
+	//         +-- y(2) +-- t5, t6  D1; P1
+	Lineages rows;
+	Add(rows, {"D1", "P1"}, {3, 4, 5, 6});
+	const auto c = MakePinCase({kNoParent, 0, 0, 1, 1, 2, 2}, rows, {{3, UnderF1({"G1"})}});
+	const CladeCountIndex index(c.tree, c.store, c.row_of_node);
+	const auto result = Decorate(index, c.store, 2, c.row_of_node, c.pin_of_node);
+	CHECK(InjectionTexts(result.pins) == Texts {"3: injected 1 c"});
+	CHECK(LabelTexts(result.labels, c.store) == TextsOf(7, {{0, kToF1}, {1, "g__G1"}}));
+	// The stages run by hand, in that order.
+	const auto backfill = BackfillNames(result.assignment, c.store, index.Tree());
+	const auto injected = InjectPins(backfill.labels, c.store, index.Tree(), c.row_of_node, c.pin_of_node);
+	CHECK(LabelTexts(result.labels, c.store) ==
+	      LabelTexts(PromoteCommonNames(injected.labels, c.store, index.Tree()), c.store));
+}
+
+// G4. A pin binds the ranks from the domain to its deepest; the ranks below are free, so a strain
+// the tree places below a species pin does not break it.
+TEST_CASE("CheckPins holds a pin whose tip has names deeper than it", "[taxonomy_decorator]") {
+	const auto c = MakePinCase(
+	    kUvTree, {{5, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}, {6, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}},
+	    {{5, UnderF1({"Foo", "Foo bar"})}});
+	const auto run = RunPins(c, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar; t__Foo bar s1"}});
+	CHECK(InjectionTexts(run.injection.pins) == Texts {"5: held"});
+	CHECK(CheckTexts(run.checks) == Texts {"held"});
+}
+
+// G2. GTDB's g__Foo_A is one of the clades g__Foo was split into, so a tip pinned to g__Foo; s__Foo
+// bar under g__Foo_A holds its pin as g__Foo_A; s__Foo_A bar, binomial correction rewriting the
+// species, or, with that off, as g__Foo_A; s__Foo bar. The rule runs one way: g__Foo_B, another
+// clade, does not hold a pin of g__Foo_A.
+TEST_CASE("CheckPins holds a pin as a polyphyletic form of its names", "[taxonomy_decorator]") {
+	const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo_A", "Foo_A bar"})}, {6, UnderF1({"Foo_A", "Foo_A bar"})}},
+	                           {{5, UnderF1({"Foo", "Foo bar"})}});
+	SECTION("with binomial correction, the default") {
+		const auto run = RunPins(c, {{kU, kToF1}, {kA, "g__Foo_A"}});
+		CHECK(InjectionTexts(run.injection.pins) == Texts {"5: injected 3 s"});
+		CHECK(PartTexts(run.corrected.labels) == TextsOf(11, {{kU, kToF1}, {kA, "g__Foo_A; s__Foo_A bar"}}));
+		CHECK(CheckTexts(run.checks) == Texts {"form g 3"});
+	}
+	SECTION("without it") {
+		const auto run = RunPins(c, {{kU, kToF1}, {kA, "g__Foo_A"}}, {false, false, true});
+		CHECK(PartTexts(run.corrected.labels) == TextsOf(11, {{kU, kToF1}, {kA, "g__Foo_A; s__Foo bar"}}));
+		CHECK(CheckTexts(run.checks) == Texts {"form g 3"});
+	}
+	SECTION("not sideways") {
+		const auto sideways =
+		    MakePinCase(kUvTree, {{5, UnderF1({})}, {6, UnderF1({"Foo_B"})}}, {{5, UnderF1({"Foo_A"})}});
+		const auto run = RunPins(sideways, {{kU, kToF1}, {kA, "g__Foo_B"}});
+		CHECK(InjectionTexts(run.injection.pins) == Texts {"5: disagrees 3 g"});
+		CHECK(CheckTexts(run.checks) == Texts {"not held g 3, not injected"});
+	}
+}
+
+// §6.5's worked example. FOO is pinned to p__P1, and the tree splits P1 into two clades, so
+// uniquing numbers the phylum on both. FOO's p__P1_2 still holds its pin: we know exactly which
+// numbers we added. A tip under another phylum's label cannot be held to its pin, since on a path
+// the shallower name wins; it is not injected, and not held.
+TEST_CASE("CheckPins on FOO's split phylum, and on a pin under another phylum", "[taxonomy_decorator]") {
+	SECTION("a phylum uniquing numbered still holds") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {9, {"D1", "P1"}}},
+		                           {{9, {"D1", "P1", "C9", "O9", "F9", "G9", "G9 foo"}}});
+		const auto run = RunPins(c, {{kU, "d__D1"}, {kV, "p__P1; c__C1; o__O1; f__F1"}, {kC, "p__P1"}});
+		CHECK(InjectionTexts(run.injection.pins) == Texts {"9: injected 2 c"});
+		CHECK(NumberingTexts(run.corrected.numbered) == Texts {"1 p P1 1", "2 p P1 2"});
+		CHECK(CheckTexts(run.checks) == Texts {"held"});
+	}
+	SECTION("a pin under another phylum's label") {
+		const auto c = MakePinCase(kUvTree, {{6, UnderF1({"Foo"})}}, {{5, {"D1", "P2", "C2", "O2", "F2", "Foo2"}}});
+		const auto run = RunPins(c, {{kU, "d__D1"}, {kV, "p__P1; c__C1; o__O1; f__F1"}});
+		CHECK(InjectionTexts(run.injection.pins) == Texts {"5: disagrees 1 p"});
+		CHECK(CheckTexts(run.checks) == Texts {"not held p 1, not injected"});
+	}
+}
+
+// G11. An injected pin can still be lost when correction removes a label on its path for another
+// conflict: here v's g__Foo_A, which holds the pin's g__Foo as a form but is a genus of F2, sits
+// under f__F1. Its removal leaves the injected species with no genus above it, so a's label goes
+// too. The check names the shallowest removal, the cause.
+TEST_CASE("CheckPins names the correction that removed a label on a pin's path", "[taxonomy_decorator]") {
+	const auto c = MakePinCase(kUvTree, {{5, UnderF1({})}, {7, {"D1", "P1", "C1", "O1", "F2", "Foo_A"}}},
+	                           {{5, UnderF1({"Foo", "Foo bar"})}});
+	const auto run = RunPins(c, {{kU, kToF1}, {kV, "g__Foo_A"}});
+	CHECK(InjectionTexts(run.injection.pins) == Texts {"5: injected 3 s"});
+	CHECK(RemovalTexts(run.corrected.removals, c.store) ==
+	      Texts {"1 [g__Foo_A] f different: expected F2, held F1 at 0", "3 [s__Foo bar] g none: expected Foo"});
+	CHECK(CheckTexts(run.checks) == Texts {"not held g -, removed 0"});
+}
+
+// G11. Recovery renames a name to a polyphyletic form a nearby label holds. At the genus the pin
+// still holds, as a form (G2). At the species it does not, a species' epithet having to match as
+// written, and the check says recovery did it.
+TEST_CASE("CheckPins and the names recovery renamed on a pin's path", "[taxonomy_decorator]") {
+	const CorrectionOptions recover {true, true, true};
+	SECTION("a genus renamed to a form still holds the pin") {
+		const auto c =
+		    MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {7, UnderF1({"Foo_A"})}}, {{5, UnderF1({"Foo", "Foo bar"})}});
+		const auto run = RunPins(c, {{kU, kToF1}, {kA, "g__Foo"}, {kB, "g__Foo_A"}}, recover);
+		CHECK(InjectionTexts(run.injection.pins) == Texts {"5: injected 3 s"});
+		CHECK(RecoveryTexts(run.corrected.recovered, c.store) == Texts {"3 g Foo -> Foo_A"});
+		CHECK(CheckTexts(run.checks) == Texts {"form g 3"});
+	}
+	SECTION("a species renamed to a form does not") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {7, UnderF1({"Foo", "Foo bar_A"})}},
+		                           {{5, UnderF1({"Foo", "Foo bar"})}});
+		const auto run = RunPins(c, {{kU, kToF1 + "; g__Foo"}, {kB, "s__Foo bar_A"}}, recover);
+		CHECK(InjectionTexts(run.injection.pins) == Texts {"5: injected 3 s"});
+		CHECK(RecoveryTexts(run.corrected.recovered, c.store) == Texts {"3 s Foo bar -> Foo bar_A"});
+		CHECK(CheckTexts(run.checks) == Texts {"not held s 3, recovered 0"});
+	}
+}
+
+// Every pin gets a check. One that no record explains is still reported, with the rank and the
+// node; a pin on no tip, or emptied by cleaning, holds no tip to anything; and a pinned root, which
+// no name can be put above, is not held.
+TEST_CASE("CheckPins reports every pin, explained or not", "[taxonomy_decorator]") {
+	SECTION("a pin no record explains") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {7, UnderF1({"Bar"})}}, {{5, UnderF1({"Foo"})}});
+		const auto injection = InjectInto(c, {{kU, kToF1}, {kA, "g__Foo"}});
+		REQUIRE(InjectionTexts(injection.pins) == Texts {"5: held"});
+		// Labels that changed after injection in a way no stage records.
+		CorrectedDecoration corrected;
+		corrected.labels = PartLabelsOf(11, {{kU, kToF1}, {kA, "g__Bar"}});
+		const auto checks =
+		    CheckPins(injection.pins, corrected, EmitLineages(c.tree, corrected.labels), c.store, c.tree);
+		CHECK(CheckTexts(checks) == Texts {"not held g 3, differs"});
+	}
+	SECTION("on no tip, or emptied by cleaning") {
+		const auto c = MakePinCase(kUvTree, {}, {{kNoParent, UnderF1({"Foo"})}, {5, {"D1", "unclassified P1"}}});
+		CHECK(CheckTexts(RunPins(c, {}).checks) == Texts {"no tip", "empty"});
+	}
+	SECTION("a pinned root") {
+		const auto c = MakePinCase({kNoParent}, {}, {{0, UnderF1({"Foo"})}});
+		CHECK(CheckTexts(RunPins(c, {}).checks) == Texts {"not held d -, not injected"});
+	}
+}
