@@ -232,6 +232,30 @@ void AppendRows(const P7_HIT &hit, size_t model, uint64_t sequence, std::vector<
 	}
 }
 
+// Throws what the SearchModels constructor says it throws.
+void CheckModels(const std::vector<Model> &models, const SearchOptions &options) {
+	for (const auto &model : models) {
+		const P7_HMM &first = models.front().Hmm();
+		const P7_HMM &hmm = model.Hmm();
+		if (hmm.abc->type != first.abc->type) {
+			throw std::invalid_argument(std::string("Model '") + first.name + "' is " +
+			                            esl_abc_DecodeType(first.abc->type) + " and model '" + hmm.name + "' is " +
+			                            esl_abc_DecodeType(hmm.abc->type) + ": a search's models share one alphabet");
+		}
+	}
+	if (options.cutoff != Cutoff::NONE) {
+		const CutoffName cutoff = NameOf(options.cutoff);
+		for (const auto &model : models) {
+			const P7_HMM &hmm = model.Hmm();
+			if (!(hmm.flags & cutoff.flag)) {
+				throw std::invalid_argument(std::string("Model '") + hmm.name + "' has no " + cutoff.name +
+				                            " cutoff: its " + cutoff.columns + "_sequence and " + cutoff.columns +
+				                            "_domain are NULL");
+			}
+		}
+	}
+}
+
 } // namespace
 
 void CheckSearchOptions(const SearchOptions &options) {
@@ -293,29 +317,6 @@ struct SearchModels::Parts {
 	std::vector<OptimizedProfile> profiles;
 	SearchOptions options;
 };
-
-void CheckModels(const std::vector<Model> &models, const SearchOptions &options) {
-	for (const auto &model : models) {
-		const P7_HMM &first = models.front().Hmm();
-		const P7_HMM &hmm = model.Hmm();
-		if (hmm.abc->type != first.abc->type) {
-			throw std::invalid_argument(std::string("Model '") + first.name + "' is " +
-			                            esl_abc_DecodeType(first.abc->type) + " and model '" + hmm.name + "' is " +
-			                            esl_abc_DecodeType(hmm.abc->type) + ": a search's models share one alphabet");
-		}
-	}
-	if (options.cutoff != Cutoff::NONE) {
-		const CutoffName cutoff = NameOf(options.cutoff);
-		for (const auto &model : models) {
-			const P7_HMM &hmm = model.Hmm();
-			if (!(hmm.flags & cutoff.flag)) {
-				throw std::invalid_argument(std::string("Model '") + hmm.name + "' has no " + cutoff.name +
-				                            " cutoff: its " + cutoff.columns + "_sequence and " + cutoff.columns +
-				                            "_domain are NULL");
-			}
-		}
-	}
-}
 
 SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &options) : parts(std::make_unique<Parts>()) {
 	CheckModels(models, options);
