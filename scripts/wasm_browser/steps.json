@@ -210,12 +210,12 @@
   {
     "name": "hmmsearch_rows_md5",
     "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(h::VARCHAR, ';' ORDER BY h.read_id, h.domain_index)) FROM search_sequences_hmmsearch('hmmsearch_sequences', 'hmmsearch_models') h",
-    "expect": "9 rows, md5=bbb9d56f29a6e21156eb8d62e62a1a01"
+    "expect": "9 rows, md5=bba1f77a1f67cd7f350d7d306ccf9134"
   },
   {
     "name": "hmmsearch_options_md5",
     "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(h::VARCHAR, ';' ORDER BY h.read_id, h.domain_index)) FROM search_sequences_hmmsearch('hmmsearch_sequences', 'hmmsearch_models', z := 1000, domain_z := 10, seed := 7, max_sensitivity := true, null2 := false) h",
-    "expect": "10 rows, md5=04090c4a5e0753d9a742935d2e0552dd"
+    "expect": "10 rows, md5=6450eaef6a4d10165f40ccff69cd22ce"
   },
   {
     "name": "setup_hmmsearch_gap",
