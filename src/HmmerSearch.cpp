@@ -310,10 +310,12 @@ void CheckSearchOptions(const SearchOptions &options) {
 }
 
 struct SearchModels::Parts {
-	std::vector<Model> models;
-	// Each model's optimized profile, configured as hmmsearch configures it. A
-	// Searcher clones them: a clone shares the scores and has its own length
-	// settings.
+	// The models' alphabet, which every profile borrows: declared first,
+	// destroyed last.
+	std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> abc;
+	// Each model's optimized profile, configured as hmmsearch configures it,
+	// with the model's name and accession. A Searcher clones them: a clone
+	// shares the scores and has its own length settings.
 	std::vector<OptimizedProfile> profiles;
 	SearchOptions options;
 };
@@ -326,14 +328,21 @@ SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &optio
 	// sequence, converted to its optimized form.
 	TakeExceptionMessage();
 	if (!models.empty()) {
-		std::unique_ptr<P7_BG, BackgroundDestroyer> bg(p7_bg_Create(models.front().Hmm().abc));
+		// CheckModels has refused mixed alphabets.
+		parts->abc.reset(esl_alphabet_Create(models.front().Hmm().abc->type));
+		if (!parts->abc) {
+			ThrowOutOfMemory();
+		}
+		std::unique_ptr<P7_BG, BackgroundDestroyer> bg(p7_bg_Create(parts->abc.get()));
 		if (!bg) {
 			ThrowOutOfMemory();
 		}
-		for (const auto &model : models) {
-			const P7_HMM &hmm = model.Hmm();
-			std::unique_ptr<P7_PROFILE, ProfileDestroyer> gm(p7_profile_Create(hmm.M, hmm.abc));
-			OptimizedProfile om(p7_oprofile_Create(hmm.M, hmm.abc));
+		for (auto &model : models) {
+			// Freed once converted: the search needs only its profile.
+			const Model converted = std::move(model);
+			const P7_HMM &hmm = converted.Hmm();
+			std::unique_ptr<P7_PROFILE, ProfileDestroyer> gm(p7_profile_Create(hmm.M, parts->abc.get()));
+			OptimizedProfile om(p7_oprofile_Create(hmm.M, parts->abc.get()));
 			if (!gm || !om) {
 				ThrowOutOfMemory();
 			}
@@ -344,7 +353,6 @@ SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &optio
 			parts->profiles.push_back(std::move(om));
 		}
 	}
-	parts->models = std::move(models);
 	parts->options = options;
 }
 SearchModels::SearchModels(SearchModels &&other) noexcept = default;
@@ -352,18 +360,18 @@ SearchModels &SearchModels::operator=(SearchModels &&other) noexcept = default;
 SearchModels::~SearchModels() = default;
 
 size_t SearchModels::Size() const {
-	return parts->models.size();
+	return parts->profiles.size();
 }
 const char *SearchModels::Name(size_t model) const {
-	return parts->models.at(model).Hmm().name;
+	return parts->profiles.at(model)->name;
 }
 const char *SearchModels::Accession(size_t model) const {
-	return parts->models.at(model).Hmm().acc;
+	return parts->profiles.at(model)->acc;
 }
 
 struct Searcher::Parts {
 	std::vector<OptimizedProfile> profiles; // clones of the models'
-	const ESL_ALPHABET *abc = nullptr;      // the first model's
+	const ESL_ALPHABET *abc = nullptr;      // the models'
 	std::unique_ptr<P7_BG, BackgroundDestroyer> bg;
 	std::unique_ptr<P7_PIPELINE, PipelineDestroyer> pipeline;
 	std::unique_ptr<P7_TOPHITS, HitsDestroyer> hits;
@@ -374,7 +382,7 @@ struct Searcher::Parts {
 
 Searcher::Searcher(const SearchModels &models) : parts(std::make_unique<Parts>()) {
 	const SearchModels::Parts &shared = *models.parts;
-	if (shared.models.empty()) {
+	if (shared.profiles.empty()) {
 		return;
 	}
 	parts->z_given = shared.options.z.has_value();
@@ -386,7 +394,7 @@ Searcher::Searcher(const SearchModels &models) : parts(std::make_unique<Parts>()
 		}
 		parts->profiles.push_back(std::move(clone));
 	}
-	parts->abc = shared.models.front().Hmm().abc;
+	parts->abc = shared.abc.get();
 	parts->bg.reset(p7_bg_Create(parts->abc));
 	parts->pipeline.reset(p7_pipeline_Create(nullptr, 100, 100, FALSE, p7_SEARCH_SEQS));
 	parts->hits.reset(p7_tophits_Create());
@@ -412,7 +420,7 @@ void SearchModels::Threshold(uint64_t sequences_searched, std::vector<DomainHit>
 	Configure(pli, parts->options);
 	pli->Z = parts->options.z.value_or(static_cast<double>(sequences_searched));
 
-	std::vector<std::vector<size_t>> rows_of(parts->models.size());
+	std::vector<std::vector<size_t>> rows_of(parts->profiles.size());
 	for (size_t i = 0; i < hits.size(); i++) {
 		rows_of.at(hits[i].model).push_back(i);
 	}
