@@ -162,7 +162,7 @@ _READ_RUNS[EMPTY_R2_RUN] = dict(
 )
 # The same PAIRED run with an md5 listed for each file (each computed from the file),
 # so the empty second file's dropped check has a digest to report.
-EMPTY_R2_MD5_RUN = "ERR9999996"
+EMPTY_R2_MD5_RUN = "ERR9999981"
 _FASTQ_ALIASES[f"{EMPTY_R2_MD5_RUN}_1.fastq.gz"] = "ERR1074767.fastq.gz"
 _FASTQ_ALIASES[f"{EMPTY_R2_MD5_RUN}_2.fastq.gz"] = "empty.fastq.gz"
 _READ_RUNS[EMPTY_R2_MD5_RUN] = dict(

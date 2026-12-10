@@ -15,7 +15,7 @@ require-env MIINT_ENA_PORTAL_URL_BASE
 # data/ena/ERR1074767.fastq.gz on the mock, whose size and md5 it computes from
 # the file; ERR9999999 with the same file under a wrong md5; ERR9999998 with the
 # same file and no md5; ERR9999997 as a PAIRED run with no md5, that file
-# first and an empty one second; and ERR9999996 as that run with each file's md5. The live tests
+# first and an empty one second; and ERR9999981 as that run with each file's md5. The live tests
 # of the same function run only with MIINT_ENA_LIVE_TEST=1.
 
 # Every read arrives once, each with the run's accessions from the Portal row:
@@ -150,18 +150,18 @@ WHERE message LIKE '%md5 verification skipped for run ''ERR9999997'' — no fast
 # digest, so it gets no row. The second's digest is dropped when the run is reopened as
 # single-end, and that is reported, so a caller can tell the run was not fully checked.
 query II
-SELECT count(*), count(sequence2) FROM read_ena_sequences('ERR9999996');
+SELECT count(*), count(sequence2) FROM read_ena_sequences('ERR9999981');
 ----
 20939	0
 
 query I
 SELECT count(*) FROM miint_warnings()
-WHERE message LIKE '%md5 verification skipped for run ''ERR9999996''%';
+WHERE message LIKE '%md5 verification skipped for run ''ERR9999981''%';
 ----
 1
 
 query I
 SELECT count(*) FROM miint_warnings()
-WHERE message LIKE '%md5 verification skipped for run ''ERR9999996'' — file ''%/fastq/ERR9999996_2.fastq.gz'' is empty; the run was read as single-end';
+WHERE message LIKE '%md5 verification skipped for run ''ERR9999981'' — file ''%/fastq/ERR9999981_2.fastq.gz'' is empty; the run was read as single-end';
 ----
 1
