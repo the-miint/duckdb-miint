@@ -20,6 +20,9 @@ require-env HMMER_AVAILABLE
 # HMMER computes its scores in float, and a platform's libm can round a last bit differently
 # from the Linux build the expected rows come from. P-values and E-values are compared on the
 # log scale HMMER computes them on. Everything else is compared exactly.
+# The expected rows are x86 (SSE) values. On arm64 HMMER's NEON code gives values further apart
+# than this, and this file fails: data/hmmer/README.md, "The search's expected values are x86
+# values", says why and how to check the search there.
 
 statement ok
 CREATE TABLE models AS SELECT * FROM read_hmm(['data/hmmer/globins4.hmm.gz', 'data/hmmer/fn3.hmm.gz', 'data/hmmer/Pkinase.hmm.gz', 'data/hmmer/MADE1.hmm.gz']);

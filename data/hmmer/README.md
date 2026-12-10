@@ -47,6 +47,37 @@ source byte for byte.
 | `hmmsearch_oracle.tsv.gz` | written by `make_hmmsearch_expected.sh` | The oracle's rows for the tutorial's searches (globins4 against `globins45.fa`; fn3 and Pkinase against `7LESS_DROME.fa`), by default and once per `hmmsearch` option a search parameter stands for, Pkinase against `globins45.fa` with the filter options, and MADE1 against `MADE1_seeds.fa` by default. Each row is a domain of a reported sequence, after the run's pair, name and options |
 | `hmmsearch_domtblout.tsv.gz`, `hmmsearch_tblout.tsv.gz` | written by `make_hmmsearch_expected.sh` | The fork's `hmmsearch --domtblout` and `--tblout` for each tutorial pair, for MADE1 against `MADE1_seeds.fa`, and for globins4 against `residues.fa`, by default, without their comment lines (which name paths and the date). Each line is as `hmmsearch` writes it, after its pair (`globins4-globins45`, as in `hmmsearch_oracle.tsv.gz`) |
 
+## The search's expected values are x86 values
+
+`hmmsearch_oracle.tsv.gz` and `hmmsearch_domtblout.tsv.gz` were written on x86-64 Linux, where HMMER uses its SSE
+implementation. On arm64 (Apple Silicon, or Linux on ARM) HMMER uses its NEON implementation, which sums in a
+different order, so its scores differ by more than the tests allow. On an M1 Max, at the fork's
+`36a8fb0`: bit scores differ by up to 4.6e-6 relative, biases by 4.3e-5 and mean posteriors by 9.3e-7, against
+a tolerance of 5e-7. `hmmsearch_tblout.tsv.gz`, printed at lower precision, was the same. On that machine
+`search_sequences_hmmsearch.test` fails at its first comparison with the oracle, and 4 of the 53 `[hmmer]` C++
+test cases fail.
+
+That is HMMER's own result on arm64, not an error in duckdb-miint's search. The fixtures are not split by
+architecture. To check the search on an arm64 machine, build that architecture's expected values
+outside the repository, and run the C++ tests against them:
+
+```sh
+R=$PWD                     # the repository's root
+S=<a scratch directory>
+C=$(git rev-parse HEAD:ext/hmmer)   # the fork's pinned commit
+git clone ext/hmmer "$S/hmmer" && (cd "$S/hmmer" && git checkout -q "$C" \
+  && git -c protocol.file.allow=always submodule update --init \
+  && autoconf && CC=clang ./configure && make -j)   # configure says "Activating ARM Neon"
+(cd "$S/hmmer" && clang -O2 -Isrc -Ieasel -o oracle_hmmsearch miint/oracle_hmmsearch.c \
+  src/libhmmer.a easel/libeasel.a libdivsufsort/libdivsufsort.a -lpthread -lm)
+mkdir -p "$S/root/data" "$S/root/ext" && cp -R data/hmmer "$S/root/data/" && ln -s "$S/hmmer" "$S/root/ext/hmmer"
+(cd "$S/root" && bash data/hmmer/make_hmmsearch_expected.sh "$S/hmmer/oracle_hmmsearch" "$S/hmmer/src/hmmsearch")
+(cd "$S/root" && "$R/build/release/extension/miint/tests" "[hmmer]")
+```
+
+On the M1 Max above, all 53 cases passed against that machine's own values, and on globins4 against
+`globins45.fa` every compared value matched exactly.
+
 `ecori.hmm2` was extracted with
 
 ```sh
