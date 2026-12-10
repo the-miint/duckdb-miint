@@ -50,6 +50,44 @@ SELECT name FROM read_jplace_newick('data/jplace/escaped_names.jplace') WHERE is
 c/d🧬
 Ésp
 
+# The file is read by read_json's rules, so a file read_jplace reads gives its tree here:
+# NaN and -Infinity likelihoods (Python's json.dump writes them) and trailing commas
+query I
+SELECT count(*) FROM read_jplace('data/jplace/nonfinite_trailing_commas.jplace');
+----
+1
+
+query T
+SELECT name FROM read_jplace_newick('data/jplace/nonfinite_trailing_commas.jplace') WHERE is_tip ORDER BY name;
+----
+a
+b
+
+# The tree member must hold a non-empty string
+statement ok
+COPY (SELECT 1 AS tree) TO '__TEST_DIR__/tree_number.jplace' (FORMAT JSON);
+
+statement error
+SELECT * FROM read_jplace_newick('__TEST_DIR__/tree_number.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*tree_number\.jplace': 'tree' field value is not a string.*
+
+statement ok
+COPY (SELECT '' AS tree) TO '__TEST_DIR__/tree_empty.jplace' (FORMAT JSON);
+
+statement error
+SELECT * FROM read_jplace_newick('__TEST_DIR__/tree_empty.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*tree_empty\.jplace': 'tree' field is empty.*
+
+statement ok
+COPY (SELECT 3 AS version) TO '__TEST_DIR__/no_tree.jplace' (FORMAT JSON);
+
+statement error
+SELECT * FROM read_jplace_newick('__TEST_DIR__/no_tree.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*no_tree\.jplace' does not contain a 'tree' field.*
+
 # A UTF-8 byte-order mark before the object is read past, as read_json reads past it
 query T
 SELECT name FROM read_jplace_newick('data/jplace/bom.jplace') WHERE is_tip ORDER BY name;

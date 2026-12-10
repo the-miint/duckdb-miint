@@ -2,6 +2,7 @@
 #include "remote_file_helper.hpp"
 #include "table_function_common.hpp"
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "utf8proc_wrapper.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -15,9 +16,10 @@ namespace duckdb {
 
 namespace {
 
-// A jplace file's JSON, read for its top-level "tree" member. The whole text is checked as
-// read_json checks it, so a file read_jplace refuses is refused here too; every other value
-// is skipped without being kept.
+// A jplace file's JSON, read for its top-level "tree" member. The whole text is checked with
+// the rules DuckDB's read_json reads by, so read_jplace and this function accept the same
+// files: NaN and Infinity, and a trailing comma, are read; malformed JSON is refused. Every
+// other value is skipped without being kept.
 class JplaceTreeReader {
 public:
 	JplaceTreeReader(const std::string &text, const std::string &path) : s(text), path(path) {
@@ -102,7 +104,8 @@ private:
 		pos++;
 	}
 
-	// After a member or element: true past the container's closing character, false past a ','.
+	// After a member or element: true past the container's closing character, false past a ','
+	// that another member or element follows. A trailing comma is read, as read_json reads it.
 	bool AtContainerEnd(char close) {
 		SkipWs();
 		if (pos >= s.size()) {
@@ -110,6 +113,11 @@ private:
 		}
 		if (s[pos] == ',') {
 			pos++;
+			SkipWs();
+			if (pos < s.size() && s[pos] == close) {
+				pos++;
+				return true;
+			}
 			return false;
 		}
 		if (s[pos] == close) {
@@ -119,43 +127,25 @@ private:
 		Malformed(std::string("expected ',' or '") + close + "'");
 	}
 
+	// UTF-16 surrogates, which a \\u escape pairs to name a code point above U+FFFF.
+	static constexpr uint32_t HIGH_SURROGATE_FIRST = 0xD800;
+	static constexpr uint32_t HIGH_SURROGATE_LAST = 0xDBFF;
+	static constexpr uint32_t LOW_SURROGATE_FIRST = 0xDC00;
+	static constexpr uint32_t LOW_SURROGATE_LAST = 0xDFFF;
+	static constexpr uint32_t SUPPLEMENTARY_FIRST = 0x10000;
+
 	uint32_t ReadHex4() {
 		uint32_t value = 0;
 		for (int i = 0; i < 4; i++, pos++) {
 			if (pos >= s.size()) {
 				Malformed("unexpected end of data");
 			}
-			const char c = s[pos];
-			value <<= 4;
-			if (c >= '0' && c <= '9') {
-				value |= static_cast<uint32_t>(c - '0');
-			} else if (c >= 'a' && c <= 'f') {
-				value |= static_cast<uint32_t>(c - 'a' + 10);
-			} else if (c >= 'A' && c <= 'F') {
-				value |= static_cast<uint32_t>(c - 'A' + 10);
-			} else {
+			if (!StringUtil::CharacterIsHex(s[pos])) {
 				Malformed("invalid \\u escape");
 			}
+			value = (value << 4) | StringUtil::GetHexValue(s[pos]);
 		}
 		return value;
-	}
-
-	static void AppendUtf8(uint32_t cp, std::string &out) {
-		if (cp < 0x80) {
-			out.push_back(static_cast<char>(cp));
-		} else if (cp < 0x800) {
-			out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-		} else if (cp < 0x10000) {
-			out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-			out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-		} else {
-			out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-			out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-			out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-		}
 	}
 
 	// A string at pos, decoded into *out, or only checked when out is null.
@@ -216,22 +206,25 @@ private:
 			case 'u': {
 				pos++;
 				uint32_t cp = ReadHex4();
-				if (cp >= 0xDC00 && cp <= 0xDFFF) {
+				if (cp >= LOW_SURROGATE_FIRST && cp <= LOW_SURROGATE_LAST) {
 					Malformed("low surrogate without a high surrogate");
 				}
-				if (cp >= 0xD800 && cp <= 0xDBFF) {
+				if (cp >= HIGH_SURROGATE_FIRST && cp <= HIGH_SURROGATE_LAST) {
 					if (pos + 1 >= s.size() || s[pos] != '\\' || s[pos + 1] != 'u') {
 						Malformed("high surrogate without a low surrogate");
 					}
 					pos += 2;
 					const uint32_t low = ReadHex4();
-					if (low < 0xDC00 || low > 0xDFFF) {
+					if (low < LOW_SURROGATE_FIRST || low > LOW_SURROGATE_LAST) {
 						Malformed("high surrogate without a low surrogate");
 					}
-					cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+					cp = SUPPLEMENTARY_FIRST + ((cp - HIGH_SURROGATE_FIRST) << 10) + (low - LOW_SURROGATE_FIRST);
 				}
 				if (out) {
-					AppendUtf8(cp, *out);
+					char utf8[4];
+					int length = 0;
+					Utf8Proc::CodepointToUtf8(static_cast<int>(cp), length, utf8);
+					out->append(utf8, static_cast<size_t>(length));
 				}
 				continue;
 			}
@@ -255,7 +248,22 @@ private:
 		}
 	}
 
-	// A number, true, false or null.
+	// pos is at a case-insensitive match of <word>.
+	bool AtWord(const char *word) const {
+		const size_t n = std::strlen(word);
+		if (pos + n > s.size()) {
+			return false;
+		}
+		for (size_t i = 0; i < n; i++) {
+			if (StringUtil::CharacterToLower(s[pos + i]) != word[i]) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	// A number, true, false or null. As read_json reads them, NaN, Inf and Infinity in any case,
+	// optionally after '-', are numbers too.
 	void SkipScalar() {
 		for (const char *literal : {"true", "false", "null"}) {
 			if (s.compare(pos, std::strlen(literal), literal) == 0) {
@@ -265,6 +273,12 @@ private:
 		}
 		if (pos < s.size() && s[pos] == '-') {
 			pos++;
+		}
+		for (const char *word : {"infinity", "inf", "nan"}) {
+			if (AtWord(word)) {
+				pos += std::strlen(word);
+				return;
+			}
 		}
 		if (pos < s.size() && s[pos] == '0') {
 			pos++;
