@@ -27,6 +27,12 @@ SELECT count(*) FROM read_ena_sequences('ERR9999988');
 ----
 /fastq/ERR9999988.fastq.gz' is not gzip data: it is empty (0 bytes)
 
+# The unpaired file include_unpaired reads is checked the same way.
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999983', include_unpaired => true);
+----
+/fastq/ERR9999983.fastq.gz' is not gzip data: it starts with "<html><head><title>Index of /vol"...
+
 # A gzip stream cut short keeps its own message, which callers match on.
 statement error
 SELECT count(*) FROM read_ena_sequences('ERR9999987');

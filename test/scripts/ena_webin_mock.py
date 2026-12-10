@@ -49,7 +49,7 @@ Behavior:
     <run>_3.fastq.gz), built by _add_unpaired_run; ERR9999982 is PAIRED with
     its two mates only.
     ERR9999987..ERR9999989 serve a file that is not whole gzip
-    (_NOT_GZIP_BODIES).
+    (_NOT_GZIP_BODIES), and ERR9999983 is a PAIRED run whose unpaired file is one.
   - On GET or HEAD to /fastq/<file>, serves that file from data/ena/, a
     `Range: bytes=FIRST-LAST` GET with 206 as ENA's file servers do. A file in
     _FASTQ_FAULTS has a GET whose range covers a listed byte offset reset
@@ -248,6 +248,9 @@ _NOT_GZIP_BODIES = {
 for _run, _body in _NOT_GZIP_BODIES.items():
     _SYNTH_FASTQ[f"{_run}.fastq.gz"] = _body
     _READ_RUNS[_run] = dict(_READ_RUNS["ERR1074767"], fastq_file=f"{_run}.fastq.gz")
+# A PAIRED run whose unpaired file is the HTML page, for include_unpaired.
+_add_unpaired_run("ERR9999983", MATE_SPOTS, UNPAIRED_SPOTS)
+_SYNTH_FASTQ["ERR9999983.fastq.gz"] = _NOT_GZIP_BODIES["ERR9999989"]
 _fault_cuts: dict[tuple[str, int], int] = {}
 _fault_stats: dict[str, dict[str, int]] = {}
 _NO_FAULTS = {"ranged": 0, "full": 0, "cuts": 0, "errors": 0}

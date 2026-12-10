@@ -198,6 +198,32 @@ TEST_CASE("CheckStreamIsGzip keeps failing a source that is not gzip", "[seqstre
 	}
 }
 
+TEST_CASE("CheckGzipStart reports a body that is not gzip when a later read fails", "[seqstream]") {
+	// The first bytes settle that the body is not gzip; a read that fails while fetching the
+	// rest of the preview must not turn that into a read failure.
+	char buf[64];
+	int avail = 0;
+	char *next = nullptr;
+	bool eof = false;
+	int calls = 0;
+	auto read_raw = [&](void *out, size_t) -> int {
+		if (calls++ > 0) {
+			return -1;
+		}
+		std::memcpy(out, "<h", 2);
+		return 2;
+	};
+	std::string not_gzip;
+	CHECK(miint::CheckGzipStart(buf, sizeof(buf), avail, next, eof, read_raw, not_gzip) == 0);
+	CHECK(not_gzip == "it starts with \"<h\"");
+
+	// A read that fails before the magic is known is still a read failure.
+	avail = 0;
+	eof = false;
+	calls = 1;
+	CHECK(miint::CheckGzipStart(buf, sizeof(buf), avail, next, eof, read_raw, not_gzip) == -1);
+}
+
 TEST_CASE("BuildNotGzipMessage keeps its published marker", "[seqstream]") {
 	// Callers classify on "is not gzip data" (docs/insdc_ena.md); the truncation message must not
 	// carry it, nor this one the truncation's.

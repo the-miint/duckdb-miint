@@ -158,8 +158,8 @@ inline std::string DescribeNotGzip(const char *data, size_t size) {
 // Run before a gzip stream's first InflateFromSource call (again on each read
 // of a source found not to be gzip; see CheckStreamIsGzip): reads until
 // the compressed buffer holds the 2 bytes of the gzip magic or the source ends,
-// leaving what it read for InflateFromSource to decode. Returns -1 when a read fails,
-// else 0, with `not_gzip` empty for a gzip stream and otherwise saying what came
+// leaving what it read for InflateFromSource to decode. Returns -1 when a read of
+// the magic fails, else 0, with `not_gzip` empty for a gzip stream and otherwise saying what came
 // instead (see DescribeNotGzip). A transfer cut short later is InflateFromSource's
 // truncation; this tells a response that was never gzip, such as an HTML page or
 // an empty body, apart from it.
@@ -190,10 +190,9 @@ int CheckGzipStart(char *compressed_buf, size_t buf_size, int &compressed_avail,
 		not_gzip.clear();
 		return 0;
 	}
-	// Enough of the body to show what it was; the read fails anyway.
-	if (fill_to(std::min(buf_size, NOT_GZIP_SHOWN_BYTES + 1)) < 0) {
-		return -1;
-	}
+	// Enough of the body to show what it was; the read fails anyway. A read
+	// that fails here leaves the bytes already read, which are not gzip either way.
+	(void)fill_to(std::min(buf_size, NOT_GZIP_SHOWN_BYTES + 1));
 	not_gzip = DescribeNotGzip(compressed_buf, static_cast<size_t>(compressed_avail));
 	return 0;
 }
