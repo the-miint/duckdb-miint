@@ -321,7 +321,9 @@ void ReadNewickTableFunction::Execute(ClientContext &context, TableFunctionInput
 		std::string content = ReadNewickFile(global_state.fs, path);
 		miint::NewickTree tree;
 		try {
-			tree = miint::NewickTree::parse(content);
+			// [N] edge numbers count, as in read_jplace_newick, so a jplace's tree saved as
+			// .nwk numbers its edges the same way.
+			tree = miint::NewickTree::parse(content, miint::NewickTree::BracketEdgeIds::Read);
 		} catch (const std::exception &e) {
 			throw IOException("Error parsing newick file '" + path + "': " + ErrorData(e).RawMessage());
 		}
