@@ -7,6 +7,7 @@ The MIINT extension uses three complementary testing approaches to ensure correc
 - [SQL Logic Tests](#sql-logic-tests)
 - [C++ Unit Tests](#c-unit-tests)
 - [Shell Script Tests](#shell-script-tests)
+- [Reference Generator Tests](#reference-generator-tests)
 - [Test Data](#test-data)
 
 ## SQL Logic Tests
@@ -267,6 +268,14 @@ fi
 - Always return proper exit codes (0 for success, 1 for failure)
 - Use clear, descriptive test names
 - Capture both stdout and stderr (`2>&1`)
+
+## Reference Generator Tests
+
+`scripts/generate-reference.py`, which compiles the function reference from `src/reference/` (see [Documenting a new public function](internals/architecture.md#documenting-a-new-public-function)), has its own tests in `test/scripts/test_generate_reference.py`. They need Python 3.9 or later and no build. `run_tests.sh` does not run them; CI runs them in the `reference-docs` workflow, on Python 3.9 and 3.12. Run them from the repository root after changing the script:
+
+```sh
+python -m unittest discover -s test/scripts -p test_generate_reference.py
+```
 
 ## Test Data
 

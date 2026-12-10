@@ -24,7 +24,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "generate-reference.py"
 ROOT_URL = "https://the-miint.github.io/duckdb-miint"
-# Today's docs output is the fragment with every marker line removed; keep it that way.
+# `docs` fills a page's section with its fragment, marker lines removed.
 MARKER_LINE = re.compile(r"^<!-- manual:.* -->\n", re.MULTILINE)
 
 
@@ -37,8 +37,8 @@ def load_generator():
 
 GEN = load_generator()
 
-# Each fragment's first heading from when fragments carried a manual:url, with that URL. Derived URLs must
-# not move: the URLs are printed by .manual and linked from outside the repository.
+# The first heading of each published section, with the URL it was published under before URLs were derived from
+# headings. Derived URLs must not move: .manual prints them, and pages outside the repository link to them.
 ORACLE = [
     (
         "reading",
@@ -58,6 +58,7 @@ ORACLE = [
     ("phylogeny", "### Lineages from a labeled tree", "/phylogeny/#lineages-from-a-labeled-tree"),
     ("phylogeny", "### Promote to multifurcation", "/phylogeny/#promote-to-multifurcation"),
     ("phylogeny", "### Reroot", "/phylogeny/#reroot"),
+    ("insdc_ena", "### INSDC Accession Kind", "/insdc_ena/#insdc-accession-kind"),
 ]
 
 TOC = """# duckdb-miint
@@ -121,6 +122,14 @@ Read a second thing.
 ```sql
 SELECT 2;
 ```
+"""
+
+# A concept documents neither a function nor a COPY format, so it needs no example.
+CONCEPT_THING = """<!-- manual:kind concept -->
+### About things
+
+<!-- manual:summary -->
+How things are organized.
 """
 
 READING_PAGE = "# Reading data\n\n<!-- manual:summary -->\nRead files into tables.\n"
@@ -212,6 +221,9 @@ class SlugTest(unittest.TestCase):
             "A & B": "a--b",
             "[read_fastx](#fasta-and-fastq) options": "read_fastx-options",
             "Ünïcode Kept": "ünïcode-kept",
+            # The site strips the whitespace a removed tag leaves at either end.
+            "Trailing <br>": "trailing",
+            "<span></span> Leading": "leading",
         }
         for text, slug in cases.items():
             with self.subTest(text=text):
@@ -298,7 +310,7 @@ class CheckTest(TreeTestCase):
         self.assert_passes(result)
         self.assertNotIn("warning", result.stderr)
 
-    # Invariant 1: layout.
+    # Layout.
 
     def test_a_flat_fragment_is_refused_with_where_to_move_it(self):
         self.fragments["stray.md"] = minimal_fragment("### Stray")
@@ -308,7 +320,7 @@ class CheckTest(TreeTestCase):
     def test_a_stem_used_in_two_groups_is_refused(self):
         self.fragments["writing/read_thing.md"] = minimal_fragment("### Again")
         self.write()
-        self.assert_fails(self.run_generator("check"), "read_thing", "reading", "writing")
+        self.assert_fails(self.run_generator("check"), "read_thing", "more than one group", "reading", "writing")
 
     def test_a_fragment_file_name_must_be_snake_case(self):
         # build names a C++ array after the file, so a bad name would otherwise surface as a compile
@@ -317,7 +329,7 @@ class CheckTest(TreeTestCase):
         self.write()
         self.assert_fails(self.run_generator("check"), "read-thing2.md", "file name")
 
-    # Invariant 2: the grammar.
+    # The grammar.
 
     def check_fragment(self, text, *needles, path="reading/read_thing.md"):
         self.fragments[path] = text
@@ -347,10 +359,10 @@ class CheckTest(TreeTestCase):
             "summary",
         )
 
-    def test_the_retired_description_marker_is_refused(self):
+    def test_manual_description_is_an_unknown_marker(self):
         self.check_fragment(READ_THING.replace("manual:summary", "manual:description"), "manual:description")
 
-    def test_the_retired_url_marker_is_refused(self):
+    def test_manual_url_is_an_unknown_marker(self):
         self.check_fragment(
             READ_THING.replace(
                 "### Read a thing\n",
@@ -363,10 +375,19 @@ class CheckTest(TreeTestCase):
         self.check_fragment(READ_THING.replace("<!-- manual:example -->\n", ""), "example")
 
     def test_an_example_marker_must_precede_a_sql_fence(self):
+        # The fragment keeps a valid first example, so only the stray marker can fail it: that example
+        # would otherwise be dropped from .manual without a word.
         self.check_fragment(
-            READ_THING.replace("<!-- manual:example -->\n```sql\n", "<!-- manual:example -->\nText.\n```sql\n"),
-            "example",
+            READ_THING + "\n<!-- manual:example -->\nText.\n```sql\nSELECT 2;\n```\n",
+            "must be followed by a ```sql fence",
         )
+
+    def test_a_marker_that_misses_the_exact_form_is_refused(self):
+        # A near-miss is neither parsed nor removed from the page, so its example or section would vanish
+        # without a word.
+        for near_miss in ("<!--manual:example-->", "  <!-- manual:example -->", "<!--  manual:example -->"):
+            with self.subTest(marker=near_miss):
+                self.check_fragment(READ_THING.replace("<!-- manual:example -->", near_miss), "malformed marker")
 
     def test_a_copy_fragment_must_name_its_formats(self):
         self.check_fragment(
@@ -405,10 +426,10 @@ class CheckTest(TreeTestCase):
     def test_a_fragment_without_a_heading_is_refused(self):
         self.check_fragment(
             "<!-- manual:summary -->\nNo title.\n\n<!-- manual:example -->\n```sql\nSELECT 1;\n```\n",
-            "heading",
+            "has no heading",
         )
 
-    # Invariant 3: names.
+    # Names.
 
     def test_a_private_name_is_refused(self):
         self.check_fragment(
@@ -427,6 +448,12 @@ class CheckTest(TreeTestCase):
         self.write()
         self.assert_fails(self.run_generator("check"), "read_thing", "read_thing.md", "copy_thing.md")
 
+    def test_a_concept_needs_no_example(self):
+        self.fragments["reading/about_things.md"] = CONCEPT_THING
+        self.placements["reading"].append("about_things")
+        self.write()
+        self.assert_passes(self.run_generator("check"))
+
     def test_a_name_may_not_be_a_group_name(self):
         self.check_fragment(
             COPY_THING.replace("manual:names thing", "manual:names writing"),
@@ -435,7 +462,10 @@ class CheckTest(TreeTestCase):
             path="writing/copy_thing.md",
         )
 
-    # Invariant 4: also.
+    # Also.
+
+    def test_also_must_name_a_group(self):
+        self.check_fragment(READ_THING.replace("manual:also writing", "manual:also"), "manual:also names no group")
 
     def test_also_must_name_an_existing_group(self):
         self.check_fragment(READ_THING.replace("manual:also writing", "manual:also nowhere"), "nowhere")
@@ -443,7 +473,7 @@ class CheckTest(TreeTestCase):
     def test_also_may_not_name_the_fragments_own_group(self):
         self.check_fragment(READ_THING.replace("manual:also writing", "manual:also reading"), "also", "reading")
 
-    # Invariant 5: groups and _page.md.
+    # Groups and _page.md.
 
     def test_every_group_needs_a_page_outline(self):
         del self.group_pages["reading/_page.md"]
@@ -465,7 +495,7 @@ class CheckTest(TreeTestCase):
         self.write()
         self.assert_fails(self.run_generator("check"), "nogroup")
 
-    # Invariant 6: placement and freshness.
+    # Placement and freshness.
 
     def test_an_unplaced_fragment_is_refused(self):
         self.placements["reading"] = []
@@ -492,7 +522,7 @@ class CheckTest(TreeTestCase):
         )
         self.assert_fails(self.run_generator("check"), "docs/reading.md", "generate-reference.py docs")
 
-    # Invariant 7: unique slugs on a page that holds fragments.
+    # Unique slugs on a page that holds fragments.
 
     def test_a_heading_that_repeats_a_fragment_title_is_refused(self):
         self.page_extra["reading"] = "\n## Read a thing\n"
@@ -509,7 +539,7 @@ class CheckTest(TreeTestCase):
         self.write()
         self.assert_passes(self.run_generator("check"))
 
-    # Invariant 8: the gap list.
+    # The gap list.
 
     def test_the_gap_list_must_exist(self):
         self.gaps = None
@@ -640,7 +670,25 @@ class BuildTest(TreeTestCase):
         self.fragments["writing/copy_thing.md"] = COPY_THING.replace("manual:names thing", "manual:names read_thing")
         self.write()
         result, _ = self.build()
-        self.assert_fails(result, "read_thing")
+        self.assert_fails(result, "read_thing", "documented by both")
+
+    def test_build_refuses_a_stem_used_in_two_groups(self):
+        # The header names its arrays after stems, so one of the two fragments would be dropped from it.
+        self.fragments["writing/read_thing.md"] = minimal_fragment("### Again")
+        self.write()
+        result, _ = self.build()
+        self.assert_fails(result, "read_thing", "more than one group")
+
+    def test_build_compiles_no_entry_for_a_concept(self):
+        # A concept documents no function or COPY format, so DuckDB has no entry to describe with it.
+        self.fragments["reading/about_things.md"] = CONCEPT_THING
+        self.placements["reading"].append("about_things")
+        self.write()
+        result, output = self.build()
+        self.assert_passes(result)
+        text = output.read_text(encoding="utf-8")
+        self.assertNotIn("about_things", text)
+        self.assertNotIn("How things are organized.", text)
 
 
 class DocsTest(TreeTestCase):

@@ -16,7 +16,7 @@ namespace miint::reference {
 // src/reference/_undocumented.txt lists it.
 void Describe(duckdb::CreateFunctionInfo &info);
 
-// For the coverage test (test/cpp/test_function_reference_coverage.cpp).
+// Lookups for tests that check the catalog against the reference.
 // The group of a documented function, or nullptr when no fragment documents the name as a function.
 const char *FunctionGroup(const std::string &name);
 // The COPY formats that have a fragment.

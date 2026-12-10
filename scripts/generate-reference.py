@@ -6,12 +6,12 @@ src/reference/<group>/_page.md holds that page's title and one-line summary. Mar
 comments describe a fragment:
 
     <!-- manual:names a b -->     the names documented (default: the stem; required for copy)
-    <!-- manual:also <group> -->  also listed in another group
+    <!-- manual:also <group> -->  a second group the fragment belongs to
     <!-- manual:kind copy -->     function (the default), copy or concept
-    <!-- manual:summary -->       the next line is the one-line summary
-    <!-- manual:example -->       the next ```sql fence is an example for .manual
-    <!-- manual:parameters -->    the next heading starts a section; also columns, examples,
-                                  notes and related
+    <!-- manual:summary -->       the line after it is the one-line summary
+    <!-- manual:example -->       the line after it opens a ```sql fence, an example for .manual
+    <!-- manual:parameters -->    the line after it is a heading, which starts a section; also
+                                  columns, examples, notes and related
 
 The first three come before the fragment's first heading, its title; the section URL is the
 group's page and the title's slug. src/reference/_undocumented.txt lists the public names not yet
@@ -42,6 +42,8 @@ REPEATABLE_SECTIONS = ("examples", "notes")
 NAME = re.compile(r"[a-z][a-z0-9_]*")
 MARKER = re.compile(r"<!-- manual:([a-z]+)(?: (.*?))? -->")
 MARKER_LINE = re.compile(r"^<!-- manual:.* -->\n", re.MULTILINE)
+# Anything that looks like a marker, so a near-miss is reported instead of passed over.
+MARKER_LIKE = re.compile(r"[ \t]*<!--[ \t]*manual:")
 # An ATX heading; a closing run of hashes after a space is not part of its text.
 HEADING = re.compile(r"(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
 # A fence line, at any indentation (fences in list items are indented): its run of backticks or
@@ -110,7 +112,7 @@ def slugify(text):
     Links, code spans and HTML tags are reduced to their text. Other inline markup, such as
     _emphasis_, is not rendered here and would slug differently on the site.
     """
-    text = TAG.sub("", LINK.sub(r"\1", text).replace("`", ""))
+    text = TAG.sub("", LINK.sub(r"\1", text).replace("`", "")).strip()
     text = unicodedata.normalize("NFC", text).lower()
     return NOT_SLUG.sub("", text).replace(" ", "-")
 
@@ -151,7 +153,7 @@ def marker_lines(lines):
     """Yield (index, line, match) for each line that starts a manual: marker; match is None when
     the marker is malformed."""
     for index, line in enumerate(lines):
-        if line.startswith("<!-- manual:"):
+        if MARKER_LIKE.match(line):
             yield index, line, MARKER.fullmatch(line)
 
 
@@ -208,6 +210,8 @@ def parse_fragment(text, group, stem):
                 names = value.split()
             elif marker == "kind":
                 kinds.append(value)
+            elif not value:
+                problems.append("manual:also names no group")
             else:
                 also.extend(value.split())
         elif marker not in ("summary", "example") + SECTION_KINDS:

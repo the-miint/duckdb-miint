@@ -139,6 +139,11 @@ TEST_CASE("Every documented function carries its description and its group", "[r
 		if (entry.descriptions.empty()) {
 			problems.insert(entry.name + ": no description");
 		}
+		if (entry.descriptions.size() > 1) {
+			// Describe's entry has no parameter types; DuckDB shows such an entry on every overload only
+			// when it is the entry's one description, so the name must be described at one site.
+			problems.insert(entry.name + ": more than one description");
+		}
 		for (auto &description : entry.descriptions) {
 			if (description.description.empty()) {
 				problems.insert(entry.name + ": an empty description");

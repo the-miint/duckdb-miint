@@ -2,14 +2,12 @@
 # under src/reference/ into miint_reference_data.hpp, which only
 # src/function_reference.cpp includes.
 #
-# It runs at configure time, not as a build step: `make tidy-check` configures
-# without building, and clang-tidy needs the header. The script writes the
-# header only when its text changes, so an unchanged reference recompiles
-# nothing. Editing a fragment or the script reconfigures, through
+# It runs at configure time and writes the header only when its text changes;
+# docs/internals/build-system.md, "Configuring needs Python 3.9 or later", says
+# why. Editing a fragment or the script reconfigures, through
 # CMAKE_CONFIGURE_DEPENDS, and a fragment added or removed does too, through
 # CONFIGURE_DEPENDS on the glob.
 
-# DuckDB finds Python itself, except under CLANG_TIDY.
 find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 
 set(MIINT_REFERENCE_SCRIPT

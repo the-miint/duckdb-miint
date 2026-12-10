@@ -340,6 +340,7 @@ Four Rust crates — rype, sylph, sc and st3 — are statically linked into the 
 | HDF5 | `find_package(HDF5 REQUIRED COMPONENTS CXX)` | conditional | required when `MIINT_ENABLE_HDF5=ON`; links `hdf5-static`, `hdf5_hl-static`, `hdf5_cpp-static`, `hdf5_hl_cpp-static`. For `CLANG_TIDY` builds HDF5 is optional (tidy still runs without BIOM coverage). |
 | RocksDB | `find_package(RocksDB CONFIG REQUIRED)` | conditional | required when `MIINT_ENABLE_SORTMERNA=ON`; vcpkg port gated via `"platform": "!emscripten"`. Linked against `RocksDB::rocksdb` (static archive). |
 | libcurl | `find_package(CURL CONFIG QUIET)`, falling back to the system `FindCURL` module | conditional | required when `MIINT_ENABLE_CURL=ON`; powers the streaming HTTPS-PUT / FTP / FTPS transport in `ena_upload_reads`. Reported as the `libcurl` row in `miint_versions()`. |
+| Python 3 | `find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)` in `cmake/function_reference.cmake` | yes (configure) | An interpreter, run at configure time to compile the function reference; nothing is linked. See [build-system.md](build-system.md), "Configuring needs Python 3.9 or later". |
 | Catch2 | `FetchContent` @ v3.4.0 | yes (test) | used only for the `tests` and `tests_duckdb` C++ executables |
 
 `VCPKG_TOOLCHAIN_PATH` must be set before CMake configure.
