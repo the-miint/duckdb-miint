@@ -1320,11 +1320,12 @@ reads with the edge numbers its placements name.
 
 - A comment that is only digits is the edge number where a `{N}` would be: after the branch length, or after the
   label when there is no length. `((A:0.1[0],B:0.2[1]):0.3[2]);` gives A 0, B 1 and their parent 2.
-- A `{N}` on the same node wins, and the `[N]` is then a comment, in either order.
-- Two such numbers on one node are an error.
+- A `{N}` on the same node wins over any `[N]` there, in either order; the `[N]` are then comments.
+- Two such numbers in that place, with no `{N}`, are an error.
 - Every other comment is dropped: one with anything but digits (a sign, a point, a space, NHX's `[&&NHX:...]`), one
-  nested in another comment, and a number elsewhere, such as before a `:` or a label. A bracket inside a quoted
-  label is part of the name: `'x[7]'` is named `x[7]`.
+  nested in another comment, and numbers before a `:` or a label, however many and however large. A bracket inside a
+  quoted label is part of the name: `'x[7]'` is named `x[7]`. `read_jplace_newick` instead refuses a number before a
+  `:` or a label, since a placement could not join to the edge it was meant to number.
 - A tree that puts other numbers there, such as support values written `[95]`, gets them as `edge_id`. They can
   then be on only some nodes, or repeat. Before joining placements on `edge_id`, or numbering a tree only when it
   has no edge numbers, check that every edge has one and no two share it:

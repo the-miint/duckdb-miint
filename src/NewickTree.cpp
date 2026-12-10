@@ -30,7 +30,7 @@ static constexpr size_t MAX_NODES = static_cast<size_t>(UINT32_MAX);
 
 class NewickParser {
 public:
-	NewickParser(std::string_view input, bool bracket_edge_ids)
+	NewickParser(std::string_view input, NewickTree::BracketEdgeIds bracket_edge_ids)
 	    : input_(input), pos_(0), bracket_edge_ids_(bracket_edge_ids) {
 	}
 
@@ -64,7 +64,7 @@ public:
 private:
 	std::string_view input_;
 	size_t pos_;
-	bool bracket_edge_ids_;
+	NewickTree::BracketEdgeIds bracket_edge_ids_;
 
 	char peek() const {
 		return pos_ < input_.size() ? input_[pos_] : '\0';
@@ -105,12 +105,18 @@ private:
 		}
 	}
 
-	// skip_whitespace_and_comments() inside a node's own text. With bracket_edge_ids_, a
-	// comment that is only digits is a candidate edge number written [N], as pplacer, SEPP and
-	// gappa write a jplace tree; it goes into `bracket_edge_id`. A comment nested in another, or
-	// with a sign, space or point, stays a comment. Two numbers in one stretch are refused
-	// rather than one picked; create_node() drops a candidate the label or length then follows.
-	void skip_node_annotations(std::optional<int64_t> &bracket_edge_id) {
+	// The all-digits comments, [N], seen in one stretch of a node's text.
+	struct BracketNumbers {
+		std::string_view first;
+		std::string_view last;
+		size_t count = 0;
+	};
+
+	// skip_whitespace_and_comments() inside a node's own text, collecting each comment that is
+	// only digits into `found` unless [N] is read as a comment. A comment nested in another, or
+	// with a sign, space or point, is never an edge number. create_node() decides what the
+	// numbers are once it knows what follows them.
+	void skip_node_annotations(BracketNumbers &found) {
 		while (pos_ < input_.size()) {
 			char c = input_[pos_];
 			if (std::isspace(static_cast<unsigned char>(c))) {
@@ -119,19 +125,30 @@ private:
 				size_t body_start = pos_ + 1;
 				skip_comment();
 				auto body = input_.substr(body_start, pos_ - 1 - body_start);
-				if (bracket_edge_ids_ && !body.empty() &&
+				if (bracket_edge_ids_ != NewickTree::BracketEdgeIds::Comment && !body.empty() &&
 				    std::all_of(body.begin(), body.end(), [](char d) { return d >= '0' && d <= '9'; })) {
-					if (bracket_edge_id.has_value()) {
-						throw std::runtime_error("Node has more than one [N] edge number: [" +
-						                         std::to_string(bracket_edge_id.value()) + "] and [" +
-						                         std::string(body) + "]");
+					if (found.count == 0) {
+						found.first = body;
 					}
-					bracket_edge_id = parse_edge_id_value(body);
+					found.last = body;
+					++found.count;
 				}
 			} else {
 				break;
 			}
 		}
+	}
+
+	// Numbers followed by a label or a ':' are where {N} is an error: comments, as read_newick
+	// always read them, or under Strict an error, as read_jplace_newick refused them when it
+	// rewrote [N] to {N} in place.
+	void drop_bracket_numbers(BracketNumbers &found, const char *before) {
+		if (found.count > 0 && bracket_edge_ids_ == NewickTree::BracketEdgeIds::Strict) {
+			throw std::runtime_error("Edge number [" + std::string(found.first) + "] is " + before +
+			                         "; an edge number goes after the branch length, or after the label "
+			                         "when there is none");
+		}
+		found = BracketNumbers();
 	}
 
 	// Keep simple whitespace skip for places where comments aren't expected
@@ -217,35 +234,39 @@ private:
 	// adopting child_stack[child_start, child_stack.size()) as its children.
 	uint32_t create_node(NewickTree &tree, const std::vector<uint32_t> &child_stack, size_t child_start) {
 		// An [N] counts only where a {N} would be read: last, after the branch length, or
-		// after the label when there is no length. One earlier, before a label or a ':', where
-		// {N} is an error, stays a comment, as it was in read_newick before [N] counted.
-		std::optional<int64_t> bracket_edge_id;
-		skip_node_annotations(bracket_edge_id);
+		// after the label when there is no length. For an internal node the first stretch is
+		// the one after its ')'; a tip's leading comments were skipped before its label.
+		BracketNumbers bracket_numbers;
+		skip_node_annotations(bracket_numbers);
 
 		// Parse node label
 		size_t label_start = pos_;
 		std::string name = parse_label();
 		if (pos_ != label_start) {
-			bracket_edge_id.reset();
+			drop_bracket_numbers(bracket_numbers, "before a label");
 		}
 
 		// Parse branch length (optional)
 		double branch_length = std::numeric_limits<double>::quiet_NaN();
-		skip_node_annotations(bracket_edge_id);
+		skip_node_annotations(bracket_numbers);
 		if (peek() == ':') {
-			bracket_edge_id.reset();
+			drop_bracket_numbers(bracket_numbers, "before a branch length");
 			consume(); // consume ':'
 			branch_length = parse_branch_length();
 		}
 
-		// Parse edge identifier (optional, jplace format). A {N} wins over an [N] on the same
-		// node: read_newick took {N} and ignored [N] before [N] counted.
+		// Parse edge identifier (optional, jplace format). A {N} wins over any [N] on the same
+		// node: read_newick took {N} and ignored [N] before [N] counted. Two [N] alone are
+		// refused rather than one picked.
 		std::optional<int64_t> edge_id;
-		skip_node_annotations(bracket_edge_id);
+		skip_node_annotations(bracket_numbers);
 		if (peek() == '{') {
 			edge_id = parse_edge_id();
-		} else {
-			edge_id = bracket_edge_id;
+		} else if (bracket_numbers.count > 1) {
+			throw std::runtime_error("Node has more than one [N] edge number: [" + std::string(bracket_numbers.first) +
+			                         "] and [" + std::string(bracket_numbers.last) + "]");
+		} else if (bracket_numbers.count == 1) {
+			edge_id = parse_edge_id_value(bracket_numbers.first);
 		}
 
 		// Check for overflow before creating node
@@ -438,7 +459,7 @@ private:
 	}
 };
 
-NewickTree NewickTree::parse(std::string_view newick, bool bracket_edge_ids) {
+NewickTree NewickTree::parse(std::string_view newick, BracketEdgeIds bracket_edge_ids) {
 	NewickParser parser(newick, bracket_edge_ids);
 	return parser.parse();
 }

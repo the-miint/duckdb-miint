@@ -89,6 +89,32 @@ SELECT count(edge_id) FROM read_newick('{TEST_DIR}/comments.nwk');
 0
 
 # =============================================================================
+# An [N] counts only where {N} goes, after the branch length or the label
+# Before a ':' or a label it stays the comment it always was in read_newick, however
+# many there are; and a {N} wins over any [N] on its node.
+# =============================================================================
+
+statement ok
+COPY (SELECT '((A[1][2]:0.1,B:0.2[5]):0.3[6],C:0.4[8][9]{7});') TO '{TEST_DIR}/positions.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+query TI
+SELECT name, edge_id FROM read_newick('{TEST_DIR}/positions.nwk') ORDER BY node_index;
+----
+A	NULL
+B	5
+(empty)	6
+C	7
+(empty)	NULL
+
+# read_jplace_newick refuses an [N] there instead: its placements name edges by these
+# numbers, so dropping one would leave placements that join to nothing. It refused
+# such trees before too, when it rewrote [N] to {N} in place.
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/bracket_edge_before_length.jplace');
+----
+Edge number [0] is before a branch length
+
+# =============================================================================
 # Two [N] numbers on one edge: refuse rather than pick one
 # =============================================================================
 

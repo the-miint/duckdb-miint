@@ -116,12 +116,18 @@ public:
 	// operation created rather than kept.
 	static constexpr uint32_t CREATED_NODE = UINT32_MAX;
 
+	// How parse() reads a comment that is only digits, [N]: pplacer, SEPP and gappa write a
+	// jplace tree's edge numbers so, rather than {N}.
+	enum class BracketEdgeIds {
+		Comment, // [N] is a comment, as any other
+		Read,    // [N] where {N} goes (after the branch length, or the label when there is none) is
+		         // the edge number; a {N} on the same node wins; elsewhere [N] is a comment
+		Strict,  // as Read, but an [N] before a label or a ':' is an error
+	};
+
 	// Parse a Newick string into a tree
 	// Throws on parse errors (strict mode)
-	// bracket_edge_ids: also read an edge number written [N] where {N} goes (after the branch
-	// length, or the label when there is none), as pplacer, SEPP and gappa write a jplace tree;
-	// a {N} on the same node wins. Off, or anywhere else, [N] is a comment.
-	static NewickTree parse(std::string_view newick, bool bracket_edge_ids = false);
+	static NewickTree parse(std::string_view newick, BracketEdgeIds bracket_edge_ids = BracketEdgeIds::Comment);
 
 	// Build a tree from node input data
 	// Validates:
