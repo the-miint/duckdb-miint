@@ -189,26 +189,25 @@ void PerRunReader::Finish() {
 #endif
 }
 
-// Builds (or clears) the md5 tap for the file at `url`, whose reported digest
-// is `md5` ("" when ENA reported none), storing it into `*slot` so Finish()
-// can verify it later. `file_idx` picks the mate's md5_skip_warned_ flag.
-// Returns nullptr (and empties `*slot`) whenever verification doesn't apply
-// to this file: verify_md5_ is off, ENA reported no md5 for this file, or the
-// file isn't gzip-compressed (verification only supports the gzip transport
-// basis — see duckdb_seq_read, which hashes raw pre-decompression bytes).
-// Only the first is the caller's choice, so the other two warn.
-std::shared_ptr<miint::StreamMd5> PerRunReader::MakeMd5Tap(const std::string &url, const std::string &md5,
-                                                           size_t file_idx, std::shared_ptr<miint::StreamMd5> *slot) {
+// Builds (or clears) the md5 tap for fastq_urls[file_idx], storing it into
+// `*slot` so Finish() can verify it later. Returns nullptr (and empties
+// `*slot`) whenever verification doesn't apply to this file: verify_md5_ is
+// off, ENA reported no md5 for this file, or the file isn't gzip-compressed
+// (verification only supports the gzip transport basis — see
+// duckdb_seq_read, which hashes raw pre-decompression bytes). Only the first
+// is the caller's choice, so the other two warn.
+std::shared_ptr<miint::StreamMd5> PerRunReader::MakeMd5Tap(size_t file_idx, std::shared_ptr<miint::StreamMd5> *slot) {
 	slot->reset();
 	if (!verify_md5_) {
 		return nullptr;
 	}
 	std::string skip_reason;
-	if (md5.empty()) {
-		skip_reason = "no fastq_md5 for file '" + url + "' (ENA reported none, or not one per file)";
-	} else if (!duckdb::IsGzipped(url)) {
+	if (file_idx >= run_.fastq_md5.size() || run_.fastq_md5[file_idx].empty()) {
 		skip_reason =
-		    "file '" + url + "' is not gzip-compressed; md5 verification only supports the gzip transport basis";
+		    "no fastq_md5 for file '" + run_.fastq_urls[file_idx] + "' (ENA reported none, or not one per file)";
+	} else if (!duckdb::IsGzipped(run_.fastq_urls[file_idx])) {
+		skip_reason = "file '" + run_.fastq_urls[file_idx] +
+		              "' is not gzip-compressed; md5 verification only supports the gzip transport basis";
 	}
 	if (!skip_reason.empty()) {
 		if (!md5_skip_warned_[file_idx]) {
@@ -217,13 +216,8 @@ std::shared_ptr<miint::StreamMd5> PerRunReader::MakeMd5Tap(const std::string &ur
 		}
 		return nullptr;
 	}
-	*slot = std::make_shared<miint::StreamMd5>(md5);
+	*slot = std::make_shared<miint::StreamMd5>(run_.fastq_md5[file_idx]);
 	return *slot;
-}
-
-std::shared_ptr<miint::StreamMd5> PerRunReader::MakeMateMd5Tap(size_t mate, std::shared_ptr<miint::StreamMd5> *slot) {
-	static const std::string none;
-	return MakeMd5Tap(run_.fastq_urls[mate], mate < run_.fastq_md5.size() ? run_.fastq_md5[mate] : none, mate, slot);
 }
 
 void PerRunReader::OpenHTTP() {
@@ -247,10 +241,10 @@ void PerRunReader::OpenHTTP() {
 	// stack unwind; if the kstream wrapper had already taken over, its
 	// destructor frees the stream — no double-free.
 	const bool is_paired_open = run_.is_paired && run_.fastq_urls.size() >= 2;
-	DuckDBSeqStreamHandle s1(duckdb::CreateDuckDBSeqStream(fs_, run_.fastq_urls[0], MakeMateMd5Tap(0, &md5_r1_)),
+	DuckDBSeqStreamHandle s1(duckdb::CreateDuckDBSeqStream(fs_, run_.fastq_urls[0], MakeMd5Tap(0, &md5_r1_)),
 	                         duckdb_seq_close);
 	DuckDBSeqStreamHandle s2(
-	    is_paired_open ? duckdb::CreateDuckDBSeqStream(fs_, run_.fastq_urls[1], MakeMateMd5Tap(1, &md5_r2_)) : nullptr,
+	    is_paired_open ? duckdb::CreateDuckDBSeqStream(fs_, run_.fastq_urls[1], MakeMd5Tap(1, &md5_r2_)) : nullptr,
 	    duckdb_seq_close);
 
 	try {
@@ -265,7 +259,7 @@ void PerRunReader::OpenHTTP() {
 			// it against ENA's non-empty R2 digest would always mismatch.
 			md5_r2_.reset();
 			DuckDBSeqStreamHandle s1_retry(
-			    duckdb::CreateDuckDBSeqStream(fs_, run_.fastq_urls[0], MakeMateMd5Tap(0, &md5_r1_)), duckdb_seq_close);
+			    duckdb::CreateDuckDBSeqStream(fs_, run_.fastq_urls[0], MakeMd5Tap(0, &md5_r1_)), duckdb_seq_close);
 			fastx_reader_ = std::make_unique<SequenceReader>(std::move(s1_retry),
 			                                                 DuckDBSeqStreamHandle(nullptr, duckdb_seq_close), true);
 		} else {
@@ -288,8 +282,7 @@ void PerRunReader::OpenUnpaired() {
 	// _3, an index read) is not known to hold them. Being .gz, it is also a file
 	// the md5 tap can check.
 	const std::string expected = run_.run_accession + ".fastq.gz";
-	if (url.size() < expected.size() + 1 || url.compare(url.size() - expected.size(), expected.size(), expected) != 0 ||
-	    url[url.size() - expected.size() - 1] != '/') {
+	if (!duckdb::StringUtil::EndsWith(url, "/" + expected)) {
 		throw duckdb::IOException("read_ena_sequences: run '%s' lists '%s' besides its _1/_2 mates; include_unpaired "
 		                          "reads only an unpaired FASTQ named '%s'",
 		                          run_.run_accession, url, expected);

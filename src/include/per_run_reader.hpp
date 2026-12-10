@@ -141,8 +141,8 @@ private:
 	// a given file (no fastq_md5, non-gzip, single-end R2, etc).
 	std::shared_ptr<miint::StreamMd5> md5_r1_;
 	std::shared_ptr<miint::StreamMd5> md5_r2_;
-	// Per mate: whether MakeMd5Tap has warned that it is not verified, so the
-	// empty-R2 retry's reopen of R1 does not warn a second time.
+	// Per file (R1, R2): whether MakeMd5Tap has warned that it is not verified,
+	// so the empty-R2 retry's reopen of R1 does not warn a second time.
 	bool md5_skip_warned_[2] = {false, false};
 
 	// include_unpaired: the unpaired FASTQ's reader and md5 tap, each stream's
@@ -180,10 +180,7 @@ private:
 	void WarnMd5Skipped(const std::string &reason);
 	// See definition (per_run_reader.cpp) for the conditions under which this
 	// returns non-null.
-	std::shared_ptr<miint::StreamMd5> MakeMd5Tap(const std::string &url, const std::string &md5, size_t file_idx,
-	                                             std::shared_ptr<miint::StreamMd5> *slot);
-	// MakeMd5Tap for mate `mate` (0 or 1) of fastq_urls.
-	std::shared_ptr<miint::StreamMd5> MakeMateMd5Tap(size_t mate, std::shared_ptr<miint::StreamMd5> *slot);
+	std::shared_ptr<miint::StreamMd5> MakeMd5Tap(size_t file_idx, std::shared_ptr<miint::StreamMd5> *slot);
 #if MIINT_ASPERA_SUPPORTED
 	// Returns a non-empty message, and opens nothing, when ascp exits before
 	// sending any data; throws on every other failure.

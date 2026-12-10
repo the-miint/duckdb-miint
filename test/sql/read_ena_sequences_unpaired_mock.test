@@ -106,7 +106,6 @@ SELECT count(*) FROM read_ena_sequences('ERR9999993', include_unpaired => true);
 ----
 of run 'ERR9999993' (ENA reported none, or not one per file)
 
-
 # ...unless the caller turns the check off.
 query I
 SELECT count(*) FROM read_ena_sequences('ERR9999993', include_unpaired => true, verify_md5 => false);
