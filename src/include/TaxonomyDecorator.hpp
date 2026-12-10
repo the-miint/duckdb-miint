@@ -304,8 +304,13 @@ enum class PinInjectionOutcome {
 	kDisagrees,
 	// `other_tip`, the first in preorder below `node` (the tip's parent), would take at `rank` a
 	// name it does not name: its pin names another there, or none, or its taxonomy row, when it has
-	// no pin, names one that does not hold the pin's. A pin cleaning emptied counts as none.
+	// no pin, names one that does not hold the pin's. A tip whose pin cleaning emptied is read as
+	// unpinned, by its row.
 	kParentHoldsOtherNames,
+	// Every tip agrees, but the label of `node`, the first internal node in preorder below the
+	// tip's parent whose label holds a rank to inject with another name (a form of the pin's
+	// included), holds `rank`, the shallowest such, so the names put above would override it.
+	kBelowHoldsOtherNames,
 	// The tip is the root, so no node above it can take a name.
 	kNoParent,
 	// No tip carries the pin.
@@ -338,13 +343,15 @@ struct Injection {
 // pinned tip, by ascending node, the pin's names below the anchor are appended to its parent's
 // label when the path holds the pin's name at every rank from the domain to the anchor, and every
 // other tip below the parent agrees with the names: a pinned tip's pin names each of them, and an
-// unpinned tip's row names nothing at their ranks or a name that holds them. A tip whose path holds
-// no name gets its whole pin. Each pin reads the labels as the pins before it left them, so a
-// second tip pinned to the same names under one parent finds them held. tax2tree's
+// unpinned tip's row names nothing at their ranks or a name that holds them. Then no label below
+// the parent may hold another name at their ranks, a form of them included, since the names put
+// above would override it; a label holding the very names is left for correction to remove. A tip
+// whose path holds no name gets its whole pin. Each pin reads the labels as the pins before it
+// left them, so a second tip pinned to the same names under one parent finds them held. tax2tree's
 // backfill_from_secondary differs: it starts below the deepest name of the tip's nearest labeled
 // ancestor and compares none of the ranks above; it injects nothing for a tip with no labeled
 // ancestor or whose anchor is a species; and it refuses a parent whose pinned tips have more than
-// one deepest name, reading no taxonomy row.
+// one deepest name, reading no taxonomy row and no label below.
 // `row_of_node` and `pin_of_node` have one entry per node of `tree`: the store row (as the
 // CladeCountIndex was given) and the store pin a tip carries, or nullopt. Throws
 // std::invalid_argument when `labels`, `row_of_node` or `pin_of_node` differ in size from `tree`,
@@ -647,7 +654,8 @@ enum class PinLoss {
 	kNotInjected,
 	// Correction removed a label on the path: `record` indexes CorrectedDecoration::removals.
 	kLabelRemoved,
-	// Recovery renamed the path's name at `rank`: `record` indexes CorrectedDecoration::recovered.
+	// Recovery renamed the name at `rank` of the label the lineage takes it from: `record` indexes
+	// CorrectedDecoration::recovered.
 	kNameRecovered,
 	// No record explains it: the output names another name at `rank`, or none.
 	kDiffers,
@@ -672,12 +680,13 @@ struct PinCheck {
 // pinned one by HoldsPinnedName, once the number MakeNamesUnique gave it, if any, is taken off
 // (CorrectedDecoration::numbered lists them), so "p__Firmicutes_2" holds a pin of p__Firmicutes. A
 // pin not held is explained, at its first failing rank, by the first that applies: InjectPins did
-// not inject it; recovery renamed the name at that rank on the path; correction removed a label on
-// the path holding that rank or a shallower one (the shallowest such); or nothing did. One check
-// per pin of the store, by pin. `injections` is InjectPins' record and `corrected`
-// CorrectDecoration's result from its labels, and `emitted` is EmitLineages over corrected.labels
-// and `tree`. Throws std::invalid_argument when `injections` is not one per pin of the store, when
-// corrected.labels differ in size from `tree`, or when a pinned tip has no emitted lineage.
+// not inject it; recovery renamed the name there of the label the lineage takes it from;
+// correction removed a label on the path holding that rank or a shallower one (the shallowest
+// such); or nothing did. One check per pin of the store, by pin. `injections` is InjectPins'
+// record and `corrected` CorrectDecoration's result from its labels, and `emitted` is EmitLineages
+// over corrected.labels and `tree`. Throws std::invalid_argument when `injections` is not one per
+// pin of the store, when corrected.labels differ in size from `tree`, when a pinned tip has no
+// emitted lineage, or when the lineage takes a rank from a label that does not hold it.
 std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &injections, const CorrectedDecoration &corrected,
                                 const EmittedLineages &emitted, const TaxonomyStore &store, const TreeIndex &tree);
 

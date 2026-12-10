@@ -3037,6 +3037,9 @@ Texts InjectionTexts(const std::vector<PinInjection> &pins) {
 		case PinInjectionOutcome::kParentHoldsOtherNames:
 			text += "others " + NodeOrNone(p.node) + " " + RankLetter(p.rank) + " " + NodeOrNone(p.other_tip);
 			break;
+		case PinInjectionOutcome::kBelowHoldsOtherNames:
+			text += "below " + NodeOrNone(p.node) + " " + RankLetter(p.rank);
+			break;
 		case PinInjectionOutcome::kNoParent:
 			text += "no parent";
 			break;
@@ -3217,6 +3220,18 @@ TEST_CASE("InjectPins does not inject onto a parent holding tips of other names"
 		const auto injection = InjectInto(c, {{kU, kToF1}, {kA, "g__Foo"}});
 		CHECK(InjectionTexts(injection.pins) == Texts {"5: others 3 s 6"});
 	}
+	// An emptied pin holds its tip to nothing, so it does not block a sibling: the tip is read by
+	// its row, as an unpinned one is.
+	SECTION("a tip whose pin cleaning emptied, read by its row") {
+		const Lineages pins {{5, UnderF1({"Foo", "Foo bar"})}, {6, {"D1", "unclassified P1"}}};
+		const auto no_row = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}}, pins);
+		CHECK(InjectionTexts(InjectInto(no_row, {{kU, kToF1}, {kA, "g__Foo"}}).pins) ==
+		      Texts {"5: injected 3 s", "6: empty"});
+		const auto other_species =
+		    MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {6, UnderF1({"Foo", "Foo qux"})}}, pins);
+		CHECK(InjectionTexts(InjectInto(other_species, {{kU, kToF1}, {kA, "g__Foo"}}).pins) ==
+		      Texts {"5: others 3 s 6", "6: empty"});
+	}
 	// u(0) --- p(1) +-- t2
 	//               +-- q(3) +-- t4, t5
 	const std::vector<uint32_t> nested {kNoParent, 0, 1, 1, 3, 3};
@@ -3280,6 +3295,51 @@ TEST_CASE("InjectPins names the first tip in preorder below the parent that does
 		const auto injection = InjectInto(c, {{0, kToF1}});
 		CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 1 g", "6: held"});
 		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(7, {{0, kToF1}, {1, "g__Foo; s__Foo bar"}}));
+	}
+}
+
+// Names put on the parent are the shallowest on every path below it, so they would override a
+// label below that names otherwise, a form of the pin's names included: GTDB's g__Foo_A, one of
+// the clades g__Foo was split into, would become g__Foo for its tips, which their rows do not say.
+// Such a pin is not injected. A label below holding the very names loses nothing: correction
+// removes it as the rank's second holder, and its tips keep their names.
+TEST_CASE("InjectPins does not inject over a label below the parent that names otherwise", "[taxonomy_decorator]") {
+	// u(0) --- p(1) +-- t2  (pinned)
+	//               +-- q(3) +-- t4, t5
+	const std::vector<uint32_t> nested {kNoParent, 0, 1, 1, 3, 3};
+	const Lineages pin {{2, UnderF1({"Foo", "Foo bar"})}};
+	SECTION("a form of the names") {
+		const auto c =
+		    MakePinCase(nested, {{4, UnderF1({"Foo_A", "Foo_A bar"})}, {5, UnderF1({"Foo_A", "Foo_A bar"})}}, pin);
+		const auto injection = InjectInto(c, {{0, kToF1}, {3, "g__Foo_A; s__Foo_A bar"}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"2: below 3 g"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(6, {{0, kToF1}, {3, "g__Foo_A; s__Foo_A bar"}}));
+	}
+	SECTION("another name at a deeper rank to inject") {
+		const auto c = MakePinCase(nested, {{4, UnderF1({"Foo", "Foo qux"})}}, pin);
+		CHECK(InjectionTexts(InjectInto(c, {{0, kToF1}, {3, "g__Foo; s__Foo qux"}}).pins) == Texts {"2: others 1 s 4"});
+		// With no rows below, only the label stands in the way; an unplaced row gives the store its
+		// names.
+		const auto rowless = MakePinCase(nested, {{kNoParent, UnderF1({"Foo", "Foo qux"})}}, pin);
+		CHECK(InjectionTexts(InjectInto(rowless, {{0, kToF1}, {3, "g__Foo; s__Foo qux"}}).pins) ==
+		      Texts {"2: below 3 s"});
+	}
+	SECTION("the very names") {
+		const auto c = MakePinCase(nested, {{4, UnderF1({"Foo", "Foo bar"})}, {5, UnderF1({"Foo", "Foo bar"})}}, pin);
+		const auto run = RunPins(c, {{0, kToF1}, {3, "g__Foo; s__Foo bar"}});
+		CHECK(InjectionTexts(run.injection.pins) == Texts {"2: injected 1 g"});
+		CHECK(RemovalTexts(run.corrected.removals, c.store) ==
+		      Texts {"3 [g__Foo; s__Foo bar] g twice: expected Foo, held Foo at 1"});
+		CHECK(CheckTexts(run.checks) == Texts {"held"});
+	}
+	// Only the ranks to inject are compared: the names above the anchor stay the path's, and the
+	// ranks below the pin's deepest are free.
+	SECTION("a rank above the anchor or below the pin's deepest") {
+		const auto c =
+		    MakePinCase(nested, {{kNoParent, UnderF1({"Foo", "Foo qux"})}, {4, {"D1", "P1", "C1", "O1", "F2"}}},
+		                {{2, UnderF1({"Foo"})}});
+		CHECK(InjectionTexts(InjectInto(c, {{0, kToF1}, {3, "f__F2"}}).pins) == Texts {"2: injected 1 g"});
+		CHECK(InjectionTexts(InjectInto(c, {{0, kToF1}, {3, "s__Foo qux"}}).pins) == Texts {"2: injected 1 g"});
 	}
 }
 
@@ -3452,6 +3512,30 @@ TEST_CASE("CheckPins and the names recovery renamed on a pin's path", "[taxonomy
 	}
 }
 
+// A lineage takes each rank's name from the shallowest label on the path holding it, so only a
+// recovery of that label's name can explain a pin not held there; one on a deeper label, whose
+// name the shallower overrides, cannot.
+TEST_CASE("CheckPins blames a recovery only of the name the lineage takes", "[taxonomy_decorator]") {
+	const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}, {7, UnderF1({"Bar"})}}, {{5, UnderF1({"Foo"})}});
+	const auto injection = InjectInto(c, {{kU, kToF1}, {kA, "g__Foo"}});
+	REQUIRE(InjectionTexts(injection.pins) == Texts {"5: held"});
+	// Labels by hand: tip 5's genus is v's Bar, a's genus below it overridden.
+	CorrectedDecoration corrected;
+	corrected.labels = PartLabelsOf(11, {{kU, kToF1}, {kV, "g__Bar"}, {kA, "g__Foo_C"}});
+	const auto emitted = EmitLineages(c.tree, corrected.labels);
+	const size_t genus = kSpeciesRank - 1;
+	SECTION("a recovery below the name the lineage takes") {
+		corrected.recovered = {{kA, genus, 0, 0}};
+		CHECK(CheckTexts(CheckPins(injection.pins, corrected, emitted, c.store, c.tree)) ==
+		      Texts {"not held g 1, differs"});
+	}
+	SECTION("the recovery of that name, listed after another") {
+		corrected.recovered = {{kA, genus, 0, 0}, {kV, genus, 0, 0}};
+		CHECK(CheckTexts(CheckPins(injection.pins, corrected, emitted, c.store, c.tree)) ==
+		      Texts {"not held g 1, recovered 1"});
+	}
+}
+
 // Every pin gets a check. One that no record explains is still reported, with the rank and the
 // node; a pin on no tip, or emptied by cleaning, holds no tip to anything; and a pinned root, which
 // no name can be put above, is not held.
@@ -3496,5 +3580,12 @@ TEST_CASE("CheckPins rejects inputs for another store or tree", "[taxonomy_decor
 	SECTION("a pinned tip with no emitted lineage") {
 		CHECK_THROWS_WITH(CheckPins(run.injection.pins, run.corrected, EmittedLineages {}, c.store, c.tree),
 		                  "CheckPins: pinned tip 5 has no emitted lineage");
+	}
+	SECTION("lineages emitted from other labels") {
+		auto corrected = run.corrected;
+		corrected.labels[kA].clear();
+		CHECK_THROWS_WITH(CheckPins(run.injection.pins, corrected, emitted, c.store, c.tree),
+		                  "CheckPins: tip 5's emitted lineage takes the genus from node 3, whose label does not "
+		                  "hold it");
 	}
 }

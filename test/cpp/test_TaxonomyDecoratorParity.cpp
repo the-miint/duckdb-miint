@@ -98,9 +98,9 @@
 //     has nothing to inject in either.
 // 23. A tip with no labeled ancestor gets its whole pin; tax2tree skips it. The generator leaves
 //     such a pin out.
-// 24. Every other tip below the tip's parent must agree with the names injected; tax2tree compares
-//     only the pinned tips' deepest names. A name-holder above every tip leaves each parent one
-//     tip.
+// 24. Every other tip below the tip's parent must agree with the names injected, and no label
+//     below it may hold another name at their ranks; tax2tree compares only the pinned tips'
+//     deepest names. A name-holder above every tip leaves each parent one tip and nothing else.
 // 25. After correction each pin is checked (CheckPins); tax2tree checks none. The check changes no
 //     label, so it does not enter the comparison.
 

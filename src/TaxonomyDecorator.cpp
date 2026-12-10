@@ -677,10 +677,18 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 		return {row_of_node[tip] ? store.Name(*row_of_node[tip], rank) : kMissingName, false};
 	};
 	const auto node_at = PreorderNodes(tree);
-	// The tips below each parent a pin is checked against, by rank, read once per parent, so that a
-	// wide polytomy of pinned tips does not visit every tip below it once per pin, and let go after
-	// the parent's last pin: `pins_left` counts the informative pins on its tips not yet injected.
-	std::unordered_map<uint32_t, std::array<TipsAtRank, kRanks>> below;
+	// What is below each parent a pin is checked against, read once per parent, so that a wide
+	// polytomy of pinned tips does not visit every tip below it once per pin, and let go after the
+	// parent's last pin: `pins_left` counts the informative pins on its tips not yet injected. The
+	// labeled nodes are those labeled when the parent is read; a label injection gives a node below
+	// it later holds, at a rank to inject, the name a pinned tip below the parent gives there,
+	// which the tips' check requires to be the pin's own, so it never stands in the way.
+	struct Below {
+		std::array<TipsAtRank, kRanks> tips;
+		// The internal nodes below the parent with a label, in preorder.
+		std::vector<uint32_t> labeled;
+	};
+	std::unordered_map<uint32_t, Below> below;
 	std::unordered_map<uint32_t, uint32_t> pins_left;
 	for (const auto &record : pins) {
 		// Until its tip is reached, an informative pin on a tip reads kInjected.
@@ -688,18 +696,21 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 			pins_left[tree.parent(record.tip)]++;
 		}
 	}
-	const auto tips_below = [&](uint32_t parent) -> std::array<TipsAtRank, kRanks> & {
+	const auto read_below = [&](uint32_t parent) -> Below & {
 		const auto [it, added] = below.try_emplace(parent);
 		if (!added) {
 			return it->second;
 		}
-		for (uint32_t p = tree.pre(parent); p <= tree.last(parent); p++) {
+		for (uint32_t p = tree.pre(parent) + 1; p <= tree.last(parent); p++) {
 			const uint32_t v = node_at[p];
 			if (!tree.is_tip(v)) {
+				if (!labels[v].empty()) {
+					it->second.labeled.push_back(v);
+				}
 				continue;
 			}
 			for (size_t r = 0; r < kRanks; r++) {
-				auto &at = it->second[r];
+				auto &at = it->second.tips[r];
 				const auto [name, pinned] = named_at(v, r);
 				if (pinned && at.pinned == kNone) {
 					at.pinned = v;
@@ -796,11 +807,11 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 		// above it, and the shallowest rank it does not; the tip itself, whose pin gives the names,
 		// never is. Ranks ascend, and a tip found at a deeper rank is kept only when earlier in
 		// preorder, so the rank kept is the shallowest at which the tip kept does not agree.
-		auto &at_rank = tips_below(parent);
+		auto &read = read_below(parent);
 		uint32_t blocker = kNone;
 		size_t blocked_at = 0;
 		for (size_t r = below_anchor; r < depth; r++) {
-			const uint32_t other = first_disagreeing(parent, at_rank[r], r, store.PinName(pin, r));
+			const uint32_t other = first_disagreeing(parent, read.tips[r], r, store.PinName(pin, r));
 			if (other != kNone && (blocker == kNone || tree.pre(other) < tree.pre(blocker))) {
 				blocker = other;
 				blocked_at = r;
@@ -809,6 +820,16 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 		if (blocker != kNone) {
 			record = {PinInjectionOutcome::kParentHoldsOtherNames, tip, parent, blocked_at, blocker};
 			return;
+		}
+		// The first labeled node below the parent, in preorder, whose label holds a rank to inject
+		// with another name, and the shallowest such rank, its parts ascending by rank.
+		for (const uint32_t v : read.labeled) {
+			for (const auto &part : labels[v]) {
+				if (part.rank >= below_anchor && part.rank < depth && part.name != store.PinName(pin, part.rank)) {
+					record = {PinInjectionOutcome::kBelowHoldsOtherNames, tip, v, part.rank, kNone};
+					return;
+				}
+			}
 		}
 		for (size_t r = below_anchor; r < depth; r++) {
 			labels[parent].push_back({r, store.PinName(pin, r)});
@@ -1208,13 +1229,14 @@ std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &injections, con
 	for (const auto &numbering : corrected.numbered) {
 		unnumbered.emplace(uint64_t(numbering.node) * kRanks + numbering.rank, &numbering.name);
 	}
-	// Why a pin injected or already held is not held at `rank` (see CheckPins).
-	const auto loss_at = [&](uint32_t tip, size_t rank) -> std::pair<PinLoss, size_t> {
+	// Why a pin injected or already held is not held at `rank`, where the tip's lineage takes its
+	// name from `holder` (see CheckPins).
+	const auto loss_at = [&](uint32_t tip, size_t rank, uint32_t holder) -> std::pair<PinLoss, size_t> {
 		const auto on_path = [&](uint32_t v) {
 			return v != tip && tree.is_ancestor_or_self(v, tip);
 		};
 		for (size_t i = 0; i < corrected.recovered.size(); i++) {
-			if (corrected.recovered[i].rank == rank && on_path(corrected.recovered[i].node)) {
+			if (corrected.recovered[i].rank == rank && corrected.recovered[i].node == holder) {
 				return {PinLoss::kNameRecovered, i};
 			}
 		}
@@ -1254,8 +1276,15 @@ std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &injections, con
 			const uint32_t holder = holders[r];
 			const std::string *name = nullptr;
 			if (holder != EmittedLineages::kNone) {
+				const LabelPart *part = PartAt(corrected.labels[holder], r);
+				if (!part) {
+					throw std::invalid_argument("CheckPins: tip " + std::to_string(injection.tip) +
+					                            "'s emitted lineage takes the " + kLineageRanks[r].column +
+					                            " from node " + std::to_string(holder) +
+					                            ", whose label does not hold it");
+				}
 				const auto before = unnumbered.find(uint64_t(holder) * kRanks + r);
-				name = before != unnumbered.end() ? before->second : &PartAt(corrected.labels[holder], r)->name;
+				name = before != unnumbered.end() ? before->second : &part->name;
 			}
 			if (name && *name == pinned) {
 				continue;
@@ -1269,7 +1298,7 @@ std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &injections, con
 			const bool injected = injection.outcome == PinInjectionOutcome::kInjected ||
 			                      injection.outcome == PinInjectionOutcome::kAlreadyHeld;
 			const auto [loss, record] =
-			    injected ? loss_at(injection.tip, r) : std::pair {PinLoss::kNotInjected, size_t(0)};
+			    injected ? loss_at(injection.tip, r, holder) : std::pair {PinLoss::kNotInjected, size_t(0)};
 			check = {PinCheckOutcome::kNotHeld, r, holder, loss, record};
 			break;
 		}
