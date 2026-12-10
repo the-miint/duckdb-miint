@@ -45,6 +45,7 @@ query_start	BIGINT
 query_stop	BIGINT
 strand	VARCHAR
 contig_id	VARCHAR
+contig_num	BIGINT
 position	BIGINT
 stop_position	BIGINT
 query_anchor_span	BIGINT
@@ -59,6 +60,14 @@ SELECT count(*) = (SELECT count(*) FROM read_paf('{TEST_DIR}/ecoli_sim/3-mapping
 FROM read_myloasm_mappings('{TEST_DIR}/ecoli_sim');
 ----
 true
+
+# contig_num is the N of every mapping's contig, u<N>ctg, across all five contigs.
+query II
+SELECT count(*) FILTER (contig_num IS DISTINCT FROM regexp_extract(contig_id, '^u([0-9]+)ctg$', 1)::BIGINT),
+       count(DISTINCT contig_num)
+FROM read_myloasm_mappings('{TEST_DIR}/ecoli_sim');
+----
+0	5
 
 # The PAF's 'r<index>-' prefix is myloasm's internal read number, not part of the read's name.
 query TTIIIITTII
@@ -279,6 +288,31 @@ statement error
 SELECT read_id FROM read_myloasm_mappings('{TEST_DIR}/mappings_round2');
 ----
 read_myloasm_mappings: read 's00001_lina_1000487_1016486_r+split0+split0+split0' has more than two +split levels
+
+# A contig named other than myloasm's u<N>ctg: contig_num could not be read from it.
+statement ok
+COPY (SELECT * FROM constructed_paf UNION ALL
+      SELECT E'r2005-s00001_lina_1000487_1016486_r\t1000\t0\t1000\t+\tcontig491\t196466\t1000\t2000\t990\t990\t255\tshared_mini:90\tdiff_snp:0\tshared_snp:8')
+TO '{TEST_DIR}/mappings_round2/3-mapping/map_to_unitigs.paf.gz'
+(FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01', COMPRESSION gzip);
+
+statement error
+SELECT read_id FROM read_myloasm_mappings('{TEST_DIR}/mappings_round2');
+----
+read_myloasm_mappings: record for 'r2005-s00001_lina_1000487_1016486_r': contig name 'contig491' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+
+# myloasm writes N without leading zeros, so u0491ctg is not its name; read as 491 it would
+# share contig_num with u491ctg.
+statement ok
+COPY (SELECT * FROM constructed_paf UNION ALL
+      SELECT E'r2005-s00001_lina_1000487_1016486_r\t1000\t0\t1000\t+\tu0491ctg\t196466\t1000\t2000\t990\t990\t255\tshared_mini:90\tdiff_snp:0\tshared_snp:8')
+TO '{TEST_DIR}/mappings_round2/3-mapping/map_to_unitigs.paf.gz'
+(FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01', COMPRESSION gzip);
+
+statement error
+SELECT read_id FROM read_myloasm_mappings('{TEST_DIR}/mappings_round2');
+----
+read_myloasm_mappings: record for 'r2005-s00001_lina_1000487_1016486_r': contig name 'u0491ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
 
 # Without the 'r<index>-' prefix this is not myloasm's PAF, and stripping a prefix that is not
 # there would cut into the read's name.

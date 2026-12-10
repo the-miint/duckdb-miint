@@ -626,11 +626,13 @@ myloasm tells strains apart with **SNPmers**: k-mers that span a variable site. 
 
 See [Coordinate conventions](#coordinate-conventions).
 
+**Contig numbers.** myloasm names a contig `u<N>ctg`, where N is the index of the contig's first read in myloasm's own read numbering. Every column that names a contig has a BIGINT column beside it holding N: `contig_num`, `secondary_to_contig_num`, `from_contig_num`, `to_contig_num`. Use it as an integer key instead of parsing the name. N and the name determine each other, and N means nothing outside its run: two runs can both have a `u491ctg`.
+
 **Behavior:**
 
 - Every member file a function reads is required. A missing one fails with the reader's file error, which names it.
 - A directory path containing `*`, `?` or `[` is refused: the readers would expand it as a glob, so `run[1]` would read a directory named `run1`.
-- Values that are not in myloasm's format fail the scan, naming the record. This covers headers, `a` lines, tags, breakpoint lines and PAF names, as well as files that contradict each other: a FASTA contig with no `S` record, or a split piece no breakpoint creates. The checks fire whichever columns are selected.
+- Values that are not in myloasm's format fail the scan, naming the record. This covers headers, `a` lines, tags, breakpoint lines, PAF names and contig names (anything but `u<N>ctg`, with N a BIGINT written without leading zeros), as well as files that contradict each other: a FASTA contig with no `S` record, or a split piece no breakpoint creates. The checks fire whichever columns are selected.
 - myloasm writes its three FASTA files even when it has no contigs for one, so an empty one is read as no contigs.
 - myloasm drops reads under 1 kb and reads it finds repetitive before assembling. They appear in no output.
 - A read can map to several contigs (strain variants, repeats), so `read_myloasm_mappings` does not partition the reads.
@@ -641,7 +643,7 @@ See [Coordinate conventions](#coordinate-conventions).
 
 Every contig in the GFA, with its FASTA header's values. myloasm writes the GFA before its last filter, so a contig dropped after that is in the GFA and in no FASTA: `filtered`.
 
-- `contig_id` (VARCHAR): The contig's name, e.g. `u491ctg`
+- `contig_id` (VARCHAR), `contig_num` (BIGINT): The contig's name, e.g. `u491ctg`, and its number, `491`
 - `dereplication_status` (VARCHAR): `primary`, `alternate`, `duplicated` (which FASTA the contig is in) or `filtered` (none)
 - `fasta_id` (VARCHAR, nullable): The contig's FASTA record name, which is `read_fastx`'s `read_id`
 - `polished_length` (BIGINT, nullable): Length of the polished FASTA sequence
@@ -650,14 +652,14 @@ Every contig in the GFA, with its FASTA header's values. myloasm writes the GFA 
 - `depth_identity_99`, `depth_identity_99_75`, `depth_identity_100` (DOUBLE): The contig's depth at three SNPmer-identity tiers: the median, over its reads, of each read's minimum depth counting only reads at ≥ 99%, ≥ 99.75% and 100% identity to it. These are the GFA's `DP`, `DP2` and `DP3` and the header's `depth-<d1>-<d2>-<d3>`.
 - `median_depth_identity_100` (DOUBLE): The median of the reads' median depths at the 100% tier: the GFA's `MEDIAN_DP1`, although the GFA's read placements use `DP1` for the 99% tier
 - `kmer_multiplicity` (DOUBLE, nullable) and `kmer_multiplicity_flag` (VARCHAR, nullable): The header's `mult=` and `duplicated-<no|possibly|yes>`: how repetitive the contig's own k-mers are (below 1.10 is `no`, below 1.50 `possibly`). **This is not the dereplication status**: a contig in `duplicated_contigs.fa` can say `duplicated-no`. myloasm computes the multiplicity from a 1-in-15 sample of the contig's canonical 21-mers, whatever the run's `-k` and `-c`. A contig of 1 kb or more with fewer than two distinct k-mers in that sample, such as a short tandem repeat, has no defined multiplicity: myloasm writes `mult=NaN` with `duplicated-yes`, read as a NULL `kmer_multiplicity` and a `yes` flag.
-- `secondary_to_contig_id` (VARCHAR, nullable): For an alternate or duplicated contig, the contig myloasm compared it to and kept in its place. That contig can itself be an alternate.
+- `secondary_to_contig_id` (VARCHAR, nullable), `secondary_to_contig_num` (BIGINT, nullable): For an alternate or duplicated contig, the contig myloasm compared it to and kept in its place. That contig can itself be an alternate.
 - `secondary_aligned_percent`, `secondary_ani_percent` (DOUBLE, nullable): The aligned fraction and ANI of that comparison, in percent
 
 #### `read_myloasm_layout(dir)`
 
 The read slices each unpolished contig is built from, in order: the contig is these slices laid end to end. Only backbone reads are listed, a small fraction of the reads; `read_myloasm_mappings` has every read.
 
-- `contig_id` (VARCHAR), `layout_order` (BIGINT): The contig and the slice's 1-based place in it
+- `contig_id` (VARCHAR), `contig_num` (BIGINT), `layout_order` (BIGINT): The contig and the slice's 1-based place in it
 - `position`, `stop_position` (BIGINT): The slice on the unpolished contig. Consecutive slices abut, and the last stops at `unpolished_length + 1`. A slice can be empty when its neighbours cover the read entirely.
 - `read_id` (VARCHAR), `split_suffix` (VARCHAR, nullable), `piece_offset` (BIGINT), `piece_length` (BIGINT): The read, and the piece of it this is
 - `query_start`, `query_stop` (BIGINT): The slice on the original read
@@ -672,7 +674,7 @@ myloasm's final mapping of every read, contained ones included, to the unpolishe
 - `read_id` (VARCHAR), `split_suffix` (VARCHAR, nullable), `piece_offset` (BIGINT), `piece_length` (BIGINT): The read, and the piece of it that was mapped
 - `query_start`, `query_stop` (BIGINT): The aligned block on the original read
 - `strand` (VARCHAR): `+` or `-`
-- `contig_id` (VARCHAR), `position`, `stop_position` (BIGINT): The aligned block on the unpolished contig
+- `contig_id` (VARCHAR), `contig_num`, `position`, `stop_position` (BIGINT): The aligned block on the unpolished contig
 - `query_anchor_span`, `contig_anchor_span` (BIGINT): PAF columns 10 and 11, which myloasm fills with the distance from the first anchor's start to the last anchor's end, not residue matches and block length
 - `shared_minimizers`, `shared_snpmers`, `differing_snpmers` (BIGINT): The strain-level evidence: minimizers the read shares with the contig, and SNPmers it shares and contradicts
 
@@ -682,7 +684,7 @@ myloasm's own SNPmer identity estimate for a mapping is `1 / (1 + differing_snpm
 
 The contig graph's edges, from the GFA's `L` lines.
 
-- `from_contig_id`, `from_orientation`, `to_contig_id`, `to_orientation` (VARCHAR): The edge
+- `from_contig_id` (VARCHAR), `from_contig_num` (BIGINT), `from_orientation` (VARCHAR), `to_contig_id` (VARCHAR), `to_contig_num` (BIGINT), `to_orientation` (VARCHAR): The edge
 - `overlap_length` (BIGINT): Overlap between the two contig ends, in bases
 - `shared_snpmers`, `differing_snpmers`, `shared_minimizers` (BIGINT): The overlap's evidence
 - `snpmer_identity_percent` (DOUBLE, nullable): myloasm's identity estimate for the overlap; NULL when the ends share no minimizers
