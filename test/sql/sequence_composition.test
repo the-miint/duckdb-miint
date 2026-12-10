@@ -99,8 +99,7 @@ FROM (SELECT s, sequence_dna_composition(s) AS c
 ----
 true
 
-# An independent oracle for the same definition: G+C over A, C, G, T, case-insensitive, counted
-# by regexp_replace.
+# An independent oracle: the same counts taken by regexp_replace.
 query I
 SELECT bool_and(sequence_dna_gc(s) = (length(s) - length(regexp_replace(s, '[GCgc]', '', 'g')))
                                      / (length(s) - length(regexp_replace(s, '[ACGTacgt]', '', 'g'))))
