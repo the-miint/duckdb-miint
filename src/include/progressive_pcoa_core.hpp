@@ -154,6 +154,12 @@ struct NegativeAxis {
 // centered Gram matrix. `coords` is n x d sample-major and `eigvals` has size d, as
 // skbb_pcoa_fsvd_* return them. Costs one pass over `mat` per call, O(n^2 d).
 // Used by the progressive blocks here and by pcoa / unifrac_pcoa.
+//
+// Not detected: an axis that mixes a positive and a negative mode of nearly equal
+// magnitude. The backend computes singular vectors, and when |+l| and |-l'| are close
+// it can return any blend of the two, whose quotient lands near 0. A stronger test
+// (reported minus signed value) would catch large blends but not small ones, and its
+// false-positive rate on real data is unmeasured, so the gap is documented instead.
 constexpr double kNegativeAxisTolerance = 0.01;
 NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, const float *coords,
                               const float *eigvals, uint32_t d);

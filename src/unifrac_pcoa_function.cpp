@@ -193,13 +193,12 @@ miint::progressive::NegativeAxis RunPcoaOnMatrix(float *mat, uint32_t n, const s
 }
 
 // The part of a negative-eigenvalue-axis warning that every PCoA function shares:
-// the values that show the axis is not a PCoA axis, and what that means.
+// the values that show the axis is not a PCoA axis. Each caller adds what that
+// means for its output, which differs: see WarnIfNegativeAxisOnce.
 std::string NegativeAxisDetail(const miint::progressive::NegativeAxis &neg, uint32_t n_dims) {
-	return StringUtil::Format(
-	    "signed eigenvalue %g, reported as %g (the largest reported eigenvalue is %g). The distances are too far from "
-	    "Euclidean for n_dims := %d: do not interpret this axis, and expect a positive axis to be missing from the "
-	    "result",
-	    neg.signed_value, neg.reported, neg.largest, n_dims);
+	return StringUtil::Format("signed eigenvalue %g, reported as %g (the largest reported eigenvalue is %g). The "
+	                          "distances are too far from Euclidean for n_dims := %d",
+	                          neg.signed_value, neg.reported, neg.largest, n_dims);
 }
 
 // Warn when pcoa / unifrac_pcoa returned a negative-eigenvalue mode as an axis.
@@ -208,8 +207,11 @@ void WarnIfNegativeAxis(ClientContext &context, const std::string &caller, const
 	if (neg.axis < 0) {
 		return;
 	}
-	miint::EmitWarning(context, "%s: axis %d is a negative-eigenvalue mode, not a PCoA axis: %s.", caller, neg.axis,
-	                   NegativeAxisDetail(neg, n_dims));
+	miint::EmitWarning(
+	    context,
+	    "%s: axis %d is a negative-eigenvalue mode, not a PCoA axis: %s: do not interpret this axis, and "
+	    "expect a positive axis to be missing from the result.",
+	    caller, neg.axis, NegativeAxisDetail(neg, n_dims));
 }
 
 // Declare the PCoA output schema. Shared by unifrac_pcoa and pcoa so the two
@@ -2621,17 +2623,38 @@ unique_ptr<miint::progressive::ProgressivePcoaRun> MakeProgressiveRun(ClientCont
 }
 
 // Warn, once per run, that a block's ordination returned a negative-eigenvalue mode
-// as an axis. `block` names the block ("anchor reference ordination", ...).
+// as an axis; `batch` is -1 for the anchor reference ordination. The axis number is
+// the block's own, which is an output axis only for the reference under
+// global_rotation := false: a batch's block is fitted into the reference frame by a
+// rotation, and global_rotation rotates the reference frame itself.
 void WarnIfNegativeAxisOnce(ClientContext &context, const ProgressivePcoaData &data, ProgressivePcoaGlobalState &gstate,
-                            const miint::progressive::NegativeAxis &neg, const std::string &block) {
+                            const miint::progressive::NegativeAxis &neg, int32_t batch) {
 	if (neg.axis < 0 || gstate.warned_negative_axis) {
 		return;
 	}
 	gstate.warned_negative_axis = true;
+	std::string block, effect;
+	if (batch < 0) {
+		block = "the anchor reference ordination";
+		effect =
+		    data.global_rotation
+		        ? StringUtil::Format("Every sample is placed in that ordination's frame, and global_rotation mixes "
+		                             "the mode into every output axis (with global_rotation := false it is output "
+		                             "axis %d); expect a positive axis to be missing from the result",
+		                             neg.axis)
+		        : StringUtil::Format("Every sample is placed in that ordination's frame, so output axis %d is that "
+		                             "mode, not a PCoA axis: do not interpret it, and expect a positive axis to be "
+		                             "missing from the result",
+		                             neg.axis);
+	} else {
+		block = StringUtil::Format("the ordination of batch %d", batch);
+		effect = "That batch's samples are placed by fitting this ordination to the reference, so their coordinates "
+		         "are distorted on every output axis";
+	}
 	miint::EmitWarning(context,
-	                   "%s: the %s returned axis %d as a negative-eigenvalue mode, not a PCoA axis: %s. Only the "
-	                   "first such block is reported.",
-	                   data.CallerName(), block, neg.axis, NegativeAxisDetail(neg, data.n_dims));
+	                   "%s: %s returned a negative-eigenvalue mode as its axis %d: %s. %s. Only the first such block "
+	                   "is reported.",
+	                   data.CallerName(), block, neg.axis, NegativeAxisDetail(neg, data.n_dims), effect);
 }
 
 // Refill `rows` with the next piece of the run: the anchor coordinates first (they
@@ -2646,8 +2669,7 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 			gstate.run = MakeProgressiveRun(context, data);
 			AppendPcoaRows(gstate.run->Start(), gstate.run->eigvals(), gstate.run->proportion_explained(),
 			               /*anchor_m2=*/0.0, gstate.rows);
-			WarnIfNegativeAxisOnce(context, data, gstate, gstate.run->reference_negative_axis(),
-			                       "anchor reference ordination");
+			WarnIfNegativeAxisOnce(context, data, gstate, gstate.run->reference_negative_axis(), /*batch=*/-1);
 			return true;
 		}
 		std::vector<miint::progressive::BatchOutput> wave = gstate.run->NextWave();
@@ -2664,10 +2686,7 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 		for (const auto &out : wave) {
 			AppendPcoaRows(out.coords, gstate.run->eigvals(), gstate.run->proportion_explained(), out.diag.anchor_m2,
 			               gstate.rows);
-			if (out.diag.negative_axis.axis >= 0) {
-				WarnIfNegativeAxisOnce(context, data, gstate, out.diag.negative_axis,
-				                       StringUtil::Format("ordination of batch %d", out.diag.batch));
-			}
+			WarnIfNegativeAxisOnce(context, data, gstate, out.diag.negative_axis, out.diag.batch);
 		}
 	} catch (const std::invalid_argument &e) {
 		// The core's own guards (see RunProgressivePcoa) — a bad anchor set, a provider
