@@ -111,6 +111,73 @@ inline duckdb::FunctionDescription search_sequences_hmmsearch() {
 	return doc;
 }
 
+inline duckdb::FunctionDescription sequence_dna_composition() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Count each symbol of a DNA sequence: A, C, G, T, each IUPAC ambiguity code, and gaps. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/utilities/#dna-base-counts";
+	doc.examples = {
+	    "SELECT sequence_dna_composition('ACGTNN-');\n-- {'A': 1, 'C': 1, 'G': 1, 'T': 1, 'R': 0, 'Y': 0, 'S': 0, 'W': 0, 'K': 0, 'M': 0, 'B': 0, 'D': 0, 'H': 0, 'V': 0, 'N': 2, 'gap': 1}",
+	    "SELECT sum(c.G + c.C) / sum(c.A + c.C + c.G + c.T) AS gc\nFROM (SELECT sequence_dna_composition(sequence1) AS c FROM read_fastx('genome.fa'));"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription sequence_dna_gc() {
+	duckdb::FunctionDescription doc;
+	doc.description = "The fraction of a DNA sequence's A, C, G and T that are G or C. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/utilities/#dna-gc-content";
+	doc.examples = {
+	    "SELECT sequence_dna_gc('ACGTSSNN');\n-- 0.5"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription sequence_dna_kmer_counts() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Count the di-, tri- or tetranucleotides of a DNA sequence, over overlapping windows on the strand given. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/utilities/#dna-k-mer-counts";
+	doc.examples = {
+	    "SELECT sequence_dna_kmer_counts('ACGTT', 2);\n-- {AC=1, CG=1, GT=1, TT=1}"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription sequence_rna_composition() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Count each symbol of an RNA sequence: A, C, G, U, each IUPAC ambiguity code, and gaps. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/utilities/#rna-base-counts";
+	doc.examples = {
+	    "SELECT (sequence_rna_composition('ACGUUN')).U;\n-- 2"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription sequence_rna_gc() {
+	duckdb::FunctionDescription doc;
+	doc.description = "The fraction of an RNA sequence's A, C, G and U that are G or C. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/utilities/#rna-gc-content";
+	doc.examples = {
+	    "SELECT sequence_rna_gc('GCAU');\n-- 0.5"
+	};
+	return doc;
+}
+
+inline duckdb::FunctionDescription sequence_rna_kmer_counts() {
+	duckdb::FunctionDescription doc;
+	doc.description = "Count the di-, tri- or tetranucleotides of an RNA sequence, over overlapping windows on the strand given. Full documentation: ";
+	doc.description += documentation_root;
+	doc.description += "/utilities/#rna-k-mer-counts";
+	doc.examples = {
+	    "SELECT sequence_rna_kmer_counts('ACGU', 2);\n-- {AC=1, CG=1, GU=1}"
+	};
+	return doc;
+}
+
 inline duckdb::FunctionDescription tree_decorate() {
 	duckdb::FunctionDescription doc;
 	doc.description = "Label a tree's internal nodes with the taxonomy names of the tips below them, as tax2tree's decorate does, and return the tree. Full documentation: ";

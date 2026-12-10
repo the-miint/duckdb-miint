@@ -1,5 +1,7 @@
 #include "sequence_functions.hpp"
 #include "sequence_utils.hpp"
+#include "miint_function_reference.hpp"
+#include "table_function_common.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/types/vector.hpp"
@@ -10,6 +12,7 @@
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include <array>
 
 namespace duckdb {
@@ -317,6 +320,232 @@ static void SequenceSplitFunction(DataChunk &args, ExpressionState &state, Vecto
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Base composition, GC and k-mer counts
+//
+// Counts are the primitive: a genome's composition is the sum of its contigs', which a
+// fraction per contig cannot give. GC is G+C over A+C+G+T (U for RNA), case-insensitive, with
+// ambiguity codes in neither count.
+// ---------------------------------------------------------------------------
+
+// The composition STRUCT's fields, in order: A, C, G, T or U, the IUPAC ambiguity codes, gaps.
+static constexpr idx_t COMPOSITION_FIELDS = 16;
+static constexpr idx_t COMPOSITION_A = 0;
+static constexpr idx_t COMPOSITION_C = 1;
+static constexpr idx_t COMPOSITION_G = 2;
+static constexpr idx_t COMPOSITION_T_OR_U = 3;
+static constexpr idx_t COMPOSITION_GAP = 15;
+static constexpr char COMPOSITION_SYMBOLS[] = "ACG?RYSWKMBDHVN"; // '?' is T or U
+
+// The field of each character a molecule accepts, either case, or -1.
+static constexpr std::array<int8_t, 256> CreateCompositionTable(char t_or_u) {
+	std::array<int8_t, 256> table = {};
+	for (size_t i = 0; i < 256; i++) {
+		table[i] = -1;
+	}
+	for (int8_t field = 0; field < static_cast<int8_t>(COMPOSITION_GAP); field++) {
+		char upper = field == static_cast<int8_t>(COMPOSITION_T_OR_U) ? t_or_u : COMPOSITION_SYMBOLS[field];
+		table[static_cast<unsigned char>(upper)] = field;
+		table[static_cast<unsigned char>(upper - 'A' + 'a')] = field;
+	}
+	table['-'] = static_cast<int8_t>(COMPOSITION_GAP);
+	table['.'] = static_cast<int8_t>(COMPOSITION_GAP);
+	return table;
+}
+
+static constexpr auto DNA_COMPOSITION_TABLE = CreateCompositionTable('T');
+static constexpr auto RNA_COMPOSITION_TABLE = CreateCompositionTable('U');
+
+// The functions here accept exactly what the reverse-complement functions accept, so every
+// sequence_dna_ / sequence_rna_ function refuses the same input.
+static constexpr bool SameAlphabet(const std::array<int8_t, 256> &composition,
+                                   const std::array<char, 256> &complement) {
+	for (size_t i = 0; i < 256; i++) {
+		if ((composition[i] >= 0) != (complement[i] != 0)) {
+			return false;
+		}
+	}
+	return true;
+}
+static_assert(SameAlphabet(DNA_COMPOSITION_TABLE, DNA_COMPLEMENT_TABLE), "DNA alphabets differ");
+static_assert(SameAlphabet(RNA_COMPOSITION_TABLE, RNA_COMPLEMENT_TABLE), "RNA alphabets differ");
+
+using Composition = std::array<int64_t, COMPOSITION_FIELDS>;
+
+template <const std::array<int8_t, 256> &TABLE, const char *MOLECULE_TYPE>
+static Composition CountComposition(const string_t &sequence) {
+	Composition counts = {};
+	const auto data = sequence.GetData();
+	const auto len = sequence.GetSize();
+	for (idx_t i = 0; i < len; i++) {
+		const auto field = TABLE[static_cast<unsigned char>(data[i])];
+		if (field < 0) {
+			throw InvalidInputException("Invalid %s base '%c' at position %llu", MOLECULE_TYPE, data[i], i + 1);
+		}
+		counts[field]++;
+	}
+	return counts;
+}
+
+static LogicalType CompositionType(const char *t_or_u) {
+	child_list_t<LogicalType> fields;
+	for (idx_t field = 0; field < COMPOSITION_GAP; field++) {
+		fields.emplace_back(field == COMPOSITION_T_OR_U ? string(t_or_u) : string(1, COMPOSITION_SYMBOLS[field]),
+		                    LogicalType::BIGINT);
+	}
+	fields.emplace_back("gap", LogicalType::BIGINT);
+	return LogicalType::STRUCT(std::move(fields));
+}
+
+template <const std::array<int8_t, 256> &TABLE, const char *MOLECULE_TYPE>
+static void SequenceCompositionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	const idx_t count = args.size();
+	UnifiedVectorFormat seq_fmt;
+	args.data[0].ToUnifiedFormat(seq_fmt);
+	const auto seq_data = UnifiedVectorFormat::GetData<string_t>(seq_fmt);
+
+	auto &children = StructVector::GetEntries(result);
+	std::array<int64_t *, COMPOSITION_FIELDS> out;
+	for (idx_t field = 0; field < COMPOSITION_FIELDS; field++) {
+		out[field] = FlatVector::GetDataMutable<int64_t>(children[field]);
+	}
+	for (idx_t row = 0; row < count; row++) {
+		const auto si = seq_fmt.sel->get_index(row);
+		if (!seq_fmt.validity.RowIsValid(si)) {
+			SetStructRowNull(result, row);
+			continue;
+		}
+		const auto counts = CountComposition<TABLE, MOLECULE_TYPE>(seq_data[si]);
+		for (idx_t field = 0; field < COMPOSITION_FIELDS; field++) {
+			out[field][row] = counts[field];
+		}
+	}
+}
+
+// NULL when the sequence holds no A, C, G or T (U): GC is undefined, not 0.
+template <const std::array<int8_t, 256> &TABLE, const char *MOLECULE_TYPE>
+static void SequenceGcFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	const idx_t count = args.size();
+	UnifiedVectorFormat seq_fmt;
+	args.data[0].ToUnifiedFormat(seq_fmt);
+	const auto seq_data = UnifiedVectorFormat::GetData<string_t>(seq_fmt);
+	auto out = FlatVector::GetDataMutable<double>(result);
+	auto &validity = FlatVector::ValidityMutable(result);
+	for (idx_t row = 0; row < count; row++) {
+		const auto si = seq_fmt.sel->get_index(row);
+		if (!seq_fmt.validity.RowIsValid(si)) {
+			validity.SetInvalid(row);
+			continue;
+		}
+		const auto counts = CountComposition<TABLE, MOLECULE_TYPE>(seq_data[si]);
+		const auto gc = counts[COMPOSITION_G] + counts[COMPOSITION_C];
+		const auto acgt = gc + counts[COMPOSITION_A] + counts[COMPOSITION_T_OR_U];
+		if (acgt == 0) {
+			validity.SetInvalid(row);
+			continue;
+		}
+		out[row] = static_cast<double>(gc) / static_cast<double>(acgt);
+	}
+}
+
+static constexpr int32_t KMER_MIN = 2;
+static constexpr int32_t KMER_MAX = 4;
+
+static const LogicalType &KmerCountsType() {
+	static const LogicalType type = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::BIGINT);
+	return type;
+}
+
+// Overlapping windows on the strand given. A window holding anything but A, C, G or T (U)
+// names no single k-mer and is skipped. Keys are upper case; a k-mer's 2-bit code orders
+// A < C < G < T (U), so the keys come out in lexicographic order.
+template <const std::array<int8_t, 256> &TABLE, const char *MOLECULE_TYPE, const char *FUNCTION_NAME>
+static void SequenceKmerCountsFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	const idx_t count = args.size();
+	UnifiedVectorFormat seq_fmt, k_fmt;
+	args.data[0].ToUnifiedFormat(seq_fmt);
+	args.data[1].ToUnifiedFormat(k_fmt);
+	const auto seq_data = UnifiedVectorFormat::GetData<string_t>(seq_fmt);
+	const auto k_data = UnifiedVectorFormat::GetData<int32_t>(k_fmt);
+
+	auto list_entries = FlatVector::GetDataMutable<list_entry_t>(result);
+	auto &result_validity = FlatVector::ValidityMutable(result);
+	const char t_or_u = TABLE['T'] >= 0 ? 'T' : 'U';
+	const char letters[4] = {'A', 'C', 'G', t_or_u};
+
+	idx_t total = 0;
+	for (idx_t row = 0; row < count; row++) {
+		const auto si = seq_fmt.sel->get_index(row);
+		const auto ki = k_fmt.sel->get_index(row);
+		list_entries[row].offset = total;
+		list_entries[row].length = 0;
+		if (!seq_fmt.validity.RowIsValid(si) || !k_fmt.validity.RowIsValid(ki)) {
+			result_validity.SetInvalid(row);
+			continue;
+		}
+		const int32_t k = k_data[ki];
+		if (k < KMER_MIN || k > KMER_MAX) {
+			throw InvalidInputException("%s: k must be 2, 3 or 4, got %d", FUNCTION_NAME, k);
+		}
+
+		std::array<int64_t, 1 << (2 * KMER_MAX)> counts = {};
+		const uint32_t mask = (1u << (2 * k)) - 1;
+		uint32_t code = 0;
+		int32_t run = 0;
+		const auto data = seq_data[si].GetData();
+		const auto len = seq_data[si].GetSize();
+		for (idx_t i = 0; i < len; i++) {
+			const auto field = TABLE[static_cast<unsigned char>(data[i])];
+			if (field < 0) {
+				throw InvalidInputException("Invalid %s base '%c' at position %llu", MOLECULE_TYPE, data[i], i + 1);
+			}
+			if (field > static_cast<int8_t>(COMPOSITION_T_OR_U)) {
+				run = 0;
+				continue;
+			}
+			code = ((code << 2) | static_cast<uint32_t>(field)) & mask;
+			if (++run >= k) {
+				counts[code]++;
+			}
+		}
+
+		idx_t present = 0;
+		for (uint32_t c = 0; c <= mask; c++) {
+			present += counts[c] > 0;
+		}
+		ListVector::Reserve(result, total + present);
+		auto &entries = StructVector::GetEntries(ListVector::GetChildMutable(result));
+		auto keys = FlatVector::GetDataMutable<string_t>(entries[0]);
+		auto values = FlatVector::GetDataMutable<int64_t>(entries[1]);
+		idx_t out = total;
+		char kmer[KMER_MAX];
+		for (uint32_t c = 0; c <= mask; c++) {
+			if (counts[c] == 0) {
+				continue;
+			}
+			for (int32_t j = 0; j < k; j++) {
+				kmer[j] = letters[(c >> (2 * (k - 1 - j))) & 3];
+			}
+			keys[out] = StringVector::AddString(entries[0], kmer, static_cast<idx_t>(k));
+			values[out] = counts[c];
+			out++;
+		}
+		list_entries[row].length = present;
+		total += present;
+		ListVector::SetListSize(result, total);
+	}
+}
+
+static constexpr const char SEQUENCE_DNA_KMER_COUNTS[] = "sequence_dna_kmer_counts";
+static constexpr const char SEQUENCE_RNA_KMER_COUNTS[] = "sequence_rna_kmer_counts";
+
+static void RegisterWithReference(ExtensionLoader &loader, ScalarFunction fn, FunctionDescription description) {
+	fn.SetFallible();
+	CreateScalarFunctionInfo info(fn);
+	info.descriptions.push_back(std::move(description));
+	loader.RegisterFunction(std::move(info));
+}
+
 void SequenceFunctions::Register(ExtensionLoader &loader) {
 	ScalarFunction sequence_dna_reverse_complement("sequence_dna_reverse_complement", {LogicalType::VARCHAR},
 	                                               LogicalType::VARCHAR, SequenceDnaReverseComplementFunction);
@@ -343,6 +572,35 @@ void SequenceFunctions::Register(ExtensionLoader &loader) {
 	sequence_split.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	sequence_split.SetFallible();
 	loader.RegisterFunction(sequence_split);
+
+	const auto sequence = FunctionParameter(Identifier("sequence"), LogicalType::VARCHAR);
+	const auto k = FunctionParameter(Identifier("k"), LogicalType::INTEGER);
+	RegisterWithReference(loader,
+	                      ScalarFunction("sequence_dna_composition", {sequence}, CompositionType("T"),
+	                                     SequenceCompositionFunction<DNA_COMPOSITION_TABLE, DNA_TYPE>),
+	                      ::miint::reference::sequence_dna_composition());
+	RegisterWithReference(loader,
+	                      ScalarFunction("sequence_rna_composition", {sequence}, CompositionType("U"),
+	                                     SequenceCompositionFunction<RNA_COMPOSITION_TABLE, RNA_TYPE>),
+	                      ::miint::reference::sequence_rna_composition());
+	RegisterWithReference(loader,
+	                      ScalarFunction("sequence_dna_gc", {sequence}, LogicalType::DOUBLE,
+	                                     SequenceGcFunction<DNA_COMPOSITION_TABLE, DNA_TYPE>),
+	                      ::miint::reference::sequence_dna_gc());
+	RegisterWithReference(loader,
+	                      ScalarFunction("sequence_rna_gc", {sequence}, LogicalType::DOUBLE,
+	                                     SequenceGcFunction<RNA_COMPOSITION_TABLE, RNA_TYPE>),
+	                      ::miint::reference::sequence_rna_gc());
+	RegisterWithReference(
+	    loader,
+	    ScalarFunction("sequence_dna_kmer_counts", {sequence, k}, KmerCountsType(),
+	                   SequenceKmerCountsFunction<DNA_COMPOSITION_TABLE, DNA_TYPE, SEQUENCE_DNA_KMER_COUNTS>),
+	    ::miint::reference::sequence_dna_kmer_counts());
+	RegisterWithReference(
+	    loader,
+	    ScalarFunction("sequence_rna_kmer_counts", {sequence, k}, KmerCountsType(),
+	                   SequenceKmerCountsFunction<RNA_COMPOSITION_TABLE, RNA_TYPE, SEQUENCE_RNA_KMER_COUNTS>),
+	    ::miint::reference::sequence_rna_kmer_counts());
 }
 
 } // namespace duckdb
