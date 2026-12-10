@@ -257,7 +257,7 @@ SELECT * FROM read_ena_sequences('ERR1074767') LIMIT 100;
 - `verify_md5` (BOOLEAN, optional, default **true**): Verify each downloaded FASTQ file's bytes against ENA's reported `fastq_md5` once the file has been read to completion, raising a hard error (`IOException`) on mismatch. On by default — it's cheap (the digest is computed incrementally over bytes already in flight) and catches silent truncation/corruption that byte- or row-count checks miss. Verification is automatically skipped when it doesn't apply, with a warning unless the list below says otherwise:
     - ENA reported no `fastq_md5` for a given file. When the run's `fastq_md5` does not list one digest per file, none of its files is checked.
     - The file is not gzip-compressed (verification hashes the raw pre-decompression bytes, matching the basis of ENA's reported digest; a non-gzip file has no such basis here).
-    - The run routes through SFF (`OpenSFF`) or Aspera (`download_method => 'aspera'`) — neither transport is wired to the verification tap.
+    - The run is read as SFF or over Aspera (`download_method => 'aspera'`) — neither transport is wired to the verification tap.
     - `max_sequences` capped the run before it reached the file's true end — verification requires having seen every byte, so a deliberately partial read is never treated as a failure. No warning is written for this case.
     - A `PAIRED` run's second file is empty, so the run is read as single-end: that file's digest is not checked, and no warning is written for it.
 
