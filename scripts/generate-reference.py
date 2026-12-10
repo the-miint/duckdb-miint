@@ -43,7 +43,7 @@ NAME = re.compile(r"[a-z][a-z0-9_]*")
 MARKER = re.compile(r"<!-- manual:([a-z]+)(?: (.*?))? -->")
 MARKER_LINE = re.compile(r"^<!-- manual:.* -->\n", re.MULTILINE)
 # Anything that looks like a marker, so a near-miss is reported instead of passed over.
-MARKER_LIKE = re.compile(r"[ \t]*<!--+[ \t]*manual:", re.IGNORECASE)
+MARKER_LIKE = re.compile(r"[ \t]*<!--+[ \t]*manual\b", re.IGNORECASE)
 # An ATX heading; a closing run of hashes after a space is not part of its text.
 HEADING = re.compile(r"(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
 # A fence line, at any indentation (fences in list items are indented): its run of backticks or

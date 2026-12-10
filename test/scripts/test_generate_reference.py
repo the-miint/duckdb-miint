@@ -391,6 +391,8 @@ class CheckTest(TreeTestCase):
             "<!--  manual:example -->",
             "<!-- Manual:example -->",
             "<!--- manual:example -->",
+            "<!-- manual :example -->",
+            "<!-- manual-example -->",
         ):
             with self.subTest(marker=near_miss):
                 self.check_fragment(READ_THING.replace("<!-- manual:example -->", near_miss), "malformed marker")
@@ -472,6 +474,17 @@ class CheckTest(TreeTestCase):
 
     def test_also_must_name_a_group(self):
         self.check_fragment(READ_THING.replace("manual:also writing", "manual:also"), "manual:also names no group")
+
+    def test_every_command_refuses_an_also_naming_an_unknown_or_its_own_group(self):
+        # build reads the groups from the folders under src/reference/; check and docs read them from
+        # the table of contents.
+        output = str(self.root / "build" / "miint_reference_data.hpp")
+        for group in ("nowhere", "reading"):
+            self.fragments["reading/read_thing.md"] = READ_THING.replace("manual:also writing", f"manual:also {group}")
+            self.write()
+            for command in (["check"], ["build", "--output", output], ["docs"]):
+                with self.subTest(group=group, command=command[0]):
+                    self.assert_fails(self.run_generator(*command), "manual:also", group)
 
     def test_also_must_name_an_existing_group(self):
         self.check_fragment(READ_THING.replace("manual:also writing", "manual:also nowhere"), "nowhere")
