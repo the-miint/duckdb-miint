@@ -135,8 +135,9 @@ struct ProgressiveCoord {
 
 // A returned PCoA axis that is really a negative-eigenvalue mode. The FSVD backend
 // ranks the Gram matrix's modes by |eigenvalue| and reports magnitudes, so when the
-// distances are far enough from Euclidean that a negative eigenvalue outranks a
-// kept positive one, it returns that mode as an axis with a positive eigenvalue.
+// distances are far enough from Euclidean that a negative eigenvalue outranks one
+// PCoA would keep (positive, or zero once fewer than n_dims are positive), it
+// returns that mode as an axis with a positive eigenvalue.
 // `signed_value` is the axis's Rayleigh quotient y'Gy / y'y on the centered Gram
 // matrix G, which recovers the sign the backend drops.
 struct NegativeAxis {

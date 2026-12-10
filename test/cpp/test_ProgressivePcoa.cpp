@@ -87,8 +87,8 @@ Oracle MakeEuclideanOracle(uint32_t n, uint32_t d_true, uint64_t seed) {
 	return o;
 }
 
-// The backend's own output for the oracle's full matrix, as RunPcoaOnMatrix
-// receives it: fp32 eigenvalues (magnitudes) and an n × n_dims row-major coordinate
+// The backend's own output for the oracle's full matrix, as skbb_pcoa_fsvd_fp32
+// returns it: fp32 eigenvalues (magnitudes) and an n × n_dims row-major coordinate
 // matrix in the oracle's id order.
 struct Ordination {
 	std::vector<float> eig, coords;
@@ -1255,8 +1255,9 @@ TEST_CASE("principal-axis accumulator fails loud on too few samples", "[progress
 //
 // The FSVD backend ranks the Gram matrix's modes by |eigenvalue| and reports
 // magnitudes. When the distances are far enough from Euclidean that a negative
-// eigenvalue outranks a kept positive one, it returns that mode as an axis with a
-// positive eigenvalue; nothing in its output says so. PCoA's target is the largest
+// eigenvalue outranks one PCoA would keep (positive, or zero once fewer than n_dims
+// are positive), it returns that mode as an axis with a positive eigenvalue; nothing
+// in its output says so. PCoA's target is the largest
 // POSITIVE eigenvalues, so such an axis is not a PCoA axis. These tests pin the
 // check that recovers the sign, which every PCoA function relies on.
 
@@ -1329,11 +1330,13 @@ TEST_CASE("FindNegativeAxis reports a negative axis only past 1% of the largest 
           "[progressive][negative_axis]") {
 	// The threshold is documented (scikit-bio's warn_neg_eigval): a returned negative
 	// axis under 1% of the largest eigenvalue is routine for ecological distances and
-	// must stay quiet, and one past it must be reported. G = v1 v1' + 0.005 v2 v2' +
+	// must stay quiet, and one past it must be reported. G = 100 v1 v1' + 0.5 v2 v2' +
 	// s v3 v3', with v1..v3 orthonormal and orthogonal to the ones vector, is a
 	// centered Gram matrix whose two largest-magnitude modes are v1 and v3, so those
-	// are the axes the backend would return at d = 2. The check is driven directly,
-	// without the FSVD, so s sits exactly where the test puts it.
+	// are the axes the backend would return at d = 2. The largest eigenvalue is 100,
+	// not 1, so the test also fails a threshold that ignores it (an absolute 0.01
+	// would report s = -0.9). The check is driven directly, without the FSVD, so s
+	// sits exactly where the test puts it.
 	constexpr uint32_t n = 4, d = 2;
 	const double v1[n] = {0.5, 0.5, -0.5, -0.5};
 	const double v2[n] = {0.5, -0.5, 0.5, -0.5};
@@ -1342,21 +1345,21 @@ TEST_CASE("FindNegativeAxis reports a negative axis only past 1% of the largest 
 		std::vector<float> gram(n * n);
 		for (uint32_t i = 0; i < n; ++i) {
 			for (uint32_t j = 0; j < n; ++j) {
-				gram[i * n + j] = static_cast<float>(v1[i] * v1[j] + 0.005 * v2[i] * v2[j] + s * v3[i] * v3[j]);
+				gram[i * n + j] = static_cast<float>(100.0 * v1[i] * v1[j] + 0.5 * v2[i] * v2[j] + s * v3[i] * v3[j]);
 			}
 		}
 		std::vector<float> coords(n * d); // sample-major; axis 0 is v1, axis 1 is v3
 		for (uint32_t i = 0; i < n; ++i) {
-			coords[i * d + 0] = static_cast<float>(v1[i]);
+			coords[i * d + 0] = static_cast<float>(10.0 * v1[i]);
 			coords[i * d + 1] = static_cast<float>(v3[i] * std::sqrt(std::abs(s)));
 		}
-		const float eig[d] = {1.0f, static_cast<float>(std::abs(s))};
+		const float eig[d] = {100.0f, static_cast<float>(std::abs(s))};
 		return FindNegativeAxis(gram.data(), /*is_distances=*/false, n, coords.data(), eig, d);
 	};
-	CHECK(check(-0.009).axis == -1);
-	const NegativeAxis past = check(-0.011);
+	CHECK(check(-0.9).axis == -1);
+	const NegativeAxis past = check(-1.1);
 	REQUIRE(past.axis == 1);
-	CHECK(past.signed_value == Approx(-0.011).epsilon(1e-4));
+	CHECK(past.signed_value == Approx(-1.1).epsilon(1e-4));
 }
 
 // pcoa and unifrac_pcoa check their axes against the centered matrix that

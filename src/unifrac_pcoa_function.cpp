@@ -2644,8 +2644,8 @@ void WarnIfNegativeAxisOnce(ClientContext &context, const ProgressivePcoaData &d
 		block = "the anchor reference ordination";
 		effect = data.global_rotation
 		             ? StringUtil::Format("Every sample is placed in that ordination's frame, and global_rotation "
-		                                  "mixes this axis into every output axis (with global_rotation := false it is "
-		                                  "output axis %d)",
+		                                  "mixes the negative axis into every output axis (with global_rotation := "
+		                                  "false it is output axis %d)",
 		                                  neg.axis)
 		             : StringUtil::Format("Every sample is placed in that ordination's frame, so output axis %d is "
 		                                  "not a PCoA axis: do not interpret it",

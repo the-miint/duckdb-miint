@@ -8,9 +8,9 @@ require-env UNIFRAC_AVAILABLE
 
 # ── why: PCoA's axes are the eigenvectors of the LARGEST POSITIVE eigenvalues of
 #    the centered Gram matrix. The FSVD backend ranks them by |eigenvalue| and
-#    reports magnitudes, so
-#    when the distances are far enough from Euclidean that a negative eigenvalue
-#    outranks a kept positive one, it returns that mode as an axis with a positive
+#    reports magnitudes, so when the distances are far enough from Euclidean that a
+#    negative eigenvalue outranks one PCoA would keep (positive, or zero once fewer
+#    than n_dims are positive), it returns that mode as an axis with a positive
 #    eigenvalue, and nothing in the output says so. Small negative eigenvalues are
 #    routine for ecological distances and safe to ignore, so the warning follows
 #    scikit-bio's pcoa (warn_neg_eigval = 0.01): only a returned axis whose signed
@@ -133,7 +133,7 @@ SELECT count(*) FROM progressive_pcoa_from_unifrac('pairs', 'star', variant := '
 query I
 SELECT count(*) FROM miint_warnings()
 WHERE message LIKE 'progressive_pcoa_from_unifrac: axis 3 of the anchor reference ordination has a negative eigenvalue%'
-  AND message LIKE '%global_rotation mixes this axis into every output axis (with global_rotation := false it is output axis 3)%';
+  AND message LIKE '%global_rotation mixes the negative axis into every output axis (with global_rotation := false it is output axis 3)%';
 ----
 1
 
