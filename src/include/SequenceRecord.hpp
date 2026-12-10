@@ -26,7 +26,8 @@ struct SequenceRecordBatch {
 	std::vector<QualScore> quals1;
 	std::vector<QualScore> quals2; // Empty for unpaired reads
 	// In a paired batch, the rows with no second read (their sequences2 and
-	// quals2 entries are empty placeholders). Empty when every row has one.
+	// quals2 entries are empty placeholders). Empty unless the batch came from
+	// PerRunReader::ReadMerged, which gives every row a flag.
 	std::vector<bool> mate2_absent;
 	bool is_paired;
 

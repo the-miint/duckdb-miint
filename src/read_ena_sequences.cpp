@@ -545,7 +545,8 @@ void ReadENASequencesTableFunction::FillOutputFromBatch(DataChunk &output, const
 		SetResultVectorNull(output.data[field_idx++]);
 	}
 
-	// A paired batch's rows with no second read: include_unpaired's unpaired spots.
+	// A paired batch's rows with no second read (see PerRunReader::ReadMerged).
+	D_ASSERT(batch.mate2_absent.empty() || (batch.is_paired && batch.mate2_absent.size() == batch.size()));
 	for (idx_t i = 0; i < batch.mate2_absent.size(); i++) {
 		if (batch.mate2_absent[i]) {
 			FlatVector::ValidityMutable(sequence2).SetInvalid(i);

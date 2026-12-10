@@ -56,7 +56,7 @@ public:
 	// that cannot start ascp under fall_back_to_http sets it, and later runs
 	// then go straight to HTTP instead of starting ascp and warning again.
 	// `include_unpaired`: also read a paired run's unpaired FASTQ
-	// (run.unpaired_fastq_urls) over HTTP, md5-checked like the mates, and
+	// (run.unpaired_fastq_urls) over HTTP, md5-checked (see OpenUnpaired), and
 	// merge its reads in by spot number (see ReadMerged). Not with use_aspera
 	// (asserted).
 	PerRunReader(duckdb::FileSystem &fs, ENARunInfo run, bool use_aspera, bool trim, bool verify_md5,
@@ -141,11 +141,9 @@ private:
 	// a given file (no fastq_md5, non-gzip, single-end R2, etc).
 	std::shared_ptr<miint::StreamMd5> md5_r1_;
 	std::shared_ptr<miint::StreamMd5> md5_r2_;
-	// Per file (R1, R2, then the unpaired FASTQ): whether MakeMd5Tap has warned
-	// that it is not verified, so the empty-R2 retry's reopen of R1 does not
-	// warn a second time.
-	static constexpr size_t UNPAIRED_FILE = 2;
-	bool md5_skip_warned_[3] = {false, false, false};
+	// Per mate: whether MakeMd5Tap has warned that it is not verified, so the
+	// empty-R2 retry's reopen of R1 does not warn a second time.
+	bool md5_skip_warned_[2] = {false, false};
 
 	// include_unpaired: the unpaired FASTQ's reader and md5 tap, each stream's
 	// buffered batch with the index of its next unread record, and the last
@@ -165,7 +163,8 @@ private:
 
 	void OpenHTTP();
 	// Opens the unpaired FASTQ (include_unpaired). Throws, before any request,
-	// when the run lists more than one or md5 verification cannot cover it.
+	// when the run lists more than one, it is not <run>.fastq.gz, or md5
+	// verification cannot cover it.
 	void OpenUnpaired();
 	// The next batch of mates and unpaired reads, in ascending spot order.
 	SequenceRecordBatch ReadMerged(size_t max_size);

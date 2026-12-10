@@ -156,8 +156,9 @@ std::vector<ENARunInfo> ENARunInfoExtractor::FromTSVRow(const std::vector<std::s
 	auto file_md5 = SplitSemicolonField(md5_field);
 	// fastq_md5 must align 1:1 with fastq_urls. ENA occasionally omits the
 	// field or its count doesn't match (rare metadata inconsistency); a
-	// mismatch degrades to "no md5 for this run" rather than throwing or
-	// misaligning indices. Checked before the paired filter below, so the
+	// mismatch clears every digest rather than misaligning indices, and the
+	// reader decides what that means: a mate warns, the unpaired FASTQ is
+	// refused. Checked before the paired filter below, so the
 	// filter never pairs a digest with the wrong file.
 	if (file_md5.size() != info.fastq_urls.size()) {
 		file_md5.clear();
