@@ -1080,9 +1080,11 @@ SELECT (SELECT count(*) FROM (SELECT split_part(hmm_name, '_', 1), * EXCLUDE (hm
 0	0
 
 # One chunk of 2048 rows, bad from the 1000th on, built on eight threads. The 1000th, a Pkinase
-# among fn3s a third its size, fails at its last check, after its whole model is built; every later
-# row fails at its first. So a later row's error is usually raised first, yet the error names the
-# 1000th's model, the first bad row in the table's order, as one thread names it.
+# among fn3s a third its size, fails at composition, after its whole body is filled; every later
+# row fails at hmm_length, before any body is allocated. With several threads building rows at
+# once, a later row's error is usually raised first, yet the error names the 1000th's model, the
+# first bad row in the table's order, as one thread names it. On one thread the two orders are the
+# same, and the test passes without telling them apart.
 statement ok
 CREATE TABLE bad_from_1000 AS
 SELECT * REPLACE (hmm_name || '_' || copy AS hmm_name,
