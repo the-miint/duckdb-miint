@@ -1,6 +1,6 @@
 # Testing
 
-The MIINT extension uses three complementary testing approaches to ensure correctness and reliability.
+The MIINT extension uses three complementary testing approaches to ensure correctness and reliability: SQL logic tests, C++ unit tests and shell script tests. The function reference's generator, a build script, has tests of its own.
 
 ## Table of Contents
 

@@ -51,11 +51,11 @@ ORACLE = [
     ("reading", "### FASTA and FASTQ", "/reading/#fasta-and-fastq"),
     ("reading", "### PAF", "/reading/#paf"),
     ("reading", "#### `read_sequences_sam(filename)`", "/reading/#read_sequences_samfilename"),
-    ("phylogeny", "### Decoration diagnostics", "/phylogeny/#decoration-diagnostics"),
-    ("phylogeny", "### Decoration scores", "/phylogeny/#decoration-scores"),
-    ("phylogeny", "### Decorate with a taxonomy", "/phylogeny/#decorate-with-a-taxonomy"),
+    ("taxonomy", "### Decoration diagnostics", "/taxonomy/#decoration-diagnostics"),
+    ("taxonomy", "### Decoration scores", "/taxonomy/#decoration-scores"),
+    ("taxonomy", "### Decorate with a taxonomy", "/taxonomy/#decorate-with-a-taxonomy"),
     ("phylogeny", "### Name-holders", "/phylogeny/#name-holders"),
-    ("phylogeny", "### Lineages from a labeled tree", "/phylogeny/#lineages-from-a-labeled-tree"),
+    ("taxonomy", "### Lineages from a labeled tree", "/taxonomy/#lineages-from-a-labeled-tree"),
     ("phylogeny", "### Promote to multifurcation", "/phylogeny/#promote-to-multifurcation"),
     ("phylogeny", "### Reroot", "/phylogeny/#reroot"),
     ("insdc_ena", "### INSDC Accession Kind", "/insdc_ena/#insdc-accession-kind"),
@@ -385,7 +385,13 @@ class CheckTest(TreeTestCase):
     def test_a_marker_that_misses_the_exact_form_is_refused(self):
         # A near-miss is neither parsed nor removed from the page, so its example or section would vanish
         # without a word.
-        for near_miss in ("<!--manual:example-->", "  <!-- manual:example -->", "<!--  manual:example -->"):
+        for near_miss in (
+            "<!--manual:example-->",
+            "  <!-- manual:example -->",
+            "<!--  manual:example -->",
+            "<!-- Manual:example -->",
+            "<!--- manual:example -->",
+        ):
             with self.subTest(marker=near_miss):
                 self.check_fragment(READ_THING.replace("<!-- manual:example -->", near_miss), "malformed marker")
 
@@ -673,7 +679,7 @@ class BuildTest(TreeTestCase):
         self.assert_fails(result, "read_thing", "documented by both")
 
     def test_build_refuses_a_stem_used_in_two_groups(self):
-        # The header names its arrays after stems, so one of the two fragments would be dropped from it.
+        # Fragments are kept by stem, so one of the two would be dropped from the header without a word.
         self.fragments["writing/read_thing.md"] = minimal_fragment("### Again")
         self.write()
         result, _ = self.build()

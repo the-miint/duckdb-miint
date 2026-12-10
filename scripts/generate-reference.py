@@ -6,10 +6,10 @@ src/reference/<group>/_page.md holds that page's title and one-line summary. Mar
 comments describe a fragment:
 
     <!-- manual:names a b -->     the names documented (default: the stem; required for copy)
-    <!-- manual:also <group> -->  a second group the fragment belongs to
+    <!-- manual:also <group> -->  other groups the fragment belongs to
     <!-- manual:kind copy -->     function (the default), copy or concept
     <!-- manual:summary -->       the line after it is the one-line summary
-    <!-- manual:example -->       the line after it opens a ```sql fence, an example for .manual
+    <!-- manual:example -->       the line after it opens a ```sql fence, an example
     <!-- manual:parameters -->    the line after it is a heading, which starts a section; also
                                   columns, examples, notes and related
 
@@ -43,7 +43,7 @@ NAME = re.compile(r"[a-z][a-z0-9_]*")
 MARKER = re.compile(r"<!-- manual:([a-z]+)(?: (.*?))? -->")
 MARKER_LINE = re.compile(r"^<!-- manual:.* -->\n", re.MULTILINE)
 # Anything that looks like a marker, so a near-miss is reported instead of passed over.
-MARKER_LIKE = re.compile(r"[ \t]*<!--[ \t]*manual:")
+MARKER_LIKE = re.compile(r"[ \t]*<!--+[ \t]*manual:", re.IGNORECASE)
 # An ATX heading; a closing run of hashes after a space is not part of its text.
 HEADING = re.compile(r"(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
 # A fence line, at any indentation (fences in list items are indented): its run of backticks or
