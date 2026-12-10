@@ -225,6 +225,91 @@ TEST_CASE("NewickTree parse complex jplace tree", "[NewickTree][parse][jplace]")
 }
 
 // ============================================================================
+// Parsing: [N] edge numbers (pplacer, SEPP and gappa write a jplace edge as [N])
+// ============================================================================
+
+// The edge number of the node named `name`, which must exist.
+static std::optional<int64_t> EdgeOf(const miint::NewickTree &tree, std::string_view name) {
+	auto node = tree.find_node_by_name(name);
+	REQUIRE(node.has_value());
+	return tree.edge_id(*node);
+}
+
+TEST_CASE("NewickTree parse leaves [N] a comment unless asked", "[NewickTree][parse][jplace]") {
+	// krepp's tree parsing calls parse() without the flag; its trees must read as before.
+	auto tree = miint::NewickTree::parse("(A:0.1[0],B:0.2[1])R:0.3[2];");
+	REQUIRE_FALSE(EdgeOf(tree, "A").has_value());
+	REQUIRE_FALSE(EdgeOf(tree, "B").has_value());
+	REQUIRE_FALSE(EdgeOf(tree, "R").has_value());
+}
+
+TEST_CASE("NewickTree parse reads [N] as the edge number when asked", "[NewickTree][parse][jplace]") {
+	// The same tree written [N] and {N} must number its edges the same way, or placements
+	// join to edges in one form and to nothing in the other.
+	auto brackets = miint::NewickTree::parse("((A:0.1[0],B:0.2[1])AB:0.3[2],C[3])R[4];", true);
+	auto braces = miint::NewickTree::parse("((A:0.1{0},B:0.2{1})AB:0.3{2},C{3})R{4};", true);
+	REQUIRE(brackets.num_nodes() == braces.num_nodes());
+	for (uint32_t i = 0; i < braces.num_nodes(); ++i) {
+		REQUIRE(brackets.name(i) == braces.name(i));
+		REQUIRE(brackets.edge_id(i) == braces.edge_id(i));
+	}
+}
+
+TEST_CASE("NewickTree parse reads [N] on an unnamed internal node", "[NewickTree][parse][jplace]") {
+	auto tree = miint::NewickTree::parse("((A[0],B[1])[2],C[3])[4];", true);
+	REQUIRE(tree.edge_id(tree.root()) == 4);
+	REQUIRE(tree.edge_id(tree.children(tree.root())[0]) == 2);
+}
+
+TEST_CASE("NewickTree parse lets {N} win over [N] on the same edge", "[NewickTree][parse][jplace]") {
+	// read_newick took {N} and ignored [N] before [N] counted; that stays, in either order.
+	auto tree = miint::NewickTree::parse("(A:0.1[0]{5},B:0.2{6}[1])R{7};", true);
+	REQUIRE(EdgeOf(tree, "A") == 5);
+	REQUIRE(EdgeOf(tree, "B") == 6);
+}
+
+TEST_CASE("NewickTree parse keeps [N] inside a quoted label", "[NewickTree][parse][jplace]") {
+	// A label is text: the bracket in 'x[7]' is part of the name, not an edge number.
+	auto tree = miint::NewickTree::parse("('x[7]':0.1[0],B:0.2[1])R[2];", true);
+	REQUIRE(EdgeOf(tree, "x[7]") == 0);
+	REQUIRE_FALSE(tree.find_node_by_name("x{7}").has_value());
+}
+
+TEST_CASE("NewickTree parse leaves other comments alone with [N] on", "[NewickTree][parse][jplace]") {
+	// Only a comment that is all digits is an edge number; NHX, text, signs, spaces and a
+	// number nested inside a longer comment stay comments.
+	auto tree = miint::NewickTree::parse("(A:0.1[&&NHX:S=x],B:0.2[note [0]],C[-1],D[ 3 ],E[1.5])R;", true);
+	for (auto name : {"A", "B", "C", "D", "E", "R"}) {
+		REQUIRE_FALSE(EdgeOf(tree, name).has_value());
+	}
+	REQUIRE(tree.num_tips() == 5);
+}
+
+TEST_CASE("NewickTree parse reads [N] only where {N} goes", "[NewickTree][parse][jplace]") {
+	// {N} is read after the branch length, or after the label when there is none. A number
+	// before a ':' or a label is where {N} is an error; it stays the comment it always was in
+	// read_newick, so trees with numbers there read as before.
+	auto tree = miint::NewickTree::parse("(A[0]:0.1,B:0.2[1],(C,D)[2]E:0.3,(F,G)[3]:0.4)R;", true);
+	REQUIRE_FALSE(EdgeOf(tree, "A").has_value());
+	REQUIRE(EdgeOf(tree, "B") == 1);
+	REQUIRE_FALSE(EdgeOf(tree, "E").has_value());
+	auto fg = tree.children(tree.root())[3];
+	REQUIRE(tree.name(tree.children(fg)[0]) == "F");
+	REQUIRE_FALSE(tree.edge_id(fg).has_value());
+}
+
+TEST_CASE("NewickTree parse error: two [N] numbers on one edge", "[NewickTree][parse][jplace][error]") {
+	// Choosing one would place fragments on an edge the file may not mean.
+	REQUIRE_THROWS_WITH(miint::NewickTree::parse("(A:0.1[0][1],B)R;", true),
+	                    ContainsSubstring("more than one [N] edge number"));
+}
+
+TEST_CASE("NewickTree parse error: [N] too large for an edge number", "[NewickTree][parse][jplace][error]") {
+	REQUIRE_THROWS_WITH(miint::NewickTree::parse("(A:0.1[99999999999999999999],B)R;", true),
+	                    ContainsSubstring("Invalid edge identifier"));
+}
+
+// ============================================================================
 // Parsing: Quoted labels
 // ============================================================================
 

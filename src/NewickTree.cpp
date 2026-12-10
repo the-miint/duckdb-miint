@@ -30,7 +30,8 @@ static constexpr size_t MAX_NODES = static_cast<size_t>(UINT32_MAX);
 
 class NewickParser {
 public:
-	explicit NewickParser(std::string_view input) : input_(input), pos_(0) {
+	NewickParser(std::string_view input, bool bracket_edge_ids)
+	    : input_(input), pos_(0), bracket_edge_ids_(bracket_edge_ids) {
 	}
 
 	NewickTree parse() {
@@ -63,6 +64,7 @@ public:
 private:
 	std::string_view input_;
 	size_t pos_;
+	bool bracket_edge_ids_;
 
 	char peek() const {
 		return pos_ < input_.size() ? input_[pos_] : '\0';
@@ -100,6 +102,35 @@ private:
 		}
 		if (depth > 0) {
 			throw std::runtime_error("Unclosed comment starting at position " + std::to_string(comment_start));
+		}
+	}
+
+	// skip_whitespace_and_comments() inside a node's own text. With bracket_edge_ids_, a
+	// comment that is only digits is a candidate edge number written [N], as pplacer, SEPP and
+	// gappa write a jplace tree; it goes into `bracket_edge_id`. A comment nested in another, or
+	// with a sign, space or point, stays a comment. Two numbers in one stretch are refused
+	// rather than one picked; create_node() drops a candidate the label or length then follows.
+	void skip_node_annotations(std::optional<int64_t> &bracket_edge_id) {
+		while (pos_ < input_.size()) {
+			char c = input_[pos_];
+			if (std::isspace(static_cast<unsigned char>(c))) {
+				++pos_;
+			} else if (c == '[') {
+				size_t body_start = pos_ + 1;
+				skip_comment();
+				auto body = input_.substr(body_start, pos_ - 1 - body_start);
+				if (bracket_edge_ids_ && !body.empty() &&
+				    std::all_of(body.begin(), body.end(), [](char d) { return d >= '0' && d <= '9'; })) {
+					if (bracket_edge_id.has_value()) {
+						throw std::runtime_error("Node has more than one [N] edge number: [" +
+						                         std::to_string(bracket_edge_id.value()) + "] and [" +
+						                         std::string(body) + "]");
+					}
+					bracket_edge_id = parse_edge_id_value(body);
+				}
+			} else {
+				break;
+			}
 		}
 	}
 
@@ -185,24 +216,36 @@ private:
 	// Parse one node's label, branch length, and edge identifier, then create it,
 	// adopting child_stack[child_start, child_stack.size()) as its children.
 	uint32_t create_node(NewickTree &tree, const std::vector<uint32_t> &child_stack, size_t child_start) {
-		skip_whitespace_and_comments();
+		// An [N] counts only where a {N} would be read: last, after the branch length, or
+		// after the label when there is no length. One earlier, before a label or a ':', where
+		// {N} is an error, stays a comment, as it was in read_newick before [N] counted.
+		std::optional<int64_t> bracket_edge_id;
+		skip_node_annotations(bracket_edge_id);
 
 		// Parse node label
+		size_t label_start = pos_;
 		std::string name = parse_label();
+		if (pos_ != label_start) {
+			bracket_edge_id.reset();
+		}
 
 		// Parse branch length (optional)
 		double branch_length = std::numeric_limits<double>::quiet_NaN();
-		skip_whitespace_and_comments();
+		skip_node_annotations(bracket_edge_id);
 		if (peek() == ':') {
+			bracket_edge_id.reset();
 			consume(); // consume ':'
 			branch_length = parse_branch_length();
 		}
 
-		// Parse edge identifier (optional, jplace format)
+		// Parse edge identifier (optional, jplace format). A {N} wins over an [N] on the same
+		// node: read_newick took {N} and ignored [N] before [N] counted.
 		std::optional<int64_t> edge_id;
-		skip_whitespace_and_comments();
+		skip_node_annotations(bracket_edge_id);
 		if (peek() == '{') {
 			edge_id = parse_edge_id();
+		} else {
+			edge_id = bracket_edge_id;
 		}
 
 		// Check for overflow before creating node
@@ -345,6 +388,21 @@ private:
 		return value;
 	}
 
+	// The integer in an edge number, {N} or [N].
+	static int64_t parse_edge_id_value(std::string_view num_str) {
+		int64_t value;
+		auto [ptr, ec] = std::from_chars(num_str.data(), num_str.data() + num_str.size(), value);
+
+		if (ec != std::errc()) {
+			throw std::runtime_error("Invalid edge identifier: '" + std::string(num_str) + "'");
+		}
+		if (ptr != num_str.data() + num_str.size()) {
+			throw std::runtime_error("Invalid edge identifier: unexpected characters in '" + std::string(num_str) +
+			                         "'");
+		}
+		return value;
+	}
+
 	int64_t parse_edge_id() {
 		if (consume() != '{') {
 			throw std::runtime_error("Expected '{' for edge identifier");
@@ -367,18 +425,7 @@ private:
 			throw std::runtime_error("Invalid edge identifier: expected integer");
 		}
 
-		std::string_view num_str = input_.substr(start, pos_ - start);
-		int64_t value;
-
-		auto [ptr, ec] = std::from_chars(num_str.data(), num_str.data() + num_str.size(), value);
-
-		if (ec != std::errc()) {
-			throw std::runtime_error("Invalid edge identifier: '" + std::string(num_str) + "'");
-		}
-		if (ptr != num_str.data() + num_str.size()) {
-			throw std::runtime_error("Invalid edge identifier: unexpected characters in '" + std::string(num_str) +
-			                         "'");
-		}
+		int64_t value = parse_edge_id_value(input_.substr(start, pos_ - start));
 
 		skip_whitespace();
 
@@ -391,8 +438,8 @@ private:
 	}
 };
 
-NewickTree NewickTree::parse(std::string_view newick) {
-	NewickParser parser(newick);
+NewickTree NewickTree::parse(std::string_view newick, bool bracket_edge_ids) {
+	NewickParser parser(newick, bracket_edge_ids);
 	return parser.parse();
 }
 

@@ -1,0 +1,101 @@
+# name: test/sql/read_newick_bracket_edges.test
+# description: read_newick and read_jplace_newick read an [N] edge number the same way (#419)
+# group: [sql]
+
+require miint
+
+# pplacer, SEPP and gappa write a jplace tree's edge numbers as [N] rather than {N}.
+# A placement names its edge by that number, so a tree read with no edge numbers joins
+# to no placement, and nothing reports why. Extracting a jplace's "tree" string to a
+# .nwk file is the obvious way to keep the tree, so read_newick has to number it as
+# read_jplace_newick does.
+
+# =============================================================================
+# The same tree string gives the same rows from both readers
+# data/newick/bracket_edges.nwk holds the "tree" of bracket_edges_with_comments.jplace:
+# ((A:0.1[0],B[a tip comment]:0.2[1]):0.3[2],(C:0.4[3],D:0.5[4]):0.6[5]):0.0[6];
+# =============================================================================
+
+query TI
+SELECT name, edge_id FROM read_newick('data/newick/bracket_edges.nwk') ORDER BY node_index;
+----
+A	0
+B	1
+(empty)	2
+C	3
+D	4
+(empty)	5
+(empty)	6
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM read_newick('data/newick/bracket_edges.nwk')
+     EXCEPT ALL
+     SELECT * FROM read_jplace_newick('data/jplace/bracket_edges_with_comments.jplace'))
+    UNION ALL
+    (SELECT * FROM read_jplace_newick('data/jplace/bracket_edges_with_comments.jplace')
+     EXCEPT ALL
+     SELECT * FROM read_newick('data/newick/bracket_edges.nwk'))
+);
+----
+0
+
+# =============================================================================
+# {N} wins over [N] on the same edge, in either order and in both readers
+# ((A:0.1[0]{5},B:0.2{6}[1]):0.3{7},C:0.4[3]):0.0[4];
+# read_newick took {N} and ignored [N] before [N] counted, and keeps doing so.
+# =============================================================================
+
+query TI
+SELECT name, edge_id FROM read_newick('data/newick/bracket_and_brace_edges.nwk') ORDER BY node_index;
+----
+A	5
+B	6
+(empty)	7
+C	3
+(empty)	4
+
+query TI
+SELECT name, edge_id FROM read_jplace_newick('data/jplace/bracket_and_brace_edges.jplace') ORDER BY node_index;
+----
+A	5
+B	6
+(empty)	7
+C	3
+(empty)	4
+
+# =============================================================================
+# A bracket inside a quoted label is part of the name, not an edge number
+# (('x[7]':0.1[0],B:0.2[1]):0.3[2],C:0.4[3]):0.0[4];
+# =============================================================================
+
+query TI
+SELECT name, edge_id FROM read_jplace_newick('data/jplace/bracket_edges_quoted_label.jplace') WHERE is_tip ORDER BY node_index;
+----
+x[7]	0
+B	1
+C	3
+
+# =============================================================================
+# Comments that are not all digits stay comments
+# =============================================================================
+
+statement ok
+COPY (SELECT '((A:0.1[&&NHX:S=x],B:0.2[note [0]]):0.3[-1],C[1.5])R;') TO '{TEST_DIR}/comments.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+query I
+SELECT count(edge_id) FROM read_newick('{TEST_DIR}/comments.nwk');
+----
+0
+
+# =============================================================================
+# Two [N] numbers on one edge: refuse rather than pick one
+# =============================================================================
+
+statement ok
+COPY (SELECT '((A:0.1[0][1],B:0.2[2]):0.3[3]);') TO '{TEST_DIR}/two_numbers.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement error
+SELECT * FROM read_newick('{TEST_DIR}/two_numbers.nwk');
+----
+more than one [N] edge number

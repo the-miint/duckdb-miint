@@ -118,7 +118,10 @@ public:
 
 	// Parse a Newick string into a tree
 	// Throws on parse errors (strict mode)
-	static NewickTree parse(std::string_view newick);
+	// bracket_edge_ids: also read an edge number written [N] where {N} goes (after the branch
+	// length, or the label when there is none), as pplacer, SEPP and gappa write a jplace tree;
+	// a {N} on the same node wins. Off, or anywhere else, [N] is a comment.
+	static NewickTree parse(std::string_view newick, bool bracket_edge_ids = false);
 
 	// Build a tree from node input data
 	// Validates:
