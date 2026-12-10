@@ -36,6 +36,7 @@ public:
 	}
 
 	NewickTree parse() {
+		size_t tree_start = pos_;
 		skip_whitespace_and_comments();
 
 		if (pos_ >= input_.size() || input_[pos_] == ';') {
@@ -50,6 +51,9 @@ public:
 			throw std::runtime_error("Cannot parse empty Newick string");
 		}
 
+		// The comments before the root are its own, as before any other node: parse_node
+		// decides on an [N] there.
+		pos_ = tree_start;
 		NewickTree tree;
 		tree.root_ = parse_node(tree);
 

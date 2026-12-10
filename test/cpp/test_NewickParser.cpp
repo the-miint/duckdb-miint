@@ -239,7 +239,7 @@ static std::optional<int64_t> EdgeOf(const miint::NewickTree &tree, std::string_
 }
 
 TEST_CASE("NewickTree parse leaves [N] a comment unless asked", "[NewickTree][parse][jplace]") {
-	// krepp's tree parsing calls parse() without the flag; its trees must read as before.
+	// krepp's tree parsing calls parse() without the flag, so [N] is a comment there.
 	auto tree = miint::NewickTree::parse("(A:0.1[0],B:0.2[1])R:0.3[2];");
 	REQUIRE_FALSE(EdgeOf(tree, "A").has_value());
 	REQUIRE_FALSE(EdgeOf(tree, "B").has_value());
@@ -328,7 +328,7 @@ TEST_CASE("NewickTree parse decides a tip's leading [N] like the rest of its tex
 }
 
 TEST_CASE("NewickTree parse Strict refuses [N] where no edge number goes", "[NewickTree][parse][jplace][error]") {
-	// read_jplace_newick: a jplace whose [N] sit before a ':' or a label would otherwise load
+	// read_jplace_newick: a jplace whose [N] sit where no edge number goes would otherwise load
 	// with no edge numbers there, and its placements would join to nothing.
 	REQUIRE_THROWS_WITH(miint::NewickTree::parse("(A[0]:0.1,B:0.2[1])R[2];", kStrict),
 	                    ContainsSubstring("Edge number [0] is before a branch length"));
@@ -338,6 +338,11 @@ TEST_CASE("NewickTree parse Strict refuses [N] where no edge number goes", "[New
 	                    ContainsSubstring("Edge number [0] is before a label"));
 	REQUIRE_THROWS_WITH(miint::NewickTree::parse("([0](A,B):0.1[1],C[2])R[3];", kStrict),
 	                    ContainsSubstring("Edge number [0] is before a '('"));
+	REQUIRE_THROWS_WITH(miint::NewickTree::parse("[0]((A:0.1[1],B:0.2[2])[3],C:0.3[4])R[5];", kStrict),
+	                    ContainsSubstring("Edge number [0] is before a '('"));
+	// A bare tip's [N] is where {N} goes, under Strict as under Read.
+	auto bare = miint::NewickTree::parse("([0],[1])R[2];", kStrict);
+	REQUIRE(bare.edge_id(bare.children(bare.root())[1]) == 1);
 	// Where {N} goes, Strict reads [N] as Read does.
 	auto tree = miint::NewickTree::parse("((A:0.1[0],B:0.2[1])[2],C:0.3[3]{9})R[4];", kStrict);
 	REQUIRE(EdgeOf(tree, "A") == 0);
