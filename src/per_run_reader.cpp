@@ -240,7 +240,12 @@ void PerRunReader::OpenHTTP() {
 			// The previous SequenceReader took (and freed) the original streams
 			// on throw; reopen R1 fresh and retry as single-end. No R2 stream
 			// will exist for the rest of this run, so drop its tap — verifying
-			// it against ENA's non-empty R2 digest would always mismatch.
+			// it against ENA's non-empty R2 digest would always mismatch. A file
+			// with no digest was reported when its tap was refused.
+			if (md5_r2_ && !md5_skip_warned_[1]) {
+				md5_skip_warned_[1] = true;
+				WarnMd5Skipped("file '" + run_.fastq_urls[1] + "' is empty; the run was read as single-end");
+			}
 			md5_r2_.reset();
 			DuckDBSeqStreamHandle s1_retry(
 			    duckdb::CreateDuckDBSeqStream(fs_, run_.fastq_urls[0], MakeMd5Tap(0, &md5_r1_)), duckdb_seq_close);
