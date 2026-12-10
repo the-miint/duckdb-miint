@@ -124,7 +124,7 @@ static constexpr auto RNA_REGEXP_TABLE = CreateRnaRegexpTable();
 static constexpr const char DNA_TYPE[] = "DNA";
 static constexpr const char RNA_TYPE[] = "RNA";
 
-// The one wording for a byte outside the molecule's alphabet; position is 1-based.
+// Throws the error for a byte outside the molecule's alphabet; position is 1-based.
 [[noreturn]] static void ThrowInvalidBase(const char *molecule, char base, idx_t position) {
 	throw InvalidInputException("Invalid %s base '%c' at position %llu", molecule, base, position);
 }
