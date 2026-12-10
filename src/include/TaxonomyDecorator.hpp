@@ -376,8 +376,9 @@ struct DecorateResult {
 	std::vector<PinInjection> pins;
 };
 
-// `row_of_node` and `pin_of_node` are InjectPins', read only when the store has pins. Throws
-// std::invalid_argument when min_count is 0.
+// `row_of_node` and `pin_of_node` are InjectPins', read only when the store has pins, and then
+// required. Throws std::invalid_argument when min_count is 0, or, before any scoring, when the store
+// has pins and either has not one entry per node.
 DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store, uint32_t min_count,
                         const std::vector<std::optional<size_t>> &row_of_node = {},
                         const std::vector<std::optional<size_t>> &pin_of_node = {});

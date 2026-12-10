@@ -3474,6 +3474,21 @@ TEST_CASE("Decorate injects pins between backfill and promotion", "[taxonomy_dec
 	      LabelTexts(PromoteCommonNames(injected.labels, c.store, index.Tree()), c.store));
 }
 
+// Each node's row and pin are optional only for a store with no pins. A caller that leaves them out
+// with pins hears so before any scoring, not as InjectPins' sizes after it.
+TEST_CASE("Decorate requires each node's row and pin when the store has pins", "[taxonomy_decorator]") {
+	Lineages rows;
+	Add(rows, {"D1", "P1"}, {3, 4, 5, 6});
+	const auto c = MakePinCase({kNoParent, 0, 0, 1, 1, 2, 2}, rows, {{3, UnderF1({"G1"})}});
+	const CladeCountIndex index(c.tree, c.store, c.row_of_node);
+	CHECK_THROWS_WITH(Decorate(index, c.store, 2),
+	                  "Decorate: a store with pins needs a row and a pin entry for each of the tree's 7 nodes, "
+	                  "not 0 and 0");
+	CHECK_THROWS_WITH(Decorate(index, c.store, 2, c.row_of_node, {}),
+	                  "Decorate: a store with pins needs a row and a pin entry for each of the tree's 7 nodes, "
+	                  "not 7 and 0");
+}
+
 // A pin binds the ranks from the domain to its deepest; the ranks below are free, so a strain the
 // tree places below a species pin does not break it.
 TEST_CASE("CheckPins holds a pin whose tip has names deeper than it", "[taxonomy_decorator]") {

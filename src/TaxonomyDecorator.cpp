@@ -877,6 +877,12 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 DecorateResult Decorate(const CladeCountIndex &index, const TaxonomyStore &store, uint32_t min_count,
                         const std::vector<std::optional<size_t>> &row_of_node,
                         const std::vector<std::optional<size_t>> &pin_of_node) {
+	const size_t n = index.Tree().size();
+	if (store.PinCount() > 0 && (row_of_node.size() != n || pin_of_node.size() != n)) {
+		throw std::invalid_argument("Decorate: a store with pins needs a row and a pin entry for each of the tree's " +
+		                            std::to_string(n) + " nodes, not " + std::to_string(row_of_node.size()) + " and " +
+		                            std::to_string(pin_of_node.size()));
+	}
 	auto assignment = AssignNames(index, min_count);
 	auto backfill = BackfillNames(assignment, store, index.Tree());
 	std::vector<PinInjection> pins;
