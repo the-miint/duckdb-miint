@@ -3234,6 +3234,55 @@ TEST_CASE("InjectPins does not inject onto a parent holding tips of other names"
 	}
 }
 
+// A pin the parent's other tips block names one of them, so that the diagnostics point at a tip:
+// the first in preorder, whatever its node or how many others block, at the shallowest rank it does
+// not agree. Unpinned tips may name different forms of the names, each holding them; only a tip
+// whose name holds none blocks.
+TEST_CASE("InjectPins names the first tip in preorder below the parent that does not agree", "[taxonomy_decorator]") {
+	// u(0) --- p(1) +-- q(2) --- t5
+	//               +-- t3
+	//               +-- t4  (pinned)
+	const std::vector<uint32_t> late {kNoParent, 0, 1, 1, 1, 2};
+	SECTION("the first in preorder, not the lowest node or the shallowest rank") {
+		const auto c = MakePinCase(late, {{5, UnderF1({"Foo", "Foo qux"})}, {3, UnderF1({"Bar", "Bar baz"})}},
+		                           {{4, UnderF1({"Foo", "Foo bar"})}});
+		CHECK(InjectionTexts(InjectInto(c, {{0, kToF1}}).pins) == Texts {"4: others 1 s 5"});
+	}
+	SECTION("at the shallowest rank it does not agree") {
+		const auto c =
+		    MakePinCase(late, {{5, UnderF1({})}, {3, UnderF1({"Bar", "Bar baz"})}}, {{4, UnderF1({"Foo", "Foo bar"})}});
+		CHECK(InjectionTexts(InjectInto(c, {{0, kToF1}}).pins) == Texts {"4: others 1 g 3"});
+	}
+	SECTION("an unpinned tip before a pinned one") {
+		const auto c = MakePinCase(late, {{5, UnderF1({"Foo", "Foo qux"})}},
+		                           {{3, UnderF1({"Foo", "Foo baz"})}, {4, UnderF1({"Foo", "Foo bar"})}});
+		CHECK(InjectionTexts(InjectInto(c, {{0, kToF1}}).pins) == Texts {"3: others 1 s 5", "4: others 1 s 5"});
+	}
+	// u(0) --- p(1) +-- t2, t3, t4, t5, t6  (t5 and t6 pinned)
+	const std::vector<uint32_t> flat {kNoParent, 0, 1, 1, 1, 1, 1};
+	const Lineages pins {{5, UnderF1({"Foo", "Foo bar"})}, {6, UnderF1({"Foo", "Foo bar"})}};
+	SECTION("after tips naming two forms of the names") {
+		const auto c = MakePinCase(flat,
+		                           {{2, UnderF1({"Foo_A", "Foo_A bar"})},
+		                            {3, UnderF1({"Foo_B", "Foo_B bar"})},
+		                            {4, UnderF1({"Foo", "Foo qux"})}},
+		                           pins);
+		const auto injection = InjectInto(c, {{0, kToF1}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: others 1 s 4", "6: others 1 s 4"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(7, {{0, kToF1}}));
+	}
+	SECTION("none, every tip naming the names or a form of them") {
+		const auto c = MakePinCase(flat,
+		                           {{2, UnderF1({"Foo_A", "Foo_A bar"})},
+		                            {3, UnderF1({"Foo_B", "Foo_B bar"})},
+		                            {4, UnderF1({"Foo", "Foo bar"})}},
+		                           pins);
+		const auto injection = InjectInto(c, {{0, kToF1}});
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 1 g", "6: held"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(7, {{0, kToF1}, {1, "g__Foo; s__Foo bar"}}));
+	}
+}
+
 // A pin InjectPins cannot place is recorded, so that the final check and the diagnostics can say
 // why.
 TEST_CASE("InjectPins records a pin on no tip, an emptied pin and a pinned root", "[taxonomy_decorator]") {
@@ -3425,5 +3474,27 @@ TEST_CASE("CheckPins reports every pin, explained or not", "[taxonomy_decorator]
 	SECTION("a pinned root") {
 		const auto c = MakePinCase({kNoParent}, {}, {{0, UnderF1({"Foo"})}});
 		CHECK(CheckTexts(RunPins(c, {}).checks) == Texts {"not held d -, not injected"});
+	}
+}
+
+// CheckPins reads one injection per pin of the store, one label per node of the tree, and an
+// emitted lineage for every pinned tip, so inputs made for another store or tree must not reach it.
+TEST_CASE("CheckPins rejects inputs for another store or tree", "[taxonomy_decorator]") {
+	const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo"})}}, {{5, UnderF1({"Foo"})}});
+	const auto run = RunPins(c, {{kU, kToF1}, {kA, "g__Foo"}});
+	REQUIRE(CheckTexts(run.checks) == Texts {"held"});
+	const auto emitted = EmitLineages(c.tree, run.corrected.labels);
+	SECTION("injections not one per pin") {
+		CHECK_THROWS_WITH(CheckPins({}, run.corrected, emitted, c.store, c.tree), "CheckPins: 0 injections for 1 pins");
+	}
+	SECTION("labels not one per node") {
+		auto corrected = run.corrected;
+		corrected.labels.pop_back();
+		CHECK_THROWS_WITH(CheckPins(run.injection.pins, corrected, emitted, c.store, c.tree),
+		                  "CheckPins: 10 labels for a tree of 11 nodes");
+	}
+	SECTION("a pinned tip with no emitted lineage") {
+		CHECK_THROWS_WITH(CheckPins(run.injection.pins, run.corrected, EmittedLineages {}, c.store, c.tree),
+		                  "CheckPins: pinned tip 5 has no emitted lineage");
 	}
 }

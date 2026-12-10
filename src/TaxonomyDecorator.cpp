@@ -603,6 +603,30 @@ std::string FormatLabel(const std::vector<LabelPart> &label) {
 	return out;
 }
 
+namespace {
+// The tips below a node at one rank, each by the name it gives there: a pinned tip by its pin, an
+// unpinned one by its row. With them InjectPins finds the first tip in preorder that does not
+// agree with a name, reading the tips again only for a name both `name` and `other_name` hold.
+struct TipsAtRank {
+	static constexpr uint32_t kNone = PinInjection::kNone;
+	// The first pinned tip, its pin's name (kMissingName for none), and the first pinned tip whose
+	// pin gives another.
+	uint32_t pinned = kNone;
+	NameId pinned_name = kMissingName;
+	uint32_t other_pinned = kNone;
+	// The first unpinned tip whose row gives a name, and that name; then the first whose row gives
+	// another, and that one.
+	uint32_t named = kNone;
+	NameId name = kMissingName;
+	uint32_t other_named = kNone;
+	NameId other_name = kMissingName;
+	// A name `name` and `other_name` both hold, once one has been asked about, and the first
+	// unpinned tip whose row's name does not hold it.
+	NameId held_by_both = kMissingName;
+	uint32_t not_holding = kNone;
+};
+} // namespace
+
 Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
                      const std::vector<std::optional<size_t>> &row_of_node,
                      const std::vector<std::optional<size_t>> &pin_of_node) {
@@ -653,17 +677,87 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 		return {row_of_node[tip] ? store.Name(*row_of_node[tip], rank) : kMissingName, false};
 	};
 	const auto node_at = PreorderNodes(tree);
-	for (uint32_t tip = 0; tip < n; tip++) {
-		if (!pin_of_node[tip] || pins[*pin_of_node[tip]].outcome == PinInjectionOutcome::kEmpty) {
-			continue;
+	// The tips below each parent a pin is checked against, by rank, read once per parent, so that a
+	// wide polytomy of pinned tips does not visit every tip below it once per pin, and let go after
+	// the parent's last pin: `pins_left` counts the informative pins on its tips not yet injected.
+	std::unordered_map<uint32_t, std::array<TipsAtRank, kRanks>> below;
+	std::unordered_map<uint32_t, uint32_t> pins_left;
+	for (const auto &record : pins) {
+		// Until its tip is reached, an informative pin on a tip reads kInjected.
+		if (record.outcome == PinInjectionOutcome::kInjected && tree.parent(record.tip) != TreeIndex::NO_PARENT) {
+			pins_left[tree.parent(record.tip)]++;
 		}
-		const size_t pin = *pin_of_node[tip];
-		auto &record = pins[pin];
-		const uint32_t parent = tree.parent(tip);
-		if (parent == TreeIndex::NO_PARENT) {
-			record.outcome = PinInjectionOutcome::kNoParent;
-			continue;
+	}
+	const auto tips_below = [&](uint32_t parent) -> std::array<TipsAtRank, kRanks> & {
+		const auto [it, added] = below.try_emplace(parent);
+		if (!added) {
+			return it->second;
 		}
+		for (uint32_t p = tree.pre(parent); p <= tree.last(parent); p++) {
+			const uint32_t v = node_at[p];
+			if (!tree.is_tip(v)) {
+				continue;
+			}
+			for (size_t r = 0; r < kRanks; r++) {
+				auto &at = it->second[r];
+				const auto [name, pinned] = named_at(v, r);
+				if (pinned && at.pinned == kNone) {
+					at.pinned = v;
+					at.pinned_name = name;
+				} else if (pinned && at.other_pinned == kNone && name != at.pinned_name) {
+					at.other_pinned = v;
+				} else if (!pinned && name != kMissingName && at.named == kNone) {
+					at.named = v;
+					at.name = name;
+				} else if (!pinned && name != kMissingName && at.other_named == kNone && name != at.name) {
+					at.other_named = v;
+					at.other_name = name;
+				}
+			}
+		}
+		return it->second;
+	};
+	// The first tip in preorder below `parent` that does not agree with `name` at `rank`: a pinned
+	// tip whose pin gives another name there, or none, or an unpinned tip whose row gives a name
+	// that does not hold it (HoldsPinnedName); kNone when every tip agrees.
+	const auto first_disagreeing = [&](uint32_t parent, TipsAtRank &at, size_t rank, NameId name) -> uint32_t {
+		const auto holds = [&](NameId given) {
+			return HoldsPinnedName(rank, store.NameText(rank, given), store.NameText(rank, name));
+		};
+		const uint32_t pinned = at.pinned != kNone && at.pinned_name != name ? at.pinned : at.other_pinned;
+		uint32_t unpinned = kNone;
+		if (at.named != kNone && !holds(at.name)) {
+			unpinned = at.named;
+		} else if (at.other_named != kNone && !holds(at.other_name)) {
+			unpinned = at.other_named;
+		} else if (at.other_named != kNone) {
+			// Both names hold `name`, so every unpinned tip before `other_named`, giving the first,
+			// does too, and the search starts there. Two names hold at most one name in common,
+			// each holding only itself and its base, so it runs once for these tips at this rank.
+			if (at.held_by_both != name) {
+				at.held_by_both = name;
+				at.not_holding = kNone;
+				for (uint32_t p = tree.pre(at.other_named); p <= tree.last(parent); p++) {
+					const uint32_t v = node_at[p];
+					if (!tree.is_tip(v)) {
+						continue;
+					}
+					const auto [given, by_pin] = named_at(v, rank);
+					if (!by_pin && given != kMissingName && !holds(given)) {
+						at.not_holding = v;
+						break;
+					}
+				}
+			}
+			unpinned = at.not_holding;
+		}
+		if (pinned == kNone || unpinned == kNone) {
+			return pinned == kNone ? unpinned : pinned;
+		}
+		return tree.pre(pinned) < tree.pre(unpinned) ? pinned : unpinned;
+	};
+	// Injects the informative pin `pin`, on `tip`, below `parent`, and records what it did.
+	const auto inject = [&](uint32_t tip, size_t pin, uint32_t parent, PinInjection &record) {
 		// The path's name at each rank, its shallowest holder's, and the ranks to the anchor.
 		std::array<uint32_t, kRanks> holder;
 		holder.fill(kNone);
@@ -691,43 +785,51 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 			}
 		}
 		if (!agrees) {
-			continue;
+			return;
 		}
 		if (below_anchor >= depth) {
 			record.outcome = PinInjectionOutcome::kAlreadyHeld;
-			continue;
+			return;
 		}
 
 		// The first other tip below the parent, in preorder, that does not name what would be put
-		// above it, and the rank.
-		const auto blocker = [&]() -> std::optional<std::pair<uint32_t, size_t>> {
-			for (uint32_t p = tree.pre(parent); p <= tree.last(parent); p++) {
-				const uint32_t other = node_at[p];
-				if (other == tip || !tree.is_tip(other)) {
-					continue;
-				}
-				for (size_t r = below_anchor; r < depth; r++) {
-					const NameId name = store.PinName(pin, r);
-					const auto [other_name, pinned] = named_at(other, r);
-					const bool agrees_at_r =
-					    pinned ? other_name == name
-					           : other_name == kMissingName ||
-					                 HoldsPinnedName(r, store.NameText(r, other_name), store.NameText(r, name));
-					if (!agrees_at_r) {
-						return std::pair {other, r};
-					}
-				}
+		// above it, and the shallowest rank it does not; the tip itself, whose pin gives the names,
+		// never is. Ranks ascend, and a tip found at a deeper rank is kept only when earlier in
+		// preorder, so the rank kept is the shallowest at which the tip kept does not agree.
+		auto &at_rank = tips_below(parent);
+		uint32_t blocker = kNone;
+		size_t blocked_at = 0;
+		for (size_t r = below_anchor; r < depth; r++) {
+			const uint32_t other = first_disagreeing(parent, at_rank[r], r, store.PinName(pin, r));
+			if (other != kNone && (blocker == kNone || tree.pre(other) < tree.pre(blocker))) {
+				blocker = other;
+				blocked_at = r;
 			}
-			return std::nullopt;
-		}();
-		if (blocker) {
-			record = {PinInjectionOutcome::kParentHoldsOtherNames, tip, parent, blocker->second, blocker->first};
-			continue;
+		}
+		if (blocker != kNone) {
+			record = {PinInjectionOutcome::kParentHoldsOtherNames, tip, parent, blocked_at, blocker};
+			return;
 		}
 		for (size_t r = below_anchor; r < depth; r++) {
 			labels[parent].push_back({r, store.PinName(pin, r)});
 		}
 		record = {PinInjectionOutcome::kInjected, tip, parent, below_anchor, kNone};
+	};
+	for (uint32_t tip = 0; tip < n; tip++) {
+		if (!pin_of_node[tip] || pins[*pin_of_node[tip]].outcome == PinInjectionOutcome::kEmpty) {
+			continue;
+		}
+		auto &record = pins[*pin_of_node[tip]];
+		const uint32_t parent = tree.parent(tip);
+		if (parent == TreeIndex::NO_PARENT) {
+			record.outcome = PinInjectionOutcome::kNoParent;
+			continue;
+		}
+		inject(tip, *pin_of_node[tip], parent, record);
+		if (--pins_left[parent] == 0) {
+			pins_left.erase(parent);
+			below.erase(parent);
+		}
 	}
 	return {std::move(labels), std::move(pins)};
 }
