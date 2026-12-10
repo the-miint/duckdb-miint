@@ -1,6 +1,6 @@
 ### Decoration diagnostics
 
-<!-- manual:url /phylogeny/#decoration-diagnostics -->
+<!-- manual:url /taxonomy/#decoration-diagnostics -->
 <!-- manual:description -->
 What decorating a tree with a taxonomy passed over or changed, one row per event: lineages cut, ids on one side only, names placed nowhere, labels removed, names renamed.
 
@@ -51,4 +51,4 @@ WHERE kind = 'name_recovered';
 SELECT feature_id FROM tree_decorate_diagnostics('backbone', 'taxonomy') WHERE kind = 'tip_without_taxonomy';
 ```
 
-**Error conditions:** As [`tree_decorate`](#decorate-with-a-taxonomy)'s. A taxonomy with problems is an error here too: [`taxonomy_violations`](insdc_ncbi.md#check-a-taxonomy-taxonomy_violations) returns them as rows.
+**Error conditions:** As [`tree_decorate`](#decorate-with-a-taxonomy)'s. A taxonomy with problems is an error here too: [`taxonomy_violations`](#check-a-taxonomy-taxonomy_violations) returns them as rows.

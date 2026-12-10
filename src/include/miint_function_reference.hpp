@@ -115,7 +115,7 @@ inline duckdb::FunctionDescription tree_decorate() {
 	duckdb::FunctionDescription doc;
 	doc.description = "Label a tree's internal nodes with the taxonomy names of the tips below them, as tax2tree's decorate does, and return the tree. Full documentation: ";
 	doc.description += documentation_root;
-	doc.description += "/phylogeny/#decorate-with-a-taxonomy";
+	doc.description += "/taxonomy/#decorate-with-a-taxonomy";
 	doc.examples = {
 	    "CREATE TABLE backbone AS SELECT * FROM read_newick('backbone.nwk');\nCREATE TABLE taxonomy AS\nSELECT column0 AS feature_id, unnest(parse_lineage(column1))\nFROM read_csv('taxonomy.tsv', delim = '\\t', header = false);\nSELECT node_index, label FROM tree_decorate('backbone', 'taxonomy') WHERE label IS NOT NULL;"
 	};
@@ -126,7 +126,7 @@ inline duckdb::FunctionDescription tree_decorate_diagnostics() {
 	duckdb::FunctionDescription doc;
 	doc.description = "What decorating a tree with a taxonomy passed over or changed, one row per event: lineages cut, ids on one side only, names placed nowhere, labels removed, names renamed. Full documentation: ";
 	doc.description += documentation_root;
-	doc.description += "/phylogeny/#decoration-diagnostics";
+	doc.description += "/taxonomy/#decoration-diagnostics";
 	doc.examples = {
 	    "SELECT kind, count(*) FROM tree_decorate_diagnostics('backbone', 'taxonomy') GROUP BY kind;"
 	};
@@ -137,7 +137,7 @@ inline duckdb::FunctionDescription tree_decorate_scores() {
 	duckdb::FunctionDescription doc;
 	doc.description = "The node each taxonomy name was placed on when decorating a tree, with its F-measure and the counts behind it. Full documentation: ";
 	doc.description += documentation_root;
-	doc.description += "/phylogeny/#decoration-scores";
+	doc.description += "/taxonomy/#decoration-scores";
 	doc.examples = {
 	    "SELECT rank, name, node_index, f1 FROM tree_decorate_scores('backbone', 'taxonomy') WHERE f1 < 0.9;"
 	};
@@ -159,7 +159,7 @@ inline duckdb::FunctionDescription tree_lineages() {
 	duckdb::FunctionDescription doc;
 	doc.description = "Each tip's lineage, in the shared lineage schema's eight rank columns, read from the taxonomy labels on the internal nodes above it. Full documentation: ";
 	doc.description += documentation_root;
-	doc.description += "/phylogeny/#lineages-from-a-labeled-tree";
+	doc.description += "/taxonomy/#lineages-from-a-labeled-tree";
 	doc.examples = {
 	    "CREATE TABLE decorated AS SELECT * FROM tree_decorate('backbone', 'taxonomy');\nSELECT * FROM tree_lineages('decorated');"
 	};

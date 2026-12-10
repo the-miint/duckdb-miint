@@ -1,6 +1,6 @@
 ### Decoration scores
 
-<!-- manual:url /phylogeny/#decoration-scores -->
+<!-- manual:url /taxonomy/#decoration-scores -->
 <!-- manual:description -->
 The node each taxonomy name was placed on when decorating a tree, with its F-measure and the counts behind it.
 
