@@ -1,5 +1,6 @@
 #pragma once
 #include "MzXMLReader.hpp"
+#include "mass_spec_scan.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/types.hpp"
@@ -81,33 +82,8 @@ public:
 		};
 	};
 
-	struct GlobalState : public GlobalTableFunctionState {
-		mutex lock;
-		std::vector<std::unique_ptr<miint::MzXMLReader>> readers;
-		std::vector<std::string> filepaths;
-		size_t next_file_idx;
-
-		idx_t MaxThreads() const override {
-			return std::min<idx_t>(filepaths.size(), 8);
-		}
-
-		FileSystem &fs;
-
-		GlobalState(const std::vector<std::string> &paths, FileSystem &fs)
-		    : readers(paths.size()), filepaths(paths), next_file_idx(0), fs(fs) {
-		}
-	};
-
-	struct LocalState : public LocalTableFunctionState {
-		size_t current_file_idx;
-		bool has_file;
-
-		LocalState() : current_file_idx(0), has_file(false) {
-		}
-	};
-
-	static unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &input,
-	                                     vector<LogicalType> &return_types, vector<Identifier> &names);
+	using GlobalState = MassSpecGlobalState<miint::MzXMLReader>;
+	using LocalState = MassSpecLocalState;
 
 	static unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFunctionInitInput &input);
 

@@ -2,6 +2,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include "temp_file_test_helpers.hpp"
+#include <string>
+#include <vector>
 
 using miint::MzMLReader;
 
@@ -381,4 +384,147 @@ TEST_CASE("MzMLReader reads all 3 spectra from basic file", "[mzml][reader]") {
 	MzMLReader reader(DATA_DIR + "basic_3spectra.mzML");
 	auto batch = reader.read_spectra(100);
 	CHECK(batch.size() == 3);
+}
+
+// ===== The byte cap bounds the parse ahead =====
+
+// The byte cap bounds what the reader holds, not only what it returns: it parses ahead only until the next record would
+// pass the cap, not on toward n records. Each record here holds 48 bytes of arrays (3 points, 16 bytes each) and the
+// cap is 48, so the first call has its batch, one record, once it has the second; the file turns malformed past two
+// parse steps (XML_PARSE_STEP_BYTES), which the reader reaches only if it parses on. Later calls do reach it, which
+// shows the file is malformed there.
+namespace {
+
+// An uncompressed 64-bit binaryDataArray of the values `b64` encodes.
+std::string BinaryArray(const std::string &accession, const std::string &name, const std::string &b64) {
+	return "<binaryDataArray encodedLength=\"" + std::to_string(b64.size()) +
+	       "\"><cvParam cvRef=\"MS\" accession=\"MS:1000576\" name=\"no "
+	       "compression\"/>"
+	       "<cvParam cvRef=\"MS\" accession=\"MS:1000523\" name=\"64-bit float\"/><cvParam cvRef=\"MS\" accession=\"" +
+	       accession + "\" name=\"" + name + "\"/><binary>" + b64 + "</binary></binaryDataArray>\n";
+}
+
+const std::string VALUES_100_200_300 = "AAAAAAAAWUAAAAAAAABpQAAAAAAAwHJA";
+const std::string VALUES_1000_5000_2000 = "AAAAAABAj0AAAAAAAIizQAAAAAAAQJ9A";
+const std::string MZML_HEAD =
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<mzML xmlns=\"http://psi.hupo.org/ms/mzml\">\n<run id=\"run\">\n";
+constexpr int CAP_RECORDS = 400;
+constexpr uint64_t CAP_BYTES = 48;
+
+} // namespace
+
+TEST_CASE("MzMLReader parses spectra ahead only until the byte cap closes the batch", "[mzml][reader]") {
+	std::string xml = MZML_HEAD + "<spectrumList count=\"" + std::to_string(CAP_RECORDS + 1) + "\">\n";
+	for (int i = 0; i < CAP_RECORDS; i++) {
+		xml += "<spectrum index=\"" + std::to_string(i) + "\" id=\"scan=" + std::to_string(i + 1) +
+		       "\" defaultArrayLength=\"3\">\n<cvParam cvRef=\"MS\" accession=\"MS:1000511\" name=\"ms level\" "
+		       "value=\"1\"/>\n<binaryDataArrayList count=\"2\">\n" +
+		       BinaryArray("MS:1000514", "m/z array", VALUES_100_200_300) +
+		       BinaryArray("MS:1000515", "intensity array", VALUES_1000_5000_2000) +
+		       "</binaryDataArrayList>\n</spectrum>\n";
+	}
+	REQUIRE(xml.size() > 2 * miint::XML_PARSE_STEP_BYTES);
+	const miint_test::TempFile file(
+	    xml + "<spectrum index=\"400\" id=\"bad\"></spectrumx>\n</spectrumList>\n</run>\n</mzML>\n",
+	    "miint_mzml_parse_ahead", ".mzML");
+
+	MzMLReader reader(file.path);
+	miint::MzMLSpectrumBatch first;
+	REQUIRE_NOTHROW(first = reader.read_spectra(2048, CAP_BYTES));
+	REQUIRE(first.size() == 1);
+	CHECK_THROWS_WITH(
+	    [&] {
+		    while (!reader.read_spectra(2048, CAP_BYTES).empty()) {
+		    }
+	    }(),
+	    Catch::Matchers::ContainsSubstring("parse error"));
+}
+
+TEST_CASE("MzMLReader parses chromatograms ahead only until the byte cap closes the batch", "[mzml][reader]") {
+	std::string xml = MZML_HEAD + "<chromatogramList count=\"" + std::to_string(CAP_RECORDS + 1) + "\">\n";
+	for (int i = 0; i < CAP_RECORDS; i++) {
+		xml += "<chromatogram index=\"" + std::to_string(i) + "\" id=\"c" + std::to_string(i) +
+		       "\" defaultArrayLength=\"3\">\n<binaryDataArrayList count=\"2\">\n" +
+		       BinaryArray("MS:1000595", "time array", VALUES_100_200_300) +
+		       BinaryArray("MS:1000515", "intensity array", VALUES_1000_5000_2000) +
+		       "</binaryDataArrayList>\n</chromatogram>\n";
+	}
+	REQUIRE(xml.size() > 2 * miint::XML_PARSE_STEP_BYTES);
+	const miint_test::TempFile file(
+	    xml + "<chromatogram index=\"400\" id=\"bad\"></chromatogramx>\n</chromatogramList>\n</run>\n</mzML>\n",
+	    "miint_mzml_parse_ahead", ".mzML");
+
+	MzMLReader reader(file.path);
+	miint::MzMLChromatogramBatch first;
+	REQUIRE_NOTHROW(first = reader.read_chromatograms(2048, CAP_BYTES));
+	REQUIRE(first.size() == 1);
+	CHECK_THROWS_WITH(
+	    [&] {
+		    while (!reader.read_chromatograms(2048, CAP_BYTES).empty()) {
+		    }
+	    }(),
+	    Catch::Matchers::ContainsSubstring("parse error"));
+}
+
+// ===== Chromatograms after spectra =====
+
+// read_chromatograms skips the spectra first, dropping them after each parse step that completes one. Spectra that span
+// many steps, the last longer than a step on its own, must cost no chromatogram after them, and the skip must end.
+TEST_CASE("MzMLReader reads every chromatogram after spectra that span many parse steps", "[mzml][reader]") {
+	const int spectra = 40;
+	const int peaks_last = 12000; // 3 values per base64 unit; its two arrays take 256,000 characters
+	const int peaks_other = 900;
+	std::string xml = MZML_HEAD + "<spectrumList count=\"" + std::to_string(spectra) + "\">\n";
+	for (int i = 0; i < spectra; i++) {
+		const int peaks = i == spectra - 1 ? peaks_last : peaks_other;
+		std::string mz, intensity;
+		for (int unit = 0; unit < peaks / 3; unit++) {
+			mz += VALUES_100_200_300;
+			intensity += VALUES_1000_5000_2000;
+		}
+		xml += "<spectrum index=\"" + std::to_string(i) + "\" id=\"scan=" + std::to_string(i + 1) +
+		       "\" defaultArrayLength=\"" + std::to_string(peaks) +
+		       "\">\n<cvParam cvRef=\"MS\" accession=\"MS:1000511\" name=\"ms level\" value=\"1\"/>\n"
+		       "<binaryDataArrayList count=\"2\">\n" +
+		       BinaryArray("MS:1000514", "m/z array", mz) + BinaryArray("MS:1000515", "intensity array", intensity) +
+		       "</binaryDataArrayList>\n</spectrum>\n";
+	}
+	REQUIRE(xml.size() > 8 * miint::XML_PARSE_STEP_BYTES);
+	xml += "</spectrumList>\n<chromatogramList count=\"3\">\n";
+	for (int i = 0; i < 3; i++) {
+		xml += "<chromatogram index=\"" + std::to_string(i) + "\" id=\"c" + std::to_string(i) +
+		       "\" defaultArrayLength=\"3\">\n<binaryDataArrayList count=\"2\">\n" +
+		       BinaryArray("MS:1000595", "time array", VALUES_100_200_300) +
+		       BinaryArray("MS:1000515", "intensity array", VALUES_1000_5000_2000) +
+		       "</binaryDataArrayList>\n</chromatogram>\n";
+	}
+	const miint_test::TempFile file(xml + "</chromatogramList>\n</run>\n</mzML>\n",
+	                                "miint_mzml_spectra_then_chromatograms", ".mzML");
+
+	MzMLReader reader(file.path);
+	auto batch = reader.read_chromatograms(2048);
+	REQUIRE(batch.size() == 3);
+	for (size_t i = 0; i < 3; i++) {
+		CHECK(batch.chromatogram_index[i] == static_cast<int32_t>(i));
+		CHECK(batch.chromatogram_id[i] == "c" + std::to_string(i));
+		CHECK(batch.time_array[i] == std::vector<double> {100.0, 200.0, 300.0});
+		CHECK(batch.intensity_array[i] == std::vector<double> {1000.0, 5000.0, 2000.0});
+	}
+	CHECK(reader.read_chromatograms(2048).empty());
+
+	// The spectra the skip dropped are in the file: a reader of their own returns every one.
+	MzMLReader spectra_reader(file.path);
+	size_t count = 0, peaks = 0;
+	while (true) {
+		auto spectra_batch = spectra_reader.read_spectra(2048);
+		if (spectra_batch.empty()) {
+			break;
+		}
+		count += spectra_batch.size();
+		for (const auto &mz : spectra_batch.mz_array) {
+			peaks += mz.size();
+		}
+	}
+	CHECK(count == spectra);
+	CHECK(peaks == (spectra - 1) * peaks_other + peaks_last);
 }

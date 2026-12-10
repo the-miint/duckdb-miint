@@ -17,13 +17,7 @@ unique_ptr<FunctionData> BindLineScan(ClientContext &context, TableFunctionBindI
 	const std::string function_name = input.table_function.GetName().GetIdentifierName();
 	data->function_name = function_name;
 
-	data->file_paths = ExpandPathArgument(fs, context, input.inputs[0], function_name).paths;
-	for (const auto &path : data->file_paths) {
-		if (IsStdinPath(path)) {
-			throw InvalidInputException(function_name + ": stdin is not supported");
-		}
-	}
-	RequireLocalFilesExist(fs, data->file_paths);
+	data->file_paths = ExpandFilePathsNoStdin(fs, context, input.inputs[0], function_name);
 	ScanBatchIndex::KeepForSeveralFiles(input.table_function, data->file_paths.size());
 	data->include_filepath = ParseIncludeFilepathParameter(input.named_parameters);
 	if (data->include_filepath) {

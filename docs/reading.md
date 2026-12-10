@@ -994,6 +994,10 @@ FROM read_mzml('sample.mzML') s;
 SELECT * FROM read_mzml('data/mzml/*.mzML', include_filepath=true);
 ```
 
+**Parallel reads and memory:**
+
+`read_mzml`, `read_mzxml` and `read_mzml_chromatograms` read files in parallel, one thread per file, up to DuckDB's `threads` setting. A glob's matches are sorted alphabetically. Rows come out in groups of up to 2,048 records (spectra or chromatograms). A group also closes early at 64 MiB of decoded arrays, counting 16 bytes for each peak (an m/z and an intensity as `DOUBLE`) or chromatogram point (a time and an intensity): a record whose arrays would take the group past 64 MiB waits for the next group, so only a group of one record passes the cap. This keeps profile-mode spectra, with many peaks each, from being held 2,048 at a time. Under the default `preserve_insertion_order`, rows come out file by file, in the order the files are given, and each file's records in `spectrum_index` (or `chromatogram_index`) order. The memory it costs to keep that order while reading several files is as for `read_fastx` ([Memory and parallel reads](#memory-and-parallel-reads)), with this fixed cap in place of `max_batch_bytes`.
+
 **mzML Notes:**
 
 - Stdin is not supported (mzML requires file seeking)
@@ -1004,7 +1008,7 @@ SELECT * FROM read_mzml('data/mzml/*.mzML', include_filepath=true);
 **mzXML Notes:**
 
 - Handles big-endian interleaved binary data (mzXML spec)
-- Supports nested `<scan>` elements (child scans emitted before parents)
+- Supports nested `<scan>` elements (child scans emitted before parents). A nested scan's `ms1_scan_index` is the `spectrum_index` of the MS1 scan it is nested in. That index is known only once the MS1 scan closes, so the reader holds an MS1 scan's nested scans in memory until then, beyond the 64 MiB cap if need be. Usually that is one acquisition cycle; a file that nests every scan under one MS1 scan is held whole.
 - `scan_number` always populated from the `<scan num>` attribute
 - Supports zlib compression, 32-bit and 64-bit precision
 

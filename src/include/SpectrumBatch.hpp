@@ -65,4 +65,37 @@ struct SpectrumBatch {
 // Backward compatibility
 using MzMLSpectrumBatch = SpectrumBatch;
 
+// The input the mzML and mzXML readers hand expat at a time. A read checks whether its batch is complete after each
+// step, so its parse ahead stops at the end of the step in which the batch became complete.
+constexpr size_t XML_PARSE_STEP_BYTES = 64 * 1024;
+
+// The bytes a spectrum's or chromatogram's two arrays hold as DOUBLE: 16 a peak (m/z, intensity) or point (time,
+// intensity). A batch's byte cap counts these.
+inline uint64_t ArrayBytes(const std::vector<double> &a, const std::vector<double> &b) {
+	return sizeof(double) * (a.size() + b.size());
+}
+
+// How many of the first `available` records of `queue` the next batch takes: up to `n`, stopping before the record
+// whose arrays (`record_bytes`) would take the batch past `max_bytes`, which only a batch's first record may pass.
+// `complete` is set when no record parsed later could join the batch: it holds `n` records, it stopped before one, or
+// its first passes the cap. Until then, a reader parses on if its file has more. `available` must not exceed
+// queue.size().
+template <class Queue, class RecordBytes>
+size_t RecordsForBatch(const Queue &queue, size_t available, size_t n, uint64_t max_bytes, RecordBytes record_bytes,
+                       bool &complete) {
+	size_t count = 0;
+	uint64_t bytes = 0;
+	while (count < available && count < n) {
+		uint64_t next = record_bytes(queue[count]);
+		if (count > 0 && bytes + next > max_bytes) {
+			complete = true;
+			return count;
+		}
+		bytes += next;
+		count++;
+	}
+	complete = count == n || bytes > max_bytes;
+	return count;
+}
+
 } // namespace miint
