@@ -139,6 +139,7 @@ set(LOADABLE_EXTENSION_NAME ${TARGET_NAME}_loadable_extension)
 project(${TARGET_NAME})
 
 include(ExternalProject)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/function_reference.cmake)
 
 foreach(dep htslib minimap2 wfa2 rust_glue)
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/deps/${dep}.cmake)
@@ -299,6 +300,7 @@ list(
   src/file_suffix_scan.cpp
   src/formula_function.cpp
   src/formula_parser.cpp
+  src/function_reference.cpp
   src/gfa_parser.cpp
   src/gtdb_label.cpp
   src/GtdbFiles.cpp
@@ -757,7 +759,8 @@ if(BUILD_UNITTESTS)
     test/cpp/test_ReadAlignmentsBatchIndex.cpp
     test/cpp/test_LineScanBatchIndex.cpp
     test/cpp/test_ReadSraHttpStatus.cpp
-    test/cpp/test_LocalOutput.cpp)
+    test/cpp/test_LocalOutput.cpp
+    test/cpp/test_function_reference_coverage.cpp)
   # They include SequenceReader.hpp, hfile_duckdb.hpp, remote_file_helper.hpp or
   # duckdb_seq_stream.hpp (through line_file_scan.hpp), whose declarations
   # depend on MIINT_STATIC_BUILD: compiled as the miint they link was, or the

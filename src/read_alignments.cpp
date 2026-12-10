@@ -11,7 +11,7 @@
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
-#include "miint_function_reference.hpp"
+#include "function_reference.hpp"
 #include "miint_named_parameter.hpp"
 
 namespace duckdb {
@@ -290,13 +290,16 @@ TableFunction ReadAlignmentsTableFunction::GetFunction() {
 void ReadAlignmentsTableFunction::Register(ExtensionLoader &loader) {
 	CreateTableFunctionInfo info(GetFunction());
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	info.descriptions.push_back(::miint::reference::read_alignments());
+	::miint::reference::Describe(info);
 	loader.RegisterFunction(std::move(info));
 
-	// Register backward compatibility alias: the same function under its older name
+	// Register backward compatibility alias: the same function under its older name, documented by the same fragment
 	auto read_sam_alias = GetFunction();
 	read_sam_alias.name = "read_sam";
-	loader.RegisterFunction(read_sam_alias);
+	CreateTableFunctionInfo alias_info(std::move(read_sam_alias));
+	alias_info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	::miint::reference::Describe(alias_info);
+	loader.RegisterFunction(std::move(alias_info));
 }
 
 }; // namespace duckdb

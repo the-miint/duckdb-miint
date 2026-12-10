@@ -1,7 +1,7 @@
 #include "insdc_accession_kind.hpp"
 
 #include "ena_parser.hpp"
-#include "miint_function_reference.hpp"
+#include "function_reference.hpp"
 
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
@@ -34,7 +34,7 @@ void INSDCAccessionKindFunction::Register(ExtensionLoader &loader) {
 	ScalarFunction fn("insdc_accession_kind", {FunctionParameter(Identifier("accession"), LogicalType::VARCHAR)},
 	                  LogicalType::VARCHAR, ENAAccessionKindExecute);
 	CreateScalarFunctionInfo info(fn);
-	info.descriptions.push_back(::miint::reference::insdc_accession_kind());
+	::miint::reference::Describe(info);
 	loader.RegisterFunction(std::move(info));
 }
 

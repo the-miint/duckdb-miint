@@ -2,7 +2,7 @@
 
 #include "TaxonomyDecorator.hpp"
 #include "catalog_utils.hpp"
-#include "miint_function_reference.hpp"
+#include "function_reference.hpp"
 #include "miint_named_parameter.hpp"
 #include "tree_function_utils.hpp"
 #include "tree_table_reader.hpp"
@@ -117,7 +117,7 @@ void TreePromoteToMultifurcationTableFunction::Register(ExtensionLoader &loader)
 	AddNamedParameter(tf, "ignore_missing", LogicalType::BOOLEAN);
 	CreateTableFunctionInfo info(tf);
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	info.descriptions.push_back(::miint::reference::tree_promote_to_multifurcation());
+	::miint::reference::Describe(info);
 	loader.RegisterFunction(std::move(info));
 }
 

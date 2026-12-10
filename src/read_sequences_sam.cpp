@@ -12,7 +12,7 @@
 #include <read_sequences_sam.hpp>
 #include <cstring>
 #include <stdexcept>
-#include "miint_function_reference.hpp"
+#include "function_reference.hpp"
 #include "miint_named_parameter.hpp"
 
 namespace duckdb {
@@ -237,7 +237,7 @@ TableFunction ReadSequencesSamTableFunction::GetFunction() {
 void ReadSequencesSamTableFunction::Register(ExtensionLoader &loader) {
 	CreateTableFunctionInfo info(GetFunction());
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	info.descriptions.push_back(::miint::reference::read_sequences_sam());
+	::miint::reference::Describe(info);
 	loader.RegisterFunction(std::move(info));
 }
 } // namespace duckdb

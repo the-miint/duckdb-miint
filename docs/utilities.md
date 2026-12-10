@@ -185,11 +185,14 @@ FROM (SELECT UNNEST(sequence_split('ACGTACGTAC', 4)) AS c);
 
 **Note:** `chunk_data` is `VARCHAR`. Chunking is by byte width, which is byte-exact for ASCII sequence data; splitting arbitrary multi-byte UTF-8 text at a byte boundary can produce invalid-UTF-8 chunks.
 
+<!-- BEGIN REFERENCE: mask_dust -->
 ## Low-complexity masking
 
 `mask_dust(sequence, [hardmask=false])`
 
-DUST low-complexity masking, powered by the [vsearch](https://github.com/torognes/vsearch) library (Rognes et al. 2016, PeerJ 4:e2584). Identifies low-complexity regions (e.g., homopolymers, dinucleotide repeats) and masks them.
+Mask low-complexity regions of a DNA sequence, such as homopolymers and dinucleotide repeats, with DUST.
+
+Masking is powered by the [vsearch](https://github.com/torognes/vsearch) library (Rognes et al. 2016, PeerJ 4:e2584).
 
 ```sql
 -- Soft-mask (lowercase low-complexity regions)
@@ -220,6 +223,7 @@ SELECT mask_dust('AAAAAAAAAAAACCCCCCCC', true);
 SELECT read_id, mask_dust(sequence1) AS masked_seq
 FROM read_fastx('sequences.fasta');
 ```
+<!-- END REFERENCE: mask_dust -->
 
 ## Merging paired-end reads
 
