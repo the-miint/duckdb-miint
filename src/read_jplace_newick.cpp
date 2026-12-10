@@ -3,6 +3,7 @@
 #include "table_function_common.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/vector_size.hpp"
+#include "utf8proc_wrapper.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 
 #include "miint_named_parameter.hpp"
@@ -23,6 +24,10 @@ public:
 	}
 
 	std::string TopLevelTree() {
+		// A UTF-8 byte-order mark is read past, as read_json reads past it.
+		if (s.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+			pos = 3;
+		}
 		SkipWs();
 		if (pos >= s.size() || s[pos] != '{') {
 			Malformed("expected a JSON object");
@@ -156,12 +161,18 @@ private:
 	// A string at pos, decoded into *out, or only checked when out is null.
 	void ReadString(std::string *out) {
 		Expect('"');
+		const size_t start = pos;
 		while (true) {
 			if (pos >= s.size()) {
 				Malformed("unexpected end of data in a string");
 			}
 			const auto c = static_cast<unsigned char>(s[pos]);
 			if (c == '"') {
+				// Escapes are ASCII, so the raw bytes are UTF-8 exactly when the decoded text is.
+				if (!Utf8Proc::IsValid(s.data() + start, pos - start)) {
+					pos = start;
+					Malformed("invalid UTF-8 in a string");
+				}
 				pos++;
 				return;
 			}

@@ -50,6 +50,24 @@ SELECT name FROM read_jplace_newick('data/jplace/escaped_names.jplace') WHERE is
 c/d🧬
 Ésp
 
+# A UTF-8 byte-order mark before the object is read past, as read_json reads past it
+query T
+SELECT name FROM read_jplace_newick('data/jplace/bom.jplace') WHERE is_tip ORDER BY name;
+----
+a
+b
+
+# A string that is not UTF-8 is malformed JSON, in the tree or anywhere else
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/invalid_utf8.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*invalid_utf8\.jplace': malformed JSON at byte \d+: invalid UTF-8 in a string.*
+
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/invalid_utf8_elsewhere.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*invalid_utf8_elsewhere\.jplace': malformed JSON at byte \d+: invalid UTF-8 in a string.*
+
 # Two top-level trees: neither is the file's tree
 statement error
 SELECT * FROM read_jplace_newick('data/jplace/duplicate_tree.jplace');
