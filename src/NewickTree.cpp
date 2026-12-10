@@ -2,6 +2,7 @@
 #include "quote_names.hpp"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cerrno>
 #include <charconv>
 #include <cmath>
@@ -126,7 +127,8 @@ private:
 				skip_comment();
 				auto body = input_.substr(body_start, pos_ - 1 - body_start);
 				if (bracket_edge_ids_ != NewickTree::BracketEdgeIds::Comment && !body.empty() &&
-				    std::all_of(body.begin(), body.end(), [](char d) { return d >= '0' && d <= '9'; })) {
+				    std::all_of(body.begin(), body.end(),
+				                [](char d) { return std::isdigit(static_cast<unsigned char>(d)) != 0; })) {
 					if (found.count == 0) {
 						found.first = body;
 					}
@@ -139,9 +141,8 @@ private:
 		}
 	}
 
-	// Numbers followed by a label or a ':' are where {N} is an error: comments, as read_newick
-	// always read them, or under Strict an error, as read_jplace_newick refused them when it
-	// rewrote [N] to {N} in place.
+	// Numbers followed by a '(', a label or a ':' are where no edge number goes: comments, or
+	// under Strict an error.
 	void drop_bracket_numbers(BracketNumbers &found, const char *before) {
 		if (found.count > 0 && bracket_edge_ids_ == NewickTree::BracketEdgeIds::Strict) {
 			throw std::runtime_error("Edge number [" + std::string(found.first) + "] is " + before +
@@ -181,15 +182,20 @@ private:
 		// Where the children of the node currently being created begin in child_stack.
 		size_t child_start = 0;
 
+		// The [N] seen before a tip's label, handed to create_node() with the tip.
+		BracketNumbers leading;
+
 		enum class Step { BeginNode, CreateNode, NodeComplete };
 		Step step = Step::BeginNode;
 
 		while (true) {
 			switch (step) {
 			case Step::BeginNode:
-				// Descend through every '(' that opens another level of nesting.
-				skip_whitespace_and_comments();
+				// Descend through every '(' that opens another level of nesting. The comments
+				// before a tip's label are the tip's own, so create_node() decides on them.
+				skip_node_annotations(leading);
 				if (peek() == '(') {
+					drop_bracket_numbers(leading, "before a '('");
 					consume(); // consume '('
 					level_starts.push_back(child_stack.size());
 					break; // stay in BeginNode: parse this level's first child
@@ -199,7 +205,8 @@ private:
 				break;
 
 			case Step::CreateNode:
-				completed = create_node(tree, child_stack, child_start);
+				completed = create_node(tree, child_stack, child_start, leading);
+				leading = BracketNumbers();
 				child_stack.resize(child_start); // children consumed
 				step = Step::NodeComplete;
 				break;
@@ -232,11 +239,12 @@ private:
 
 	// Parse one node's label, branch length, and edge identifier, then create it,
 	// adopting child_stack[child_start, child_stack.size()) as its children.
-	uint32_t create_node(NewickTree &tree, const std::vector<uint32_t> &child_stack, size_t child_start) {
+	// `bracket_numbers` holds the [N] already seen in front of a tip; an internal node's text
+	// starts after its ')', so it has none.
+	uint32_t create_node(NewickTree &tree, const std::vector<uint32_t> &child_stack, size_t child_start,
+	                     BracketNumbers bracket_numbers) {
 		// An [N] counts only where a {N} would be read: last, after the branch length, or
-		// after the label when there is no length. For an internal node the first stretch is
-		// the one after its ')'; a tip's leading comments were skipped before its label.
-		BracketNumbers bracket_numbers;
+		// after the label when there is no length.
 		skip_node_annotations(bracket_numbers);
 
 		// Parse node label
@@ -256,8 +264,7 @@ private:
 		}
 
 		// Parse edge identifier (optional, jplace format). A {N} wins over any [N] on the same
-		// node: read_newick took {N} and ignored [N] before [N] counted. Two [N] alone are
-		// refused rather than one picked.
+		// node. Two [N] alone are refused rather than one picked.
 		std::optional<int64_t> edge_id;
 		skip_node_annotations(bracket_numbers);
 		if (peek() == '{') {

@@ -1169,7 +1169,7 @@ For `read_jplace_newick`, the output schema is consistent with `read_newick`:
 - `node_index` (BIGINT): 0-based index of node in tree, in the same postorder numbering as `read_newick` (see [Newick](#newick), "Node numbering")
 - `name` (VARCHAR): Node label (empty string for unlabeled internal nodes)
 - `branch_length` (DOUBLE, nullable): Branch length
-- `edge_id` (BIGINT, nullable): Edge identifier from `{n}` syntax, or `[n]` as pplacer, SEPP and gappa write it, read as `read_newick` reads it ([Newick](#newick), "Edge numbers written `[N]`")
+- `edge_id` (BIGINT, nullable): Edge identifier from `{n}` syntax, or `[n]`, read as `read_newick` reads it ([Newick](#newick), "Edge numbers written `[N]`")
 - `parent_index` (BIGINT, nullable): Parent node's node_index (NULL for root)
 - `is_tip` (BOOLEAN): Whether node is a tip/leaf
 - `filepath` (VARCHAR, optional): File path when include_filepath=true
@@ -1314,18 +1314,19 @@ SELECT * FROM 'tree.nwk';
 - Returns exactly one row per node in the tree
 - Root node has `parent_index = NULL`
 
-**Edge numbers written `[N]`:** pplacer, SEPP and gappa number a jplace tree's edges `[N]` rather than `{N}`, so
-`read_newick` reads both, as [`read_jplace_newick`](#jplace) does. A jplace's tree saved to a `.nwk` file then
+**Edge numbers written `[N]`:** some jplace files number a tree's edges `[N]` rather than `{N}`, so `read_newick`
+reads both, as [`read_jplace_newick`](#jplace) does. A jplace's tree saved to a `.nwk` file then
 reads with the edge numbers its placements name.
 
 - A comment that is only digits is the edge number where a `{N}` would be: after the branch length, or after the
-  label when there is no length. `((A:0.1[0],B:0.2[1]):0.3[2]);` gives A 0, B 1 and their parent 2.
+  label when there is no length. `((A:0.1[0],B:0.2[1]):0.3[2]);` gives A 0, B 1 and their parent 2, and
+  `([0],[1]);` numbers its two unlabelled tips 0 and 1.
 - A `{N}` on the same node wins over any `[N]` there, in either order; the `[N]` are then comments.
-- Two such numbers in that place, with no `{N}`, are an error.
+- Two such numbers in that place, with no `{N}`, are an error, and so is one too large for a 64-bit integer.
 - Every other comment is dropped: one with anything but digits (a sign, a point, a space, NHX's `[&&NHX:...]`), one
-  nested in another comment, and numbers before a `:` or a label, however many and however large. A bracket inside a
-  quoted label is part of the name: `'x[7]'` is named `x[7]`. `read_jplace_newick` instead refuses a number before a
-  `:` or a label, since a placement could not join to the edge it was meant to number.
+  nested in another comment, and numbers before a `(`, a `:` or a label, however many and however large. A bracket
+  inside a quoted label is part of the name: `'x[7]'` is named `x[7]`. `read_jplace_newick` instead refuses a number
+  before a `(`, a `:` or a label, since a placement could not join to the edge it was meant to number.
 - A tree that puts other numbers there, such as support values written `[95]`, gets them as `edge_id`. They can
   then be on only some nodes, or repeat. Before joining placements on `edge_id`, or numbering a tree only when it
   has no edge numbers, check that every edge has one and no two share it:

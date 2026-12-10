@@ -157,8 +157,8 @@ void ReadJplaceNewickTableFunction::Execute(ClientContext &context, TableFunctio
 		std::string newick_str = ExtractTreeFromJplaceContent(content, path);
 		miint::NewickTree tree;
 		try {
-			// pplacer, SEPP and gappa number edges [N] rather than {N}. Strict: an [N] where no
-			// edge number can go fails, as it did when this reader rewrote [N] to {N} in place.
+			// Some jplace files number edges [N] rather than {N}. Strict: an [N] where no edge
+			// number can go fails, since a placement could not join to the edge it numbers.
 			tree = miint::NewickTree::parse(newick_str, miint::NewickTree::BracketEdgeIds::Strict);
 		} catch (const std::exception &e) {
 			throw IOException("Error parsing tree from jplace file '%s': %s", path, ErrorData(e).RawMessage());

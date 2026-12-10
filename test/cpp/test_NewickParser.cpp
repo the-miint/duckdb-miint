@@ -225,7 +225,7 @@ TEST_CASE("NewickTree parse complex jplace tree", "[NewickTree][parse][jplace]")
 }
 
 // ============================================================================
-// Parsing: [N] edge numbers (pplacer, SEPP and gappa write a jplace edge as [N])
+// Parsing: [N] edge numbers (some jplace files number edges [N] rather than {N})
 // ============================================================================
 
 static constexpr auto kRead = miint::NewickTree::BracketEdgeIds::Read;
@@ -265,7 +265,7 @@ TEST_CASE("NewickTree parse reads [N] on an unnamed internal node", "[NewickTree
 }
 
 TEST_CASE("NewickTree parse lets {N} win over [N] on the same edge", "[NewickTree][parse][jplace]") {
-	// read_newick took {N} and ignored [N] before [N] counted; that stays, in either order.
+	// The explicit {N} is the edge number, in either order.
 	auto tree = miint::NewickTree::parse("(A:0.1[0]{5},B:0.2{6}[1])R{7};", kRead);
 	REQUIRE(EdgeOf(tree, "A") == 5);
 	REQUIRE(EdgeOf(tree, "B") == 6);
@@ -290,8 +290,8 @@ TEST_CASE("NewickTree parse leaves other comments alone with [N] on", "[NewickTr
 
 TEST_CASE("NewickTree parse reads [N] only where {N} goes", "[NewickTree][parse][jplace]") {
 	// {N} is read after the branch length, or after the label when there is none. A number
-	// before a ':' or a label is where {N} is an error; it stays the comment it always was in
-	// read_newick, so trees with numbers there read as before.
+	// before a ':' or a label is where no edge number goes, so it is a comment, as any other
+	// comment there.
 	auto tree = miint::NewickTree::parse("(A[0]:0.1,B:0.2[1],(C,D)[2]E:0.3,(F,G)[3]:0.4)R;", kRead);
 	REQUIRE_FALSE(EdgeOf(tree, "A").has_value());
 	REQUIRE(EdgeOf(tree, "B") == 1);
@@ -303,7 +303,7 @@ TEST_CASE("NewickTree parse reads [N] only where {N} goes", "[NewickTree][parse]
 
 TEST_CASE("NewickTree parse decides [N] by what follows it", "[NewickTree][parse][jplace]") {
 	// Numbers where no edge number goes are comments however many there are, and so is a
-	// number too large for an edge number there: such trees read before [N] counted.
+	// number too large for an edge number there.
 	auto tree = miint::NewickTree::parse("(A[1][2]:0.1,B[99999999999999999999]:0.2,(C,D)[3][4]E)R;", kRead);
 	REQUIRE_FALSE(EdgeOf(tree, "A").has_value());
 	REQUIRE_FALSE(EdgeOf(tree, "B").has_value());
@@ -313,6 +313,20 @@ TEST_CASE("NewickTree parse decides [N] by what follows it", "[NewickTree][parse
 	REQUIRE(EdgeOf(braced, "A") == 5);
 }
 
+TEST_CASE("NewickTree parse decides a tip's leading [N] like the rest of its text", "[NewickTree][parse][jplace]") {
+	// Before a label it is a comment; on a tip with no label and no length it is where {N} goes.
+	auto labelled = miint::NewickTree::parse("([0]A:0.1,B:0.2[1])R[2];", kRead);
+	REQUIRE_FALSE(EdgeOf(labelled, "A").has_value());
+	REQUIRE(EdgeOf(labelled, "B") == 1);
+	auto bare = miint::NewickTree::parse("([0],[1])R[2];", kRead);
+	auto tips = bare.children(bare.root());
+	REQUIRE(bare.edge_id(tips[0]) == 0);
+	REQUIRE(bare.edge_id(tips[1]) == 1);
+	// Before a '(' it is a comment.
+	auto clade = miint::NewickTree::parse("([0](A,B):0.1[1],C[2])R[3];", kRead);
+	REQUIRE(clade.edge_id(clade.children(clade.root())[0]) == 1);
+}
+
 TEST_CASE("NewickTree parse Strict refuses [N] where no edge number goes", "[NewickTree][parse][jplace][error]") {
 	// read_jplace_newick: a jplace whose [N] sit before a ':' or a label would otherwise load
 	// with no edge numbers there, and its placements would join to nothing.
@@ -320,6 +334,10 @@ TEST_CASE("NewickTree parse Strict refuses [N] where no edge number goes", "[New
 	                    ContainsSubstring("Edge number [0] is before a branch length"));
 	REQUIRE_THROWS_WITH(miint::NewickTree::parse("(A:0.1[0],(C,D)[1]E:0.2[2])R[3];", kStrict),
 	                    ContainsSubstring("Edge number [1] is before a label"));
+	REQUIRE_THROWS_WITH(miint::NewickTree::parse("([0]A:0.1,B:0.2[1])R[2];", kStrict),
+	                    ContainsSubstring("Edge number [0] is before a label"));
+	REQUIRE_THROWS_WITH(miint::NewickTree::parse("([0](A,B):0.1[1],C[2])R[3];", kStrict),
+	                    ContainsSubstring("Edge number [0] is before a '('"));
 	// Where {N} goes, Strict reads [N] as Read does.
 	auto tree = miint::NewickTree::parse("((A:0.1[0],B:0.2[1])[2],C:0.3[3]{9})R[4];", kStrict);
 	REQUIRE(EdgeOf(tree, "A") == 0);
