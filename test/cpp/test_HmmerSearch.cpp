@@ -840,7 +840,8 @@ TEST_CASE("HMMER search - searchers on several threads at once agree", "[hmmer]"
 }
 
 // When the check throws before the second model, the rows already appended are
-// the first model's, as a search of it alone gives them, and no later model's.
+// the first model's, as the search without the check gives them, and no later
+// model's.
 TEST_CASE("HMMER search - a check that throws keeps the rows of the models before it", "[hmmer]") {
 	Initialize();
 	std::vector<Model> models;

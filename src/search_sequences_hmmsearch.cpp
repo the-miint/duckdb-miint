@@ -379,8 +379,9 @@ private:
 // (Pfam's run from 7 to 2443 nodes), so items are handed out one by one rather
 // than in equal ranges.
 void ForEachItem(ClientContext &context, size_t n, const RangeWork &work) {
-	TaskExecutor executor(context);
+	// Before the executor, whose destructor waits for the tasks that use it.
 	std::atomic<size_t> next {0};
+	TaskExecutor executor(context);
 	const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
 	vector<unique_ptr<BaseExecutorTask>> tasks;
 	for (idx_t t = 0; t < std::min<idx_t>(threads, n); t++) {

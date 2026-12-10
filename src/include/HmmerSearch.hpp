@@ -99,7 +99,9 @@ using RangeWork = std::function<void(size_t begin, size_t end)>;
 
 // Runs <work>(begin, end) over ranges that together cover [0, <n>) exactly
 // once, perhaps at the same time on several threads, and returns once every
-// range is done, throwing the exception a range threw.
+// range is done. Once a range throws, ranges not yet begun may be skipped, and
+// an exception is thrown when the rest have stopped; it need not be of the
+// type the range threw.
 using ForEach = std::function<void(size_t n, const RangeWork &work)>;
 
 // A search's models, set up once and shared by every thread's Searcher, which

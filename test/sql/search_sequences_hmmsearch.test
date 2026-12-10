@@ -1079,21 +1079,26 @@ SELECT (SELECT count(*) FROM (SELECT split_part(hmm_name, '_', 1), * EXCLUDE (hm
 ----
 0	0
 
-# Two bad rows in one chunk, the 10th and the 2000th of 2048, built on eight threads: the error
-# names the 10th's model, the first bad row in the table's order, as one thread names it.
+# One chunk of 2048 rows, bad from the 1000th on, built on eight threads. The 1000th, a Pkinase
+# among fn3s a third its size, fails at its last check, after its whole model is built; every later
+# row fails at its first. So a later row's error is usually raised first, yet the error names the
+# 1000th's model, the first bad row in the table's order, as one thread names it.
 statement ok
-CREATE TABLE two_bad_models AS
-SELECT * REPLACE (hmm_name || '_' || copy AS hmm_name, CASE WHEN copy IN (10, 2000) THEN NULL ELSE msv_mu END AS msv_mu)
-FROM globins4_model, range(1, 2049) r(copy)
+CREATE TABLE bad_from_1000 AS
+SELECT * REPLACE (hmm_name || '_' || copy AS hmm_name,
+                  CASE WHEN copy > 1000 THEN 0 ELSE hmm_length END AS hmm_length,
+                  CASE WHEN copy = 1000 THEN list_transform(composition, lambda x: x - x) ELSE composition END AS composition)
+FROM (SELECT * FROM fn3_model, range(1, 2049) r(copy) WHERE copy <> 1000
+      UNION ALL SELECT * FROM pkinase_model, range(1000, 1001) r(copy))
 ORDER BY copy;
 
 statement ok
 SET threads = 8;
 
 statement error
-SELECT * FROM search_sequences_hmmsearch('one_globin', 'two_bad_models');
+SELECT * FROM search_sequences_hmmsearch('one_globin', 'bad_from_1000');
 ----
-search_sequences_hmmsearch: models table 'two_bad_models': Model 'globins4_10': msv_mu is NULL
+search_sequences_hmmsearch: models table 'bad_from_1000': Model 'Pkinase_1000': composition sums to 0, not 1 within 0.0001
 
 statement ok
 RESET threads;
