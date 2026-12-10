@@ -259,6 +259,7 @@ SELECT * FROM read_ena_sequences('ERR1074767') LIMIT 100;
     - The file is not gzip-compressed (verification hashes the raw pre-decompression bytes, matching the basis of ENA's reported digest; a non-gzip file has no such basis here).
     - The run routes through SFF (`OpenSFF`) or Aspera (`download_method => 'aspera'`) — neither transport is wired to the verification tap.
     - `max_sequences` capped the run before it reached the file's true end — verification requires having seen every byte, so a deliberately partial read is never treated as a failure.
+    - A `PAIRED` run's second file is empty, so the run is read as single-end: that file's digest is not checked.
 
 Pass named parameters with arrow syntax (`name => value`). Because `read_ena_sequences` also supports lateral / correlated invocation, `name = value` is read as a comparison and fails with a Binder Error. For example: `read_ena_sequences('X', prefer_format => 'sff', trim_sff => false)`. This works only when the accession argument is a literal (or a list of literals). In a lateral / correlated call, where the accession comes from another table's column, DuckDB doesn't bind named parameters in any syntax (passing one fails with a Binder Error), so those calls run with the defaults ([#295](https://github.com/the-miint/duckdb-miint/issues/295)).
 

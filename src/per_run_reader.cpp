@@ -241,9 +241,9 @@ void PerRunReader::OpenHTTP() {
 			// on throw; reopen R1 fresh and retry as single-end. No R2 stream
 			// will exist for the rest of this run, so drop its tap — verifying
 			// it against ENA's non-empty R2 digest would always mismatch. A file
-			// with no digest was reported when its tap was refused.
-			if (md5_r2_ && !md5_skip_warned_[1]) {
-				md5_skip_warned_[1] = true;
+			// that never had a tap was reported when MakeMd5Tap refused it, or
+			// not at all under verify_md5 => false.
+			if (md5_r2_) {
 				WarnMd5Skipped("file '" + run_.fastq_urls[1] + "' is empty; the run was read as single-end");
 			}
 			md5_r2_.reset();
