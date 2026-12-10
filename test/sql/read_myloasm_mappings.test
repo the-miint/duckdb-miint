@@ -61,6 +61,14 @@ FROM read_myloasm_mappings('{TEST_DIR}/ecoli_sim');
 ----
 true
 
+# contig_num is the N of every mapping's contig, u<N>ctg, across all five contigs.
+query II
+SELECT count(*) FILTER (contig_num IS DISTINCT FROM regexp_extract(contig_id, '^u([0-9]+)ctg$', 1)::BIGINT),
+       count(DISTINCT contig_num)
+FROM read_myloasm_mappings('{TEST_DIR}/ecoli_sim');
+----
+0	5
+
 # The PAF's 'r<index>-' prefix is myloasm's internal read number, not part of the read's name.
 query TTIIIITTII
 SELECT read_id, split_suffix, piece_offset, piece_length, query_start, query_stop, strand, contig_id, position, stop_position

@@ -69,6 +69,19 @@ SELECT * FROM read_myloasm_layout('{TEST_DIR}/ecoli_sim') WHERE contig_id = 'u49
 u491ctg	491	1	1	2408	s00491_lina_1180941_1196827_r	+split0	0	15886	1	2408	+	5.0	4.0	4.0	13480	91	0
 u491ctg	491	64	180490	196467	s00001_lina_1000487_1016486_r	+split0	0	15999	23	16000	+	4.0	2.0	2.0	NULL	NULL	NULL
 
+# --- Intent: contig_num is the index of the contig's first read ---
+
+# myloasm names a contig u<N>ctg after the index of its first read in its own read numbering,
+# which the GFA prints as the read-index field of the contig's first a line. contig_num must be
+# that N, or a key built on it would not name the contig myloasm meant.
+query I
+SELECT count(*) FROM read_myloasm_layout('{TEST_DIR}/ecoli_sim') l
+JOIN (SELECT split_part(fields[1], ',', 1) AS contig_id, arg_min(fields[2], line_number) AS first_read_index
+      FROM read_gfa('{TEST_DIR}/ecoli_sim/final_contig_graph.gfa') WHERE record_type = 'a' GROUP BY 1) f USING (contig_id)
+WHERE l.layout_order = 1 AND l.contig_num = f.first_read_index::BIGINT;
+----
+5
+
 # --- Intent: the slices tile each contig ---
 
 # An unpolished myloasm contig is its read slices laid end to end, so in layout order each

@@ -400,6 +400,16 @@ SELECT contig_id FROM read_myloasm_contigs('{TEST_DIR}/contigs_filtered');
 read_myloasm_contigs: S record u99999999999999999999ctg: contig name 'u99999999999999999999ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
 
 statement ok
+COPY (SELECT * FROM real_gfa UNION ALL
+      SELECT E'S\tu0491ctg\t*\tLN:i:5000\tDP:f:1.0\tDP2:f:1.0\tDP3:f:1.0\tMEDIAN_DP1:f:1.0')
+TO '{TEST_DIR}/contigs_filtered/final_contig_graph.gfa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT contig_id FROM read_myloasm_contigs('{TEST_DIR}/contigs_filtered');
+----
+read_myloasm_contigs: S record u0491ctg: contig name 'u0491ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+
+statement ok
 COPY real_gfa TO '{TEST_DIR}/contigs_filtered/final_contig_graph.gfa'
 (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
 

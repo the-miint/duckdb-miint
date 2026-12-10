@@ -575,7 +575,8 @@ const std::string MIINT_MYLOASM_CONTIG_NUM = // NOLINT
     "TRY_CAST(regexp_extract(name, '^u(0|[1-9][0-9]*)ctg$', 1) AS BIGINT); ";
 
 // The error for a contig name whose number is NULL, after the reader's `context`, which names
-// the record. Each reader computes the number once, and checks `name IS NOT NULL AND num IS NULL`.
+// the record. A reader refuses a NULL number on a name it has; a NULL name is ruled out by an
+// earlier arm of its check, or by the format (a GFA segment or PAF target is never empty).
 const std::string MIINT_MYLOASM_CONTIG_NAME_ERROR = // NOLINT
     "CREATE OR REPLACE MACRO _miint_myloasm_contig_name_error(context, name) AS "
     "error(context || printf('contig name ''%s'' is not myloasm''s u<N>ctg, "

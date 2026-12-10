@@ -626,7 +626,7 @@ myloasm tells strains apart with **SNPmers**: k-mers that span a variable site. 
 
 See [Coordinate conventions](#coordinate-conventions).
 
-**Contig numbers.** myloasm names a contig `u<N>ctg`, where N is the index of the contig's first read in myloasm's own read numbering (`src/unitig.rs` at v0.6.0 and v0.7.0). Every column that names a contig has a BIGINT column beside it holding N: `contig_num`, `secondary_to_contig_num`, `from_contig_num`, `to_contig_num`. Use it as an integer key instead of parsing the name. N and the name determine each other, and N means nothing outside its run: two runs can both have a `u491ctg`.
+**Contig numbers.** myloasm names a contig `u<N>ctg`, where N is the index of the contig's first read in myloasm's own read numbering. Every column that names a contig has a BIGINT column beside it holding N: `contig_num`, `secondary_to_contig_num`, `from_contig_num`, `to_contig_num`. Use it as an integer key instead of parsing the name. N and the name determine each other, and N means nothing outside its run: two runs can both have a `u491ctg`.
 
 **Behavior:**
 
