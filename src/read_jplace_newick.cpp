@@ -7,56 +7,336 @@
 
 #include "miint_named_parameter.hpp"
 
+#include <cstring>
+#include <vector>
+
 namespace duckdb {
 
-// Extract the "tree" string value from jplace JSON content.
-// The jplace format (Matsen et al., 2012) has a top-level "tree" key whose value
-// is always a Newick string. We find this key and extract the JSON string value.
-std::string ReadJplaceNewickTableFunction::ExtractTreeFromJplaceContent(const std::string &content,
-                                                                        const std::string &path) {
-	auto pos = content.find("\"tree\"");
-	if (pos == std::string::npos) {
-		throw IOException("Jplace file '%s' does not contain a 'tree' field", path);
+namespace {
+
+// A jplace file's JSON, read for its top-level "tree" member. The whole text is checked as
+// read_json checks it, so a file read_jplace refuses is refused here too; every other value
+// is skipped without being kept.
+class JplaceTreeReader {
+public:
+	JplaceTreeReader(const std::string &text, const std::string &path) : s(text), path(path) {
 	}
 
-	// Skip past "tree", whitespace, and colon
-	pos += 6;
-	while (pos < content.size() &&
-	       (content[pos] == ' ' || content[pos] == '\t' || content[pos] == '\n' || content[pos] == '\r')) {
+	std::string TopLevelTree() {
+		SkipWs();
+		if (pos >= s.size() || s[pos] != '{') {
+			Malformed("expected a JSON object");
+		}
 		pos++;
-	}
-	if (pos >= content.size() || content[pos] != ':') {
-		throw IOException("Jplace file '%s': malformed 'tree' field (expected ':')", path);
-	}
-	pos++;
-	while (pos < content.size() &&
-	       (content[pos] == ' ' || content[pos] == '\t' || content[pos] == '\n' || content[pos] == '\r')) {
-		pos++;
-	}
-	if (pos >= content.size() || content[pos] != '"') {
-		throw IOException("Jplace file '%s': 'tree' field value is not a string", path);
-	}
-
-	// Quick-and-dirty JSON string extraction: only handles \\ and \" escapes.
-	// Does NOT decode \n, \t, \uXXXX etc. — sufficient for Newick tree strings
-	// which contain no such escapes in practice.
-	pos++;
-	std::string result;
-	while (pos < content.size() && content[pos] != '"') {
-		if (content[pos] == '\\' && pos + 1 < content.size()) {
+		bool found = false;
+		std::string tree;
+		SkipWs();
+		if (pos < s.size() && s[pos] == '}') {
 			pos++;
-			result += content[pos];
 		} else {
-			result += content[pos];
+			while (true) {
+				SkipWs();
+				std::string key;
+				ReadString(&key);
+				SkipWs();
+				Expect(':');
+				SkipWs();
+				if (key == "tree") {
+					if (found) {
+						throw IOException("Jplace file '%s': duplicate 'tree' field", path);
+					}
+					if (pos < s.size() && s[pos] != '"') {
+						throw IOException("Jplace file '%s': 'tree' field value is not a string", path);
+					}
+					ReadString(&tree);
+					found = true;
+				} else {
+					SkipValue();
+				}
+				if (AtContainerEnd('}')) {
+					break;
+				}
+			}
+		}
+		SkipWs();
+		if (pos != s.size()) {
+			Malformed("unexpected character after the JSON object");
+		}
+		if (!found) {
+			throw IOException("Jplace file '%s' does not contain a 'tree' field", path);
+		}
+		if (tree.empty()) {
+			throw IOException("Jplace file '%s': 'tree' field is empty", path);
+		}
+		return tree;
+	}
+
+private:
+	const std::string &s;
+	const std::string &path;
+	size_t pos = 0;
+
+	[[noreturn]] void Malformed(const std::string &what) const {
+		throw IOException("Jplace file '%s': malformed JSON at byte %llu: %s", path,
+		                  static_cast<unsigned long long>(pos + 1), what);
+	}
+
+	void SkipWs() {
+		while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\n' || s[pos] == '\r')) {
+			pos++;
+		}
+	}
+
+	void Expect(char c) {
+		if (pos >= s.size()) {
+			Malformed("unexpected end of data");
+		}
+		if (s[pos] != c) {
+			Malformed(std::string("expected '") + c + "'");
 		}
 		pos++;
 	}
 
-	if (result.empty()) {
-		throw IOException("Jplace file '%s': 'tree' field is empty", path);
+	// After a member or element: true past the container's closing character, false past a ','.
+	bool AtContainerEnd(char close) {
+		SkipWs();
+		if (pos >= s.size()) {
+			Malformed("unexpected end of data");
+		}
+		if (s[pos] == ',') {
+			pos++;
+			return false;
+		}
+		if (s[pos] == close) {
+			pos++;
+			return true;
+		}
+		Malformed(std::string("expected ',' or '") + close + "'");
 	}
 
-	return result;
+	uint32_t ReadHex4() {
+		uint32_t value = 0;
+		for (int i = 0; i < 4; i++, pos++) {
+			if (pos >= s.size()) {
+				Malformed("unexpected end of data");
+			}
+			const char c = s[pos];
+			value <<= 4;
+			if (c >= '0' && c <= '9') {
+				value |= static_cast<uint32_t>(c - '0');
+			} else if (c >= 'a' && c <= 'f') {
+				value |= static_cast<uint32_t>(c - 'a' + 10);
+			} else if (c >= 'A' && c <= 'F') {
+				value |= static_cast<uint32_t>(c - 'A' + 10);
+			} else {
+				Malformed("invalid \\u escape");
+			}
+		}
+		return value;
+	}
+
+	static void AppendUtf8(uint32_t cp, std::string &out) {
+		if (cp < 0x80) {
+			out.push_back(static_cast<char>(cp));
+		} else if (cp < 0x800) {
+			out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+		} else if (cp < 0x10000) {
+			out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+			out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+		} else {
+			out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+			out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+			out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+			out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+		}
+	}
+
+	// A string at pos, decoded into *out, or only checked when out is null.
+	void ReadString(std::string *out) {
+		Expect('"');
+		while (true) {
+			if (pos >= s.size()) {
+				Malformed("unexpected end of data in a string");
+			}
+			const auto c = static_cast<unsigned char>(s[pos]);
+			if (c == '"') {
+				pos++;
+				return;
+			}
+			if (c < 0x20) {
+				Malformed("control character in a string");
+			}
+			if (c != '\\') {
+				if (out) {
+					out->push_back(static_cast<char>(c));
+				}
+				pos++;
+				continue;
+			}
+			pos++;
+			if (pos >= s.size()) {
+				Malformed("unexpected end of data in a string");
+			}
+			const char e = s[pos];
+			char decoded = 0;
+			switch (e) {
+			case '"':
+			case '\\':
+			case '/':
+				decoded = e;
+				break;
+			case 'b':
+				decoded = '\b';
+				break;
+			case 'f':
+				decoded = '\f';
+				break;
+			case 'n':
+				decoded = '\n';
+				break;
+			case 'r':
+				decoded = '\r';
+				break;
+			case 't':
+				decoded = '\t';
+				break;
+			case 'u': {
+				pos++;
+				uint32_t cp = ReadHex4();
+				if (cp >= 0xDC00 && cp <= 0xDFFF) {
+					Malformed("low surrogate without a high surrogate");
+				}
+				if (cp >= 0xD800 && cp <= 0xDBFF) {
+					if (pos + 1 >= s.size() || s[pos] != '\\' || s[pos + 1] != 'u') {
+						Malformed("high surrogate without a low surrogate");
+					}
+					pos += 2;
+					const uint32_t low = ReadHex4();
+					if (low < 0xDC00 || low > 0xDFFF) {
+						Malformed("high surrogate without a low surrogate");
+					}
+					cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+				}
+				if (out) {
+					AppendUtf8(cp, *out);
+				}
+				continue;
+			}
+			default:
+				Malformed(std::string("invalid escape '\\") + e + "'");
+			}
+			if (out) {
+				out->push_back(decoded);
+			}
+			pos++;
+		}
+	}
+
+	void SkipDigits() {
+		const size_t start = pos;
+		while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+			pos++;
+		}
+		if (pos == start) {
+			Malformed("invalid number");
+		}
+	}
+
+	// A number, true, false or null.
+	void SkipScalar() {
+		for (const char *literal : {"true", "false", "null"}) {
+			if (s.compare(pos, std::strlen(literal), literal) == 0) {
+				pos += std::strlen(literal);
+				return;
+			}
+		}
+		if (pos < s.size() && s[pos] == '-') {
+			pos++;
+		}
+		if (pos < s.size() && s[pos] == '0') {
+			pos++;
+		} else if (pos < s.size() && s[pos] >= '1' && s[pos] <= '9') {
+			SkipDigits();
+		} else {
+			Malformed(pos >= s.size() ? "unexpected end of data" : "unexpected character");
+		}
+		if (pos < s.size() && s[pos] == '.') {
+			pos++;
+			SkipDigits();
+		}
+		if (pos < s.size() && (s[pos] == 'e' || s[pos] == 'E')) {
+			pos++;
+			if (pos < s.size() && (s[pos] == '+' || s[pos] == '-')) {
+				pos++;
+			}
+			SkipDigits();
+		}
+	}
+
+	// One value of any kind, checked and not kept. Nesting is tracked on a stack, not by
+	// recursion, so a deeply nested file cannot exhaust the call stack.
+	void SkipValue() {
+		std::vector<char> open;
+		while (true) {
+			SkipWs();
+			if (pos >= s.size()) {
+				Malformed("unexpected end of data");
+			}
+			const char c = s[pos];
+			bool value_done = true;
+			if (c == '{' || c == '[') {
+				pos++;
+				SkipWs();
+				const char close = c == '{' ? '}' : ']';
+				if (pos < s.size() && s[pos] == close) {
+					pos++;
+				} else {
+					open.push_back(close);
+					if (close == '}') {
+						ReadString(nullptr);
+						SkipWs();
+						Expect(':');
+					}
+					value_done = false;
+				}
+			} else if (c == '"') {
+				ReadString(nullptr);
+			} else {
+				SkipScalar();
+			}
+			if (!value_done) {
+				continue;
+			}
+			// Close every container the value ended, until one takes another member.
+			while (!open.empty()) {
+				const char close = open.back();
+				if (AtContainerEnd(close)) {
+					open.pop_back();
+					continue;
+				}
+				if (close == '}') {
+					SkipWs();
+					ReadString(nullptr);
+					SkipWs();
+					Expect(':');
+				}
+				break;
+			}
+			if (open.empty()) {
+				return;
+			}
+		}
+	}
+};
+
+} // namespace
+
+// The top-level "tree" member of a jplace file (Matsen et al., 2012), decoded as JSON.
+std::string ReadJplaceNewickTableFunction::ExtractTreeFromJplaceContent(const std::string &content,
+                                                                        const std::string &path) {
+	return JplaceTreeReader(content, path).TopLevelTree();
 }
 
 ReadJplaceNewickTableFunction::Data::Data(const std::vector<std::string> &paths, bool include_fp)

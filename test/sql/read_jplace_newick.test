@@ -23,6 +23,61 @@ SELECT * FROM read_jplace_newick('__TEST_DIR__/unclosed.jplace');
 <REGEX>:IO Error: Error parsing tree from jplace file '.*unclosed\.jplace': Unmatched opening parenthesis in Newick string.*
 
 # =============================================================================
+# The tree is the top-level "tree" member, read as JSON
+# jplace leaves metadata free-form and placement names are any string, so "tree"
+# can appear elsewhere in a valid file; only the top-level member is the tree.
+# =============================================================================
+
+# metadata holds a "tree" of its own, written first
+query T
+SELECT name FROM read_jplace_newick('data/jplace/tree_in_metadata.jplace') WHERE is_tip ORDER BY name;
+----
+a
+b
+
+# a placement is named "tree", written before the tree
+query T
+SELECT name FROM read_jplace_newick('data/jplace/tree_as_name.jplace') WHERE is_tip ORDER BY name;
+----
+a
+b
+
+# Escapes decode as JSON defines them: Python's json.dump writes every non-ASCII
+# character as \uXXXX (a surrogate pair above U+FFFF), and a writer may escape '/'.
+query T
+SELECT name FROM read_jplace_newick('data/jplace/escaped_names.jplace') WHERE is_tip ORDER BY name;
+----
+c/d🧬
+Ésp
+
+# Two top-level trees: neither is the file's tree
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/duplicate_tree.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*duplicate_tree\.jplace': duplicate 'tree' field.*
+
+# A file that is not valid JSON is refused, even where the tree came before the fault
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/truncated.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*truncated\.jplace': malformed JSON at byte \d+: .*
+
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/trailing_text.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*trailing_text\.jplace': malformed JSON at byte \d+: .*
+
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/bad_escape.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*bad_escape\.jplace': malformed JSON at byte \d+: .*escape.*
+
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/lone_surrogate.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*lone_surrogate\.jplace': malformed JSON at byte \d+: .*surrogate.*
+
+# =============================================================================
 # Basic parsing: test.jplace
 # Tree: ((A:0.1,B:0.2):0.3{0},(C:0.4,D:0.5):0.6{1}):0.0{2};
 # 7 nodes: 4 tips (A,B,C,D) + 3 internal

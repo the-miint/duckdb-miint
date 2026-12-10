@@ -1,0 +1,1 @@
+{"metadata": {"tree": "(p:1{0},q:1{1}){2};"}, "placements": [], "fields": ["edge_num", "likelihood", "like_weight_ratio", "distal_length", "pendant_length"], "version": 3, "tree": "((a:1{0},b:1{1}):1{2});"}

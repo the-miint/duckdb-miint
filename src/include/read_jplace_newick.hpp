@@ -39,7 +39,8 @@ public:
 		std::string current_filepath;
 	};
 
-	// Extract the "tree" field value from jplace JSON content.
+	// The top-level "tree" member of jplace JSON content, decoded. The whole content must be
+	// valid JSON, with one top-level "tree" holding a non-empty string.
 	static std::string ExtractTreeFromJplaceContent(const std::string &content, const std::string &path);
 
 	static unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &input,

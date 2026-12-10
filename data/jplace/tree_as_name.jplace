@@ -1,0 +1,1 @@
+{"placements": [{"p": [[0, -1.0, 1.0, 0.0, 0.0]], "n": ["tree"]}], "fields": ["edge_num", "likelihood", "like_weight_ratio", "distal_length", "pendant_length"], "version": 3, "tree": "((a:1{0},b:1{1}):1{2});"}
