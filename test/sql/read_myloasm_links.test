@@ -228,7 +228,7 @@ TO '{TEST_DIR}/links_constructed/final_contig_graph.gfa' (FORMAT csv, HEADER fal
 statement error
 SELECT from_contig_id FROM read_myloasm_links('{TEST_DIR}/links_constructed');
 ----
-read_myloasm_links: contig name 'contig2' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+read_myloasm_links: link u1ctg+ -> contig2-: contig name 'contig2' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
 
 statement ok
 COPY (SELECT * FROM (VALUES
@@ -240,7 +240,7 @@ TO '{TEST_DIR}/links_constructed/final_contig_graph.gfa' (FORMAT csv, HEADER fal
 statement error
 SELECT to_contig_id FROM read_myloasm_links('{TEST_DIR}/links_constructed');
 ----
-read_myloasm_links: contig name 'u99999999999999999999ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+read_myloasm_links: link u99999999999999999999ctg+ -> u2ctg-: contig name 'u99999999999999999999ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
 
 # myloasm writes N without leading zeros, so u01ctg is not its name; read as 1 it would share
 # contig_num with u1ctg.
@@ -254,4 +254,4 @@ TO '{TEST_DIR}/links_constructed/final_contig_graph.gfa' (FORMAT csv, HEADER fal
 statement error
 SELECT from_contig_id FROM read_myloasm_links('{TEST_DIR}/links_constructed');
 ----
-read_myloasm_links: contig name 'u01ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+read_myloasm_links: link u1ctg+ -> u01ctg-: contig name 'u01ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros

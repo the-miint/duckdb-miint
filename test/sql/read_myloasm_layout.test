@@ -226,6 +226,18 @@ SELECT read_id FROM read_myloasm_layout('{TEST_DIR}/layout_round2');
 ----
 read_myloasm_layout: final_contig_graph.gfa line 186: contig name 'u99999999999999999999ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
 
+# The a line's own pattern takes any digits; a leading zero is still not myloasm's name, and
+# read as 2000 it would share contig_num with u2000ctg.
+statement ok
+COPY (SELECT * FROM constructed_gfa UNION ALL
+      SELECT E'a\tu02000ctg,0-1500\t2000\t0\ts00000_lina_1000000_1008000_f\t-\t1500\tDP1:1,DP2:1,DP3:1,READ_LEN:1800,OL_LEN_NEXT:300,SNP_SHARE_NEXT:2,SNP_DIFF_NEXT:0')
+TO '{TEST_DIR}/layout_round2/final_contig_graph.gfa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT read_id FROM read_myloasm_layout('{TEST_DIR}/layout_round2');
+----
+read_myloasm_layout: final_contig_graph.gfa line 186: contig name 'u02000ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+
 statement ok
 COPY (SELECT * FROM constructed_gfa UNION ALL
       SELECT E'a\tu2000ctg,0-1500\t2000\t0\ts00000_lina_1000000_1008000_f\t-\tDP1:1,DP2:1,DP3:1,READ_LEN:1800,OL_LEN_NEXT:300,SNP_SHARE_NEXT:2,SNP_DIFF_NEXT:0')

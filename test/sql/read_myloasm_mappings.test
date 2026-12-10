@@ -291,7 +291,20 @@ TO '{TEST_DIR}/mappings_round2/3-mapping/map_to_unitigs.paf.gz'
 statement error
 SELECT read_id FROM read_myloasm_mappings('{TEST_DIR}/mappings_round2');
 ----
-read_myloasm_mappings: contig name 'contig491' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+read_myloasm_mappings: record for 'r2005-s00001_lina_1000487_1016486_r': contig name 'contig491' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+
+# myloasm writes N without leading zeros, so u0491ctg is not its name; read as 491 it would
+# share contig_num with u491ctg.
+statement ok
+COPY (SELECT * FROM constructed_paf UNION ALL
+      SELECT E'r2005-s00001_lina_1000487_1016486_r\t1000\t0\t1000\t+\tu0491ctg\t196466\t1000\t2000\t990\t990\t255\tshared_mini:90\tdiff_snp:0\tshared_snp:8')
+TO '{TEST_DIR}/mappings_round2/3-mapping/map_to_unitigs.paf.gz'
+(FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01', COMPRESSION gzip);
+
+statement error
+SELECT read_id FROM read_myloasm_mappings('{TEST_DIR}/mappings_round2');
+----
+read_myloasm_mappings: record for 'r2005-s00001_lina_1000487_1016486_r': contig name 'u0491ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
 
 # Without the 'r<index>-' prefix this is not myloasm's PAF, and stripping a prefix that is not
 # there would cut into the read's name.

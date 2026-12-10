@@ -684,7 +684,7 @@ myloasm's own SNPmer identity estimate for a mapping is `1 / (1 + differing_snpm
 
 The contig graph's edges, from the GFA's `L` lines.
 
-- `from_contig_id`, `from_orientation`, `to_contig_id`, `to_orientation` (VARCHAR), `from_contig_num`, `to_contig_num` (BIGINT): The edge
+- `from_contig_id` (VARCHAR), `from_contig_num` (BIGINT), `from_orientation` (VARCHAR), `to_contig_id` (VARCHAR), `to_contig_num` (BIGINT), `to_orientation` (VARCHAR): The edge
 - `overlap_length` (BIGINT): Overlap between the two contig ends, in bases
 - `shared_snpmers`, `differing_snpmers`, `shared_minimizers` (BIGINT): The overlap's evidence
 - `snpmer_identity_percent` (DOUBLE, nullable): myloasm's identity estimate for the overlap; NULL when the ends share no minimizers

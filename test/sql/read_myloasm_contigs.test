@@ -325,6 +325,18 @@ SELECT contig_id FROM read_myloasm_contigs('{TEST_DIR}/contigs_filtered');
 ----
 read_myloasm_contigs: duplicated contig header is not myloasm's: 'u840ctg_len-40000_circular-yes_depth-32-32-18_duplicated-no mult=1.00'
 
+# The contig an alternate is secondary to is named as any other contig; a leading zero is not
+# myloasm's, and read as 982 it would share secondary_to_contig_num with u982ctg.
+statement ok
+COPY (SELECT read_id, 'mult=1.00 secondary_to:|u0982ctg_x| aligned_frac:99.99 ani:99.91' AS comment, sequence1
+      FROM read_fastx('{TEST_DIR}/ecoli_sim/alternate_assemblies/duplicated_contigs.fa'))
+TO '{TEST_DIR}/contigs_filtered/alternate_assemblies/duplicated_contigs.fa' (FORMAT FASTA, INCLUDE_COMMENT true);
+
+statement error
+SELECT contig_id FROM read_myloasm_contigs('{TEST_DIR}/contigs_filtered');
+----
+read_myloasm_contigs: duplicated contig header 'u840ctg_len-40000_circular-yes_depth-32-32-18_duplicated-no': contig name 'u0982ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+
 # A contig is in at most one FASTA.
 statement ok
 COPY (SELECT read_id, comment, sequence1 FROM read_fastx('{TEST_DIR}/ecoli_sim/alternate_assemblies/duplicated_contigs.fa')
@@ -375,7 +387,7 @@ TO '{TEST_DIR}/contigs_filtered/final_contig_graph.gfa' (FORMAT csv, HEADER fals
 statement error
 SELECT contig_id FROM read_myloasm_contigs('{TEST_DIR}/contigs_filtered');
 ----
-read_myloasm_contigs: contig name 'contig7' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+read_myloasm_contigs: S record contig7: contig name 'contig7' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
 
 statement ok
 COPY (SELECT * FROM real_gfa UNION ALL
@@ -385,7 +397,7 @@ TO '{TEST_DIR}/contigs_filtered/final_contig_graph.gfa' (FORMAT csv, HEADER fals
 statement error
 SELECT contig_id FROM read_myloasm_contigs('{TEST_DIR}/contigs_filtered');
 ----
-read_myloasm_contigs: contig name 'u99999999999999999999ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+read_myloasm_contigs: S record u99999999999999999999ctg: contig name 'u99999999999999999999ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
 
 statement ok
 COPY real_gfa TO '{TEST_DIR}/contigs_filtered/final_contig_graph.gfa'
