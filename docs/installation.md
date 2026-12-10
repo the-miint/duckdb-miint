@@ -117,6 +117,8 @@ OpenMP comes from `libgomp` shipped with gcc, so no separate install is needed f
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
+**Python 3.9 or later (required):** configuring the build runs `scripts/generate-reference.py`, which uses only the standard library, to compile the function reference that `.manual` shows. macOS and current Linux distributions ship a suitable `python3`.
+
 **VCPKG (required):** DuckDB extensions use VCPKG for dependency management. Enabling VCPKG is very simple: follow the [installation instructions](https://vcpkg.io/en/getting-started) or just run the following:
 ```shell
 git clone https://github.com/Microsoft/vcpkg.git
