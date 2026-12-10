@@ -565,6 +565,26 @@ const std::string MIINT_MYLOASM_OFFSET_PIECE = // NOLINT
     "CREATE OR REPLACE MACRO _miint_myloasm_offset_piece(name) AS "
     "CASE WHEN contains(name, '+split') THEN regexp_replace(name, '([+]split0)+$', '') ELSE name END; ";
 
+// The N of a myloasm contig name u<N>ctg. myloasm names a contig ">u" + the index of its first
+// read in its own read numbering (src/unitig.rs, v0.6.0 and v0.7.0), written without leading
+// zeros, so N and the name determine each other. NULL for any other name, a leading zero
+// included, and for an N too large for a BIGINT; each reader refuses such a name with
+// _miint_myloasm_contig_name_error, so a NULL here means a NULL name.
+const std::string MIINT_MYLOASM_CONTIG_NUM = // NOLINT
+    "CREATE OR REPLACE MACRO _miint_myloasm_contig_num(name) AS "
+    "TRY_CAST(regexp_extract(name, '^u(0|[1-9][0-9]*)ctg$', 1) AS BIGINT); ";
+
+// TRUE when `name` is a contig name _miint_myloasm_contig_num cannot read; NULL names none.
+const std::string MIINT_MYLOASM_BAD_CONTIG_NAME = // NOLINT
+    "CREATE OR REPLACE MACRO _miint_myloasm_bad_contig_name(name) AS "
+    "name IS NOT NULL AND _miint_myloasm_contig_num(name) IS NULL; ";
+
+// The error for such a name, after the reader's `context`.
+const std::string MIINT_MYLOASM_CONTIG_NAME_ERROR = // NOLINT
+    "CREATE OR REPLACE MACRO _miint_myloasm_contig_name_error(context, name) AS "
+    "error(context || printf('contig name ''%s'' is not myloasm''s u<N>ctg, "
+    "N a BIGINT without leading zeros', name)); ";
+
 // A piece's 1-based half-open interval [start, stop) moved onto the original read: myloasm
 // writes a '-' interval on the piece's reverse complement, so it is mirrored back first, then
 // shifted by the bases before the piece. On a piece of length L, base p of the reverse
@@ -703,6 +723,7 @@ const std::string READ_MYLOASM_LAYOUT = // NOLINT
     "  WINDOW w AS (PARTITION BY slice.contig_id ORDER BY line_number) "
     ") "
     "SELECT a.slice.contig_id AS contig_id, "
+    "       _miint_myloasm_contig_num(a.slice.contig_id) AS contig_num, "
     "       a.layout_order, "
     "       a.contig_offset::BIGINT + 1 AS position, "
     "       a.contig_offset::BIGINT + 1 + a.slice_length::BIGINT AS stop_position, "
@@ -729,6 +750,9 @@ const std::string READ_MYLOASM_LAYOUT = // NOLINT
     "          OR a.strand NOT IN ('+', '-') "
     "        THEN error(printf('read_myloasm_layout: final_contig_graph.gfa line %d: "
     "not a myloasm read-placement (a) line', a.line_number)) "
+    "        WHEN _miint_myloasm_bad_contig_name(a.slice.contig_id) "
+    "        THEN _miint_myloasm_contig_name_error(printf('read_myloasm_layout: final_contig_graph.gfa line %d: ', "
+    "                                                     a.line_number), a.slice.contig_id) "
     "        WHEN a.slice.stop::BIGINT - a.slice.start::BIGINT <> a.slice_length::BIGINT "
     "          OR a.slice.stop::BIGINT > a.stats.read_len::BIGINT "
     "        THEN error(printf('read_myloasm_layout: final_contig_graph.gfa line %d: "
@@ -750,7 +774,10 @@ const std::string READ_MYLOASM_LINKS = // NOLINT
     "            AND tags['fs'] IS NULL AND tags['r1'] IS NULL AND tags['r2'] IS NULL AS tagless "
     "  FROM read_gfa_links(_miint_myloasm_path(dir, 'final_contig_graph.gfa')) "
     ") "
-    "SELECT from_segment AS from_contig_id, from_orientation, to_segment AS to_contig_id, to_orientation, "
+    "SELECT from_segment AS from_contig_id, _miint_myloasm_contig_num(from_segment) AS from_contig_num, "
+    "       from_orientation, "
+    "       to_segment AS to_contig_id, _miint_myloasm_contig_num(to_segment) AS to_contig_num, "
+    "       to_orientation, "
     "       tags['ol']::BIGINT AS overlap_length, "
     "       tags['ss']::BIGINT AS shared_snpmers, "
     "       tags['sd']::BIGINT AS differing_snpmers, "
@@ -762,6 +789,10 @@ const std::string READ_MYLOASM_LINKS = // NOLINT
     "       _miint_myloasm_split_suffix(tags['r2']) AS to_split_suffix "
     "FROM l "
     "WHERE CASE "
+    "        WHEN _miint_myloasm_bad_contig_name(from_segment) "
+    "        THEN _miint_myloasm_contig_name_error('read_myloasm_links: ', from_segment) "
+    "        WHEN _miint_myloasm_bad_contig_name(to_segment) "
+    "        THEN _miint_myloasm_contig_name_error('read_myloasm_links: ', to_segment) "
     "        WHEN tagless AND overlap IS DISTINCT FROM '0M' "
     "        THEN error(printf('read_myloasm_links: link %s%s -> %s%s has no tags and overlap %s, "
     "not myloasm''s 0M placeholder', "
@@ -803,6 +834,7 @@ const std::string READ_MYLOASM_MAPPINGS = // NOLINT
     "                                 p.query_start, p.query_stop) AS query_stop, "
     "       p.strand, "
     "       p.reference AS contig_id, "
+    "       _miint_myloasm_contig_num(p.reference) AS contig_num, "
     "       p.position, "
     "       p.stop_position, "
     "       p.residue_matches AS query_anchor_span, "
@@ -819,6 +851,8 @@ const std::string READ_MYLOASM_MAPPINGS = // NOLINT
     "          OR TRY_CAST(p.tags['diff_snp'] AS BIGINT) IS NULL "
     "        THEN error(printf('read_myloasm_mappings: record for ''%s'' is not a myloasm mapping "
     "(r<index>-<read>, mapped to a contig, with shared_mini, shared_snp and diff_snp)', p.read_id)) "
+    "        WHEN _miint_myloasm_bad_contig_name(p.reference) "
+    "        THEN _miint_myloasm_contig_name_error('read_myloasm_mappings: ', p.reference) "
     "        ELSE _miint_myloasm_check_piece(p.name, o.piece_offset, 'read_myloasm_mappings: ') "
     "      END; ";
 
@@ -863,6 +897,7 @@ const std::string READ_MYLOASM_CONTIGS = // NOLINT
     "  FROM read_gfa_segments(_miint_myloasm_path(dir, 'final_contig_graph.gfa')) "
     ") "
     "SELECT coalesce(g.contig_id, h.hdr.contig_id) AS contig_id, "
+    "       _miint_myloasm_contig_num(coalesce(g.contig_id, h.hdr.contig_id)) AS contig_num, "
     "       coalesce(h.dereplication_status, 'filtered') AS dereplication_status, "
     "       h.fasta_id, "
     "       h.hdr.len::BIGINT AS polished_length, "
@@ -875,6 +910,7 @@ const std::string READ_MYLOASM_CONTIGS = // NOLINT
     "       nullif(h.cmt.mult, 'NaN')::DOUBLE AS kmer_multiplicity, "
     "       h.hdr.flag AS kmer_multiplicity_flag, "
     "       nullif(h.cmt.secondary, '') AS secondary_to_contig_id, "
+    "       _miint_myloasm_contig_num(nullif(h.cmt.secondary, '')) AS secondary_to_contig_num, "
     "       nullif(h.cmt.aligned, '')::DOUBLE AS secondary_aligned_percent, "
     "       nullif(h.cmt.ani, '')::DOUBLE AS secondary_ani_percent "
     "FROM h "
@@ -894,6 +930,12 @@ const std::string READ_MYLOASM_CONTIGS = // NOLINT
     "          OR TRY_CAST(g.tags['MEDIAN_DP1'] AS DOUBLE) IS NULL "
     "        THEN error(printf('read_myloasm_contigs: S record %s lacks myloasm''s LN/DP/DP2/DP3/MEDIAN_DP1 tags', "
     "                          g.contig_id)) "
+    "        WHEN _miint_myloasm_bad_contig_name(g.contig_id) "
+    "        THEN _miint_myloasm_contig_name_error('read_myloasm_contigs: ', g.contig_id) "
+    "        WHEN _miint_myloasm_bad_contig_name(h.hdr.contig_id) "
+    "        THEN _miint_myloasm_contig_name_error('read_myloasm_contigs: ', h.hdr.contig_id) "
+    "        WHEN _miint_myloasm_bad_contig_name(nullif(h.cmt.secondary, '')) "
+    "        THEN _miint_myloasm_contig_name_error('read_myloasm_contigs: ', h.cmt.secondary) "
     "        ELSE TRUE "
     "      END "
     "QUALIFY CASE "
@@ -3152,6 +3194,9 @@ public:
 		register_macro(MIINT_MYLOASM_SPLIT_SUFFIX, "_miint_myloasm_split_suffix");
 		register_macro(MIINT_MYLOASM_SPLIT_DEPTH, "_miint_myloasm_split_depth");
 		register_macro(MIINT_MYLOASM_OFFSET_PIECE, "_miint_myloasm_offset_piece");
+		register_macro(MIINT_MYLOASM_CONTIG_NUM, "_miint_myloasm_contig_num");
+		register_macro(MIINT_MYLOASM_BAD_CONTIG_NAME, "_miint_myloasm_bad_contig_name");
+		register_macro(MIINT_MYLOASM_CONTIG_NAME_ERROR, "_miint_myloasm_contig_name_error");
 		register_macro(MIINT_MYLOASM_QUERY_START, "_miint_myloasm_query_start");
 		register_macro(MIINT_MYLOASM_QUERY_STOP, "_miint_myloasm_query_stop");
 		register_macro(MIINT_MYLOASM_CHECK_PIECE, "_miint_myloasm_check_piece");

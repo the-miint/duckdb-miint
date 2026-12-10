@@ -45,6 +45,7 @@ query_start	BIGINT
 query_stop	BIGINT
 strand	VARCHAR
 contig_id	VARCHAR
+contig_num	BIGINT
 position	BIGINT
 stop_position	BIGINT
 query_anchor_span	BIGINT
@@ -279,6 +280,18 @@ statement error
 SELECT read_id FROM read_myloasm_mappings('{TEST_DIR}/mappings_round2');
 ----
 read_myloasm_mappings: read 's00001_lina_1000487_1016486_r+split0+split0+split0' has more than two +split levels
+
+# A contig named other than myloasm's u<N>ctg: contig_num could not be read from it.
+statement ok
+COPY (SELECT * FROM constructed_paf UNION ALL
+      SELECT E'r2005-s00001_lina_1000487_1016486_r\t1000\t0\t1000\t+\tcontig491\t196466\t1000\t2000\t990\t990\t255\tshared_mini:90\tdiff_snp:0\tshared_snp:8')
+TO '{TEST_DIR}/mappings_round2/3-mapping/map_to_unitigs.paf.gz'
+(FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01', COMPRESSION gzip);
+
+statement error
+SELECT read_id FROM read_myloasm_mappings('{TEST_DIR}/mappings_round2');
+----
+read_myloasm_mappings: contig name 'contig491' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
 
 # Without the 'r<index>-' prefix this is not myloasm's PAF, and stripping a prefix that is not
 # there would cut into the read's name.

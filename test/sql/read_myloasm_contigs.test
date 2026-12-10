@@ -38,6 +38,7 @@ query TT
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_myloasm_contigs('{TEST_DIR}/ecoli_sim'));
 ----
 contig_id	VARCHAR
+contig_num	BIGINT
 dereplication_status	VARCHAR
 fasta_id	VARCHAR
 polished_length	BIGINT
@@ -50,17 +51,18 @@ median_depth_identity_100	DOUBLE
 kmer_multiplicity	DOUBLE
 kmer_multiplicity_flag	VARCHAR
 secondary_to_contig_id	VARCHAR
+secondary_to_contig_num	BIGINT
 secondary_aligned_percent	DOUBLE
 secondary_ani_percent	DOUBLE
 
-query TTIITRRRRRTTRR
+query TITIITRRRRRTTIRR
 SELECT * EXCLUDE (fasta_id) FROM read_myloasm_contigs('{TEST_DIR}/ecoli_sim') ORDER BY contig_id;
 ----
-u491ctg	primary	196340	196466	no	51.0	30.0	30.0	33.0	1.0	no	NULL	NULL	NULL
-u826ctg	alternate	195443	195577	no	51.0	19.0	19.0	21.0	1.0	no	u491ctg	99.81	99.18
-u840ctg	duplicated	40000	51274	yes	32.0	32.0	18.0	21.0	1.0	no	u982ctg	99.99	99.91
-u912ctg	primary	55646	55666	no	2.0	2.0	2.0	3.0	1.0	no	NULL	NULL	NULL
-u982ctg	primary	40000	50902	yes	32.0	32.0	13.0	15.0	1.0	no	NULL	NULL	NULL
+u491ctg	491	primary	196340	196466	no	51.0	30.0	30.0	33.0	1.0	no	NULL	NULL	NULL	NULL
+u826ctg	826	alternate	195443	195577	no	51.0	19.0	19.0	21.0	1.0	no	u491ctg	491	99.81	99.18
+u840ctg	840	duplicated	40000	51274	yes	32.0	32.0	18.0	21.0	1.0	no	u982ctg	982	99.99	99.91
+u912ctg	912	primary	55646	55666	no	2.0	2.0	2.0	3.0	1.0	no	NULL	NULL	NULL	NULL
+u982ctg	982	primary	40000	50902	yes	32.0	32.0	13.0	15.0	1.0	no	NULL	NULL	NULL	NULL
 
 # --- Intent: status comes from the file a contig is in ---
 
@@ -161,10 +163,10 @@ statement ok
 COPY real_gfa TO '{TEST_DIR}/contigs_filtered/final_contig_graph.gfa'
 (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
 
-query TTTIITRRRRRTTRR
+query TITTIITRRRRRTTIRR
 SELECT * FROM read_myloasm_contigs('{TEST_DIR}/contigs_filtered') WHERE contig_id = 'u912ctg';
 ----
-u912ctg	filtered	NULL	NULL	55666	NULL	2.0	2.0	2.0	3.0	NULL	NULL	NULL	NULL	NULL
+u912ctg	912	filtered	NULL	NULL	55666	NULL	2.0	2.0	2.0	3.0	NULL	NULL	NULL	NULL	NULL	NULL
 
 query TT
 SELECT contig_id, dereplication_status FROM read_myloasm_contigs('{TEST_DIR}/contigs_filtered') ORDER BY contig_id;
@@ -241,11 +243,11 @@ COPY real_gfa TO '{TEST_DIR}/contigs_nan/final_contig_graph.gfa'
 
 # The scan reads the run. Those two contigs have a NULL multiplicity and their header's 'yes'
 # flag; every column but fasta_id and the two multiplicity columns is as the real run gives it.
-query TTTIITRRRRRTTRR
+query TITTIITRRRRRTTIRR
 SELECT * FROM read_myloasm_contigs('{TEST_DIR}/contigs_nan') WHERE kmer_multiplicity IS NULL ORDER BY contig_id;
 ----
-u840ctg	duplicated	u840ctg_len-40000_circular-yes_depth-32-32-18_duplicated-yes	40000	51274	yes	32.0	32.0	18.0	21.0	NULL	yes	u982ctg	99.99	99.91
-u912ctg	primary	u912ctg_len-55646_circular-no_depth-2-2-2_duplicated-yes	55646	55666	no	2.0	2.0	2.0	3.0	NULL	yes	NULL	NULL	NULL
+u840ctg	840	duplicated	u840ctg_len-40000_circular-yes_depth-32-32-18_duplicated-yes	40000	51274	yes	32.0	32.0	18.0	21.0	NULL	yes	u982ctg	982	99.99	99.91
+u912ctg	912	primary	u912ctg_len-55646_circular-no_depth-2-2-2_duplicated-yes	55646	55666	no	2.0	2.0	2.0	3.0	NULL	yes	NULL	NULL	NULL	NULL
 
 # NULL, not NaN: avg() over a NaN is NaN, and DuckDB compares NaN as greater than every number,
 # so kmer_multiplicity > 1.5 would select it. Aggregates and filters see only the contigs that
@@ -359,6 +361,35 @@ statement error
 SELECT * FROM read_myloasm_contigs('{TEST_DIR}/contigs_missing');
 ----
 contigs_missing/alternate_assemblies/duplicated_contigs.fa
+
+# --- Contig names ---
+
+# A contig in the GFA alone (filtered) is named by its S record, whose name no FASTA header
+# pattern checked. One that is not myloasm's u<N>ctg, or whose N is too large for a BIGINT,
+# is refused: contig_num could not be read from it.
+statement ok
+COPY (SELECT * FROM real_gfa UNION ALL
+      SELECT E'S\tcontig7\t*\tLN:i:5000\tDP:f:1.0\tDP2:f:1.0\tDP3:f:1.0\tMEDIAN_DP1:f:1.0')
+TO '{TEST_DIR}/contigs_filtered/final_contig_graph.gfa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT contig_id FROM read_myloasm_contigs('{TEST_DIR}/contigs_filtered');
+----
+read_myloasm_contigs: contig name 'contig7' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+
+statement ok
+COPY (SELECT * FROM real_gfa UNION ALL
+      SELECT E'S\tu99999999999999999999ctg\t*\tLN:i:5000\tDP:f:1.0\tDP2:f:1.0\tDP3:f:1.0\tMEDIAN_DP1:f:1.0')
+TO '{TEST_DIR}/contigs_filtered/final_contig_graph.gfa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT contig_id FROM read_myloasm_contigs('{TEST_DIR}/contigs_filtered');
+----
+read_myloasm_contigs: contig name 'u99999999999999999999ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+
+statement ok
+COPY real_gfa TO '{TEST_DIR}/contigs_filtered/final_contig_graph.gfa'
+(FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
 
 # --- myloasm 0.6.0 ---
 

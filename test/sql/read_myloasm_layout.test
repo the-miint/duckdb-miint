@@ -38,6 +38,7 @@ query TT
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_myloasm_layout('{TEST_DIR}/ecoli_sim'));
 ----
 contig_id	VARCHAR
+contig_num	BIGINT
 layout_order	BIGINT
 position	BIGINT
 stop_position	BIGINT
@@ -62,11 +63,11 @@ FROM read_myloasm_layout('{TEST_DIR}/ecoli_sim');
 ----
 true
 
-query TIIITTIIIITRRRIII
+query TIIIITTIIIITRRRIII
 SELECT * FROM read_myloasm_layout('{TEST_DIR}/ecoli_sim') WHERE contig_id = 'u491ctg' AND layout_order IN (1, 64) ORDER BY layout_order;
 ----
-u491ctg	1	1	2408	s00491_lina_1180941_1196827_r	+split0	0	15886	1	2408	+	5.0	4.0	4.0	13480	91	0
-u491ctg	64	180490	196467	s00001_lina_1000487_1016486_r	+split0	0	15999	23	16000	+	4.0	2.0	2.0	NULL	NULL	NULL
+u491ctg	491	1	1	2408	s00491_lina_1180941_1196827_r	+split0	0	15886	1	2408	+	5.0	4.0	4.0	13480	91	0
+u491ctg	491	64	180490	196467	s00001_lina_1000487_1016486_r	+split0	0	15999	23	16000	+	4.0	2.0	2.0	NULL	NULL	NULL
 
 # --- Intent: the slices tile each contig ---
 
@@ -213,6 +214,17 @@ data/myloasm/does_not_exist/final_contig_graph.gfa
 
 # Each case below replaces the constructed GFA with the real one plus one bad record. The
 # checks fire even when no column they read is selected.
+
+# A contig number too large for a BIGINT: contig_num could not hold it.
+statement ok
+COPY (SELECT * FROM constructed_gfa UNION ALL
+      SELECT E'a\tu99999999999999999999ctg,0-1500\t2000\t0\ts00000_lina_1000000_1008000_f\t-\t1500\tDP1:1,DP2:1,DP3:1,READ_LEN:1800,OL_LEN_NEXT:300,SNP_SHARE_NEXT:2,SNP_DIFF_NEXT:0')
+TO '{TEST_DIR}/layout_round2/final_contig_graph.gfa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT read_id FROM read_myloasm_layout('{TEST_DIR}/layout_round2');
+----
+read_myloasm_layout: final_contig_graph.gfa line 186: contig name 'u99999999999999999999ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
 
 statement ok
 COPY (SELECT * FROM constructed_gfa UNION ALL

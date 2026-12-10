@@ -38,8 +38,10 @@ query TT
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_myloasm_links('{TEST_DIR}/ecoli_sim'));
 ----
 from_contig_id	VARCHAR
+from_contig_num	BIGINT
 from_orientation	VARCHAR
 to_contig_id	VARCHAR
+to_contig_num	BIGINT
 to_orientation	VARCHAR
 overlap_length	BIGINT
 shared_snpmers	BIGINT
@@ -54,11 +56,11 @@ to_split_suffix	VARCHAR
 # The fixture's two links are the circular contigs' self-loops. ol/ss/sd/sm/fs/r1/r2 are
 # myloasm's L tags (documented on the GFA's second line); the CIGAR is a 0M placeholder and
 # is dropped.
-query TTTTIIIIRTTTT
+query TITTITIIIIRTTTT
 SELECT * FROM read_myloasm_links('{TEST_DIR}/ecoli_sim') ORDER BY from_contig_id;
 ----
-u840ctg	-	u840ctg	-	11219	11	0	1018	100.0	s00840_circ_2004395_12875_f	+split0	s00834_circ_2000787_14856_f	+split0
-u982ctg	-	u982ctg	-	10847	10	0	981	100.0	s00962_circb_2004990_13717_f	+split0	s00956_circb_2000164_15698_f	+split0
+u840ctg	840	-	u840ctg	840	-	11219	11	0	1018	100.0	s00840_circ_2004395_12875_f	+split0	s00834_circ_2000787_14856_f	+split0
+u982ctg	982	-	u982ctg	982	-	10847	10	0	981	100.0	s00962_circb_2004990_13717_f	+split0	s00956_circb_2000164_15698_f	+split0
 
 # --- Intent: a link joins the contigs' end reads ---
 
@@ -91,11 +93,11 @@ COPY (SELECT 1 AS x) TO '{TEST_DIR}/ecoli_sim_0.6.0' (FORMAT csv, PER_THREAD_OUT
 
 unzip data/myloasm/ecoli_sim_0.6.0/final_contig_graph.gfa.gz {TEST_DIR}/ecoli_sim_0.6.0/final_contig_graph.gfa
 
-query TTTTIIIIRTTTT
+query TITTITIIIIRTTTT
 SELECT * FROM read_myloasm_links('{TEST_DIR}/ecoli_sim_0.6.0') ORDER BY from_contig_id;
 ----
-u840ctg	-	u840ctg	-	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
-u982ctg	-	u982ctg	-	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+u840ctg	840	-	u840ctg	840	-	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+u982ctg	982	-	u982ctg	982	-	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 
 query I
 SELECT count(*) FROM (
@@ -163,10 +165,10 @@ COPY (SELECT * FROM (VALUES
   (E'L\tu1ctg\t+\tu2ctg\t-\t0M')) t(line))
 TO '{TEST_DIR}/links_constructed/final_contig_graph.gfa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
 
-query TTTTIIIIRTTTT
+query TITTITIIIIRTTTT
 SELECT * FROM read_myloasm_links('{TEST_DIR}/links_constructed');
 ----
-u1ctg	+	u2ctg	-	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+u1ctg	1	+	u2ctg	2	-	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
 
 # A link with any of myloasm's tags is the 0.7.0 form, so it must carry all of them. fs alone
 # is not the tagless form.
@@ -210,3 +212,46 @@ statement error
 SELECT from_contig_id FROM read_myloasm_links('{TEST_DIR}/links_constructed');
 ----
 read_myloasm_links: final_contig_graph.gfa has links with myloasm's tags (0.7.0) and links without them (0.6.0)
+
+# --- Contig names ---
+
+# A link names its contigs by myloasm's u<N>ctg, whose N is the contig number. Any other
+# name, or an N too large for a BIGINT, is not myloasm's, and the reader refuses it rather
+# than return a NULL contig number every consumer would have to check.
+statement ok
+COPY (SELECT * FROM (VALUES
+  (E'S\tu1ctg\t*\tLN:i:5000'),
+  (E'S\tcontig2\t*\tLN:i:5000'),
+  (E'L\tu1ctg\t+\tcontig2\t-\t0M')) t(line))
+TO '{TEST_DIR}/links_constructed/final_contig_graph.gfa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT from_contig_id FROM read_myloasm_links('{TEST_DIR}/links_constructed');
+----
+read_myloasm_links: contig name 'contig2' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+
+statement ok
+COPY (SELECT * FROM (VALUES
+  (E'S\tu99999999999999999999ctg\t*\tLN:i:5000'),
+  (E'S\tu2ctg\t*\tLN:i:5000'),
+  (E'L\tu99999999999999999999ctg\t+\tu2ctg\t-\t0M')) t(line))
+TO '{TEST_DIR}/links_constructed/final_contig_graph.gfa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT to_contig_id FROM read_myloasm_links('{TEST_DIR}/links_constructed');
+----
+read_myloasm_links: contig name 'u99999999999999999999ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
+
+# myloasm writes N without leading zeros, so u01ctg is not its name; read as 1 it would share
+# contig_num with u1ctg.
+statement ok
+COPY (SELECT * FROM (VALUES
+  (E'S\tu1ctg\t*\tLN:i:5000'),
+  (E'S\tu01ctg\t*\tLN:i:5000'),
+  (E'L\tu1ctg\t+\tu01ctg\t-\t0M')) t(line))
+TO '{TEST_DIR}/links_constructed/final_contig_graph.gfa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT from_contig_id FROM read_myloasm_links('{TEST_DIR}/links_constructed');
+----
+read_myloasm_links: contig name 'u01ctg' is not myloasm's u<N>ctg, N a BIGINT without leading zeros
