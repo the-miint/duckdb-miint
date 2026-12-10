@@ -838,7 +838,7 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 				holds_a_rank_to_inject = holds_a_rank_to_inject || to_inject;
 			}
 		}
-		// A node labeled now joins the labeled nodes of each parent above it already read.
+		// Keeps each read parent's labeled nodes current (see Below).
 		if (labels[parent].empty()) {
 			for (uint32_t a = tree.parent(parent); a != TreeIndex::NO_PARENT; a = tree.parent(a)) {
 				const auto it = below.find(a);

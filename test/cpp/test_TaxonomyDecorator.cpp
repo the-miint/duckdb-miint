@@ -3369,6 +3369,28 @@ TEST_CASE("InjectPins does not inject over a label below the parent that names o
 		      TextsOf(10, {{0, kToF1}, {3, "g__Foo; s__Foo bar"}, {7, "g__Foo; s__Foo qux"}}));
 		CHECK(CheckTexts(run.checks) == Texts {"not held g -, not injected", "held", "not held g -, not injected"});
 	}
+	// So it does for every parent above it with pins still to come, however far up, past a node
+	// with none.
+	SECTION("a label an earlier pin put further below") {
+		// u(0) --- p(1) +-- t2  (pinned: Foo, Foo x)
+		//               +-- m(3) +-- t4  (pinned: Foo, Foo y)
+		//               |        +-- n(5) +-- q(6) +-- t7  (pinned: Foo, Foo bar)
+		//               |        |        |        +-- t8
+		//               |        |        +-- t9
+		//               |        +-- t10  (pinned: Foo)
+		//               +-- t11  (pinned: Foo)
+		const auto c = MakePinCase({kNoParent, 0, 1, 1, 3, 3, 5, 6, 6, 5, 3, 1}, {},
+		                           {{2, UnderF1({"Foo", "Foo x"})},
+		                            {4, UnderF1({"Foo", "Foo y"})},
+		                            {7, UnderF1({"Foo", "Foo bar"})},
+		                            {10, UnderF1({"Foo"})},
+		                            {11, UnderF1({"Foo"})}});
+		const auto run = RunPins(c, {{0, kToF1}});
+		CHECK(InjectionTexts(run.injection.pins) ==
+		      Texts {"2: others 1 s 4", "4: others 3 s 7", "7: injected 6 g", "10: below 6 s", "11: below 6 s"});
+		CHECK(LabelTexts(run.injection.labels, c.store) == TextsOf(12, {{0, kToF1}, {6, "g__Foo; s__Foo bar"}}));
+		CHECK(CheckTexts(run.checks)[2] == "held");
+	}
 	// Only the ranks to inject are compared: the names above the anchor stay the path's, and the
 	// ranks below the pin's deepest are free.
 	SECTION("a rank above the anchor or below the pin's deepest") {
