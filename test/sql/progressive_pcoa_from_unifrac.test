@@ -268,7 +268,7 @@ SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', n_dims := 3, n_anchors
 ----
 anchors must not be empty
 
-# a NULL list likewise (it used to raise an internal error)
+# a NULL list likewise
 statement error
 SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', n_dims := 3, n_anchors := 15, batch_size := 12,
     anchors := NULL);
@@ -373,6 +373,18 @@ SELECT round(min(eigenvalue), 5) FROM progressive_pcoa_from_unifrac('stem_ft', '
 statement ok
 CREATE TABLE stem_ft_one_side AS SELECT * FROM stem_ft WHERE sample_id IN ('a', 'b');
 
+# the oracle on this table too: the full-table path keeps the root even when every
+# feature lies under L
+query RR
+SELECT round(min(distance) FILTER (WHERE variant = 'unweighted'), 5),
+       round(min(distance) FILTER (WHERE variant = 'weighted_normalized'), 5)
+FROM (SELECT 'unweighted' AS variant, * FROM unifrac_distances('stem_ft_one_side', 'stem_tree', variant := 'unweighted')
+      UNION ALL
+      SELECT 'weighted_normalized', * FROM unifrac_distances('stem_ft_one_side', 'stem_tree', variant := 'weighted_normalized'))
+WHERE sample_a = 'a' AND sample_b = 'b';
+----
+0.33333	0.2
+
 query R
 SELECT round(min(eigenvalue), 5) FROM progressive_pcoa_from_unifrac('stem_ft_one_side', 'stem_tree', variant := 'unweighted',
     n_anchors := 2, n_dims := 1, batch_size := 1, threads := 1, seed := 42);
@@ -412,9 +424,9 @@ SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', variant := 'not_a_vari
 #    and which edges are tips is decided after the tree is pruned to the features the
 #    computed table contains, so a block would measure a different distance than the
 #    full table does. The reason, pinned: on ((A:1,B:1)L:4,(C:1,D:1)R:9)root, x = {A, C}
-#    against y = {B} counts R (9) while D is in the table, and drops it once D is not,
-#    because R then merges into the tip C. If this ever stops differing, the refusal
-#    can be revisited. ──
+#    against y = {B} counts R (9 of L + R = 13, so 9/13) while D is in the table, and
+#    drops it once D is not, because R then merges into the tip C. The refusal rests
+#    on this difference. ──
 statement ok
 CREATE TABLE tip_tree AS SELECT * FROM (VALUES
   (0, 'A', 1.0, NULL::BIGINT, 2), (1, 'B', 1.0, NULL, 2), (2, 'L', 4.0, NULL, 6),

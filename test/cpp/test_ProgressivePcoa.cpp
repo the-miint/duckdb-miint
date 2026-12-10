@@ -87,16 +87,27 @@ Oracle MakeEuclideanOracle(uint32_t n, uint32_t d_true, uint64_t seed) {
 	return o;
 }
 
-// Full-matrix PCoA (the ground truth), returned as an n × n_dims row-major double
-// matrix in the oracle's id order. Mirrors RunPcoaOnMatrix's skbb call/layout.
-std::vector<double> FullPcoa(const Oracle &o, uint32_t n_dims, int seed) {
-	std::vector<float> eig(n_dims), samples(static_cast<size_t>(o.n) * n_dims), prop(n_dims);
-	skbb_pcoa_fsvd_fp32(o.n, o.dm.data(), n_dims, seed, eig.data(), samples.data(), prop.data());
-	std::vector<double> out(static_cast<size_t>(o.n) * n_dims);
-	for (size_t i = 0; i < out.size(); ++i) {
-		out[i] = static_cast<double>(samples[i]);
-	}
+// The backend's own output for the oracle's full matrix, as RunPcoaOnMatrix
+// receives it: fp32 eigenvalues (magnitudes) and an n × n_dims row-major coordinate
+// matrix in the oracle's id order.
+struct Ordination {
+	std::vector<float> eig, coords;
+};
+
+Ordination OrdinateWithSkbb(const Oracle &o, uint32_t n_dims, int seed) {
+	Ordination out;
+	out.eig.resize(n_dims);
+	out.coords.resize(static_cast<size_t>(o.n) * n_dims);
+	std::vector<float> prop(n_dims);
+	skbb_pcoa_fsvd_fp32(o.n, o.dm.data(), n_dims, seed, out.eig.data(), out.coords.data(), prop.data());
 	return out;
+}
+
+// Full-matrix PCoA (the ground truth), returned as an n × n_dims row-major double
+// matrix in the oracle's id order.
+std::vector<double> FullPcoa(const Oracle &o, uint32_t n_dims, int seed) {
+	const Ordination ord = OrdinateWithSkbb(o, n_dims, seed);
+	return std::vector<double>(ord.coords.begin(), ord.coords.end());
 }
 
 // Slice the oracle's precomputed full DM into a dense block over exactly the
@@ -1247,8 +1258,7 @@ TEST_CASE("principal-axis accumulator fails loud on too few samples", "[progress
 // eigenvalue outranks a kept positive one, it returns that mode as an axis with a
 // positive eigenvalue; nothing in its output says so. PCoA's target is the largest
 // POSITIVE eigenvalues, so such an axis is not a PCoA axis. These tests pin the
-// check that recovers the sign, and that pcoa / unifrac_pcoa / the progressive
-// functions can rely on it.
+// check that recovers the sign, which every PCoA function relies on.
 
 using miint::progressive::FindNegativeAxis;
 using miint::progressive::NegativeAxis;
@@ -1257,8 +1267,8 @@ namespace {
 
 // Shortest-path distances on the complete bipartite graph K_{m,m}: 2 within a side,
 // 1 across. Its centered Gram matrix has one negative eigenvalue that outranks every
-// positive one (computed independently with a dense signed eigensolve: K3,3 is
-// 2,2,2,2,0,-2.5 and K4,4 is 2 (x6),0,-4), so one requested axis returns it.
+// positive one (computed independently, numpy.linalg.eigvalsh of -1/2 J D^2 J: K3,3
+// is 2,2,2,2,0,-2.5 and K4,4 is 2 (x6),0,-4), so one requested axis returns it.
 Oracle MakeBipartiteOracle(uint32_t m) {
 	Oracle o;
 	o.n = 2 * m;
@@ -1280,24 +1290,11 @@ Oracle MakeBipartiteOracle(uint32_t m) {
 	return o;
 }
 
-struct Ordination {
-	std::vector<float> eig, coords;
-};
-
-Ordination OrdinateWithSkbb(const Oracle &o, uint32_t d) {
-	Ordination out;
-	out.eig.resize(d);
-	out.coords.resize(static_cast<size_t>(o.n) * d);
-	std::vector<float> prop(d);
-	skbb_pcoa_fsvd_fp32(o.n, o.dm.data(), d, /*seed=*/42, out.eig.data(), out.coords.data(), prop.data());
-	return out;
-}
-
 } // namespace
 
 TEST_CASE("FindNegativeAxis recovers the sign the backend drops", "[progressive][negative_axis]") {
 	const Oracle k33 = MakeBipartiteOracle(3);
-	const Ordination ord = OrdinateWithSkbb(k33, /*d=*/1);
+	const Ordination ord = OrdinateWithSkbb(k33, /*n_dims=*/1, /*seed=*/42);
 	// the backend reports the -2.5 mode as +2.5
 	REQUIRE(ord.eig[0] == Approx(2.5).epsilon(1e-4));
 
@@ -1322,10 +1319,44 @@ TEST_CASE("FindNegativeAxis passes positive axes, including a numerically zero o
 	// three axes makes the third numerically zero, with whatever sign fp32 noise gives
 	// it; that is not a negative mode and must not be reported.
 	const Oracle plane = MakeEuclideanOracle(/*n=*/12, /*d_true=*/2, /*seed=*/7);
-	const Ordination ord = OrdinateWithSkbb(plane, /*d=*/3);
+	const Ordination ord = OrdinateWithSkbb(plane, /*n_dims=*/3, /*seed=*/42);
 	const NegativeAxis neg =
 	    FindNegativeAxis(plane.dm.data(), /*is_distances=*/true, plane.n, ord.coords.data(), ord.eig.data(), /*d=*/3);
 	CHECK(neg.axis == -1);
+}
+
+TEST_CASE("FindNegativeAxis reports a negative axis only past 1% of the largest eigenvalue",
+          "[progressive][negative_axis]") {
+	// The threshold is documented (scikit-bio's warn_neg_eigval): a returned negative
+	// axis under 1% of the largest eigenvalue is routine for ecological distances and
+	// must stay quiet, and one past it must be reported. G = v1 v1' + 0.005 v2 v2' +
+	// s v3 v3', with v1..v3 orthonormal and orthogonal to the ones vector, is a
+	// centered Gram matrix whose two largest-magnitude modes are v1 and v3, so those
+	// are the axes the backend would return at d = 2. The check is driven directly,
+	// without the FSVD, so s sits exactly where the test puts it.
+	constexpr uint32_t n = 4, d = 2;
+	const double v1[n] = {0.5, 0.5, -0.5, -0.5};
+	const double v2[n] = {0.5, -0.5, 0.5, -0.5};
+	const double v3[n] = {0.5, -0.5, -0.5, 0.5};
+	const auto check = [&](double s) {
+		std::vector<float> gram(n * n);
+		for (uint32_t i = 0; i < n; ++i) {
+			for (uint32_t j = 0; j < n; ++j) {
+				gram[i * n + j] = static_cast<float>(v1[i] * v1[j] + 0.005 * v2[i] * v2[j] + s * v3[i] * v3[j]);
+			}
+		}
+		std::vector<float> coords(n * d); // sample-major; axis 0 is v1, axis 1 is v3
+		for (uint32_t i = 0; i < n; ++i) {
+			coords[i * d + 0] = static_cast<float>(v1[i]);
+			coords[i * d + 1] = static_cast<float>(v3[i] * std::sqrt(std::abs(s)));
+		}
+		const float eig[d] = {1.0f, static_cast<float>(std::abs(s))};
+		return FindNegativeAxis(gram.data(), /*is_distances=*/false, n, coords.data(), eig, d);
+	};
+	CHECK(check(-0.009).axis == -1);
+	const NegativeAxis past = check(-0.011);
+	REQUIRE(past.axis == 1);
+	CHECK(past.signed_value == Approx(-0.011).epsilon(1e-4));
 }
 
 // pcoa and unifrac_pcoa check their axes against the centered matrix that

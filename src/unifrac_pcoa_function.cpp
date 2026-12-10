@@ -149,7 +149,7 @@ std::vector<std::string> CollectIds(char **ids, int n) {
 // NegativeAxis), for the caller to warn about. It is found from the centered Gram
 // matrix the in-place call leaves in `mat`, so the check needs no N×N copy; that
 // is the backend's behavior rather than its documented contract, and a C++ test
-// ("skbb's in-place PCoA leaves the centered matrix in its buffer") pins it.
+// pins it.
 miint::progressive::NegativeAxis RunPcoaOnMatrix(float *mat, uint32_t n, const std::vector<std::string> &ids,
                                                  uint32_t n_dims, int seed, int n_threads, int32_t iteration_index,
                                                  const char *caller_name, std::vector<PcoaRow> &out_rows) {
@@ -193,25 +193,30 @@ miint::progressive::NegativeAxis RunPcoaOnMatrix(float *mat, uint32_t n, const s
 }
 
 // The part of a negative-eigenvalue-axis warning that every PCoA function shares:
-// the values that show the axis is not a PCoA axis. Each caller adds what that
-// means for its output, which differs: see WarnIfNegativeAxisOnce.
+// the values that show the axis is not a PCoA axis, and that the one PCoA would
+// have returned is missing (a positive axis, or a zero one when fewer than n_dims
+// eigenvalues are positive). Each caller adds what that means for its output,
+// which differs: see WarnIfNegativeAxisOnce.
 std::string NegativeAxisDetail(const miint::progressive::NegativeAxis &neg, uint32_t n_dims) {
 	return StringUtil::Format("signed eigenvalue %g, reported as %g (the largest reported eigenvalue is %g). The "
-	                          "distances are too far from Euclidean for n_dims := %d",
+	                          "distances are too far from Euclidean for n_dims := %d: the axis PCoA would have "
+	                          "returned in its place is missing",
 	                          neg.signed_value, neg.reported, neg.largest, n_dims);
 }
 
-// Warn when pcoa / unifrac_pcoa returned a negative-eigenvalue mode as an axis.
+// Warn when pcoa / unifrac_pcoa returned an axis with a negative eigenvalue.
+// `only_first`: the query runs more ordinations than this one and reports only the
+// first that returns such an axis, so the message says so.
 void WarnIfNegativeAxis(ClientContext &context, const std::string &caller, const miint::progressive::NegativeAxis &neg,
-                        uint32_t n_dims) {
+                        uint32_t n_dims, bool only_first) {
 	if (neg.axis < 0) {
 		return;
 	}
-	miint::EmitWarning(
-	    context,
-	    "%s: axis %d is a negative-eigenvalue mode, not a PCoA axis: %s: do not interpret this axis, and "
-	    "expect a positive axis to be missing from the result.",
-	    caller, neg.axis, NegativeAxisDetail(neg, n_dims));
+	miint::EmitWarning(context,
+	                   "%s: axis %d has a negative eigenvalue, so it is not a PCoA axis: %s. Do not interpret "
+	                   "this axis.%s",
+	                   caller, neg.axis, NegativeAxisDetail(neg, n_dims),
+	                   only_first ? " Only the first iteration with such an axis is reported." : "");
 }
 
 // Declare the PCoA output schema. Shared by unifrac_pcoa and pcoa so the two
@@ -441,7 +446,7 @@ void RunUnifracPcoa(ClientContext &context, const UnifracPcoaData &data, std::ve
 		    seed_iter, static_cast<uint32_t>(data.n_dims), data.n_threads, i, out_rows);
 		if (neg.axis >= 0 && !warned_negative_axis) {
 			WarnIfNegativeAxis(context, StringUtil::Format("unifrac_pcoa (iteration %d)", i), neg,
-			                   static_cast<uint32_t>(data.n_dims));
+			                   static_cast<uint32_t>(data.n_dims), /*only_first=*/data.n_subsamples > 1);
 			warned_negative_axis = true;
 		}
 	}
@@ -460,7 +465,7 @@ void RunPcoaFromDistances(ClientContext &context, const UnifracPcoaData &data, s
 	const auto neg = RunPcoaOnMatrix(dist.matrix.data(), dist.n_samples, dist.sample_ids,
 	                                 static_cast<uint32_t>(data.n_dims), data.seed, data.n_threads,
 	                                 /*iteration_index*/ 0, "pcoa", out_rows);
-	WarnIfNegativeAxis(context, "pcoa", neg, static_cast<uint32_t>(data.n_dims));
+	WarnIfNegativeAxis(context, "pcoa", neg, static_cast<uint32_t>(data.n_dims), /*only_first=*/false);
 }
 
 // The ordination happens HERE, once per execution, rather than in Bind.
@@ -776,7 +781,6 @@ struct ProgressivePcoaData : public TableFunctionData {
 	std::string variant_fp32;
 	bool variance_adjust = false;
 	double alpha = 1.0;
-	bool bypass_tips = false;
 	bool normalize_sample_counts = true;
 };
 
@@ -1659,11 +1663,12 @@ private:
 	std::vector<miint::unifrac::CooRow> anchor_rows_;
 };
 
-miint::progressive::DistanceBlock
-ComputeUnifracBlock(ClientContext &context, const std::string &qname, const std::vector<std::string> &requested,
-                    const miint::NewickTree &table_tree, const std::string &variant_fp32, bool variance_adjust,
-                    double alpha, bool bypass_tips, bool normalize_sample_counts, int seed, int n_threads,
-                    const AnchorFeatureRowCache &anchor_cache) {
+miint::progressive::DistanceBlock ComputeUnifracBlock(ClientContext &context, const std::string &qname,
+                                                      const std::vector<std::string> &requested,
+                                                      const miint::NewickTree &table_tree,
+                                                      const std::string &variant_fp32, bool variance_adjust,
+                                                      double alpha, bool normalize_sample_counts, int seed,
+                                                      int n_threads, const AnchorFeatureRowCache &anchor_cache) {
 	auto rows = [&]() {
 		return anchor_cache.RowsFor(context, qname, requested);
 	}();
@@ -1706,8 +1711,10 @@ ComputeUnifracBlock(ClientContext &context, const std::string &qname, const std:
 
 	miint::unifrac::UnifracDistanceMatrix dist = [&]() {
 		try {
+			// bypass_tips := true is refused at bind (ProgressivePcoaFromUnifracBind).
 			return miint::unifrac::UnifracDistanceMatrix::Compute(
-			    biom_view, block_bptree, variant_fp32, variance_adjust, alpha, bypass_tips, normalize_sample_counts,
+			    biom_view, block_bptree, variant_fp32, variance_adjust, alpha, /*bypass_tips=*/false,
+			    normalize_sample_counts,
 			    /*subsample_depth=*/0,
 			    /*subsample_with_replacement=*/false, seed, n_threads);
 		} catch (const std::runtime_error &e) {
@@ -2191,7 +2198,6 @@ unique_ptr<FunctionData> ProgressivePcoaFromUnifracBind(ClientContext &context, 
 	data->variant_fp32 = variant_fp32;
 	data->variance_adjust = variance_adjust;
 	data->alpha = alpha;
-	data->bypass_tips = bypass_tips;
 	data->normalize_sample_counts = normalize_sample_counts;
 	data->block_threads = concurrency.block_threads;
 	// gram_operand_bytes deliberately unset: UniFrac blocks come from ComputeUnifracBlock,
@@ -2485,8 +2491,8 @@ unique_ptr<miint::progressive::ProgressivePcoaRun> MakeProgressiveRun(ClientCont
 		const miint::progressive::BlockProvider provider = [&context, &data,
 		                                                    cache](const std::vector<std::string> &requested) {
 			return ComputeUnifracBlock(context, data.qname, requested, *data.tree, data.variant_fp32,
-			                           data.variance_adjust, data.alpha, data.bypass_tips, data.normalize_sample_counts,
-			                           data.seed, data.block_threads, *cache);
+			                           data.variance_adjust, data.alpha, data.normalize_sample_counts, data.seed,
+			                           data.block_threads, *cache);
 		};
 		// Run the blocks CONCURRENTLY. This is the one path where it pays: a block here
 		// is a UniFrac compute (seconds) rather than an fsvd (~9 ms at m=2000), and a
@@ -2622,8 +2628,8 @@ unique_ptr<miint::progressive::ProgressivePcoaRun> MakeProgressiveRun(ClientCont
 	    prefetch, wave_batches, static_cast<uint32_t>(data.n_threads), interrupt);
 }
 
-// Warn, once per run, that a block's ordination returned a negative-eigenvalue mode
-// as an axis; `batch` is -1 for the anchor reference ordination. The axis number is
+// Warn, once per run, that a block's ordination returned an axis with a negative
+// eigenvalue; `batch` is -1 for the anchor reference ordination. The axis number is
 // the block's own, which is an output axis only for the reference under
 // global_rotation := false: a batch's block is fitted into the reference frame by a
 // rotation, and global_rotation rotates the reference frame itself.
@@ -2636,25 +2642,23 @@ void WarnIfNegativeAxisOnce(ClientContext &context, const ProgressivePcoaData &d
 	std::string block, effect;
 	if (batch < 0) {
 		block = "the anchor reference ordination";
-		effect =
-		    data.global_rotation
-		        ? StringUtil::Format("Every sample is placed in that ordination's frame, and global_rotation mixes "
-		                             "the mode into every output axis (with global_rotation := false it is output "
-		                             "axis %d); expect a positive axis to be missing from the result",
-		                             neg.axis)
-		        : StringUtil::Format("Every sample is placed in that ordination's frame, so output axis %d is that "
-		                             "mode, not a PCoA axis: do not interpret it, and expect a positive axis to be "
-		                             "missing from the result",
-		                             neg.axis);
+		effect = data.global_rotation
+		             ? StringUtil::Format("Every sample is placed in that ordination's frame, and global_rotation "
+		                                  "mixes this axis into every output axis (with global_rotation := false it is "
+		                                  "output axis %d)",
+		                                  neg.axis)
+		             : StringUtil::Format("Every sample is placed in that ordination's frame, so output axis %d is "
+		                                  "not a PCoA axis: do not interpret it",
+		                                  neg.axis);
 	} else {
 		block = StringUtil::Format("the ordination of batch %d", batch);
 		effect = "That batch's samples are placed by fitting this ordination to the reference, so their coordinates "
 		         "are distorted on every output axis";
 	}
 	miint::EmitWarning(context,
-	                   "%s: %s returned a negative-eigenvalue mode as its axis %d: %s. %s. Only the first such block "
-	                   "is reported.",
-	                   data.CallerName(), block, neg.axis, NegativeAxisDetail(neg, data.n_dims), effect);
+	                   "%s: axis %d of %s has a negative eigenvalue: %s. %s. Only the first ordination with such an "
+	                   "axis is reported.",
+	                   data.CallerName(), neg.axis, block, NegativeAxisDetail(neg, data.n_dims), effect);
 }
 
 // Refill `rows` with the next piece of the run: the anchor coordinates first (they

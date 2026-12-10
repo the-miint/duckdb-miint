@@ -153,13 +153,13 @@ struct NegativeAxis {
 // below it. `mat` is n x n row-major: the distances when `is_distances`, else the
 // centered Gram matrix. `coords` is n x d sample-major and `eigvals` has size d, as
 // skbb_pcoa_fsvd_* return them. Costs one pass over `mat` per call, O(n^2 d).
-// Used by the progressive blocks here and by pcoa / unifrac_pcoa.
+// Every PCoA function checks its ordinations with it.
 //
 // Not detected: an axis that mixes a positive and a negative mode of nearly equal
 // magnitude. The backend computes singular vectors, and when |+l| and |-l'| are close
 // it can return any blend of the two, whose quotient lands near 0. A stronger test
 // (reported minus signed value) would catch large blends but not small ones, and its
-// false-positive rate on real data is unmeasured, so the gap is documented instead.
+// false-positive rate on real data is unmeasured.
 constexpr double kNegativeAxisTolerance = 0.01;
 NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, const float *coords,
                               const float *eigvals, uint32_t d);
@@ -167,12 +167,14 @@ NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, c
 // Per-batch quality evidence. Each batch is placed into the shared frame by a
 // procrustes fit on the anchor overlap; `anchor_m2` is that fit's disparity, i.e.
 // how well this batch's own view of the anchors agreed with the reference view.
-// It is the only accuracy signal available without computing a full PCoA — which
+// It is the only measure of fit available without computing a full PCoA — which
 // is by definition impossible at the scale this function exists for — so it is
 // reported rather than discarded. ~0 means the batch slotted into the frame
 // cleanly; a large value means this batch's samples are poorly determined by the
 // anchor set (typically too few anchors, or anchors that don't span the region
-// this batch lives in).
+// this batch lives in). `negative_axis` is a second, pass/fail signal: the batch's
+// own ordination returned an axis that is not a PCoA axis, which distorts its
+// placement whatever `anchor_m2` says.
 struct BatchDiagnostic {
 	int32_t batch = 0;          // 0-based batch index, in emission order
 	uint32_t n_samples = 0;     // non-anchor samples placed by this batch

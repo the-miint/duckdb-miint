@@ -262,7 +262,7 @@ SELECT * FROM progressive_pcoa_from_distances('dcoo', n_dims := 3, n_anchors := 
 ----
 anchors must not be empty
 
-# a NULL list likewise (it used to raise an internal error)
+# a NULL list likewise
 statement error
 SELECT * FROM progressive_pcoa_from_distances('dcoo', n_dims := 3, n_anchors := 15, batch_size := 12,
     anchors := NULL);
