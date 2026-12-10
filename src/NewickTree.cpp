@@ -2,6 +2,7 @@
 #include "quote_names.hpp"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cerrno>
 #include <charconv>
 #include <cmath>
@@ -30,10 +31,12 @@ static constexpr size_t MAX_NODES = static_cast<size_t>(UINT32_MAX);
 
 class NewickParser {
 public:
-	explicit NewickParser(std::string_view input) : input_(input), pos_(0) {
+	NewickParser(std::string_view input, NewickTree::BracketEdgeIds bracket_edge_ids)
+	    : input_(input), pos_(0), bracket_edge_ids_(bracket_edge_ids) {
 	}
 
 	NewickTree parse() {
+		size_t tree_start = pos_;
 		skip_whitespace_and_comments();
 
 		if (pos_ >= input_.size() || input_[pos_] == ';') {
@@ -48,6 +51,9 @@ public:
 			throw std::runtime_error("Cannot parse empty Newick string");
 		}
 
+		// The comments before the root are its own, as before any other node: parse_node
+		// decides on an [N] there.
+		pos_ = tree_start;
 		NewickTree tree;
 		tree.root_ = parse_node(tree);
 
@@ -63,6 +69,7 @@ public:
 private:
 	std::string_view input_;
 	size_t pos_;
+	NewickTree::BracketEdgeIds bracket_edge_ids_;
 
 	char peek() const {
 		return pos_ < input_.size() ? input_[pos_] : '\0';
@@ -103,6 +110,52 @@ private:
 		}
 	}
 
+	// The all-digits comments, [N], seen in one stretch of a node's text.
+	struct BracketNumbers {
+		std::string_view first;
+		std::string_view last;
+		size_t count = 0;
+	};
+
+	// skip_whitespace_and_comments() inside a node's own text, collecting each comment that is
+	// only digits into `found` unless [N] is read as a comment. A comment nested in another, or
+	// with a sign, space or point, is never an edge number. create_node() decides what the
+	// numbers are once it knows what follows them.
+	void skip_node_annotations(BracketNumbers &found) {
+		while (pos_ < input_.size()) {
+			char c = input_[pos_];
+			if (std::isspace(static_cast<unsigned char>(c))) {
+				++pos_;
+			} else if (c == '[') {
+				size_t body_start = pos_ + 1;
+				skip_comment();
+				auto body = input_.substr(body_start, pos_ - 1 - body_start);
+				if (bracket_edge_ids_ != NewickTree::BracketEdgeIds::Comment && !body.empty() &&
+				    std::all_of(body.begin(), body.end(),
+				                [](char d) { return std::isdigit(static_cast<unsigned char>(d)) != 0; })) {
+					if (found.count == 0) {
+						found.first = body;
+					}
+					found.last = body;
+					++found.count;
+				}
+			} else {
+				break;
+			}
+		}
+	}
+
+	// Numbers followed by a '(', a label or a ':' are where no edge number goes: comments, or
+	// under Strict an error.
+	void drop_bracket_numbers(BracketNumbers &found, const char *before) {
+		if (found.count > 0 && bracket_edge_ids_ == NewickTree::BracketEdgeIds::Strict) {
+			throw std::runtime_error("Edge number [" + std::string(found.first) + "] is " + before +
+			                         "; an edge number goes after the branch length, or after the label "
+			                         "when there is none");
+		}
+		found = BracketNumbers();
+	}
+
 	// Keep simple whitespace skip for places where comments aren't expected
 	void skip_whitespace() {
 		while (pos_ < input_.size() && std::isspace(static_cast<unsigned char>(input_[pos_]))) {
@@ -133,15 +186,20 @@ private:
 		// Where the children of the node currently being created begin in child_stack.
 		size_t child_start = 0;
 
+		// The [N] seen before a tip's label, handed to create_node() with the tip.
+		BracketNumbers leading;
+
 		enum class Step { BeginNode, CreateNode, NodeComplete };
 		Step step = Step::BeginNode;
 
 		while (true) {
 			switch (step) {
 			case Step::BeginNode:
-				// Descend through every '(' that opens another level of nesting.
-				skip_whitespace_and_comments();
+				// Descend through every '(' that opens another level of nesting. The comments
+				// before a tip's label are the tip's own, so create_node() decides on them.
+				skip_node_annotations(leading);
 				if (peek() == '(') {
+					drop_bracket_numbers(leading, "before a '('");
 					consume(); // consume '('
 					level_starts.push_back(child_stack.size());
 					break; // stay in BeginNode: parse this level's first child
@@ -151,7 +209,8 @@ private:
 				break;
 
 			case Step::CreateNode:
-				completed = create_node(tree, child_stack, child_start);
+				completed = create_node(tree, child_stack, child_start, leading);
+				leading = BracketNumbers();
 				child_stack.resize(child_start); // children consumed
 				step = Step::NodeComplete;
 				break;
@@ -184,25 +243,41 @@ private:
 
 	// Parse one node's label, branch length, and edge identifier, then create it,
 	// adopting child_stack[child_start, child_stack.size()) as its children.
-	uint32_t create_node(NewickTree &tree, const std::vector<uint32_t> &child_stack, size_t child_start) {
-		skip_whitespace_and_comments();
+	// `bracket_numbers` holds the [N] already seen in front of a tip; an internal node's text
+	// starts after its ')', so it has none.
+	uint32_t create_node(NewickTree &tree, const std::vector<uint32_t> &child_stack, size_t child_start,
+	                     BracketNumbers bracket_numbers) {
+		// An [N] counts only where a {N} would be read: last, after the branch length, or
+		// after the label when there is no length.
+		skip_node_annotations(bracket_numbers);
 
 		// Parse node label
+		size_t label_start = pos_;
 		std::string name = parse_label();
+		if (pos_ != label_start) {
+			drop_bracket_numbers(bracket_numbers, "before a label");
+		}
 
 		// Parse branch length (optional)
 		double branch_length = std::numeric_limits<double>::quiet_NaN();
-		skip_whitespace_and_comments();
+		skip_node_annotations(bracket_numbers);
 		if (peek() == ':') {
+			drop_bracket_numbers(bracket_numbers, "before a branch length");
 			consume(); // consume ':'
 			branch_length = parse_branch_length();
 		}
 
-		// Parse edge identifier (optional, jplace format)
+		// Parse edge identifier (optional, jplace format). A {N} wins over any [N] on the same
+		// node. Two [N] alone are refused rather than one picked.
 		std::optional<int64_t> edge_id;
-		skip_whitespace_and_comments();
+		skip_node_annotations(bracket_numbers);
 		if (peek() == '{') {
 			edge_id = parse_edge_id();
+		} else if (bracket_numbers.count > 1) {
+			throw std::runtime_error("Node has more than one [N] edge number: [" + std::string(bracket_numbers.first) +
+			                         "] and [" + std::string(bracket_numbers.last) + "]");
+		} else if (bracket_numbers.count == 1) {
+			edge_id = parse_edge_id_value(bracket_numbers.first);
 		}
 
 		// Check for overflow before creating node
@@ -345,6 +420,21 @@ private:
 		return value;
 	}
 
+	// The integer in an edge number, {N} or [N].
+	static int64_t parse_edge_id_value(std::string_view num_str) {
+		int64_t value;
+		auto [ptr, ec] = std::from_chars(num_str.data(), num_str.data() + num_str.size(), value);
+
+		if (ec != std::errc()) {
+			throw std::runtime_error("Invalid edge identifier: '" + std::string(num_str) + "'");
+		}
+		if (ptr != num_str.data() + num_str.size()) {
+			throw std::runtime_error("Invalid edge identifier: unexpected characters in '" + std::string(num_str) +
+			                         "'");
+		}
+		return value;
+	}
+
 	int64_t parse_edge_id() {
 		if (consume() != '{') {
 			throw std::runtime_error("Expected '{' for edge identifier");
@@ -367,18 +457,7 @@ private:
 			throw std::runtime_error("Invalid edge identifier: expected integer");
 		}
 
-		std::string_view num_str = input_.substr(start, pos_ - start);
-		int64_t value;
-
-		auto [ptr, ec] = std::from_chars(num_str.data(), num_str.data() + num_str.size(), value);
-
-		if (ec != std::errc()) {
-			throw std::runtime_error("Invalid edge identifier: '" + std::string(num_str) + "'");
-		}
-		if (ptr != num_str.data() + num_str.size()) {
-			throw std::runtime_error("Invalid edge identifier: unexpected characters in '" + std::string(num_str) +
-			                         "'");
-		}
+		int64_t value = parse_edge_id_value(input_.substr(start, pos_ - start));
 
 		skip_whitespace();
 
@@ -391,8 +470,8 @@ private:
 	}
 };
 
-NewickTree NewickTree::parse(std::string_view newick) {
-	NewickParser parser(newick);
+NewickTree NewickTree::parse(std::string_view newick, BracketEdgeIds bracket_edge_ids) {
+	NewickParser parser(newick, bracket_edge_ids);
 	return parser.parse();
 }
 

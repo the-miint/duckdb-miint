@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "tree": "((A:0.1[0]{5},B:0.2{6}[1]):0.3{7},C:0.4[3]):0.0[4];",
+  "fields": ["edge_num", "likelihood", "like_weight_ratio", "distal_length", "pendant_length"],
+  "placements": []
+}
