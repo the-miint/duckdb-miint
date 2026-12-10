@@ -38,6 +38,7 @@ using miint::hmmer::FloatLists;
 using miint::hmmer::Model;
 using miint::hmmer::ModelRow;
 using miint::hmmer::RangeWork;
+using miint::hmmer::TRANSITION_FIELDS;
 using miint::hmmer::TransitionsRow;
 
 constexpr const char *FN = "search_sequences_hmmsearch";
@@ -285,20 +286,17 @@ std::optional<FloatLists> FloatListsAt(const RecursiveUnifiedVectorFormat &forma
 	return nodes;
 }
 
-// Row <i> of a STRUCT of read_hmm's transitions type: its fields are mm, mi,
-// md, im, ii, dm, dd, in that order.
+// Row <i> of a STRUCT of read_hmm's transitions type, whose fields come in
+// TRANSITION_FIELDS' order (Bind checks the type is read_hmm's).
 std::optional<TransitionsRow> TransitionsAt(const RecursiveUnifiedVectorFormat &format, idx_t i) {
 	const idx_t at = format.unified.sel->get_index(i);
 	if (!format.unified.validity.RowIsValid(at)) {
 		return std::nullopt;
 	}
-	std::optional<float> TransitionsRow::*const fields[] = {
-	    &TransitionsRow::mm, &TransitionsRow::mi, &TransitionsRow::md, &TransitionsRow::im,
-	    &TransitionsRow::ii, &TransitionsRow::dm, &TransitionsRow::dd};
-	D_ASSERT(format.children.size() == std::size(fields));
+	D_ASSERT(format.children.size() == std::size(TRANSITION_FIELDS));
 	TransitionsRow row;
-	for (idx_t f = 0; f < std::size(fields); f++) {
-		row.*fields[f] = ValueAt<float>(format.children[f].unified, at);
+	for (idx_t f = 0; f < std::size(TRANSITION_FIELDS); f++) {
+		row.*TRANSITION_FIELDS[f].value = ValueAt<float>(format.children[f].unified, at);
 	}
 	return row;
 }

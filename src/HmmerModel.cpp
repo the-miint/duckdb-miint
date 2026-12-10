@@ -9,6 +9,16 @@
 namespace miint {
 namespace hmmer {
 
+static_assert(std::size(TRANSITION_FIELDS) == p7H_NTRANSITIONS &&
+                  TRANSITION_FIELDS[p7H_MM].value == &TransitionsRow::mm &&
+                  TRANSITION_FIELDS[p7H_MI].value == &TransitionsRow::mi &&
+                  TRANSITION_FIELDS[p7H_MD].value == &TransitionsRow::md &&
+                  TRANSITION_FIELDS[p7H_IM].value == &TransitionsRow::im &&
+                  TRANSITION_FIELDS[p7H_II].value == &TransitionsRow::ii &&
+                  TRANSITION_FIELDS[p7H_DM].value == &TransitionsRow::dm &&
+                  TRANSITION_FIELDS[p7H_DD].value == &TransitionsRow::dd,
+              "TRANSITION_FIELDS is in HMMER's order");
+
 namespace {
 
 // The tolerance HMMER's own tests give p7_hmm_Validate().
@@ -129,13 +139,9 @@ public:
 	// One node's transitions, copied to HMMER's t[k][0..6]: each a probability,
 	// and each of the three groups summing to 1.
 	void NodeTransitions(const TransitionsRow &row, const Place &place, float *t) const {
-		t[p7H_MM] = Transition(row.mm, place, "mm");
-		t[p7H_MI] = Transition(row.mi, place, "mi");
-		t[p7H_MD] = Transition(row.md, place, "md");
-		t[p7H_IM] = Transition(row.im, place, "im");
-		t[p7H_II] = Transition(row.ii, place, "ii");
-		t[p7H_DM] = Transition(row.dm, place, "dm");
-		t[p7H_DD] = Transition(row.dd, place, "dd");
+		for (int i = 0; i < p7H_NTRANSITIONS; i++) {
+			t[i] = Transition(row.*TRANSITION_FIELDS[i].value, place, TRANSITION_FIELDS[i].name);
+		}
 		SumsToOne(t + p7H_MM, p7H_NTMAT, place, " mm + mi + md");
 		SumsToOne(t + p7H_IM, p7H_NTINS, place, " im + ii");
 		SumsToOne(t + p7H_DM, p7H_NTDEL, place, " dm + dd");
@@ -153,9 +159,9 @@ public:
 			NodeTransitions(Required(nodes[k - 1], place), place, t[k]);
 		}
 		const Place last {"transitions", M};
-		LastNodeValue(t[M][p7H_MD], 0.0f, last, "md");
-		LastNodeValue(t[M][p7H_DM], 1.0f, last, "dm");
-		LastNodeValue(t[M][p7H_DD], 0.0f, last, "dd");
+		LastNodeValue(t[M][p7H_MD], 0.0f, last, TRANSITION_FIELDS[p7H_MD].name);
+		LastNodeValue(t[M][p7H_DM], 1.0f, last, TRANSITION_FIELDS[p7H_DM].name);
+		LastNodeValue(t[M][p7H_DD], 0.0f, last, TRANSITION_FIELDS[p7H_DD].name);
 	}
 
 private:

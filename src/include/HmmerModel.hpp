@@ -27,6 +27,17 @@ struct TransitionsRow {
 	std::optional<float> mm, mi, md, im, ii, dm, dd;
 };
 
+// TransitionsRow's fields with read_hmm's names, in HMMER's order: entry i is
+// HMMER's transition i (p7H_MM to p7H_DD).
+struct TransitionField {
+	const char *name;
+	std::optional<float> TransitionsRow::*value;
+};
+inline constexpr TransitionField TRANSITION_FIELDS[] = {
+    {"mm", &TransitionsRow::mm}, {"mi", &TransitionsRow::mi}, {"md", &TransitionsRow::md}, {"im", &TransitionsRow::im},
+    {"ii", &TransitionsRow::ii}, {"dm", &TransitionsRow::dm}, {"dd", &TransitionsRow::dd},
+};
+
 // One model as a row in read_hmm's schema holds it: the columns a search reads,
 // named and typed as read_hmm's, each nullopt where the row's is NULL. Each
 // holds what the ProfileHmm field of the same meaning holds, except that a
