@@ -834,10 +834,9 @@ TEST_CASE("TaxonomyStore cleans pins as it cleans the taxonomy", "[taxonomy_stor
 	}
 }
 
-// HoldsPinnedName decides whether an emitted name, or a taxonomy row, holds a pinned name: the name
-// itself, or a polyphyletic form of it with a capital-letters suffix, one way only. A species holds
-// a pinned species by its genus part so, and the rest of its name exactly; a species with no space
-// is all genus part.
+// HoldsPinnedName decides whether a name holds a pinned name: the name itself, or a polyphyletic
+// form of it with a capital-letters suffix, one way only. A species holds a pinned species by its
+// genus part so, and the rest of its name exactly; a species with no space is all genus part.
 TEST_CASE("HoldsPinnedName holds a pinned name as itself or a form of it", "[taxonomy_store]") {
 	const size_t genus = kSpeciesRank - 1;
 	struct Case {

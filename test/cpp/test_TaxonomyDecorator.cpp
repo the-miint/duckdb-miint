@@ -3327,12 +3327,14 @@ TEST_CASE("InjectPins does not inject over a label below the parent that names o
 	}
 	SECTION("the first labeled node in preorder") {
 		// u(0) --- p(1) +-- t2  (pinned)
-		//               +-- q(3) +-- t5, t6
-		//               +-- r(4) +-- t7, t8
-		const auto c =
-		    MakePinCase({kNoParent, 0, 1, 1, 1, 3, 3, 4, 4}, {{5, UnderF1({"Foo_A"})}, {7, UnderF1({"Foo_B"})}}, pin);
-		CHECK(InjectionTexts(InjectInto(c, {{0, kToF1}, {3, "g__Foo_A"}, {4, "g__Foo_B"}}).pins) ==
-		      Texts {"2: below 3 g"});
+		//               +-- q(3) +-- t5
+		//               |        +-- x(8) +-- t9, t10
+		//               +-- r(4) +-- t6, t7
+		// x is first in preorder, r first by number.
+		const auto c = MakePinCase({kNoParent, 0, 1, 1, 1, 3, 4, 4, 3, 8, 8},
+		                           {{9, UnderF1({"Foo_A"})}, {6, UnderF1({"Foo_B"})}}, pin);
+		CHECK(InjectionTexts(InjectInto(c, {{0, kToF1}, {8, "g__Foo_A"}, {4, "g__Foo_B"}}).pins) ==
+		      Texts {"2: below 8 g"});
 	}
 	SECTION("the very names") {
 		const auto c = MakePinCase(nested, {{4, UnderF1({"Foo", "Foo bar"})}, {5, UnderF1({"Foo", "Foo bar"})}}, pin);
@@ -3348,6 +3350,24 @@ TEST_CASE("InjectPins does not inject over a label below the parent that names o
 		const auto injection = InjectInto(c, {{0, kToF1}, {3, "g__Foo; s__Foo qux"}});
 		CHECK(InjectionTexts(injection.pins) == Texts {"2: below 3 s"});
 		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(6, {{0, kToF1}, {3, "g__Foo; s__Foo qux"}}));
+	}
+	// A label a pin put below the parent stands in the way of the parent's later pins like any
+	// other, in its place in preorder, though the parent's first pin was checked before it was
+	// there.
+	SECTION("a label an earlier pin put below the parent") {
+		// u(0) --- p(1) +-- t2  (pinned: Foo, Foo x)
+		//               +-- q(3) +-- t4  (pinned: Foo, Foo bar)
+		//               |        +-- t5
+		//               +-- t6  (pinned: Foo)
+		//               +-- r(7) +-- t8, t9
+		const auto c =
+		    MakePinCase({kNoParent, 0, 1, 1, 3, 3, 1, 1, 7, 7}, {{8, UnderF1({"Foo", "Foo qux"})}},
+		                {{2, UnderF1({"Foo", "Foo x"})}, {4, UnderF1({"Foo", "Foo bar"})}, {6, UnderF1({"Foo"})}});
+		const auto run = RunPins(c, {{0, kToF1}, {7, "g__Foo; s__Foo qux"}});
+		CHECK(InjectionTexts(run.injection.pins) == Texts {"2: others 1 s 4", "4: injected 3 g", "6: below 3 s"});
+		CHECK(LabelTexts(run.injection.labels, c.store) ==
+		      TextsOf(10, {{0, kToF1}, {3, "g__Foo; s__Foo bar"}, {7, "g__Foo; s__Foo qux"}}));
+		CHECK(CheckTexts(run.checks) == Texts {"not held g -, not injected", "held", "not held g -, not injected"});
 	}
 	// Only the ranks to inject are compared: the names above the anchor stay the path's, and the
 	// ranks below the pin's deepest are free.

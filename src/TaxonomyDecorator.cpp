@@ -681,10 +681,9 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 	const auto node_at = PreorderNodes(tree);
 	// What is below each parent a pin is checked against, read once per parent, so that a wide
 	// polytomy of pinned tips does not visit every tip below it once per pin, and let go after the
-	// parent's last pin: `pins_left` counts the informative pins on its tips not yet visited. The
-	// labeled nodes are those labeled when the parent is read; a label injection gives a node below
-	// it later holds, at a rank to inject, the name a pinned tip below the parent gives there,
-	// which the tips' check requires to be the pin's own, so it never stands in the way.
+	// parent's last pin: `pins_left` counts the informative pins on its tips not yet visited. A
+	// node an injection labels joins the labeled nodes of each parent above it already read, so
+	// that each pin reads the labels as the pins before it left them.
 	struct Below {
 		std::array<TipsAtRank, kRanks> tips;
 		// The internal nodes below the parent with a label, in preorder.
@@ -837,6 +836,18 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 					return;
 				}
 				holds_a_rank_to_inject = holds_a_rank_to_inject || to_inject;
+			}
+		}
+		// A node labeled now joins the labeled nodes of each parent above it already read.
+		if (labels[parent].empty()) {
+			for (uint32_t a = tree.parent(parent); a != TreeIndex::NO_PARENT; a = tree.parent(a)) {
+				const auto it = below.find(a);
+				if (it != below.end()) {
+					auto &labeled = it->second.labeled;
+					labeled.insert(std::lower_bound(labeled.begin(), labeled.end(), parent,
+					                                [&](uint32_t x, uint32_t y) { return tree.pre(x) < tree.pre(y); }),
+					               parent);
+				}
 			}
 		}
 		for (size_t r = below_anchor; r < depth; r++) {

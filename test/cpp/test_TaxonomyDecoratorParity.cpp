@@ -99,8 +99,9 @@
 // 23. A tip with no labeled ancestor gets its whole pin; tax2tree skips it. The generator leaves
 //     such a pin out.
 // 24. Every other tip below the tip's parent must agree with the names injected, and no label
-//     below it may hold another name at their ranks; tax2tree compares only the pinned tips'
-//     deepest names. A name-holder above every tip leaves each parent one tip and nothing else.
+//     below it may hold another name at their ranks, nor one of them and a name deeper than the
+//     pin's; tax2tree compares only the pinned tips' deepest names. A name-holder above every tip
+//     leaves each parent one tip and nothing else.
 // 25. After correction each pin is checked (CheckPins); tax2tree checks none. The check changes no
 //     label, so it does not enter the comparison.
 
@@ -553,8 +554,9 @@ TEST_CASE("Decorate with pins, then CorrectDecoration, match tax2tree on the com
 		    CorrectDecoration(decorated.labels, store, index.Tree(), {true, true, true}, LengthsOf(tree_rows));
 		CheckCorrected(corrected, index.Tree(), tree_rows, labels.at(name), lineages.at(name),
 		               numbered.count(name) ? &numbered.at(name) : nullptr, counts);
-		// With the output matching tax2tree's, every pin is held, some as a form: the final check
-		// finds nothing to explain.
+		// Every pin in this fixture is held, some as a form: the final check finds nothing to
+		// explain. That is the fixture's, not a consequence of matching tax2tree, since correction
+		// can lose a pin in both.
 		const auto checks =
 		    CheckPins(decorated.pins, corrected, EmitLineages(index.Tree(), corrected.labels), store, index.Tree());
 		REQUIRE(checks.size() == store.PinCount());
