@@ -989,56 +989,130 @@ SELECT * FROM read_hmm('{TEST_DIR}/maxl0_3c.hmm');
 ----
 read_hmm: {TEST_DIR}/maxl0_3c.hmm: model 1 (line 6): Invalid max length 0 on MAXL line
 
-# HMMER reads a cutoff that is not a number as 0, unchecked (atof), and read_hmm with it.
+# A cutoff must be a finite number; HMMER refuses anything else, naming the line. Pfam ends a cutoff
+# line with ';', which HMMER allows.
+statement ok
+COPY (SELECT rtrim(replace(content, 'GA    14.30 0.70' || chr(10), 'GA    14.30 0.70;' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/ga_semicolon.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query II
+SELECT gathering_threshold_sequence, gathering_threshold_domain FROM read_hmm('{TEST_DIR}/ga_semicolon.hmm');
+----
+14.3	0.7
+
 statement ok
 COPY (SELECT rtrim(replace(content, 'GA    14.30 0.70' || chr(10), 'GA    xx yy;' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
 TO '{TEST_DIR}/ga_not_numbers.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
 
-query III
-SELECT gathering_threshold_sequence, gathering_threshold_domain, trusted_cutoff_sequence FROM read_hmm('{TEST_DIR}/ga_not_numbers.hmm');
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/ga_not_numbers.hmm');
 ----
-0.0	0.0	14.4
+read_hmm: {TEST_DIR}/ga_not_numbers.hmm: model 1 (line 15): Invalid value on GA line: should be a real number, not xx
 
-# atof reads nan and inf as numbers, so a cutoff written that way is NaN or infinity.
 statement ok
-COPY (SELECT rtrim(replace(content, 'GA    14.30 0.70' || chr(10), 'GA    nan inf;' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
-TO '{TEST_DIR}/ga_nan_inf.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+COPY (SELECT rtrim(replace(content, 'GA    14.30 0.70' || chr(10), 'GA    nan 0.70;' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/ga_nan.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
 
-query TT
-SELECT isnan(gathering_threshold_sequence), isinf(gathering_threshold_domain) FROM read_hmm('{TEST_DIR}/ga_nan_inf.hmm');
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/ga_nan.hmm');
 ----
-true	true
+read_hmm: {TEST_DIR}/ga_nan.hmm: model 1 (line 15): Invalid value on GA line: should be a real number, not nan
 
-# A HMMER3 probability is exp(-score), its score read the same way: a field written xx is a score
-# of 0, so a probability of 1; nan stays NaN; inf is a probability of 0. Node 1's first match
-# emission, in one model per word.
 statement ok
-COPY (SELECT rtrim(string_agg(replace(replace(content, ' 0.91707 ', ' ' || v || ' '), 'NAME  XYPPX', 'NAME  p_' || v), '' ORDER BY v), chr(10))
-      FROM read_text('data/hmmer/XYPPX.hmm'), (VALUES ('xx'), ('nan'), ('inf')) t(v))
-TO '{TEST_DIR}/probability_not_numbers.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+COPY (SELECT rtrim(replace(content, 'GA    14.30 0.70' || chr(10), 'GA    14.30 inf;' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/ga_inf.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
 
-query TTTT
-SELECT hmm_name, isnan(p), p = 1, p = 0
-FROM (SELECT hmm_name, match_emissions[1][1] AS p FROM read_hmm('{TEST_DIR}/probability_not_numbers.hmm'))
-ORDER BY hmm_name;
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/ga_inf.hmm');
 ----
-p_inf	false	false	true
-p_nan	true	false	false
-p_xx	false	true	false
+read_hmm: {TEST_DIR}/ga_inf.hmm: model 1 (line 15): Invalid value on GA line: should be a real number, not inf;
 
-# A HMMER2 model's scores are read with atoi, so xx, nan and inf there are each a score of 0: node 1's
-# first match emission of ecori.hmm2, in one model per word, against the same model with 0 there.
+# A HMMER3 probability is written as a score, exp(-score), or '*' for 0. A score that is not a finite
+# number is refused, naming the node: node 1's first match emission, written xx, nan or inf.
 statement ok
-COPY (SELECT rtrim(string_agg(replace(replace(content, '     1   -585   -585   1000', '     1   ' || v || '   -585   1000'), 'NAME  ecori', 'NAME  s_' || v), '' ORDER BY v), chr(10))
-      FROM read_text('data/hmmer/ecori.hmm2'), (VALUES ('0'), ('xx'), ('nan'), ('inf')) t(v))
-TO '{TEST_DIR}/h2_score_not_numbers.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+COPY (SELECT rtrim(replace(content, ' 0.91707 ', ' * '), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/probability_star.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
 
-query IIT
-SELECT count(*), count(DISTINCT match_emissions),
-       bool_and(match_emissions <> (SELECT match_emissions FROM read_hmm('data/hmmer/ecori.hmm2')))
-FROM read_hmm('{TEST_DIR}/h2_score_not_numbers.hmm');
+query I
+SELECT match_emissions[1][1] FROM read_hmm('{TEST_DIR}/probability_star.hmm');
 ----
-4	1	true
+0.0
+
+statement ok
+COPY (SELECT rtrim(replace(content, ' 0.91707 ', ' xx '), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/probability_xx.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/probability_xx.hmm');
+----
+read_hmm: {TEST_DIR}/probability_xx.hmm: model 1 (line 26): Invalid match emission on node 1: should be a real number or *, not xx
+
+statement ok
+COPY (SELECT rtrim(replace(content, ' 0.91707 ', ' nan '), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/probability_nan.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/probability_nan.hmm');
+----
+read_hmm: {TEST_DIR}/probability_nan.hmm: model 1 (line 26): Invalid match emission on node 1: should be a real number or *, not nan
+
+statement ok
+COPY (SELECT rtrim(replace(content, ' 0.91707 ', ' inf '), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/probability_inf.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/probability_inf.hmm');
+----
+read_hmm: {TEST_DIR}/probability_inf.hmm: model 1 (line 26): Invalid match emission on node 1: should be a real number or *, not inf
+
+# A HMMER2 score must be an integer or '*'. Node 1's first match emission of ecori.hmm2, written xx,
+# nan or inf, is refused; written 0, it reads.
+statement ok
+COPY (SELECT rtrim(replace(content, '     1   -585   -585   1000', '     1   0   -585   1000'), chr(10)) FROM read_text('data/hmmer/ecori.hmm2'))
+TO '{TEST_DIR}/h2_score_0.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query I
+SELECT match_emissions <> (SELECT match_emissions FROM read_hmm('data/hmmer/ecori.hmm2')) FROM read_hmm('{TEST_DIR}/h2_score_0.hmm');
+----
+true
+
+statement ok
+COPY (SELECT rtrim(replace(content, '     1   -585   -585   1000', '     1   xx   -585   1000'), chr(10)) FROM read_text('data/hmmer/ecori.hmm2'))
+TO '{TEST_DIR}/h2_score_xx.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/h2_score_xx.hmm');
+----
+read_hmm: {TEST_DIR}/h2_score_xx.hmm: model 1 (line 18): Invalid match emission on node 1: should be an integer or *, not xx
+
+statement ok
+COPY (SELECT rtrim(replace(content, '     1   -585   -585   1000', '     1   nan   -585   1000'), chr(10)) FROM read_text('data/hmmer/ecori.hmm2'))
+TO '{TEST_DIR}/h2_score_nan.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/h2_score_nan.hmm');
+----
+read_hmm: {TEST_DIR}/h2_score_nan.hmm: model 1 (line 18): Invalid match emission on node 1: should be an integer or *, not nan
+
+statement ok
+COPY (SELECT rtrim(replace(content, '     1   -585   -585   1000', '     1   inf   -585   1000'), chr(10)) FROM read_text('data/hmmer/ecori.hmm2'))
+TO '{TEST_DIR}/h2_score_inf.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/h2_score_inf.hmm');
+----
+read_hmm: {TEST_DIR}/h2_score_inf.hmm: model 1 (line 18): Invalid match emission on node 1: should be an integer or *, not inf
+
+# HMMER's toy dice alphabet: each model of a file of dice models reads as dice.
+statement ok
+COPY (SELECT rtrim(content || replace(content, 'NAME  dice', 'NAME  dice2'), chr(10)) FROM read_text('data/hmmer/dice.hmm'))
+TO '{TEST_DIR}/dice2.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query TTI
+SELECT hmm_name, alphabet, len(match_emissions[1]) FROM read_hmm('{TEST_DIR}/dice2.hmm') ORDER BY hmm_name;
+----
+dice	dice	6
+dice2	dice	6
 
 # HMMER reads a model's lines, its closing // included, through Easel's NextLine, which skips
 # leading whitespace (a vertical tab or form feed too) before it takes the first word. The fork's

@@ -1,0 +1,1649 @@
+# name: test/sql/search_sequences_hmmsearch.test
+# description: search_sequences_hmmsearch searches sequences against profile HMMs as HMMER's hmmsearch does, and refuses what hmmsearch can't search
+# group: [sql]
+
+require miint
+
+require-env HMMER_AVAILABLE
+
+# The models are read by read_hmm from HMMER's tutorial files, and the sequences by read_fastx
+# (data/hmmer/README.md). The expected rows are HMMER's own, for the same files:
+# - data/hmmer/hmmsearch_oracle.tsv.gz, the rows of the fork's parity oracle
+#   (ext/hmmer/miint/oracle_hmmsearch.c), which runs hmmsearch's pipeline and prints every domain
+#   of each reported sequence at full precision: each pair by default and once per parameter,
+#   with the hmmsearch option the parameter stands for;
+# - data/hmmer/hmmsearch_domtblout.tsv.gz and hmmsearch_tblout.tsv.gz, hmmsearch's own --domtblout
+#   and --tblout lines for each pair's default run, at the precision it prints, keyed by pair.
+# data/hmmer/make_hmmsearch_expected.sh writes both.
+#
+# Reals are compared within 4 units in the last place of a FLOAT, at a magnitude of at least 1:
+# HMMER computes its scores in float, and a platform's libm can round a last bit differently
+# from the Linux build the expected rows come from. P-values and E-values are compared on the
+# log scale HMMER computes them on. Everything else is compared exactly.
+
+statement ok
+CREATE TABLE models AS SELECT * FROM read_hmm(['data/hmmer/globins4.hmm.gz', 'data/hmmer/fn3.hmm.gz', 'data/hmmer/Pkinase.hmm.gz', 'data/hmmer/MADE1.hmm.gz']);
+
+statement ok
+CREATE VIEW globins4_model AS SELECT * FROM models WHERE hmm_name = 'globins4';
+
+statement ok
+CREATE VIEW fn3_model AS SELECT * FROM models WHERE hmm_name = 'fn3';
+
+statement ok
+CREATE VIEW pkinase_model AS SELECT * FROM models WHERE hmm_name = 'Pkinase';
+
+statement ok
+CREATE VIEW amino_models AS SELECT * FROM models WHERE alphabet = 'amino';
+
+statement ok
+CREATE TABLE globins45 AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/globins45.fa');
+
+statement ok
+CREATE TABLE sevenless AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/7LESS_DROME.fa');
+
+statement ok
+CREATE TABLE oracle AS SELECT * FROM read_csv('data/hmmer/hmmsearch_oracle.tsv.gz', delim = '\t', header = true, quote = '', escape = '');
+
+query I
+SELECT count(*) FROM oracle;
+----
+941
+
+# Two reals within 4 units in the last place of a FLOAT, at a magnitude of at least 1.
+statement ok
+CREATE MACRO near(actual, expected) AS abs(actual - expected) <= 5e-7 * greatest(abs(expected), 1);
+
+# A P-value or E-value, compared on its natural log.
+statement ok
+CREATE MACRO near_log(actual, expected) AS
+    CASE WHEN expected = 0 THEN actual = 0 ELSE actual > 0 AND near(ln(actual), ln(expected)) END;
+
+# The rows of <result_table> that differ from the oracle's run <run> of <pair>, and the oracle's
+# rows <result_table> lacks: empty when the two are the same rows. A row is a domain: a model, a
+# read_id and a domain index. The c-Evalue and the domain's flags are HMMER's, set once every
+# sequence is searched. A NULL anywhere in a compared row makes it differ.
+statement ok
+CREATE MACRO oracle_mismatches(result_table, run_pair, run_name) AS TABLE
+WITH actual AS (SELECT * FROM query_table(result_table)),
+     expected AS (SELECT * FROM oracle WHERE pair = run_pair AND run = run_name)
+SELECT coalesce(a.hmm_name, e.hmm_name) AS hmm_name,
+       coalesce(a.read_id::VARCHAR, e.read_id) AS read_id,
+       coalesce(a.domain_index, e.domain_index) AS domain_index,
+       CASE WHEN e.hmm_name IS NULL THEN 'not in HMMER''s rows'
+            WHEN a.hmm_name IS NULL THEN 'missing'
+            ELSE 'differs' END AS what
+FROM actual a
+FULL OUTER JOIN expected e
+  ON a.hmm_name = e.hmm_name AND a.read_id::VARCHAR = e.read_id AND a.domain_index = e.domain_index
+WHERE a.hmm_name IS NULL OR e.hmm_name IS NULL OR NOT coalesce(
+      a.hmm_accession IS NOT DISTINCT FROM e.hmm_accession
+  AND near(a.sequence_bit_score, e.sequence_bit_score)
+  AND near(a.sequence_bias, e.sequence_bias)
+  AND near(a.sequence_log_pvalue, e.sequence_log_pvalue)
+  AND near_log(a.sequence_pvalue, e.sequence_pvalue)
+  AND near_log(a.sequence_evalue, e.sequence_evalue)
+  AND a.sequence_included = (e.sequence_included = 1)
+  AND a.domain_count = e.domain_count
+  AND near(a.domain_bit_score, e.domain_bit_score)
+  AND near(a.domain_bias, e.domain_bias)
+  AND near(a.domain_log_pvalue, e.domain_log_pvalue)
+  AND near_log(a.domain_pvalue, e.domain_pvalue)
+  AND near_log(a.domain_i_evalue, e.domain_i_evalue)
+  AND near_log(a.domain_c_evalue, e.domain_c_evalue)
+  AND a.domain_reported = (e.hmmer_domain_reported = 1)
+  AND a.domain_included = (e.hmmer_domain_included = 1)
+  AND near(a.domain_mean_posterior, e.domain_mean_posterior)
+  AND a.hmm_start = e.hmm_start AND a.hmm_stop = e.hmm_stop
+  AND a.position = e.position AND a.stop_position = e.stop_position
+  AND a.envelope_position = e.envelope_position AND a.envelope_stop_position = e.envelope_stop_position,
+  false)
+ORDER BY ALL;
+
+# --- The output's columns ---
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model'));
+----
+hmm_name	VARCHAR
+hmm_accession	VARCHAR
+read_id	VARCHAR
+sequence_bit_score	DOUBLE
+sequence_bias	DOUBLE
+sequence_log_pvalue	DOUBLE
+sequence_pvalue	DOUBLE
+sequence_evalue	DOUBLE
+sequence_included	BOOLEAN
+domain_count	INTEGER
+domain_index	INTEGER
+domain_bit_score	DOUBLE
+domain_bias	DOUBLE
+domain_log_pvalue	DOUBLE
+domain_pvalue	DOUBLE
+domain_i_evalue	DOUBLE
+domain_c_evalue	DOUBLE
+domain_reported	BOOLEAN
+domain_included	BOOLEAN
+domain_mean_posterior	DOUBLE
+hmm_start	BIGINT
+hmm_stop	BIGINT
+position	BIGINT
+stop_position	BIGINT
+envelope_position	BIGINT
+envelope_stop_position	BIGINT
+
+# --- HMMER's rows, by default and for each parameter ---
+
+# Each pair of the tutorial, by default and once per parameter. Then the three filter thresholds
+# and the bias filter on Pkinase against globins45, where by default nothing gets through the
+# filters: from "loose" (all three thresholds 0.5), with one put back to its default, or the bias
+# filter off. A run HMMER refuses (a cutoff globins4 lacks) is an error here too, naming the model.
+
+# globins4-globins45, default: hmmsearch's defaults
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
+----
+
+# globins4-globins45, z: hmmsearch -Z 1000
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', z := 1000);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'z');
+----
+
+# globins4-globins45, domain_z: hmmsearch --domZ 50
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', domain_z := 50);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'domain_z');
+----
+
+# globins4-globins45, seed: hmmsearch --seed 7
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', seed := 7);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'seed');
+----
+
+# globins4-globins45, max_evalue: hmmsearch -E 1e-60
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_evalue := 1e-60);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'max_evalue');
+----
+
+# globins4-globins45, min_bit_score: hmmsearch -T 200
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', min_bit_score := 200);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'min_bit_score');
+----
+
+# globins4-globins45, include_max_evalue: hmmsearch --incE 1e-64
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', include_max_evalue := 1e-64);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'include_max_evalue');
+----
+
+# globins4-globins45, include_min_bit_score: hmmsearch --incT 210
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', include_min_bit_score := 210);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'include_min_bit_score');
+----
+
+# globins4-globins45, cutoff_gathering: hmmsearch --cut_ga
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', cutoff := 'gathering');
+----
+search_sequences_hmmsearch: models table 'globins4_model': Model 'globins4' has no gathering cutoff: its gathering_threshold_sequence and gathering_threshold_domain are NULL
+
+# globins4-globins45, cutoff_trusted: hmmsearch --cut_tc
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', cutoff := 'trusted');
+----
+search_sequences_hmmsearch: models table 'globins4_model': Model 'globins4' has no trusted cutoff: its trusted_cutoff_sequence and trusted_cutoff_domain are NULL
+
+# globins4-globins45, cutoff_noise: hmmsearch --cut_nc
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', cutoff := 'noise');
+----
+search_sequences_hmmsearch: models table 'globins4_model': Model 'globins4' has no noise cutoff: its noise_cutoff_sequence and noise_cutoff_domain are NULL
+
+# globins4-globins45, max_sensitivity: hmmsearch --max
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_sensitivity := true);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'max_sensitivity');
+----
+
+# globins4-globins45, msv_threshold: hmmsearch --F1 0.001
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', msv_threshold := 0.001);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'msv_threshold');
+----
+
+# globins4-globins45, viterbi_threshold: hmmsearch --F2 1e-30
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', viterbi_threshold := 1e-30);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'viterbi_threshold');
+----
+
+# globins4-globins45, forward_threshold: hmmsearch --F3 1e-60
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', forward_threshold := 1e-60);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'forward_threshold');
+----
+
+# globins4-globins45, bias_filter: hmmsearch --nobias
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', bias_filter := false);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'bias_filter');
+----
+
+# globins4-globins45, null2: hmmsearch --nonull2
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', null2 := false);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'null2');
+----
+
+# fn3-7LESS_DROME, default: hmmsearch's defaults
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'default');
+----
+
+# fn3-7LESS_DROME, z: hmmsearch -Z 1000
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', z := 1000);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'z');
+----
+
+# fn3-7LESS_DROME, domain_z: hmmsearch --domZ 50
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', domain_z := 50);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'domain_z');
+----
+
+# fn3-7LESS_DROME, seed: hmmsearch --seed 7
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', seed := 7);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'seed');
+----
+
+# fn3-7LESS_DROME, max_evalue: hmmsearch -E 1e-60
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', max_evalue := 1e-60);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'max_evalue');
+----
+
+# fn3-7LESS_DROME, min_bit_score: hmmsearch -T 200
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', min_bit_score := 200);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'min_bit_score');
+----
+
+# fn3-7LESS_DROME, include_max_evalue: hmmsearch --incE 1e-64
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', include_max_evalue := 1e-64);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'include_max_evalue');
+----
+
+# fn3-7LESS_DROME, include_min_bit_score: hmmsearch --incT 210
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', include_min_bit_score := 210);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'include_min_bit_score');
+----
+
+# fn3-7LESS_DROME, cutoff_gathering: hmmsearch --cut_ga
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := 'gathering');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_gathering');
+----
+
+# fn3-7LESS_DROME, cutoff_trusted: hmmsearch --cut_tc
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := 'trusted');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_trusted');
+----
+
+# fn3-7LESS_DROME, cutoff_noise: hmmsearch --cut_nc
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := 'noise');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_noise');
+----
+
+# fn3-7LESS_DROME, max_sensitivity: hmmsearch --max
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', max_sensitivity := true);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'max_sensitivity');
+----
+
+# fn3-7LESS_DROME, msv_threshold: hmmsearch --F1 0.001
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', msv_threshold := 0.001);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'msv_threshold');
+----
+
+# fn3-7LESS_DROME, viterbi_threshold: hmmsearch --F2 1e-30
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', viterbi_threshold := 1e-30);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'viterbi_threshold');
+----
+
+# fn3-7LESS_DROME, forward_threshold: hmmsearch --F3 1e-60
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', forward_threshold := 1e-60);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'forward_threshold');
+----
+
+# fn3-7LESS_DROME, bias_filter: hmmsearch --nobias
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', bias_filter := false);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'bias_filter');
+----
+
+# fn3-7LESS_DROME, null2: hmmsearch --nonull2
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', null2 := false);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'null2');
+----
+
+# Pkinase-7LESS_DROME, default: hmmsearch's defaults
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'default');
+----
+
+# Pkinase-7LESS_DROME, z: hmmsearch -Z 1000
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', z := 1000);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'z');
+----
+
+# Pkinase-7LESS_DROME, domain_z: hmmsearch --domZ 50
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', domain_z := 50);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'domain_z');
+----
+
+# Pkinase-7LESS_DROME, seed: hmmsearch --seed 7
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', seed := 7);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'seed');
+----
+
+# Pkinase-7LESS_DROME, max_evalue: hmmsearch -E 1e-60
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', max_evalue := 1e-60);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'max_evalue');
+----
+
+# Pkinase-7LESS_DROME, min_bit_score: hmmsearch -T 200
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', min_bit_score := 200);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'min_bit_score');
+----
+
+# Pkinase-7LESS_DROME, include_max_evalue: hmmsearch --incE 1e-64
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', include_max_evalue := 1e-64);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'include_max_evalue');
+----
+
+# Pkinase-7LESS_DROME, include_min_bit_score: hmmsearch --incT 210
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', include_min_bit_score := 210);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'include_min_bit_score');
+----
+
+# Pkinase-7LESS_DROME, cutoff_gathering: hmmsearch --cut_ga
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', cutoff := 'gathering');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_gathering');
+----
+
+# Pkinase-7LESS_DROME, cutoff_trusted: hmmsearch --cut_tc
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', cutoff := 'trusted');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_trusted');
+----
+
+# Pkinase-7LESS_DROME, cutoff_noise: hmmsearch --cut_nc
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', cutoff := 'noise');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_noise');
+----
+
+# Pkinase-7LESS_DROME, max_sensitivity: hmmsearch --max
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', max_sensitivity := true);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'max_sensitivity');
+----
+
+# Pkinase-7LESS_DROME, msv_threshold: hmmsearch --F1 0.001
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', msv_threshold := 0.001);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'msv_threshold');
+----
+
+# Pkinase-7LESS_DROME, viterbi_threshold: hmmsearch --F2 1e-30
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', viterbi_threshold := 1e-30);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'viterbi_threshold');
+----
+
+# Pkinase-7LESS_DROME, forward_threshold: hmmsearch --F3 1e-60
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', forward_threshold := 1e-60);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'forward_threshold');
+----
+
+# Pkinase-7LESS_DROME, bias_filter: hmmsearch --nobias
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', bias_filter := false);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'bias_filter');
+----
+
+# Pkinase-7LESS_DROME, null2: hmmsearch --nonull2
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model', null2 := false);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'null2');
+----
+
+# Pkinase-globins45, default: hmmsearch's defaults
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'default');
+----
+
+# Pkinase-globins45, max_sensitivity: hmmsearch --max
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', max_sensitivity := true);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'max_sensitivity');
+----
+
+# Pkinase-globins45, loose: hmmsearch --F1 0.5 --F2 0.5 --F3 0.5
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', msv_threshold := 0.5, viterbi_threshold := 0.5, forward_threshold := 0.5);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose');
+----
+
+# Pkinase-globins45, loose_msv_default: hmmsearch --F2 0.5 --F3 0.5
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', viterbi_threshold := 0.5, forward_threshold := 0.5);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_msv_default');
+----
+
+# Pkinase-globins45, loose_viterbi_default: hmmsearch --F1 0.5 --F3 0.5
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', msv_threshold := 0.5, forward_threshold := 0.5);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_viterbi_default');
+----
+
+# Pkinase-globins45, loose_forward_default: hmmsearch --F1 0.5 --F2 0.5
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', msv_threshold := 0.5, viterbi_threshold := 0.5);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_forward_default');
+----
+
+# Pkinase-globins45, loose_no_bias_filter: hmmsearch --F1 0.5 --F2 0.5 --F3 0.5 --nobias
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'pkinase_model', msv_threshold := 0.5, viterbi_threshold := 0.5, forward_threshold := 0.5, bias_filter := false);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-globins45', 'loose_no_bias_filter');
+----
+
+
+# Two models in one search: each gives its own rows.
+statement ok
+CREATE OR REPLACE VIEW fn3_and_pkinase AS SELECT * FROM models WHERE hmm_name IN ('fn3', 'Pkinase');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_and_pkinase');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'default')
+WHERE hmm_name = 'fn3';
+----
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'default')
+WHERE hmm_name = 'Pkinase';
+----
+
+query II
+SELECT count(*) FILTER (WHERE hmm_name = 'fn3'), count(*) FILTER (WHERE hmm_name = 'Pkinase') FROM result;
+----
+9	1
+
+# Each model's own cutoffs in one search: fn3, a copy of fn3 whose gathering cutoffs are above its scores, and
+# Pkinase. fn3's and Pkinase's rows are their own runs', and the copy has none. (fn3 and Pkinase alone would not
+# show it: their hits are far above either model's cutoffs.)
+statement ok
+CREATE TABLE strict_copy_models AS
+SELECT * FROM fn3_model
+UNION ALL
+SELECT * REPLACE ('fn3_strict' AS hmm_name, 1000::FLOAT AS gathering_threshold_sequence,
+                  1000::FLOAT AS gathering_threshold_domain)
+FROM fn3_model
+UNION ALL
+SELECT * FROM pkinase_model;
+
+statement ok
+CREATE OR REPLACE TABLE result AS
+SELECT * FROM search_sequences_hmmsearch('sevenless', 'strict_copy_models', cutoff := 'gathering');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'fn3-7LESS_DROME', 'cutoff_gathering')
+WHERE hmm_name = 'fn3';
+----
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'Pkinase-7LESS_DROME', 'cutoff_gathering')
+WHERE hmm_name = 'Pkinase';
+----
+
+query III
+SELECT count(*) FILTER (WHERE hmm_name = 'fn3'), count(*) FILTER (WHERE hmm_name = 'Pkinase'),
+       count(*) FILTER (WHERE hmm_name = 'fn3_strict')
+FROM result;
+----
+9	1	0
+
+# --- hmmsearch's own tables ---
+
+# hmmsearch's --domtblout or --tblout lines for one pair, split at whitespace: the last field, the
+# sequence's description, is free text and isn't compared.
+statement ok
+CREATE MACRO cli_fields(path, run_pair) AS TABLE
+SELECT regexp_split_to_array(trim(line), '\s+') AS f
+FROM read_csv(path, columns = {'pair': 'VARCHAR', 'line': 'VARCHAR'}, delim = chr(9), header = true, quote = '',
+              escape = '', auto_detect = false)
+WHERE pair = run_pair;
+
+# A search's rows as --domtblout prints them. HMMER prints only the domains it reports, and
+# numbers them among themselves ("#" of "of"). Its stops are inclusive.
+statement ok
+CREATE MACRO as_domtblout(result_table) AS TABLE
+WITH reported AS (
+         SELECT *, row_number() OVER (PARTITION BY hmm_name, read_id ORDER BY domain_index) AS reported_index,
+                count(*) OVER (PARTITION BY hmm_name, read_id) AS reported_count
+         FROM query_table(result_table) WHERE domain_reported)
+SELECT [read_id::VARCHAR, hmm_name, printf('%.2g', sequence_evalue), printf('%.1f', sequence_bit_score),
+        printf('%.1f', sequence_bias), reported_index::VARCHAR, reported_count::VARCHAR, printf('%.2g', domain_c_evalue),
+        printf('%.2g', domain_i_evalue), printf('%.1f', domain_bit_score), printf('%.1f', domain_bias),
+        hmm_start::VARCHAR, (hmm_stop - 1)::VARCHAR, position::VARCHAR, (stop_position - 1)::VARCHAR,
+        envelope_position::VARCHAR, (envelope_stop_position - 1)::VARCHAR,
+        printf('%.2f', domain_mean_posterior)] AS f
+FROM reported;
+
+# A search's rows as --tblout prints them: one row per sequence; its best domain (the highest
+# score); its domains (dom); and those HMMER reports (rep) and includes (inc).
+statement ok
+CREATE MACRO as_tblout(result_table) AS TABLE
+SELECT [read_id::VARCHAR, hmm_name, printf('%.2g', any_value(sequence_evalue)),
+        printf('%.1f', any_value(sequence_bit_score)), printf('%.1f', any_value(sequence_bias)),
+        printf('%.2g', arg_max(domain_i_evalue, domain_bit_score)), printf('%.1f', max(domain_bit_score)),
+        printf('%.1f', arg_max(domain_bias, domain_bit_score)), any_value(domain_count)::VARCHAR,
+        (count(*) FILTER (WHERE domain_reported))::VARCHAR,
+        (count(*) FILTER (WHERE domain_included))::VARCHAR] AS f
+FROM query_table(result_table)
+GROUP BY read_id, hmm_name;
+
+# The fields compared: --domtblout's target and query names, the sequence's E-value, score and
+# bias, #, of, the domain's c-Evalue, i-Evalue, score and bias, the three intervals, and acc;
+# --tblout's names, the sequence's E-value, score and bias, the best domain's, and dom, rep and
+# inc. A row here is one only one side has.
+statement ok
+CREATE MACRO cli_mismatches(result_table, run_pair) AS TABLE
+WITH domtbl AS (SELECT [f[1], f[4], f[7], f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15], f[16], f[17], f[18],
+                        f[19], f[20], f[21], f[22]] AS f
+                FROM cli_fields('data/hmmer/hmmsearch_domtblout.tsv.gz', run_pair)),
+     tbl AS (SELECT [f[1], f[3], f[5], f[6], f[7], f[8], f[9], f[10], f[16], f[17], f[18]] AS f
+             FROM cli_fields('data/hmmer/hmmsearch_tblout.tsv.gz', run_pair)),
+     ours_domtbl AS (SELECT f FROM as_domtblout(result_table)),
+     ours_tbl AS (SELECT f FROM as_tblout(result_table))
+(SELECT 'domtblout: only in the search' AS side, f FROM (SELECT f FROM ours_domtbl EXCEPT ALL SELECT f FROM domtbl))
+UNION ALL
+(SELECT 'domtblout: only in hmmsearch', f FROM (SELECT f FROM domtbl EXCEPT ALL SELECT f FROM ours_domtbl))
+UNION ALL
+(SELECT 'tblout: only in the search', f FROM (SELECT f FROM ours_tbl EXCEPT ALL SELECT f FROM tbl))
+UNION ALL
+(SELECT 'tblout: only in hmmsearch', f FROM (SELECT f FROM tbl EXCEPT ALL SELECT f FROM ours_tbl))
+ORDER BY ALL;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model');
+
+query TT
+SELECT * FROM cli_mismatches('result', 'globins4-globins45');
+----
+
+query II
+SELECT (SELECT count(*) FROM as_domtblout('result')), (SELECT count(*) FROM as_tblout('result'));
+----
+45	45
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model');
+
+query TT
+SELECT * FROM cli_mismatches('result', 'fn3-7LESS_DROME');
+----
+
+query II
+SELECT (SELECT count(*) FROM as_domtblout('result')), (SELECT count(*) FROM as_tblout('result'));
+----
+9	1
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('sevenless', 'pkinase_model');
+
+query TT
+SELECT * FROM cli_mismatches('result', 'Pkinase-7LESS_DROME');
+----
+
+query II
+SELECT (SELECT count(*) FROM as_domtblout('result')), (SELECT count(*) FROM as_tblout('result'));
+----
+1	1
+
+# A sequence takes the characters hmmsearch's FASTA reader takes: residues.fa holds a globin with each of them
+# (the gap synonyms '.' and '_', '*', '~', the ambiguity codes and rare residues, lower case, a final '*';
+# data/hmmer/README.md), and every one gives hmmsearch's values.
+statement ok
+CREATE TABLE residues AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/residues.fa');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('residues', 'globins4_model');
+
+query TT
+SELECT * FROM cli_mismatches('result', 'globins4-residues');
+----
+
+query II
+SELECT (SELECT count(*) FROM as_domtblout('result')), (SELECT count(*) FROM as_tblout('result'));
+----
+13	13
+
+# --- A DNA search ---
+
+# MADE1, a DNA model, against its seed sequences, each followed by its reverse complement
+# (data/hmmer/README.md): hmmsearch searches only the strand it is given, so each strand is a
+# sequence of its own. MADE1 is a miniature inverted-repeat element, so both strands are reported.
+statement ok
+CREATE VIEW made1_model AS SELECT * FROM models WHERE hmm_name = 'MADE1';
+
+statement ok
+CREATE TABLE made1_seeds AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/MADE1_seeds.fa');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('made1_seeds', 'made1_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-MADE1_seeds', 'default');
+----
+
+query TT
+SELECT * FROM cli_mismatches('result', 'MADE1-MADE1_seeds');
+----
+
+query II
+SELECT (SELECT count(*) FROM as_domtblout('result')), (SELECT count(*) FROM as_tblout('result'));
+----
+203	200
+
+# --- Z: the number of sequences searched ---
+
+# A NULL read_id or sequence1 is skipped, and not counted: the search is the default run's, with
+# Z 45, though the NULL read_id's sequence is a globin.
+statement ok
+CREATE TABLE globins45_with_nulls AS
+SELECT * FROM globins45
+UNION ALL SELECT NULL, 'MVLSPADKTNVKAAWGKVGAHAGEYGAEALERMFLSFPTTKTYFPHFDLSHGSAQVKGHGKKVADALTNAVAHVDDMPNALSALSDLHAHKLRVDPVNFKLLSHCLLVTLAAHLPAEFTPAVHASLDKFLASVSTVLTSKYR'
+UNION ALL SELECT 'no_sequence', NULL;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45_with_nulls', 'globins4_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
+----
+
+# Z is the number of sequences searched, known once the last is searched, as hmmsearch knows it:
+# the sequences are read once. This view's first read has every globin and a second would have
+# none.
+statement ok
+CREATE SEQUENCE globins_once START 1;
+
+statement ok
+CREATE VIEW volatile_globins AS SELECT read_id, sequence1 FROM globins45 WHERE nextval('globins_once') <= 45;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('volatile_globins', 'globins4_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
+----
+
+query I
+SELECT currval('globins_once');
+----
+45
+
+# With z given, the view is read once too.
+statement ok
+CREATE SEQUENCE globins_once_more START 1;
+
+statement ok
+CREATE VIEW volatile_globins_z AS SELECT read_id, sequence1 FROM globins45 WHERE nextval('globins_once_more') <= 45;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('volatile_globins_z', 'globins4_model', z := 45);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
+----
+
+query I
+SELECT currval('globins_once_more');
+----
+45
+
+# --- What is read, and when ---
+
+# The models are read once, at execution. The volatility sits in a column the read must evaluate,
+# and it is inert.
+statement ok
+CREATE SEQUENCE models_seq START 1;
+
+statement ok
+CREATE VIEW volatile_model AS
+SELECT * REPLACE (hmm_name || repeat('x', 0 * nextval('models_seq')) AS hmm_name) FROM globins4_model;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'volatile_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
+----
+
+query I
+SELECT currval('models_seq');
+----
+1
+
+# Planning reads neither table: these views fail if any of their rows is read.
+statement ok
+CREATE VIEW unreadable_globins AS
+SELECT read_id, CASE WHEN length(sequence1) > 0 THEN error('the sequences were read') ELSE sequence1 END AS sequence1
+FROM globins45;
+
+statement ok
+CREATE VIEW unreadable_model AS
+SELECT * REPLACE (CAST(error('the models were read') AS VARCHAR) AS hmm_name) FROM globins4_model;
+
+statement ok
+EXPLAIN SELECT * FROM search_sequences_hmmsearch('unreadable_globins', 'unreadable_model');
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'unreadable_model');
+----
+the models were read
+
+# The models' types are checked again when they are read: a prepared statement is not bound again
+# when the file under a view changes. Here hmm_length comes from a CSV file, read as BIGINT and then
+# as VARCHAR.
+statement ok
+COPY (SELECT hmm_length FROM globins4_model) TO '{TEST_DIR}/prep_length.csv';
+
+statement ok
+CREATE VIEW prep_models AS
+SELECT m.* REPLACE (c.hmm_length AS hmm_length) FROM globins4_model m, read_csv('{TEST_DIR}/prep_length.csv') c;
+
+statement ok
+PREPARE search_prep AS SELECT count(*) FROM search_sequences_hmmsearch('globins45', 'prep_models');
+
+query I
+EXECUTE search_prep;
+----
+45
+
+statement ok
+COPY (SELECT 'long' AS hmm_length) TO '{TEST_DIR}/prep_length.csv';
+
+statement error
+EXECUTE search_prep;
+----
+<REGEX>:.*search_sequences_hmmsearch: column 'hmm_length' of models table 'prep_models' is VARCHAR now but was BIGINT when the statement was bound.*
+
+# --- read_id: VARCHAR, BIGINT or UUID, and the output's is the input's ---
+
+statement ok
+CREATE TABLE globins45_bigint AS
+SELECT (row_number() OVER (ORDER BY read_id))::BIGINT AS read_id, sequence1, read_id AS name FROM globins45;
+
+query T
+SELECT DISTINCT typeof(read_id) FROM search_sequences_hmmsearch('globins45_bigint', 'globins4_model');
+----
+BIGINT
+
+statement ok
+CREATE OR REPLACE TABLE result AS
+SELECT s.* REPLACE (b.name AS read_id)
+FROM search_sequences_hmmsearch('globins45_bigint', 'globins4_model') s JOIN globins45_bigint b ON s.read_id = b.read_id;
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
+----
+
+statement ok
+CREATE TABLE globins45_uuid AS
+SELECT ('00000000-0000-0000-0000-' || lpad((row_number() OVER (ORDER BY read_id))::VARCHAR, 12, '0'))::UUID AS read_id,
+       sequence1, read_id AS name
+FROM globins45;
+
+query T
+SELECT DISTINCT typeof(read_id) FROM search_sequences_hmmsearch('globins45_uuid', 'globins4_model');
+----
+UUID
+
+statement ok
+CREATE OR REPLACE TABLE result AS
+SELECT s.* REPLACE (u.name AS read_id)
+FROM search_sequences_hmmsearch('globins45_uuid', 'globins4_model') s JOIN globins45_uuid u ON s.read_id = u.read_id;
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
+----
+
+# --- Threads ---
+
+# One thread or eight, the rows are the same. 4500 sequences (the globins, 100 copies each) make
+# more than one chunk for the threads to share. With Z 4500, globins4 still reports every copy,
+# and fn3 and Pkinase none (hmmsearch -Z 4500 agrees). The CREATE TABLE AS keeps insertion order,
+# as by default, which takes rows from one thread: the search's threads must not depend on it.
+statement ok
+CREATE TABLE many_globins AS SELECT read_id || '_' || copy AS read_id, sequence1 FROM globins45, range(100) r(copy);
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE one_thread AS SELECT * FROM search_sequences_hmmsearch('many_globins', 'amino_models');
+
+statement ok
+SET threads = 8;
+
+statement ok
+CREATE TABLE eight_threads AS SELECT * FROM search_sequences_hmmsearch('many_globins', 'amino_models');
+
+statement ok
+RESET threads;
+
+query III
+SELECT (SELECT count(*) FROM one_thread),
+       (SELECT count(*) FROM (SELECT * FROM one_thread EXCEPT ALL SELECT * FROM eight_threads)),
+       (SELECT count(*) FROM (SELECT * FROM eight_threads EXCEPT ALL SELECT * FROM one_thread));
+----
+4500	0	0
+
+query TI
+SELECT hmm_name, count(DISTINCT read_id) FROM one_thread GROUP BY hmm_name;
+----
+globins4	4500
+
+# One sequence fails while other tasks are still searching. The bad copy is about the 900th of
+# 4500, in the second of seven batches (2048 / 3 models = 682 sequences each), so with eight
+# threads the other batches are being searched when it fails. The query must fail with the bad
+# sequence's own error, not an interrupt from one of the tasks it stopped, nor an internal error,
+# which would leave the database unusable. The search after shows that it is not.
+statement ok
+CREATE TABLE many_bad AS
+SELECT read_id || '_' || copy AS read_id,
+       CASE WHEN read_id = 'HBA2_BOSMU' AND copy = 20 THEN 'MVL1SPADKTNVKAAW' ELSE sequence1 END AS sequence1
+FROM globins45, range(100) r(copy)
+ORDER BY copy, read_id;
+
+statement ok
+SET threads = 8;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('many_bad', 'amino_models');
+----
+search_sequences_hmmsearch: sequence 'HBA2_BOSMU_20' has '1' at position 4, not a residue of alphabet amino
+
+query I
+SELECT count(DISTINCT read_id) FROM search_sequences_hmmsearch('many_globins', 'globins4_model');
+----
+4500
+
+statement ok
+RESET threads;
+
+# The models are built and converted before the first sequence is searched, on every thread, each
+# chunk of rows read split between them. 4098 models (1366 copies each of globins4, fn3 and
+# Pkinase, renamed) make three chunks, the last of 2 rows, fewer than the threads. On eight
+# threads they give the rows one thread gives, and each copy's are its source model's, as that
+# model searched alone gives them: a profile named for another model would show here. One globin
+# keeps the search short: globins4 reports it, fn3 and Pkinase don't.
+statement ok
+CREATE TABLE many_models AS
+SELECT * REPLACE (hmm_name || '_' || copy AS hmm_name) FROM amino_models, range(1366) r(copy)
+ORDER BY copy, hmm_name;
+
+statement ok
+CREATE TABLE one_globin AS SELECT * FROM globins45 WHERE read_id = 'HBA2_BOSMU';
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE models_one_thread AS SELECT * FROM search_sequences_hmmsearch('one_globin', 'many_models');
+
+statement ok
+SET threads = 8;
+
+statement ok
+CREATE TABLE models_eight_threads AS SELECT * FROM search_sequences_hmmsearch('one_globin', 'many_models');
+
+statement ok
+RESET threads;
+
+query III
+SELECT (SELECT count(*) FROM models_one_thread),
+       (SELECT count(*) FROM (SELECT * FROM models_one_thread EXCEPT ALL SELECT * FROM models_eight_threads)),
+       (SELECT count(*) FROM (SELECT * FROM models_eight_threads EXCEPT ALL SELECT * FROM models_one_thread));
+----
+1366	0	0
+
+query TII
+SELECT split_part(hmm_name, '_', 1) AS source, count(DISTINCT hmm_name), count(*)
+FROM models_eight_threads GROUP BY source ORDER BY source;
+----
+globins4	1366	1366
+
+statement ok
+CREATE TABLE source_rows AS
+SELECT hmm_name AS source, * EXCLUDE (hmm_name) FROM search_sequences_hmmsearch('one_globin', 'amino_models');
+
+query II
+SELECT (SELECT count(*) FROM (SELECT split_part(hmm_name, '_', 1), * EXCLUDE (hmm_name) FROM models_eight_threads
+                              EXCEPT ALL SELECT s.* FROM source_rows s, range(1366))),
+       (SELECT count(*) FROM (SELECT s.* FROM source_rows s, range(1366)
+                              EXCEPT ALL SELECT split_part(hmm_name, '_', 1), * EXCLUDE (hmm_name) FROM models_eight_threads));
+----
+0	0
+
+# One chunk of 2048 rows, bad from the 1000th on, built on eight threads. The 1000th, a Pkinase
+# among fn3s a third its size, fails at composition, after its whole body is filled; every later
+# row fails at hmm_length, before any body is allocated. With several threads building rows at
+# once, a later row's error is usually raised first, yet the error names the 1000th's model, the
+# first bad row in the table's order, as one thread names it. On one thread the two orders are the
+# same, and the test passes without telling them apart.
+statement ok
+CREATE TABLE bad_from_1000 AS
+SELECT * REPLACE (hmm_name || '_' || copy AS hmm_name,
+                  CASE WHEN copy > 1000 THEN 0 ELSE hmm_length END AS hmm_length,
+                  CASE WHEN copy = 1000 THEN list_transform(composition, lambda x: x - x) ELSE composition END AS composition)
+FROM (SELECT * FROM fn3_model, range(1, 2049) r(copy) WHERE copy <> 1000
+      UNION ALL SELECT * FROM pkinase_model, range(1000, 1001) r(copy))
+ORDER BY copy;
+
+statement ok
+SET threads = 8;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('one_globin', 'bad_from_1000');
+----
+search_sequences_hmmsearch: models table 'bad_from_1000': Model 'Pkinase_1000': composition sums to 0, not 1 within 0.0001
+
+statement ok
+RESET threads;
+
+# Past a query's deadline the error is the deadline's own, wherever it falls. Against 4098 models
+# one protein takes seconds, so the search checks between two models of a sequence: what that
+# check throws must not become an error of the sequence being searched.
+statement ok
+SET threads = 1;
+
+statement ok
+SET max_execution_time = 1000;
+
+statement error
+SELECT count(*) FROM search_sequences_hmmsearch('sevenless', 'many_models');
+----
+<REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
+
+statement ok
+RESET max_execution_time;
+
+statement ok
+RESET threads;
+
+# The search runs as one task per thread on DuckDB's scheduler, whatever the sink: a CREATE TABLE
+# AS, a COPY or a query's result, each keeping insertion order, would otherwise search on one
+# thread (docs/internals/duckdb-engine-notes.md). DuckDB logs each set of tasks it schedules.
+statement ok
+SET threads = 4;
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule', storage = 'memory');
+
+statement ok
+CREATE TABLE scheduled AS SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model');
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'REGULAR';
+----
+1	4
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+COPY (SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model')) TO '{TEST_DIR}/scheduled.csv';
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'REGULAR';
+----
+1	4
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model');
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'REGULAR';
+----
+1	4
+
+statement ok
+CALL disable_logging();
+
+statement ok
+RESET threads;
+
+# --- Nothing to search ---
+
+statement ok
+CREATE TABLE no_models AS SELECT * FROM globins4_model LIMIT 0;
+
+query I
+SELECT count(*) FROM search_sequences_hmmsearch('globins45', 'no_models');
+----
+0
+
+# With no models, the sequences are not read.
+query I
+SELECT count(*) FROM search_sequences_hmmsearch('unreadable_globins', 'no_models');
+----
+0
+
+statement ok
+CREATE TABLE no_sequences AS SELECT * FROM globins45 LIMIT 0;
+
+query I
+SELECT count(*) FROM search_sequences_hmmsearch('no_sequences', 'globins4_model');
+----
+0
+
+# --- Errors: the tables ---
+
+statement error
+SELECT * FROM search_sequences_hmmsearch(NULL, 'globins4_model');
+----
+search_sequences_hmmsearch: the sequences table name must not be NULL
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', NULL);
+----
+search_sequences_hmmsearch: the models table name must not be NULL
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('no_such_table', 'globins4_model');
+----
+Sequence table or view 'no_such_table' does not exist
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'no_such_table');
+----
+Models table or view 'no_such_table' does not exist
+
+statement ok
+CREATE TABLE no_sequence1 AS SELECT read_id FROM globins45;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('no_sequence1', 'globins4_model');
+----
+Sequence table 'no_sequence1' missing required column 'sequence1'
+
+statement ok
+CREATE TABLE blob_sequences AS SELECT read_id, sequence1::BLOB AS sequence1 FROM globins45;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('blob_sequences', 'globins4_model');
+----
+Column 'sequence1' in table 'blob_sequences' must be VARCHAR
+
+statement ok
+CREATE TABLE double_ids AS SELECT 1.5::DOUBLE AS read_id, sequence1 FROM globins45;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('double_ids', 'globins4_model');
+----
+Column 'read_id' in table 'double_ids' must be VARCHAR, BIGINT, or UUID
+
+# The models table must have each column a search reads, as read_hmm types it.
+statement ok
+CREATE TABLE no_transitions AS SELECT * EXCLUDE (transitions) FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'no_transitions');
+----
+search_sequences_hmmsearch: models table 'no_transitions' has no column 'transitions'
+
+statement ok
+CREATE TABLE double_statistics AS SELECT * REPLACE (msv_mu::DOUBLE AS msv_mu) FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'double_statistics');
+----
+search_sequences_hmmsearch: column 'msv_mu' of models table 'double_statistics' is DOUBLE; read_hmm's is FLOAT
+
+# The columns read_hmm has that a search doesn't read may be missing.
+statement ok
+CREATE TABLE fewer_columns AS
+SELECT * EXCLUDE (hmm_description, format, max_instance_length, sequence_count, effective_sequence_count, checksum,
+                  alignment_map, reference_annotation, consensus_structure)
+FROM globins4_model;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'fewer_columns');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
+----
+
+# --- Errors: the parameters ---
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', seed := 0);
+----
+search_sequences_hmmsearch: seed must be > 0 (got 0): HMMER takes 0 to mean an arbitrary seed, so results would vary between runs
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', seed := -1);
+----
+search_sequences_hmmsearch: seed must be > 0 (got -1)
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', z := 0);
+----
+search_sequences_hmmsearch: z must be > 0 (got 0)
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', domain_z := -1);
+----
+search_sequences_hmmsearch: domain_z must be > 0 (got -1)
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_evalue := 0);
+----
+search_sequences_hmmsearch: max_evalue must be > 0 (got 0)
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', include_max_evalue := -0.5);
+----
+search_sequences_hmmsearch: include_max_evalue must be > 0 (got -0.5)
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', msv_threshold := 0);
+----
+search_sequences_hmmsearch: msv_threshold must be in (0, 1] (got 0)
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', viterbi_threshold := 1.5);
+----
+search_sequences_hmmsearch: viterbi_threshold must be in (0, 1] (got 1.5)
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', forward_threshold := -1e-5);
+----
+search_sequences_hmmsearch: forward_threshold must be in (0, 1] (got -1e-05)
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_evalue := 1, min_bit_score := 20);
+----
+search_sequences_hmmsearch: max_evalue and min_bit_score exclude each other, as HMMER's -E and -T do
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', include_max_evalue := 1, include_min_bit_score := 20);
+----
+search_sequences_hmmsearch: include_max_evalue and include_min_bit_score exclude each other, as HMMER's --incE and --incT do
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := 'gathering', max_evalue := 1);
+----
+search_sequences_hmmsearch: cutoff excludes max_evalue: the model's cutoffs take the place of the reporting and inclusion thresholds
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := 'gathering', min_bit_score := 20);
+----
+search_sequences_hmmsearch: cutoff excludes min_bit_score
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := 'gathering', include_max_evalue := 1);
+----
+search_sequences_hmmsearch: cutoff excludes include_max_evalue
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := 'gathering', include_min_bit_score := 20);
+----
+search_sequences_hmmsearch: cutoff excludes include_min_bit_score
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_sensitivity := true, msv_threshold := 0.5);
+----
+search_sequences_hmmsearch: max_sensitivity excludes msv_threshold: it turns every filter off
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_sensitivity := true, viterbi_threshold := 0.5);
+----
+search_sequences_hmmsearch: max_sensitivity excludes viterbi_threshold
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_sensitivity := true, forward_threshold := 0.5);
+----
+search_sequences_hmmsearch: max_sensitivity excludes forward_threshold
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_sensitivity := true, bias_filter := true);
+----
+search_sequences_hmmsearch: max_sensitivity excludes bias_filter
+
+# max_sensitivity false turns nothing off: the filter's threshold is the run's.
+statement ok
+CREATE OR REPLACE TABLE result AS
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_sensitivity := false, forward_threshold := 1e-60);
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'forward_threshold');
+----
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := 'GA');
+----
+search_sequences_hmmsearch: cutoff must be 'gathering', 'trusted' or 'noise' (got 'GA')
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', z := NULL);
+----
+search_sequences_hmmsearch: z must not be NULL
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', seed := NULL);
+----
+search_sequences_hmmsearch: seed must not be NULL
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('sevenless', 'fn3_model', cutoff := NULL);
+----
+search_sequences_hmmsearch: cutoff must not be NULL
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'globins4_model', max_sensitivity := NULL);
+----
+search_sequences_hmmsearch: max_sensitivity must not be NULL
+
+# --- Errors: the model rows ---
+
+# Each row is checked before the search, and a bad one names the model and the column: one case
+# for each kind of check (test/cpp/test_HmmerModel.cpp has them all).
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE (NULL::VARCHAR AS hmm_name) FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': A model's hmm_name is NULL
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE (NULL::FLOAT AS msv_mu) FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': msv_mu is NULL
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE (CASE WHEN false THEN transitions END AS transitions) FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': transitions is NULL
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS
+SELECT * REPLACE (list_transform(match_emissions, lambda x, i: CASE WHEN i = 2 THEN NULL ELSE x END) AS match_emissions)
+FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': match_emissions[2] is NULL
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE (0::BIGINT AS hmm_length) FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': hmm_length is 0, not in 1..100000
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE ('protein' AS alphabet) FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': alphabet is 'protein', not one HMMER reads (amino, DNA, RNA, coins or dice)
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE (match_emissions[1:148] AS match_emissions) FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': match_emissions has 148 nodes; hmm_length is 149
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS
+SELECT * REPLACE (list_transform(insert_emissions, lambda x, i: CASE WHEN i = 3 THEN x[1:19] ELSE x END) AS insert_emissions)
+FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': insert_emissions[3] has 19 values; alphabet amino has 20 residues
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE (consensus[1:148] AS consensus) FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': consensus has 148 characters; hmm_length is 149
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS
+SELECT * REPLACE (list_transform(match_emissions, lambda x, i:
+                      CASE WHEN i = 3 THEN list_transform(x, lambda p, j: CASE WHEN j = 1 THEN 1.5::FLOAT ELSE p END)
+                           ELSE x END) AS match_emissions)
+FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': match_emissions[3][1] is 1.5, not a probability in [0, 1]
+
+# Node 3's match emissions summing to 1.25: 0.625 twice and 0 for the other 18.
+statement ok
+CREATE OR REPLACE TABLE bad_models AS
+SELECT * REPLACE (list_transform(match_emissions, lambda x, i:
+                      CASE WHEN i = 3 THEN list_transform(range(20), lambda j: CASE WHEN j < 2 THEN 0.625 ELSE 0 END)::FLOAT[]
+                           ELSE x END) AS match_emissions)
+FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': match_emissions[3] sums to 1.25, not 1 within 0.0001
+
+# The last node's md 0.25 (and its mm and mi so that the three still sum to 1).
+statement ok
+CREATE OR REPLACE TABLE bad_models AS
+SELECT * REPLACE (list_transform(transitions, lambda t, i:
+                      CASE WHEN i = len(transitions)
+                           THEN {'mm': 0.5, 'mi': 0.25, 'md': 0.25, 'im': t.im, 'ii': t.ii, 'dm': t.dm, 'dd': t.dd}::STRUCT(mm FLOAT, mi FLOAT, md FLOAT, im FLOAT, ii FLOAT, dm FLOAT, dd FLOAT)
+                           ELSE t END) AS transitions)
+FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': transitions[149].md is 0.25; at the last node, HMMER requires 0
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE ('inf'::FLOAT AS forward_tau) FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': forward_tau is inf, not a finite number
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE (0::FLOAT AS viterbi_lambda) FROM globins4_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': viterbi_lambda is 0, not positive
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE (NULL::FLOAT AS gathering_threshold_domain) FROM fn3_model;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('sevenless', 'bad_models');
+----
+search_sequences_hmmsearch: models table 'bad_models': Model 'fn3': gathering_threshold_domain is NULL and gathering_threshold_sequence is not; HMMER's cutoffs come in pairs
+
+# A search's models share one alphabet; the first model and the first of another are named.
+statement ok
+CREATE TABLE mixed_models AS SELECT * FROM models WHERE hmm_name = 'globins4';
+
+statement ok
+INSERT INTO mixed_models SELECT * FROM models WHERE hmm_name = 'MADE1';
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('globins45', 'mixed_models');
+----
+search_sequences_hmmsearch: models table 'mixed_models': Model 'globins4' is amino and model 'MADE1' is DNA: a search's models share one alphabet
+
+# Models the search refuses are refused before the sequences are read, so a large sequences
+# table isn't read only to fail.
+statement error
+SELECT * FROM search_sequences_hmmsearch('unreadable_globins', 'globins4_model', cutoff := 'gathering');
+----
+search_sequences_hmmsearch: models table 'globins4_model': Model 'globins4' has no gathering cutoff: its gathering_threshold_sequence and gathering_threshold_domain are NULL
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('unreadable_globins', 'mixed_models');
+----
+search_sequences_hmmsearch: models table 'mixed_models': Model 'globins4' is amino and model 'MADE1' is DNA: a search's models share one alphabet
+
+# --- Errors: the sequences ---
+
+statement ok
+CREATE TABLE empty_sequence AS SELECT 'empty_one' AS read_id, '' AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('empty_sequence', 'globins4_model');
+----
+search_sequences_hmmsearch: sequence 'empty_one' is empty
+
+statement ok
+CREATE TABLE bad_residue AS SELECT 'bad_one' AS read_id, 'MVL1SPADKTNVKAAW' AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('bad_residue', 'globins4_model');
+----
+search_sequences_hmmsearch: sequence 'bad_one' has '1' at position 4, not a residue of alphabet amino
+
+# A BIGINT read_id is named as its number.
+statement ok
+CREATE TABLE bad_residue_bigint AS SELECT 7::BIGINT AS read_id, 'MVL1SPADKTNVKAAW' AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('bad_residue_bigint', 'globins4_model');
+----
+search_sequences_hmmsearch: sequence '7' has '1' at position 4, not a residue of alphabet amino
+
+# The gap '-' is refused, as hmmsearch's FASTA reader refuses it (read_fastx keeps it).
+statement ok
+CREATE TABLE gap_residue AS SELECT 'gap_one' AS read_id, 'MVL-SPADKTNVKAAW' AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('gap_residue', 'globins4_model');
+----
+search_sequences_hmmsearch: sequence 'gap_one' has '-' at position 4, not a residue of alphabet amino
+
+# Whitespace, which that reader skips between lines (and read_fastx removes), is refused, so that every
+# position of a hit is a position in sequence1.
+statement ok
+CREATE TABLE space_residue AS SELECT 'space_one' AS read_id, 'MVL SPADKTNVKAAW' AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('space_residue', 'globins4_model');
+----
+search_sequences_hmmsearch: sequence 'space_one' has ' ' at position 4, not a residue of alphabet amino
+
+# HMMER's search takes at most 100000 residues.
+statement ok
+CREATE TABLE long_sequence AS SELECT 'long_one' AS read_id, repeat('A', 100001) AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('long_sequence', 'globins4_model');
+----
+search_sequences_hmmsearch: sequence 'long_one' has 100001 residues; HMMER's search takes at most 100000
+
+# A row is one sequence. A row with a sequence2, such as read_fastx gives for paired files, is
+# refused rather than searched on sequence1 alone, which would leave its second mate unsearched.
+statement ok
+CREATE TABLE paired_sequences AS
+SELECT 'pair_one' AS read_id, 'MVLSPADKTNVKAAW' AS sequence1, 'MVLSPADKTNVKAAW' AS sequence2;
+
+statement error
+SELECT * FROM search_sequences_hmmsearch('paired_sequences', 'globins4_model');
+----
+search_sequences_hmmsearch: sequence 'pair_one' has a sequence2; a search takes one sequence per row
+
+# read_fastx's whole output for a FASTA file, whose sequence2 is NULL, is searched as its
+# read_id and sequence1 are.
+statement ok
+CREATE VIEW globins45_fastx AS SELECT * FROM read_fastx('data/hmmer/globins45.fa');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45_fastx', 'globins4_model');
+
+query TTIT
+SELECT * FROM oracle_mismatches('result', 'globins4-globins45', 'default');
+----

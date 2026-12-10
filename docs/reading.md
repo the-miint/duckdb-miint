@@ -1599,6 +1599,8 @@ SELECT parse_gff_attributes('ID=gene1;Name=TEST1;biotype=protein_coding');
 
 Read the profile HMMs in a HMMER model file, as `hmmbuild` writes it and as Pfam and Dfam distribute it, through the `read_hmm` table function, or by naming a `.hmm` or `.hmm.gz` file in `FROM` ([Reading a file by its name](#reading-a-file-by-its-name)). Each row is one whole model: its header, its E-value statistics, its emission and transition probabilities, and its per-node annotation lines.
 
+A table or view of these rows is what [`search_sequences_hmmsearch`](search.md#profile-hmm-search) searches sequences against, as HMMER's `hmmsearch` does: select the models you want, and search only those.
+
 **Basic example:**
 
 ```sql
@@ -1622,7 +1624,7 @@ SELECT hmm_name, hmm_accession, hmm_length FROM read_hmm('models/*.hmm');
 | `hmm_accession` | VARCHAR | `ACC` |
 | `hmm_description` | VARCHAR | `DESC` |
 | `hmm_length` | BIGINT | `LENG`, the number of match states |
-| `alphabet` | VARCHAR | `ALPH`: `amino`, `DNA` or `RNA`, or HMMER's toy alphabets `coins` and `dice` (Easel 0.49 reports a `dice` model as `coins`) |
+| `alphabet` | VARCHAR | `ALPH`: `amino`, `DNA` or `RNA`, or HMMER's toy alphabets `coins` and `dice` |
 | `format` | VARCHAR | The format tag on the model's first line: `HMMER3/a` to `HMMER3/f`, or `HMMER2.0` |
 | `max_instance_length` | BIGINT | `MAXL`, the longest an instance of the model is expected to be, in residues (nhmmer uses it). From `HMMER3/c` on; HMMER skips the line in an older model |
 | `sequence_count` | BIGINT | `NSEQ` |
@@ -1674,7 +1676,7 @@ HMMER holds the cutoffs, `EFFN`, the statistics and the probabilities as 32-bit 
 - For a HMMER3 model, `checksum` is NULL only when the model has no `CKSUM` line; `CKSUM 0` gives 0.
 - Lines with no column are not output: `DATE`, `COM`, and HMMER2's `XT`, `NULT`, `NULE` and `EVD` lines and each node's `b->m` and `m->e` scores.
 - Blank lines and lines whose first word starts with `#` are skipped, as HMMER skips them. A file of nothing else returns no rows.
-- HMMER checks few of a model's numbers. It rejects a `LENG` outside 1 to 100000, an `EFFN` that is not positive, an `NSEQ` that reads as 0 (a `HMMER2.0` model's `NSEQ 0` itself is NULL), and from `HMMER3/c` on a `MAXL` that reads as 0. It reads each by its leading number (`LENG 5x` is 5). It reads the cutoffs, the statistics and the model's probabilities without checking them: a value there that does not start with a number reads as 0, in read_hmm as in HMMER's own programs. So `GA xx yy;` gives cutoffs of 0.0 and 0.0, and in a HMMER3 model a probability field written `xx` reads as a score of 0, which is a probability of 1.0. `nan` and `inf` are numbers to `atof`, which reads these: `GA nan inf;` gives NaN and infinity, and a HMMER3 probability field written `nan` reads as NaN, and `inf` as 0. A `HMMER2.0` model's scores are read with `atoi`, so `xx`, `nan` and `inf` there each read as a score of 0.
+- HMMER checks a model's cutoffs, statistics and probabilities. Each must be one finite number, a `HMMER2.0` score an integer, or in a probability field `*` (probability 0); otherwise the model is rejected with a message naming the field, such as `Invalid value on GA line: should be a real number, not xx` or `Invalid match emission on node 1: should be a real number or *, not nan`. A cutoff line may end in `;`, as Pfam writes it. Of the other header numbers, HMMER rejects a `LENG` outside 1 to 100000, an `EFFN` that is not positive, an `NSEQ` that reads as 0 (a `HMMER2.0` model's `NSEQ 0` itself is NULL), and from `HMMER3/c` on a `MAXL` that reads as 0. It reads each of those by its leading number (`LENG 5x` is 5).
 - gzip-compressed files (`.gz`) are decompressed transparently, including multi-member (bgzip) files. Remote paths (`s3://`, `https://`) are read through DuckDB's file system.
 - Reads files in parallel, one thread per file, up to DuckDB's `threads` setting. Rows come out in groups of up to 2,048 models, closed early once a group's model text reaches 16 MiB. Under the default `preserve_insertion_order`, the output order, file by file and each file's models in order, and the memory it costs to keep that order while reading several files, are as for `read_fastx` ([Memory and parallel reads](#memory-and-parallel-reads)), with this fixed cap in place of `max_batch_bytes`.
 - An empty file returns no rows.
@@ -1695,7 +1697,8 @@ Among the defects HMMER rejects:
 - no `NAME`, `LENG`, `ALPH` or `HMM` line; an alphabet HMMER doesn't know; a `GA`, `TC` or `NC` line before `ALPH`;
 - an `MM` line in a file older than `HMMER3/f`; a `HMMER2.0` model with no `NULE` line;
 - a model longer than 100000 match states;
-- a node line with too few fields.
+- a node line with too few fields;
+- a cutoff, statistic or probability that is not a finite number.
 
 read_hmm also rejects a single model of 1 GiB of text or more.
 
@@ -1736,6 +1739,11 @@ WHERE hmm_name = 'Pkinase';
 SELECT hmm_name, node, t.mm, t.md
 FROM read_hmm('globins4.hmm'), UNNEST(transitions) WITH ORDINALITY AS u(t, node)
 ORDER BY node;
+
+-- Two of Pfam's protein kinase families, searched against a set of proteins (Sequence search)
+CREATE TABLE kinases AS SELECT * FROM read_hmm('Pfam-A.hmm.gz') WHERE hmm_name IN ('Pkinase', 'PK_Tyr_Ser-Thr');
+CREATE TABLE proteins AS SELECT read_id, sequence1 FROM read_fastx('proteins.fasta');
+SELECT hmm_name, read_id, sequence_evalue FROM search_sequences_hmmsearch('proteins', 'kinases');
 ```
 
 ### Coordinate conventions
@@ -1746,14 +1754,15 @@ ORDER BY node;
 |---|---|---|
 | A reference, contig or annotated sequence | `position`, `stop_position` | `[position, stop_position)` |
 | A read, in the orientation it was sequenced | `query_start`, `query_stop` | `[query_start, query_stop)` |
+| A profile HMM, by node | `hmm_start`, `hmm_stop` | `[hmm_start, hmm_stop)` |
 
 #### References
 
-`position` / `stop_position` are used by `read_alignments`, `align_minimap2` / `align_bowtie2` and friends, `alignment_slice`, `compute_coverage_depth`, `genome_coverage` / `genome_coverage_per_sample`, `read_gff`, `read_ncbi_annotation`, `read_paf`, `read_myloasm_layout` and `read_myloasm_mappings`.
+`position` / `stop_position` are used by `read_alignments`, `align_minimap2` / `align_bowtie2` and friends, `alignment_slice`, `compute_coverage_depth`, `genome_coverage` / `genome_coverage_per_sample`, `read_gff`, `read_ncbi_annotation`, `read_paf`, `read_myloasm_layout`, `read_myloasm_mappings` and `search_sequences_hmmsearch`.
 
 | Source convention | Formats | How miint converts it |
 |---|---|---|
-| 1-based closed `[start, end]` | GFF3, NCBI annotation | `position = start`, `stop_position = end + 1` |
+| 1-based closed `[start, end]` | GFF3, NCBI annotation, HMMER's from–to coordinates (`search_sequences_hmmsearch`, which converts `hmm_stop` the same way) | `position = start`, `stop_position = end + 1` |
 | 0-based half-open `[start, end)` | PAF target columns | `position = start + 1`, `stop_position = end + 1` |
 | 1-based `POS` plus the CIGAR's reference span | SAM / BAM | `position = POS`, `stop_position = POS + span` |
 

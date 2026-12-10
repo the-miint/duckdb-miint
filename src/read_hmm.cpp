@@ -332,6 +332,16 @@ void ReadHmmTableFunction::Execute(ClientContext &context, TableFunctionInput &d
 	FinishLineScanChunk(data, global, local, output, row);
 }
 
+LogicalType ReadHmmTableFunction::ColumnType(const std::string &name) {
+	const ColumnSpec *columns = Columns();
+	for (idx_t c = 0; c < COLUMN_COUNT; c++) {
+		if (name == columns[c].name) {
+			return columns[c].type;
+		}
+	}
+	throw InternalException("read_hmm has no column '%s'", name);
+}
+
 void ReadHmmTableFunction::Register(ExtensionLoader &loader) {
 	auto function = MakeLineScanFunction("read_hmm", Execute, Bind, InitLocal);
 	function.cardinality = ReadHmmCardinality;

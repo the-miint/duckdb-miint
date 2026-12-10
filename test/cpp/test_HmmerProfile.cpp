@@ -4,8 +4,9 @@
 //
 // The models are HMMER's own test files at the pinned fork (ext/hmmer), with
 // trailing whitespace removed: testsuite/M1.hmm, XYPPX.hmm and 3box.hmm, and
-// the two HMMER2 models written out by testsuite/i15-hmmconvert.pl. Expected
-// header values are as written in the files. The HMMER2 statistics, which HMMER
+// the two HMMER2 models written out by testsuite/i15-hmmconvert.pl; and a model
+// with HMMER's toy dice alphabet, made for these tests (data/hmmer/dice.hmm).
+// Expected header values are as written in the files. The HMMER2 statistics, which HMMER
 // computes on read, are those the fork's hmmconvert prints for the same models.
 // A model's probabilities and per-node lines are compared with HMMER's own read
 // of the same text, for these models and for every model file in data/hmmer/.
@@ -25,24 +26,26 @@
 #include <utility>
 #include <vector>
 
-#ifndef __EMSCRIPTEN__
-#include <zlib.h>
-#endif
-
+#include "HmmerInternal.hpp"
 #include "HmmerProfile.hpp"
-
-extern "C" {
-#include "hmmer.h"
-}
+#include "hmmer_test_helpers.hpp"
 
 using Catch::Matchers::WithinAbs;
+using miint::hmmer::AlphabetDestroyer;
+using miint::hmmer::HmmFileCloser;
 using miint::hmmer::Initialize;
+using miint::hmmer::ModelDestroyer;
 using miint::hmmer::NodeTransitions;
 using miint::hmmer::ParseProfile;
 using miint::hmmer::ProfileHmm;
 using miint::hmmer::ProfileParseError;
 using miint::hmmer::TakeExceptionMessage;
 using miint::hmmer::detail::ThrowIfReadFailed;
+using miint_test::Nodes;
+#ifndef __EMSCRIPTEN__
+using miint_test::ReadFile;
+using miint_test::Records;
+#endif
 
 namespace {
 
@@ -323,6 +326,37 @@ HMM        A      C      D      E      F      G      H      I      K      L     
 //
 )hmm";
 
+// HMMER3/f, HMMER's toy dice alphabet: data/hmmer/dice.hmm, with trailing
+// whitespace removed.
+const char *const DICE_HMM = R"hmm(HMMER3/f [3.4 | Aug 2023]
+NAME  dice
+LENG  2
+ALPH  dice
+RF    no
+MM    no
+CONS  yes
+CS    no
+MAP   yes
+NSEQ  1
+EFFN  1.000000
+CKSUM 0
+STATS LOCAL MSV       -5.0000  0.70000
+STATS LOCAL VITERBI   -5.0000  0.70000
+STATS LOCAL FORWARD   -2.0000  0.70000
+HMM          1        2        3        4        5        6
+            m->m     m->i     m->d     i->m     i->i     d->m     d->d
+  COMPO   1.79176  1.79176  1.79176  1.79176  1.79176  1.79176
+          1.79176  1.79176  1.79176  1.79176  1.79176  1.79176
+          0.01467  4.62483  5.34718  0.61958  0.77255  0.00000        *
+      1   0.69315  2.30259  2.30259  2.30259  2.30259  2.30259      1 1 - - -
+          1.79176  1.79176  1.79176  1.79176  1.79176  1.79176
+          0.00529  5.64135  6.36369  0.61958  0.77255  0.48576  0.95510
+      2   2.30259  2.30259  2.30259  2.30259  2.30259  0.69315      2 6 - - -
+          1.79176  1.79176  1.79176  1.79176  1.79176  1.79176
+          0.00990  4.62006        *  0.61958  0.77255  0.00000        *
+//
+)hmm";
+
 // The precision hmmconvert prints the statistics with: mu and tau to 4
 // decimals, lambda to 5.
 constexpr double MU_PRINTED = 0.00005;
@@ -389,24 +423,6 @@ void CheckNoCutoffs(const ProfileHmm &h) {
 	CHECK_FALSE(h.noise_cutoff_domain.has_value());
 }
 
-// HmmerProfile.hpp exposes no HMMER type, so src/HmmerProfile.cpp's deleters
-// can't be shared through it; these are copies.
-struct HmmFileCloser {
-	void operator()(P7_HMMFILE *hfp) const {
-		p7_hmmfile_Close(hfp);
-	}
-};
-struct AlphabetDestroyer {
-	void operator()(ESL_ALPHABET *abc) const {
-		esl_alphabet_Destroy(abc);
-	}
-};
-struct ModelDestroyer {
-	void operator()(P7_HMM *hmm) const {
-		p7_hmm_Destroy(hmm);
-	}
-};
-
 // HMMER's own read of one record, as p7_hmmfile_Read returns it: what the
 // layer's values must equal.
 class HmmerRead {
@@ -431,15 +447,6 @@ private:
 	std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> abc; // the model borrows it: declared first, destroyed last
 	std::unique_ptr<P7_HMM, ModelDestroyer> hmm;
 };
-
-// HMMER's rows <first>..<last> of a [node][residue] array, node after node.
-std::vector<float> Nodes(float *const *rows, int first, int last, int residues) {
-	std::vector<float> values;
-	for (int k = first; k <= last; k++) {
-		values.insert(values.end(), rows[k], rows[k] + residues);
-	}
-	return values;
-}
 
 NodeTransitions TransitionsOf(const float *t) {
 	NodeTransitions n;
@@ -533,43 +540,6 @@ void CheckModelValues(const std::string &record) {
 	CHECK(h.model_mask == NodeLine(e, p7H_MMASK, e.mm));
 	CHECK(h.consensus_structure == NodeLine(e, p7H_CS, e.cs));
 }
-
-#ifndef __EMSCRIPTEN__
-// The whole of a file, gzipped or not: zlib reads both. gzread returns what it
-// could of a file cut short, and gzclose then fails, so its result is checked.
-std::string ReadFile(const std::string &path) {
-	gzFile in = gzopen(path.c_str(), "rb");
-	REQUIRE(in != nullptr);
-	std::string text;
-	char buffer[1 << 16];
-	int read;
-	while ((read = gzread(in, buffer, sizeof(buffer))) > 0) {
-		text.append(buffer, static_cast<size_t>(read));
-	}
-	const int closed = gzclose(in);
-	REQUIRE(read == 0);
-	REQUIRE(closed == Z_OK);
-	return text;
-}
-
-// A file split at its // lines: each model with the lines before it, through
-// its //. Text after the last // is dropped.
-std::vector<std::string> Records(const std::string &text) {
-	std::vector<std::string> records;
-	size_t start = 0;
-	size_t at = 0;
-	while (at < text.size()) {
-		size_t end = text.find('\n', at);
-		end = end == std::string::npos ? text.size() : end + 1;
-		if (miint::hmmer::IsModelEnd(miint::hmmer::FirstWord(std::string_view(text).substr(at, end - at)))) {
-			records.push_back(text.substr(start, end - start));
-			start = end;
-		}
-		at = end;
-	}
-	return records;
-}
-#endif
 
 } // namespace
 
@@ -713,6 +683,14 @@ TEST_CASE("HMMER profile - with CONS no, HMMER computes the consensus", "[hmmer]
 	CHECK(ParseProfile(record).consensus == "A");
 }
 
+// Easel 0.49 gave a dice alphabet the type coins.
+TEST_CASE("HMMER profile - a dice model's alphabet is dice", "[hmmer]") {
+	Initialize();
+	ProfileHmm h = ParseProfile(DICE_HMM);
+	CHECK(h.alphabet == "dice");
+	CHECK(h.alphabet_size == 6);
+}
+
 TEST_CASE("HMMER profile - HMMER2 models: format, header, and calibrated statistics", "[hmmer]") {
 	Initialize();
 
@@ -796,6 +774,7 @@ TEST_CASE("HMMER profile - every fixture model's probabilities and per-node line
 	    {"data/hmmer/globins4.hmm.gz", 1}, {"data/hmmer/fn3.hmm.gz", 1},      {"data/hmmer/Pkinase.hmm.gz", 1},
 	    {"data/hmmer/MADE1.hmm.gz", 1},    {"data/hmmer/example.hmm.gz", 2},  {"data/hmmer/XYPPX.hmm", 1},
 	    {"data/hmmer/XYPPX.hmm.gz", 1},    {"data/hmmer/example.hmm2.gz", 2}, {"data/hmmer/ecori.hmm2", 1},
+	    {"data/hmmer/dice.hmm", 1},
 	};
 	for (const auto &file : files) {
 		INFO(file.first);
@@ -874,6 +853,30 @@ TEST_CASE("HMMER profile - a model HMMER rejects is an error with HMMER's messag
 	}
 	SECTION("MM line in a file older than HMMER3/f") {
 		ExpectRecordError(Replace(m1, "LENG  1\n", "MM    yes\nLENG  1\n"), "MM line in a file older than HMMER3/f", 3);
+	}
+	// A number HMMER can't take as one, reported with its line's tag or its
+	// node: a cutoff, a HMMER3 probability's score (a real number or '*'), and
+	// a HMMER2 score (an integer or '*').
+	SECTION("a cutoff that is not a finite number") {
+		for (const std::string v : {"xx", "nan", "inf"}) {
+			INFO(v);
+			ExpectRecordError(Replace(XYPPX_HMM, "GA    14.30 0.70\n", "GA    " + v + " 0.70;\n"),
+			                  "Invalid value on GA line: should be a real number, not " + v, 15);
+		}
+	}
+	SECTION("a HMMER3 probability that is not a finite number") {
+		for (const std::string v : {"xx", "nan", "inf"}) {
+			INFO(v);
+			ExpectRecordError(Replace(XYPPX_HMM, " 0.91707 ", " " + v + " "),
+			                  "Invalid match emission on node 1: should be a real number or *, not " + v, 26);
+		}
+	}
+	SECTION("a HMMER2 score that is not an integer") {
+		for (const std::string v : {"xx", "nan", "inf", "12.5"}) {
+			INFO(v);
+			ExpectRecordError(Replace(H2_NT_HMM, "     1   -585   -585   1000", "     1   " + v + "   -585   1000"),
+			                  "Invalid match emission on node 1: should be an integer or *, not " + v, 18);
+		}
 	}
 	SECTION("ends in the middle of the model") {
 		ExpectRecordError(FirstLines(m1, 20), "Premature end of data in main model section, at node 1 (expected 1)",

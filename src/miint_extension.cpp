@@ -88,6 +88,7 @@
 #ifdef MIINT_HAS_HMMER
 #include "HmmerProfile.hpp"
 #include "read_hmm.hpp"
+#include "search_sequences_hmmsearch.hpp"
 #endif
 #ifdef MIINT_HAS_KREPP
 #include "krepp_index_create.hpp"
@@ -555,6 +556,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// Before any HMMER call can happen; why is in miint::hmmer::Initialize().
 	miint::hmmer::Initialize();
 	ReadHmmTableFunction::Register(loader);
+	SearchSequencesHmmsearchTableFunction::Register(loader);
 #endif
 #ifdef MIINT_HAS_KREPP
 	// Before any krepp call can happen, which is what krepp's set_error_handler
