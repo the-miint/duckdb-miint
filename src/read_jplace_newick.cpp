@@ -223,7 +223,9 @@ private:
 				if (out) {
 					char utf8[4];
 					int length = 0;
-					Utf8Proc::CodepointToUtf8(static_cast<int>(cp), length, utf8);
+					if (!Utf8Proc::CodepointToUtf8(static_cast<int>(cp), length, utf8)) {
+						Malformed("\\u escape names no code point");
+					}
 					out->append(utf8, static_cast<size_t>(length));
 				}
 				continue;

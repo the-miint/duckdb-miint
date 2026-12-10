@@ -51,7 +51,7 @@ c/d🧬
 Ésp
 
 # The file is read by read_json's rules, so a file read_jplace reads gives its tree here:
-# NaN and -Infinity likelihoods (Python's json.dump writes them) and trailing commas
+# NaN and -Infinity likelihoods and trailing commas, which read_json accepts
 query I
 SELECT count(*) FROM read_jplace('data/jplace/nonfinite_trailing_commas.jplace');
 ----
@@ -62,6 +62,12 @@ SELECT name FROM read_jplace_newick('data/jplace/nonfinite_trailing_commas.jplac
 ----
 a
 b
+
+# Only the spellings read_json accepts: '+inf' is not one
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/plus_inf.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*plus_inf\.jplace': malformed JSON at byte \d+: .*
 
 # The tree member must hold a non-empty string
 statement ok
