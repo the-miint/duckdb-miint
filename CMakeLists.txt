@@ -756,6 +756,7 @@ if(BUILD_UNITTESTS)
     test/cpp/test_ReadSequencesSamBatchIndex.cpp
     test/cpp/test_ReadAlignmentsBatchIndex.cpp
     test/cpp/test_LineScanBatchIndex.cpp
+    test/cpp/test_MassSpecBatchIndex.cpp
     test/cpp/test_ReadSraHttpStatus.cpp
     test/cpp/test_LocalOutput.cpp)
   # They include SequenceReader.hpp, hfile_duckdb.hpp, remote_file_helper.hpp or

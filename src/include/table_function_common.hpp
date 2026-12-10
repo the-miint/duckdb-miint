@@ -91,6 +91,12 @@ std::vector<std::string> ParseAccessionList(const Value &arg, const std::string 
 // and remote paths are not checked: they are opened when the scan starts.
 void RequireLocalFilesExist(FileSystem &fs, const std::vector<std::string> &paths);
 
+// The files a reader that refuses stdin reads, from its first argument: the paths ExpandPathArgument gives, after
+// throwing InvalidInputException("<function_name>: stdin is not supported") for a stdin path and
+// RequireLocalFilesExist's IOException for a missing local file.
+std::vector<std::string> ExpandFilePathsNoStdin(FileSystem &fs, ClientContext &context, const Value &arg,
+                                                const std::string &function_name);
+
 // The columns read_fastx returns, which every sequence reader returns first: sequence_index,
 // read_id, comment, sequence1, sequence2, qual1 and qual2.
 std::vector<std::string> SequenceColumnNames();

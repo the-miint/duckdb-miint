@@ -41,12 +41,16 @@ public:
 	MzMLReader(MzMLReader &&) noexcept;
 	MzMLReader &operator=(MzMLReader &&) noexcept;
 
-	// Read up to n spectra. Returns batch with 0..n spectra (0 = end of spectra).
-	[[nodiscard]] MzMLSpectrumBatch read_spectra(size_t n);
+	// Read up to n spectra. Returns batch with 0..n spectra (0 = end of spectra). The batch stops before the spectrum
+	// whose arrays would take it past max_bytes (ArrayBytes), unless that spectrum is its first; the next call returns
+	// that one first. The parse ahead stops there too, at the end of the parse step (XML_PARSE_STEP_BYTES) in which
+	// the batch became complete, so beyond the batch only what that step decodes to is held. The default reads by
+	// count alone.
+	[[nodiscard]] MzMLSpectrumBatch read_spectra(size_t n, uint64_t max_bytes = UINT64_MAX);
 
-	// Read up to n chromatograms. Returns batch with 0..n chromatograms (0 = end).
-	// Must be called after all spectra have been consumed (or after spectra are exhausted).
-	[[nodiscard]] MzMLChromatogramBatch read_chromatograms(size_t n);
+	// Read up to n chromatograms, capped by max_bytes as read_spectra is. Returns batch with 0..n chromatograms (0 =
+	// end). The first call skips the spectra not yet read, so read_spectra returns none after it.
+	[[nodiscard]] MzMLChromatogramBatch read_chromatograms(size_t n, uint64_t max_bytes = UINT64_MAX);
 
 	[[nodiscard]] bool has_spectra() const;
 	[[nodiscard]] bool has_chromatograms() const;
