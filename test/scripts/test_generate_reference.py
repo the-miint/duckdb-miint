@@ -2,9 +2,9 @@
 
 The fragments under src/reference/ are the single source of the function reference: the build
 compiles them into the extension (.manual, duckdb_functions()) and `docs` writes them into the
-topic pages. These tests hold the generator to the grammar and invariants of
-DESIGN-llm-docs-access §4.2-§4.3 (D-11, D-34), so a fragment that would publish a wrong URL, a
-name documented twice, or a stale page fails in CI instead of on the site.
+topic pages. These tests hold the generator to the fragment grammar and to check's invariants
+(docs/internals/architecture.md, "Documenting a new public function"), so a fragment that would
+publish a wrong URL, a name documented twice, or a stale page fails in CI instead of on the site.
 
 Run from the repository root:
 
@@ -37,7 +37,7 @@ def load_generator():
 
 GEN = load_generator()
 
-# Every fragment's first heading at 7724effb, with the manual:url it carried. Derived URLs must
+# Each fragment's first heading from when fragments carried a manual:url, with that URL. Derived URLs must
 # not move: the URLs are printed by .manual and linked from outside the repository.
 ORACLE = [
     (
@@ -107,6 +107,19 @@ Write query results to THING files.
 <!-- manual:example -->
 ```sql
 COPY (SELECT 1 AS x) TO 'x.thing' (FORMAT THING);
+```
+"""
+
+# Valid in every way but its file name, which a C++ identifier cannot be.
+BAD_STEM_FRAGMENT = """<!-- manual:names read_thing_two -->
+### Read thing two
+
+<!-- manual:summary -->
+Read a second thing.
+
+<!-- manual:example -->
+```sql
+SELECT 2;
 ```
 """
 
@@ -209,6 +222,34 @@ class SlugTest(unittest.TestCase):
         self.assertEqual(fragment.title, "SAM and BAM")
         self.assertEqual(fragment.url, "/writing/#sam-and-bam")
 
+    def test_closing_hashes_do_not_reach_the_title_or_url(self):
+        # Markdown drops a heading's closing hashes before the site slugs it, so the URL .manual prints
+        # must too. A hash with no space before it is part of the text.
+        cases = {"### Reroot ###": ("Reroot", "/phylogeny/#reroot"), "### C#": ("C#", "/phylogeny/#c")}
+        for heading, expected in cases.items():
+            with self.subTest(heading=heading):
+                fragment = GEN.parse_fragment(minimal_fragment(heading), "phylogeny", "f")
+                self.assertEqual((fragment.title, fragment.url), expected)
+
+
+class HeadingTest(unittest.TestCase):
+    """A line inside a code fence is never a heading, or a `# comment` would become a fragment's title
+    or a false clash of anchors on a page."""
+
+    def titles(self, text):
+        return [heading for _, _, heading in GEN.headings(text)]
+
+    def test_an_indented_fence_holds_its_lines(self):
+        # Fences inside list items are indented.
+        self.assertEqual(self.titles("- item\n\n  ```bash\n# comment\n  ```\n\n## Real\n"), ["Real"])
+
+    def test_a_longer_fence_holds_a_shorter_one(self):
+        # Markdown that shows Markdown opens with four backticks around a three-backtick fence.
+        self.assertEqual(self.titles("````markdown\n```sql\n# inside\n```\n````\n\n## Real\n"), ["Real"])
+
+    def test_a_fence_line_with_an_info_string_does_not_close_a_fence(self):
+        self.assertEqual(self.titles("```sql\n```python\n# inside\n```\n\n## Real\n"), ["Real"])
+
 
 class ParseTest(unittest.TestCase):
     def test_markers_are_parsed(self):
@@ -241,8 +282,8 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(fragment.names, ["thing"])
 
     def test_the_lead_holds_the_summary_and_first_example_but_no_section(self):
-        # A call without a section returns the lead and a menu (D-18), so the lead must not
-        # swallow the sections, and no marker may reach a reader.
+        # The lead is what a reader gets before asking for a section, so it must not swallow the
+        # sections, and no marker may reach a reader.
         lead = GEN.parse_fragment(READ_THING, "reading", "read_thing").sections[0].text
         self.assertIn("Read things into a table.", lead)
         self.assertIn("SELECT * FROM read_thing('x.thing');", lead)
@@ -269,6 +310,13 @@ class CheckTest(TreeTestCase):
         self.write()
         self.assert_fails(self.run_generator("check"), "read_thing", "reading", "writing")
 
+    def test_a_fragment_file_name_must_be_snake_case(self):
+        # build names a C++ array after the file, so a bad name would otherwise surface as a compile
+        # error that names no fragment.
+        self.fragments["reading/read-thing2.md"] = BAD_STEM_FRAGMENT
+        self.write()
+        self.assert_fails(self.run_generator("check"), "read-thing2.md", "file name")
+
     # Invariant 2: the grammar.
 
     def check_fragment(self, text, *needles, path="reading/read_thing.md"):
@@ -278,6 +326,17 @@ class CheckTest(TreeTestCase):
 
     def test_a_fragment_without_a_summary_is_refused(self):
         self.check_fragment(READ_THING.replace("<!-- manual:summary -->\n", ""), "summary")
+
+    def test_a_summary_wrapped_over_two_lines_is_refused(self):
+        # .manual shows the summary line alone, so a second line would be cut off without a word.
+        self.check_fragment(
+            READ_THING.replace("Read things into a table.\n", "Read things\ninto a table.\n"), "summary", "one line"
+        )
+
+    def test_an_outline_summary_wrapped_over_two_lines_is_refused(self):
+        self.group_pages["reading/_page.md"] = "# Reading data\n\n<!-- manual:summary -->\nRead files\ninto tables.\n"
+        self.write()
+        self.assert_fails(self.run_generator("check"), "reading/_page.md", "one line")
 
     def test_a_fragment_with_two_summaries_is_refused(self):
         self.check_fragment(
@@ -478,7 +537,7 @@ class CheckTest(TreeTestCase):
         self.write()
         self.assert_fails(self.run_generator("check"), "_private")
 
-    # The size warning (G-5): 8,000 bytes, a warning that never fails.
+    # The size warning: 8,000 bytes, a warning that never fails.
 
     def notes_of_size(self, size):
         # The notes section is the fragment's last: its heading line, a blank line, the filler
@@ -511,8 +570,8 @@ class BuildTest(TreeTestCase):
         return result, output
 
     def test_build_reads_only_the_fragments(self):
-        # CMake runs `build` at configure time; it must not depend on docs/, which leaves the
-        # repository in M4.
+        # CMake runs `build` at configure time; it reads only src/reference/, so building does not
+        # depend on the pages under docs/.
         self.write()
         for page in (self.root / "docs").iterdir():
             page.unlink()
@@ -569,6 +628,13 @@ class BuildTest(TreeTestCase):
         self.write()
         result, _ = self.build()
         self.assert_fails(result, "summary")
+
+    def test_build_refuses_a_fragment_file_name_that_is_not_snake_case(self):
+        # Configure runs build alone, so build must refuse what check refuses about the C++ it writes.
+        self.fragments["reading/read-thing2.md"] = BAD_STEM_FRAGMENT
+        self.write()
+        result, _ = self.build()
+        self.assert_fails(result, "read-thing2.md", "file name")
 
     def test_build_refuses_a_name_documented_twice(self):
         self.fragments["writing/copy_thing.md"] = COPY_THING.replace("manual:names thing", "manual:names read_thing")

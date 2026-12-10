@@ -3,7 +3,8 @@
 // not notice. These tests scan the system catalog for every function, macro and COPY format miint registers:
 //
 // - each public name has a fragment or is on src/reference/_undocumented.txt, so a new name must take one or the other,
-//   and `scripts/generate-reference.py check` refuses a documented name on the list, so the list only shrinks;
+//   and `scripts/generate-reference.py check` refuses a documented name on the list, so documenting a name takes
+//   it off;
 // - each documented function carries its description and its group on every catalog entry;
 // - duckdb_functions() lists no COPY format. The COPY fragments are compiled apart from the functions, with no
 //   FunctionDescription, because nothing would show one; a DuckDB that starts listing COPY formats must be noticed.

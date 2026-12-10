@@ -29,7 +29,7 @@ from pathlib import Path
 
 DOCUMENTATION_ROOT = "https://the-miint.github.io/duckdb-miint"
 # Bytes. DuckDB's agent mode shows a result of up to 10,000 bytes whole, and one row per line adds
-# about 11% (DESIGN-llm-docs-access §3.3, D-22).
+# about 11%, so a section under this limit reaches an agent whole.
 SECTION_LIMIT = 8000
 GAP_LIST = "_undocumented.txt"
 PAGE_OUTLINE = "_page.md"
@@ -42,8 +42,11 @@ REPEATABLE_SECTIONS = ("examples", "notes")
 NAME = re.compile(r"[a-z][a-z0-9_]*")
 MARKER = re.compile(r"<!-- manual:([a-z]+)(?: (.*?))? -->")
 MARKER_LINE = re.compile(r"^<!-- manual:.* -->\n", re.MULTILINE)
-HEADING = re.compile(r"(#{1,6})[ \t]+(.*?)[ \t]*")
-FENCE = re.compile(r"(```|~~~)")
+# An ATX heading; a closing run of hashes after a space is not part of its text.
+HEADING = re.compile(r"(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*")
+# A fence line, at any indentation (fences in list items are indented): its run of backticks or
+# tildes, and what follows the run.
+FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)")
 EXAMPLE = re.compile(
     r"^<!-- manual:example -->\n```sql[ \t]*\n((?:(?!^```)[^\n]*\n)+)^```+[ \t]*$",
     re.MULTILINE,
@@ -59,6 +62,7 @@ TAG = re.compile(r"</?[^>]*>")
 NOT_SLUG = re.compile(r"[^\w\- ]")
 
 NO_SUMMARY_LINE = "manual:summary must be followed by its one-line summary"
+WRAPPED_SUMMARY = "the summary after manual:summary must be one line, with a blank line after it"
 ONE_SUMMARY = "needs exactly one manual:summary line"
 
 
@@ -111,18 +115,26 @@ def slugify(text):
     return NOT_SLUG.sub("", text).replace(" ", "-")
 
 
+def closes(fence, line):
+    """Whether `line` closes the fence opened by `fence`: a run of the same character at least as long,
+    with nothing after it."""
+    match = FENCE.fullmatch(line)
+    return bool(match) and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip()
+
+
 def headings(text):
     """Yield (line index, level, text) for each ATX heading outside code fences."""
     fence = None
     for index, line in enumerate(text.split("\n")):
-        opening = FENCE.match(line)
-        if opening:
-            if fence is None:
-                fence = opening[1]
-            elif line.startswith(fence):
+        if fence is not None:
+            if closes(fence, line):
                 fence = None
             continue
-        match = HEADING.fullmatch(line) if fence is None else None
+        opening = FENCE.fullmatch(line)
+        if opening:
+            fence = opening[1]
+            continue
+        match = HEADING.fullmatch(line)
         if match:
             yield index, len(match[1]), match[2]
 
@@ -143,10 +155,18 @@ def marker_lines(lines):
             yield index, line, MARKER.fullmatch(line)
 
 
-def summary_after(lines, index):
-    """The one-line summary that must follow the manual:summary marker at index, or None."""
-    line = lines[index + 1] if index + 1 < len(lines) else ""
-    return line.strip() if is_text(line) else None
+def summary_problem(lines, index):
+    """What is wrong with the summary after the manual:summary marker at index, or None.
+
+    The summary is the next line, alone: .manual shows that line, so a paragraph that runs on
+    would be cut off.
+    """
+    following = lines[index + 1 : index + 3] + ["", ""]
+    if not is_text(following[0]):
+        return NO_SUMMARY_LINE
+    if is_text(following[1]):
+        return WRAPPED_SUMMARY
+    return None
 
 
 def split_sections(lines, title, starts):
@@ -197,11 +217,11 @@ def parse_fragment(text, group, stem):
         elif before_title:
             problems.append(f"manual:{marker} must come after the first heading")
         elif marker == "summary":
-            summary = summary_after(lines, index)
-            if summary is None:
-                problems.append(NO_SUMMARY_LINE)
+            problem = summary_problem(lines, index)
+            if problem:
+                problems.append(problem)
             else:
-                summaries.append(summary)
+                summaries.append(lines[index + 1].strip())
         elif marker == "example":
             example_markers += 1
         elif index + 1 in titles:
@@ -267,8 +287,10 @@ def parse_outline(text):
     for index, _, match in marker_lines(lines):
         if not match or match[1] != "summary" or match[2]:
             problems.append(f"line {index + 1}: only <!-- manual:summary --> belongs here")
-        elif summary_after(lines, index) is None:
-            problems.append(NO_SUMMARY_LINE)
+            continue
+        problem = summary_problem(lines, index)
+        if problem:
+            problems.append(problem)
         else:
             summaries += 1
     if summaries != 1:
@@ -309,6 +331,10 @@ class Repository:
                 self.outlines[relative.parts[0]] = path
             elif len(relative.parts) == 2 and path.suffix == ".md":
                 group, stem = relative.parts[0], path.stem
+                if not NAME.fullmatch(stem):
+                    self.problems.append(
+                        f"{shown}: the file name must be lowercase snake_case: build names C++ data after it"
+                    )
                 located.setdefault(stem, []).append(group)
                 try:
                     text = path.read_text(encoding="utf-8")
@@ -471,7 +497,7 @@ class Repository:
     def warnings(self):
         return [
             f"{fragment.path}: section '{section.heading}' is {section.size} bytes, over "
-            f"{SECTION_LIMIT}; split it (DESIGN-llm-docs-access D-22)"
+            f"{SECTION_LIMIT}; split it, so DuckDB's agent mode shows each part whole"
             for fragment in self.fragments.values()
             for section in fragment.sections
             if section.size > SECTION_LIMIT
