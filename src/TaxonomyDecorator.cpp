@@ -653,12 +653,14 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 			                            std::to_string(pin) + ", but the store has " +
 			                            std::to_string(store.PinCount()));
 		}
-		const std::string named = "InjectPins: pin '" + store.PinFeatureId(pin) + "' is on ";
+		const auto misplaced = [&](const std::string &where) {
+			return std::invalid_argument("InjectPins: pin '" + store.PinFeatureId(pin) + "' is on " + where);
+		};
 		if (!tree.is_tip(v)) {
-			throw std::invalid_argument(named + "internal node " + std::to_string(v));
+			throw misplaced("internal node " + std::to_string(v));
 		}
 		if (pins[pin].tip != kNone) {
-			throw std::invalid_argument(named + "nodes " + std::to_string(pins[pin].tip) + " and " + std::to_string(v));
+			throw misplaced("nodes " + std::to_string(pins[pin].tip) + " and " + std::to_string(v));
 		}
 		pins[pin].tip = v;
 		// An informative pin's outcome is set below, once its tip is reached.
@@ -679,7 +681,7 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 	const auto node_at = PreorderNodes(tree);
 	// What is below each parent a pin is checked against, read once per parent, so that a wide
 	// polytomy of pinned tips does not visit every tip below it once per pin, and let go after the
-	// parent's last pin: `pins_left` counts the informative pins on its tips not yet injected. The
+	// parent's last pin: `pins_left` counts the informative pins on its tips not yet visited. The
 	// labeled nodes are those labeled when the parent is read; a label injection gives a node below
 	// it later holds, at a rank to inject, the name a pinned tip below the parent gives there,
 	// which the tips' check requires to be the pin's own, so it never stands in the way.
@@ -821,14 +823,20 @@ Injection InjectPins(std::vector<NodeLabel> labels, const TaxonomyStore &store, 
 			record = {PinInjectionOutcome::kParentHoldsOtherNames, tip, parent, blocked_at, blocker};
 			return;
 		}
-		// The first labeled node below the parent, in preorder, whose label holds a rank to inject
-		// with another name, and the shallowest such rank, its parts ascending by rank.
+		// The first labeled node below the parent, in preorder, that would lose a name once these
+		// go above it, and the shallowest such rank, its parts ascending by rank: another name at a
+		// rank to inject, or, on a label holding a rank to inject, a name deeper than the pin's,
+		// which correction would remove with the label as that rank's second holder.
 		for (const uint32_t v : read.labeled) {
+			bool holds_a_rank_to_inject = false;
 			for (const auto &part : labels[v]) {
-				if (part.rank >= below_anchor && part.rank < depth && part.name != store.PinName(pin, part.rank)) {
+				const bool to_inject = part.rank >= below_anchor && part.rank < depth;
+				if ((to_inject && part.name != store.PinName(pin, part.rank)) ||
+				    (part.rank >= depth && holds_a_rank_to_inject)) {
 					record = {PinInjectionOutcome::kBelowHoldsOtherNames, tip, v, part.rank, kNone};
 					return;
 				}
+				holds_a_rank_to_inject = holds_a_rank_to_inject || to_inject;
 			}
 		}
 		for (size_t r = below_anchor; r < depth; r++) {
@@ -1224,8 +1232,11 @@ std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &injections, con
 	}
 	RequireLabelPerNode("CheckPins", corrected.labels.size(), tree);
 	constexpr uint32_t kNone = PinCheck::kNone;
+	// A check's node is the emitted holder, kNone included.
+	static_assert(PinCheck::kNone == EmittedLineages::kNone, "PinCheck::node takes EmittedLineages' kNone");
 	// The name each part uniquing numbered had before it, by node and rank.
 	std::unordered_map<uint64_t, const std::string *> unnumbered;
+	unnumbered.reserve(corrected.numbered.size());
 	for (const auto &numbering : corrected.numbered) {
 		unnumbered.emplace(uint64_t(numbering.node) * kRanks + numbering.rank, &numbering.name);
 	}
@@ -1276,12 +1287,17 @@ std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &injections, con
 			const uint32_t holder = holders[r];
 			const std::string *name = nullptr;
 			if (holder != EmittedLineages::kNone) {
+				const auto mismatch = [&](const std::string &why) {
+					return std::invalid_argument("CheckPins: tip " + std::to_string(injection.tip) +
+					                             "'s emitted lineage takes the " + kLineageRanks[r].column +
+					                             " from node " + std::to_string(holder) + ", " + why);
+				};
+				if (holder >= tree.size()) {
+					throw mismatch("past the tree's " + std::to_string(tree.size()) + " nodes");
+				}
 				const LabelPart *part = PartAt(corrected.labels[holder], r);
 				if (!part) {
-					throw std::invalid_argument("CheckPins: tip " + std::to_string(injection.tip) +
-					                            "'s emitted lineage takes the " + kLineageRanks[r].column +
-					                            " from node " + std::to_string(holder) +
-					                            ", whose label does not hold it");
+					throw mismatch("whose label does not hold it");
 				}
 				const auto before = unnumbered.find(uint64_t(holder) * kRanks + r);
 				name = before != unnumbered.end() ? before->second : &part->name;
@@ -1367,7 +1383,7 @@ Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, co
 UniqueNames MakeNamesUnique(std::vector<std::vector<LabelPart>> labels, const TaxonomyStore &store,
                             const TreeIndex &tree) {
 	RequireLabelPerNode("MakeNamesUnique", labels.size(), tree);
-	// Per rank: how many internal nodes hold each name, and every name the taxonomy or a label holds.
+	// Per rank: how many internal nodes hold each name, and every name the store or a label holds.
 	std::array<std::unordered_map<std::string, uint32_t>, kRanks> holders;
 	std::array<std::unordered_set<std::string>, kRanks> taken;
 	for (size_t rank = 0; rank < kRanks; rank++) {
@@ -1422,7 +1438,7 @@ CorrectedDecoration CorrectDecoration(std::vector<NodeLabel> labels, const Taxon
 	}
 	auto correction = CorrectLabels(std::move(labels), store, tree);
 	out.removals = std::move(correction.removals);
-	// From here on a stage can make a name the taxonomy lacks, so labels are text.
+	// From here on a stage can make a name the store lacks, so labels are text.
 	std::vector<std::vector<LabelPart>> text;
 	text.reserve(correction.labels.size());
 	for (const auto &label : correction.labels) {

@@ -101,13 +101,14 @@ inline constexpr size_t kSpeciesRank = 6;
 static_assert(kLineageRanks[kSpeciesRank].letter == 's', "kSpeciesRank is the species");
 
 // The characters a polyphyletic suffix is made of, after its underscore. tax2tree uses two classes
-// (t2t/nlevel.py:860-861 at b737947), and so does each stage here that reads suffixes:
+// (t2t/nlevel.py:860-861 at b737947), and so does everything that reads suffixes here and in
+// TaxonomyDecorator.hpp:
 //   - kLetters, capital letters, as GTDB writes "Bacillus_A": promotion, sibling recovery,
-//     binomial correction and the pins' form rule. Uniquing's numbers ("Foo_1") are no suffix to
-//     them.
-//   - kLettersAndDigits, capital letters and digits: correction against the taxonomy, which takes a
-//     number from an earlier decoration as a suffix too. So are a taxonomy's own numbers: to
-//     correction, SILVA's "Prevotella_7" and "Prevotella_9" are one taxon, as they are to tax2tree.
+//     binomial correction and HoldsPinnedName. Uniquing's numbers ("Foo_1") are no suffix to them.
+//   - kLettersAndDigits, capital letters and digits: correction against the store's lineages,
+//     which takes a number from an earlier decoration as a suffix too. So are a taxonomy's own
+//     numbers: to correction, SILVA's "Prevotella_7" and "Prevotella_9" are one taxon, as they are
+//     to tax2tree.
 enum class SuffixClass { kLetters, kLettersAndDigits };
 
 // A name without its polyphyletic suffix: a trailing underscore and one or more characters of
@@ -125,11 +126,12 @@ std::string_view PolyphyleticBase(std::string_view name, SuffixClass suffix);
 // when it has no space.
 std::optional<std::pair<std::string_view, std::string_view>> SplitSpecies(std::string_view name);
 
-// Whether `name` at `rank` holds the pinned name `pinned` (G2): it is the pinned name, or the
-// pinned name with a polyphyletic suffix of capital letters, as GTDB's "Foo_A" is one of the clades
-// "Foo" was split into. A species compares its genus part so, and the rest of its name exactly. It
-// runs one way: "Foo" does not hold "Foo_A", nor "Foo_B" "Foo_A". Digits are part of the name, so
-// "Foo_2" does not hold "Foo"; a caller takes off a number decoration added first, as CheckPins does.
+// Whether `name` at `rank` holds the pinned name `pinned`: it is the pinned name, or the pinned
+// name with a polyphyletic suffix of capital letters, as GTDB's "Foo_A" is one of the clades "Foo"
+// was split into. A species compares its genus part so, and the rest of its name exactly. It runs
+// one way: "Foo" does not hold "Foo_A", nor "Foo_B" "Foo_A". Digits are part of the name, so
+// "Foo_2" does not hold "Foo"; a caller takes off a number decoration added first, as CheckPins
+// does.
 bool HoldsPinnedName(size_t rank, std::string_view name, std::string_view pinned);
 
 // Which input a TaxonomyStore's problems are in: the taxonomy, the pins, or the two together (a
@@ -150,8 +152,8 @@ public:
 	TaxonomyProblemsError(TaxonomyRelation relation, size_t count, std::vector<std::string> listed);
 
 	// "<n> problem(s)<note>:", or "<n> problems<note>; the first <k>:" when some are not listed,
-	// then each listed problem on its own line. A caller that knows where the taxonomy came from
-	// says so in `note`.
+	// then each listed problem on its own line. A caller that knows where the input came from says
+	// so in `note`.
 	std::string Message(const std::string &note) const;
 
 	// The input the problems are in, so that a caller can name it and point at what lists them.
@@ -163,9 +165,9 @@ private:
 	TaxonomyRelation relation_;
 };
 
-// A taxonomy's lineages, and optionally pins' (known lineages for listed tips, DESIGN-tax2tree
-// §6.5), validated, cleaned and interned per rank, with each name's parent. The two relations form
-// one hierarchy: every name has one parent, so walking Parent() from a name gives its one lineage.
+// A taxonomy's lineages, and optionally pins' (known lineages for listed tips), validated, cleaned
+// and interned per rank, with each name's parent. The two relations form one hierarchy: every name
+// has one parent, so walking Parent() from a name gives its one lineage.
 //
 // Construction throws TaxonomyProblemsError from three passes, each giving the number of problems,
 // the first 10 in input order, and the input they are in. Each stops construction when it finds
@@ -177,10 +179,9 @@ private:
 //   2. Names, over the cleaned lineages: a name is under more than one name at the rank above it
 //      (its parent) within one relation.
 //   3. Compatibility (kTaxonomyAndPins), pin by pin. A pinned id's taxonomy row names, at a rank
-//      both name, a name that does not hold its pin's: the pinned name, or the pinned name with a
-//      suffix of capital letters ("Foo_A" holds "Foo"), a species comparing its genus part so and
-//      the rest exactly. One problem per pin, at the first such rank. Then a name the taxonomy
-//      has is under another parent in the pin: one problem per name.
+//      both name, a name that does not hold its pin's (HoldsPinnedName): one problem per pin, at
+//      the first such rank. Then a name the taxonomy has is under another parent in the pin: one
+//      problem per name.
 // It also throws std::invalid_argument, without a count, for an empty bad-name token, and for
 // more distinct names at one rank than NameId can number.
 //
@@ -230,9 +231,9 @@ public:
 	// all NULL from the start is non-informative but not listed: nothing was removed.
 	const std::vector<size_t> &WipedRows() const;
 
-	// The pins, in input order. Placement never reads them: RowCount, FeatureId, FindRow and Name
-	// read the taxonomy's rows alone. A pin's names are interned with the taxonomy's, so the same
-	// text at a rank is one NameId in both.
+	// The pins, in input order. CladeCountIndex and AssignNames never read them: RowCount,
+	// FeatureId, FindRow and Name read the taxonomy's rows alone. A pin's names are interned with
+	// the taxonomy's, so the same text at a rank is one NameId in both.
 	size_t PinCount() const;
 	const std::string &PinFeatureId(size_t pin) const;
 	// The pin's cleaned name at `rank`, or kMissingName.

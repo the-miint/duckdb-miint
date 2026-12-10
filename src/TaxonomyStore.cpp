@@ -459,11 +459,12 @@ TaxonomyStore::TaxonomyStore(const std::vector<TaxonomyRow> &rows, const std::ve
 	AddMultipleParentProblems(pins, pin_depths, name_problems);
 	name_problems.ThrowIfAny(TaxonomyRelation::kPins);
 
-	// Compatibility, pin by pin: the pinned id's taxonomy row against the pin (G1, rule 3), then
-	// each name the taxonomy has against its parent there (rule 1). Within the pins each name now
-	// has one parent, so rule 2 holds.
+	// Compatibility, pin by pin: the pinned id's taxonomy row against the pin, then each name the
+	// taxonomy has against its parent there. Within the pins each name now has one parent (the name
+	// pass), so together they form one hierarchy.
 	Problems conflicts;
-	// Rule 1's conflicts already listed, so that one is one problem however many pins repeat it.
+	// The names whose parent conflict is already listed, so that one is one problem however many
+	// pins repeat it.
 	std::array<std::vector<bool>, kRanks> reported;
 	for (size_t r = 0; r < kRanks; r++) {
 		reported[r].assign(taxonomy_names[r], false);

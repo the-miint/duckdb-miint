@@ -307,15 +307,18 @@ enum class PinInjectionOutcome {
 	// no pin, names one that does not hold the pin's. A tip whose pin cleaning emptied is read as
 	// unpinned, by its row.
 	kParentHoldsOtherNames,
-	// Every tip agrees, but the label of `node`, the first internal node in preorder below the
-	// tip's parent whose label holds a rank to inject with another name (a form of the pin's
-	// included), holds `rank`, the shallowest such, so the names put above would override it.
+	// Every tip agrees, but `node`, the first internal node in preorder below the tip's parent
+	// whose label would lose a name, holds one at `rank`, the shallowest such: another name at a
+	// rank to inject (a form of the pin's included), which the names put above would override; or,
+	// on a label holding a rank to inject, a name deeper than the pin's, which correction would
+	// remove with the label as that rank's second holder.
 	kBelowHoldsOtherNames,
 	// The tip is the root, so no node above it can take a name.
 	kNoParent,
 	// No tip carries the pin.
 	kNoTip,
-	// Cleaning left the pin no lineage (TaxonomyStore::IsPinInformative).
+	// Cleaning left the pin, on a tip, no lineage (TaxonomyStore::IsPinInformative); an emptied pin
+	// on no tip is kNoTip.
 	kEmpty,
 };
 
@@ -339,19 +342,20 @@ struct Injection {
 	std::vector<PinInjection> pins;
 };
 
-// Injects pins (DESIGN-tax2tree §6.5) into the labels BackfillNames gave a tree's nodes. For each
-// pinned tip, by ascending node, the pin's names below the anchor are appended to its parent's
-// label when the path holds the pin's name at every rank from the domain to the anchor, and every
-// other tip below the parent agrees with the names: a pinned tip's pin names each of them, and an
-// unpinned tip's row names nothing at their ranks or a name that holds them. Then no label below
-// the parent may hold another name at their ranks, a form of them included, since the names put
-// above would override it; a label holding the very names is left for correction to remove. A tip
-// whose path holds no name gets its whole pin. Each pin reads the labels as the pins before it
-// left them, so a second tip pinned to the same names under one parent finds them held. tax2tree's
-// backfill_from_secondary differs: it starts below the deepest name of the tip's nearest labeled
-// ancestor and compares none of the ranks above; it injects nothing for a tip with no labeled
-// ancestor or whose anchor is a species; and it refuses a parent whose pinned tips have more than
-// one deepest name, reading no taxonomy row and no label below.
+// Injects pins, known lineages for listed tips, into the labels BackfillNames gave a tree's nodes.
+// For each pinned tip, by ascending node, the pin's names below the anchor are appended to its
+// parent's label when the path holds, at every rank from the domain to the anchor, a name that
+// holds the pin's (HoldsPinnedName), and every other tip below the parent agrees with the names: a
+// pinned tip's pin names each of them, and an unpinned tip's row names nothing at their ranks or a
+// name that holds them. Then no label below the parent may lose a name (kBelowHoldsOtherNames): it
+// may hold the very names at those ranks, which correction removes as a second holder, but not
+// another, a form of them included, and, if it holds one of them, no name deeper than the pin's. A
+// tip whose path holds no name gets its whole pin, under the same checks. Each pin reads the labels
+// as the pins before it left them, so a second tip pinned to the same names under one parent finds
+// them held. tax2tree's backfill_from_secondary differs: it starts below the deepest name of the
+// tip's nearest labeled ancestor and compares none of the ranks above; it injects nothing for a tip
+// with no labeled ancestor or whose anchor is a species; and it refuses a parent whose pinned tips
+// have more than one deepest name, reading no taxonomy row and no label below.
 // `row_of_node` and `pin_of_node` have one entry per node of `tree`: the store row (as the
 // CladeCountIndex was given) and the store pin a tip carries, or nullopt. Throws
 // std::invalid_argument when `labels`, `row_of_node` or `pin_of_node` differ in size from `tree`,
@@ -420,7 +424,7 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
                                   const std::vector<int64_t> *node_ids = nullptr);
 
 // How a node's path disagrees, at one rank, with the lineage its label's deepest name has in the
-// taxonomy.
+// store, whose names are the taxonomy's and the pins'.
 enum class LabelConflict {
 	// The one label on the path holding the rank holds another name there (EqualIgnoringPolyphyly).
 	kDifferentName,
@@ -457,17 +461,17 @@ struct Correction {
 };
 
 // tax2tree's correct_decorated over the labels promotion gave a tree's nodes: removes each label
-// that disagrees with the taxonomy. Nodes are judged in preorder, the root included, each against
-// its path from the root, its own label included, with the labels removed before it gone. At each
-// rank from the domain to the label's deepest, the path must hold one name, the one the deepest
-// name's lineage holds there (TaxonomyStore::Parent), suffixes aside (EqualIgnoringPolyphyly). At
-// the first rank that fails, the whole label is removed, its names that agree too, as tax2tree
-// does: the conflict usually means a name was paired with the wrong ones. A removal leaves a hole
-// in the path of every labeled node below that relied on it, which is then removed in turn.
-// tax2tree differs: it compares lineages by position, not rank, and leaves out the root's label, so
-// a path that does not start at the domain is misaligned; it compares every node with the paths as
-// they were before any removal, so a node can survive under a removed label; it never judges the
-// root; and it has no ranks to find one held twice.
+// that disagrees with the store's lineages, the taxonomy's and the pins'. Nodes are judged in
+// preorder, the root included, each against its path from the root, its own label included, with
+// the labels removed before it gone. At each rank from the domain to the label's deepest, the path
+// must hold one name, the one the deepest name's lineage holds there (TaxonomyStore::Parent),
+// suffixes aside (EqualIgnoringPolyphyly). At the first rank that fails, the whole label is
+// removed, its names that agree too, as tax2tree does: the conflict usually means a name was paired
+// with the wrong ones. A removal leaves a hole in the path of every labeled node below that relied
+// on it, which is then removed in turn. tax2tree differs: it compares lineages by position, not
+// rank, and leaves out the root's label, so a path that does not start at the domain is misaligned;
+// it compares every node with the paths as they were before any removal, so a node can survive
+// under a removed label; it never judges the root; and it has no ranks to find one held twice.
 // `labels` has one entry per node of `tree`, each a label of names in `store` by ascending rank;
 // throws std::invalid_argument when the two differ in size.
 Correction CorrectLabels(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree);
@@ -559,10 +563,10 @@ struct UniqueNames {
 
 // tax2tree's make_names_unique: a name a label holds at one rank on two or more internal nodes, the
 // root included, is numbered on each, "_1", "_2", ... in preorder (children by ascending node, as
-// TreeIndex visits them), skipping a number whose name the taxonomy holds at that rank or a label
-// holds there before numbering, so no name it makes was already one. Ranks are numbered apart:
-// "f__X" and "g__X" are two names. tax2tree appends the node's id from assign_ids instead, so its
-// numbers depend on how the tree was numbered.
+// TreeIndex visits them), skipping a number whose name the store (the taxonomy or the pins) holds
+// at that rank or a label holds there before numbering, so no name it makes was already one. Ranks
+// are numbered apart: "f__X" and "g__X" are two names. tax2tree appends the node's id from
+// assign_ids instead, so its numbers depend on how the tree was numbered.
 // `labels` has one entry per node of `tree`, each with at most one part per rank; a tip's label is
 // ignored. Throws std::invalid_argument when the two differ in size.
 UniqueNames MakeNamesUnique(std::vector<std::vector<LabelPart>> labels, const TaxonomyStore &store,
@@ -635,7 +639,8 @@ EmittedLineages EmitLineages(const TreeIndex &tree, const std::vector<std::vecto
 
 // Whether a pinned tip's emitted lineage holds its pin.
 enum class PinCheckOutcome {
-	// Every rank from the domain to the pin's deepest holds the pin's name as written.
+	// Every rank from the domain to the pin's deepest holds the pin's name itself, once any number
+	// uniquing added is taken off.
 	kHeld,
 	// Every such rank holds the pin's name, and at least one as a polyphyletic form of it
 	// (HoldsPinnedName); `rank` is the first.
@@ -650,7 +655,7 @@ enum class PinCheckOutcome {
 
 // Why a pin is not held, from the records of the stages that touched the tip's path.
 enum class PinLoss {
-	// InjectPins did not inject it; its PinInjection says why.
+	// InjectPins neither injected it nor found it held; its PinInjection says why.
 	kNotInjected,
 	// Correction removed a label on the path: `record` indexes CorrectedDecoration::removals.
 	kLabelRemoved,
@@ -675,18 +680,19 @@ struct PinCheck {
 	bool operator==(const PinCheck &) const = default;
 };
 
-// The final check (DESIGN-tax2tree §6.5): each pinned tip's emitted lineage against its pin, from
-// the domain to the pin's deepest rank, the ranks below being free. An emitted name holds the
-// pinned one by HoldsPinnedName, once the number MakeNamesUnique gave it, if any, is taken off
+// The final check: each pinned tip's emitted lineage against its pin, from the domain to the pin's
+// deepest rank, the ranks below being free. An emitted name holds the pinned one by
+// HoldsPinnedName, once the number MakeNamesUnique gave it, if any, is taken off
 // (CorrectedDecoration::numbered lists them), so "p__Firmicutes_2" holds a pin of p__Firmicutes. A
-// pin not held is explained, at its first failing rank, by the first that applies: InjectPins did
-// not inject it; recovery renamed the name there of the label the lineage takes it from;
-// correction removed a label on the path holding that rank or a shallower one (the shallowest
-// such); or nothing did. One check per pin of the store, by pin. `injections` is InjectPins'
-// record and `corrected` CorrectDecoration's result from its labels, and `emitted` is EmitLineages
-// over corrected.labels and `tree`. Throws std::invalid_argument when `injections` is not one per
-// pin of the store, when corrected.labels differ in size from `tree`, when a pinned tip has no
-// emitted lineage, or when the lineage takes a rank from a label that does not hold it.
+// pin not held is explained, at its first failing rank, by the first that applies: InjectPins
+// neither injected it nor found it held; recovery renamed the name there of the label the lineage
+// takes it from; correction removed a label on the path holding that rank or a shallower one (the
+// shallowest such); or nothing did. One check per pin of the store, by pin. `injections` is
+// InjectPins' record and `corrected` CorrectDecoration's result from its labels, and `emitted` is
+// EmitLineages over corrected.labels and `tree`. Throws std::invalid_argument when `injections` is
+// not one per pin of the store, when corrected.labels differ in size from `tree`, when a pinned tip
+// has no emitted lineage, or when the lineage takes a rank from a node past `tree` or from a label
+// that does not hold it.
 std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &injections, const CorrectedDecoration &corrected,
                                 const EmittedLineages &emitted, const TaxonomyStore &store, const TreeIndex &tree);
 

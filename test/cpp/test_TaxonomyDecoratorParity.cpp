@@ -81,8 +81,8 @@
 // backfill_from_secondary injects between backfill_names_gap and commonname_promotion, then the
 // third fixture's stages. With CorrectDecoration after it, it must give every internal node
 // tax2tree's label and every tip tax2tree's lineage, numbers aside. Differences 1 to 18 apply there
-// too, and these, which pins bring (DESIGN-tax2tree §6.5); the generator leaves out each pin, or
-// rejects each draw, that hits one, and provenance.txt counts them:
+// too, and these, which pins bring; the generator leaves out each pin, or rejects each draw, that
+// hits one, and provenance.txt counts them:
 //
 // 19. Every rank from the domain to the pin's deepest binds, so a pin the path disagrees with at or
 //     above the anchor is not injected; tax2tree injects below the anchor without comparing the
@@ -518,7 +518,7 @@ TEST_CASE("Decorate with pins, then CorrectDecoration, match tax2tree on the com
 		REQUIRE(table->size() == cases.size());
 	}
 	CorrectedCounts counts;
-	size_t pinned = 0, injected = 0;
+	size_t pinned = 0, injected = 0, held_as_form = 0;
 	bool hand_built = false;
 	for (const auto &row : cases) {
 		REQUIRE(row.size() == 2);
@@ -553,11 +553,21 @@ TEST_CASE("Decorate with pins, then CorrectDecoration, match tax2tree on the com
 		    CorrectDecoration(decorated.labels, store, index.Tree(), {true, true, true}, LengthsOf(tree_rows));
 		CheckCorrected(corrected, index.Tree(), tree_rows, labels.at(name), lineages.at(name),
 		               numbered.count(name) ? &numbered.at(name) : nullptr, counts);
+		// With the output matching tax2tree's, every pin is held, some as a form: the final check
+		// finds nothing to explain.
+		const auto checks =
+		    CheckPins(decorated.pins, corrected, EmitLineages(index.Tree(), corrected.labels), store, index.Tree());
+		REQUIRE(checks.size() == store.PinCount());
+		for (const auto &check : checks) {
+			CHECK((check.outcome == PinCheckOutcome::kHeld || check.outcome == PinCheckOutcome::kHeldAsForm));
+			held_as_form += check.outcome == PinCheckOutcome::kHeldAsForm;
+		}
 	}
 	// The fixture must inject pins, and exercise the stages after, or agreement shows little.
 	CHECK(hand_built);
 	CHECK(pinned > 150);
 	CHECK(injected > 100);
+	CHECK(held_as_form > 0);
 	CHECK(counts.labels > 300);
 	CHECK(counts.lineages > 1000);
 	CHECK(counts.numbers > 50);

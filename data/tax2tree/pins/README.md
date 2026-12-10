@@ -31,7 +31,8 @@ every tip, as tax2tree's `--add-nameholder` does: a node with a zero-length edge
 goes on a parent of its tip's own. About a third of the tips with a lineage are pinned to it,
 extended to the species where it stops short with names the taxonomy lacks (`L5p0`, `L5x3_A p0`),
 each under one parent, so the pins are compatible with the taxonomy. A pin is left out when its path
-disagrees with it or has no label, which tax2tree's injection does not check.
+disagrees with it, which tax2tree's injection does not check (difference 19), or has no label,
+where tax2tree injects nothing (difference 23).
 
 `gtdb` is the hand-built correction case with a clade of two Bacillus genomes whose taxonomy stops
 at the genus. They are pinned to Bacillus pumilus, which the taxonomy lacks: it is put on each

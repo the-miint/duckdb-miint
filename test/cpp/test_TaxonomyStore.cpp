@@ -563,9 +563,9 @@ TEST_CASE("FindMultipleParents reads only the ranks above each row's depth", "[t
 
 // --- Pins ----------------------------------------------------------------------------------
 //
-// Pins are known lineages for listed tips (DESIGN-tax2tree §6.5), a second relation of the
-// taxonomy's schema. The store checks and cleans them as it does the taxonomy, and requires the two
-// to form one hierarchy, so that injection and correction can judge every name against it.
+// Pins are known lineages for listed tips, a second relation of the taxonomy's schema. The store
+// checks and cleans them as it does the taxonomy, and requires the two to form one hierarchy, so
+// that injection and correction can judge every name against it.
 
 namespace {
 // The pin's cleaned name at `rank`, or "<missing>".
@@ -598,10 +598,10 @@ Thrown ProblemsOf(const std::vector<TaxonomyRow> &rows, const std::vector<Taxono
 }
 } // namespace
 
-// Placement reads the taxonomy alone, so a pin adds no row and leaves the row of the tip it pins as
-// it was. A pin's names share the taxonomy's NameIds, so injection compares them with labels as
-// the other stages do, and a name only a pin gives has its parent, so correction can judge a
-// label holding it (D13).
+// CladeCountIndex and AssignNames read the taxonomy alone, so a pin adds no row and leaves the row
+// of the tip it pins as it was. A pin's names share the taxonomy's NameIds, so injection compares
+// them with labels as the other stages do, and a name only a pin gives has its parent, so
+// correction can judge a label holding it.
 TEST_CASE("TaxonomyStore keeps the pins apart from the taxonomy's rows", "[taxonomy_store]") {
 	const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B", "C", "D", "E", "F", "F g"}),
 	                                     Row("G2", {"A", "B", "C", "D", "E", "F"})};
@@ -637,10 +637,10 @@ TEST_CASE("TaxonomyStore keeps the pins apart from the taxonomy's rows", "[taxon
 	CHECK(store.NameText(kFamily, parent) == "E");
 }
 
-// The taxonomy and the pins must form one hierarchy (G1, rule 1): a pin that put one of the
-// taxonomy's names under another parent would hold a tip to a lineage the taxonomy says does not
-// exist. It is an input error, as a name under two parents in the taxonomy is, and it says which
-// relation gave each parent.
+// The taxonomy and the pins must form one hierarchy: a pin that put one of the taxonomy's names
+// under another parent would hold a tip to a lineage the taxonomy says does not exist. It is an
+// input error, as a name under two parents in the taxonomy is, and it says which relation gave each
+// parent.
 TEST_CASE("TaxonomyStore rejects a pin that puts a taxonomy name under another parent", "[taxonomy_store]") {
 	const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B", "C", "D", "E1", "Foo"})};
 	SECTION("the error names the name, its rank, and each relation's lineage above it") {
@@ -667,10 +667,10 @@ TEST_CASE("TaxonomyStore rejects a pin that puts a taxonomy name under another p
 	}
 }
 
-// A name the pins give must have one parent across them (G1, rule 2), so that walking Parent() from
-// it gives one lineage. The pins then disagree with themselves, whatever the taxonomy says, so the
-// problem is theirs, as a taxonomy's own conflict is the taxonomy's, and taxonomy_violations over
-// the pins lists it.
+// A name the pins give must have one parent across them, so that walking Parent() from it gives one
+// lineage. The pins then disagree with themselves, whatever the taxonomy says, so the problem is
+// theirs, as a taxonomy's own conflict is the taxonomy's, and taxonomy_violations over the pins
+// lists it.
 TEST_CASE("TaxonomyStore rejects pins that put a name under two parents", "[taxonomy_store]") {
 	SECTION("a name only the pins have") {
 		const auto thrown = ProblemsOf({Row("G1", {"A", "B"})}, {Row("P1", {"A", "B", "C", "D", "E1", "Foo"}),
@@ -687,10 +687,24 @@ TEST_CASE("TaxonomyStore rejects pins that put a name under two parents", "[taxo
 		               {Row("P1", {"A", "B", "C", "D", "E1", "Foo"}), Row("P2", {"A", "B", "C", "D", "E2", "Foo"})});
 		CHECK(thrown.relation == TaxonomyRelation::kPins);
 	}
+	// A taxonomy's own conflict is the taxonomy's, so the pointer goes to it, and it is found
+	// first: the pins are judged against the taxonomy's names.
+	SECTION("the taxonomy's own conflict, reported first and as the taxonomy's") {
+		const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B", "C", "D", "E1", "Bar"}),
+		                                     Row("G2", {"A", "B", "C", "D", "E2", "Bar"})};
+		for (const auto &pins : {std::vector<TaxonomyRow> {Row("P1", {"A", "B", "C", "D", "E1", "Foo"})},
+		                         std::vector<TaxonomyRow> {Row("P1", {"A", "B", "C", "D", "E1", "Foo"}),
+		                                                   Row("P2", {"A", "B", "C", "D", "E2", "Foo"})}}) {
+			const auto thrown = ProblemsOf(rows, pins);
+			CHECK(thrown.relation == TaxonomyRelation::kTaxonomy);
+			CHECK_THAT(thrown.message, StartsWith("taxonomy: 1 problem:"));
+			CHECK_THAT(thrown.message, ContainsSubstring("'Bar' (genus)"));
+		}
+	}
 }
 
-// Pins are read as the taxonomy is (S1): a repeated id, a gap or a value that is not a bare name
-// would read as two lineages or none. The problems are the pins', so a caller points at
+// Pins are read as the taxonomy is: a repeated id, a gap or a value that is not a bare name would
+// read as two lineages or none. The problems are the pins', so a caller points at
 // taxonomy_violations over the pins. The taxonomy is checked first.
 TEST_CASE("TaxonomyStore checks the pins' rows as it checks the taxonomy's", "[taxonomy_store]") {
 	const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B"})};
@@ -715,10 +729,10 @@ TEST_CASE("TaxonomyStore checks the pins' rows as it checks the taxonomy's", "[t
 	}
 }
 
-// A pinned tip's own taxonomy row must agree with its pin (G1, rule 3), or the tip would be placed
-// by one lineage and held to another. They agree when, at every rank both name, the row names the
-// pinned name or a polyphyletic form of it (G2): GTDB's g__Foo_A is one of the clades g__Foo was
-// split into, so it holds a pin of g__Foo. Either may go deeper than the other.
+// A pinned tip's own taxonomy row must agree with its pin, or the tip would be counted under one
+// lineage and held to another. They agree when, at every rank both name, the row names the pinned
+// name or a polyphyletic form of it: GTDB's g__Foo_A is one of the clades g__Foo was split into, so
+// it holds a pin of g__Foo. Either may go deeper than the other.
 TEST_CASE("TaxonomyStore rejects a pinned id whose taxonomy row disagrees with its pin", "[taxonomy_store]") {
 	SECTION("a different name at a rank both name") {
 		const auto thrown =
@@ -728,6 +742,12 @@ TEST_CASE("TaxonomyStore rejects a pinned id whose taxonomy row disagrees with i
 		CHECK_THAT(thrown.message, StartsWith("taxonomy and pins: 1 problem:"));
 		CHECK_THAT(thrown.message,
 		           ContainsSubstring("feature_id 'G1' is pinned to 'Foo' (genus), but its taxonomy row names 'Bar'"));
+	}
+	SECTION("one problem per pin, at the first rank that disagrees") {
+		const auto thrown = ProblemsOf({Row("G1", {"A", "B", "C", "D", "E", "Bar", "Bar y"})},
+		                               {Row("G1", {"A", "B", "C", "D", "E", "Foo", "Foo x"})});
+		CHECK_THAT(thrown.message, StartsWith("taxonomy and pins: 1 problem:"));
+		CHECK_THAT(thrown.message, ContainsSubstring("pinned to 'Foo' (genus)"));
 	}
 	SECTION("the pin may go deeper than the row, and the row deeper than the pin") {
 		const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B", "C", "D", "E", "Foo"}),
@@ -775,9 +795,9 @@ TEST_CASE("TaxonomyStore rejects a pinned id whose taxonomy row disagrees with i
 	}
 }
 
-// Pins are cleaned as the taxonomy is, as tax2tree cleans its secondary taxonomy (plan §2): a
-// placeholder is no name to hold a tip to. The cuts are recorded apart from the taxonomy's, for the
-// diagnostics' pin_truncated and pin_wiped.
+// Pins are cleaned as the taxonomy is, as tax2tree cleans its secondary taxonomy: a placeholder is
+// no name to hold a tip to. The cuts are recorded apart from the taxonomy's, so that a caller can
+// report them as the pins'.
 TEST_CASE("TaxonomyStore cleans pins as it cleans the taxonomy", "[taxonomy_store]") {
 	const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B", "C", "D", "E1", "Foo"})};
 	SECTION("a pin is truncated at its first bad name, and the cut recorded") {
@@ -811,5 +831,42 @@ TEST_CASE("TaxonomyStore cleans pins as it cleans the taxonomy", "[taxonomy_stor
 	}
 	SECTION("a name cleaning removed from a pin cannot conflict") {
 		CHECK(PinsTaken(rows, {Row("P1", {"A", "B", "C", "D", "uncultured E2", "Foo"})}) == 1);
+	}
+}
+
+// HoldsPinnedName decides whether an emitted name, or a taxonomy row, holds a pinned name: the name
+// itself, or a polyphyletic form of it with a capital-letters suffix, one way only. A species holds
+// a pinned species by its genus part so, and the rest of its name exactly; a species with no space
+// is all genus part.
+TEST_CASE("HoldsPinnedName holds a pinned name as itself or a form of it", "[taxonomy_store]") {
+	const size_t genus = kSpeciesRank - 1;
+	struct Case {
+		size_t rank;
+		const char *name;
+		const char *pinned;
+		bool holds;
+	};
+	const std::vector<Case> cases {
+	    {genus, "Foo", "Foo", true},
+	    {genus, "Foo_A", "Foo", true},
+	    {genus, "Foo_AB", "Foo", true},
+	    {genus, "Foo", "Foo_A", false},
+	    {genus, "Foo_B", "Foo_A", false},
+	    {genus, "Foo_2", "Foo", false},
+	    {genus, "Foo_A2", "Foo", false},
+	    {genus, "Bar", "Foo", false},
+	    {kSpeciesRank, "Foo bar", "Foo bar", true},
+	    {kSpeciesRank, "Foo_A bar", "Foo bar", true},
+	    {kSpeciesRank, "Foo bar_A", "Foo bar", false},
+	    {kSpeciesRank, "Foo qux", "Foo bar", false},
+	    {kSpeciesRank, "Foo bar", "Foo_A bar", false},
+	    {kSpeciesRank, "Foo", "Foo", true},
+	    {kSpeciesRank, "Foo_A", "Foo", true},
+	    {kSpeciesRank, "Foo_A bar", "Foo", false},
+	    {kSpeciesRank, "Foo", "Foo bar", false},
+	};
+	for (const auto &c : cases) {
+		INFO(kLineageRanks[c.rank].column << ": '" << c.name << "' holds '" << c.pinned << "'");
+		CHECK(HoldsPinnedName(c.rank, c.name, c.pinned) == c.holds);
 	}
 }

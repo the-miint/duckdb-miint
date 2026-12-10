@@ -1946,8 +1946,9 @@ community-wide culture-independent microbial source tracking", Nature Methods,
 ### tax2tree (biocore/tax2tree)
 
 The reference for miint's taxonomy decoration. `src/TaxonomyDecorator.cpp`
-reimplements the stages `t2t decorate` runs, from `t2t/nlevel.py`, all but
-`backfill_from_secondary`, and its `promote_to_multifurcation`;
+reimplements the stages `t2t decorate` runs, from `t2t/nlevel.py`, with
+`InjectPins` in the place of `backfill_from_secondary` under rules of its own,
+and its `promote_to_multifurcation`;
 `NewickTree::insert_name_holders` (`src/NewickTree.cpp`) follows its
 `_add_nameholders` (`scripts/t2t`); `NewickTree::reroot` (`src/NewickTree.cpp`)
 follows its `reroot` (`t2t/util.py`); and the default bad-name tokens in
