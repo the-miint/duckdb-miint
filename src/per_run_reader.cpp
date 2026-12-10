@@ -285,13 +285,18 @@ void PerRunReader::OpenUnpaired() {
 	}
 	const auto &url = urls[0];
 	const std::string md5 = run_.unpaired_fastq_md5.empty() ? "" : run_.unpaired_fastq_md5[0];
-	// Unlike a mate's, a missing digest refuses the run rather than warning:
-	// the option exists to return the whole run, so it does not return a part
-	// it cannot check.
+	// Unlike a mate's, a file MakeMd5Tap would skip refuses the run rather than
+	// warning: the option exists to return the whole run, so it does not return
+	// a part it cannot check.
 	if (verify_md5_ && md5.empty()) {
 		throw duckdb::IOException("read_ena_sequences: no fastq_md5 for the unpaired FASTQ '%s' of run '%s' "
 		                          "(ENA reported none, or not one per file), so include_unpaired cannot verify "
 		                          "it; pass verify_md5 => false to read it unchecked",
+		                          url, run_.run_accession);
+	}
+	if (verify_md5_ && !duckdb::IsGzipped(url)) {
+		throw duckdb::IOException("read_ena_sequences: the unpaired FASTQ '%s' of run '%s' is not gzip-compressed, "
+		                          "so include_unpaired cannot verify it; pass verify_md5 => false to read it unchecked",
 		                          url, run_.run_accession);
 	}
 	DuckDBSeqStreamHandle stream(

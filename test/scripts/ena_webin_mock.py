@@ -44,8 +44,9 @@ Behavior:
     MD5_MISMATCH_RUN gets ERR1074767's file with a wrong md5, NO_MD5_RUN the
     same file with no md5, and EMPTY_R2_RUN that file and an empty one as a
     PAIRED run with no md5. A PAIRED run lists one file per mate, separated
-    by ";", as ENA does. ERR9999990..ERR9999996, ERR9999986 and ERR9999985 are PAIRED
-    runs that also list an unpaired <run>.fastq.gz, built by _add_unpaired_run.
+    by ";", as ENA does. ERR9999990..ERR9999996 and ERR9999984..ERR9999986 are PAIRED
+    runs that also list an unpaired <run>.fastq.gz (ERR9999984's is a plain
+    <run>.fastq), built by _add_unpaired_run.
   - On GET or HEAD to /fastq/<file>, serves that file from data/ena/, a
     `Range: bytes=FIRST-LAST` GET with 206 as ENA's file servers do. A file in
     _FASTQ_FAULTS has a GET whose range covers a listed byte offset reset
@@ -216,6 +217,12 @@ _add_unpaired_run("ERR9999990", MATE_SPOTS, [5, 4])
 _add_unpaired_run("ERR9999986", MATE_SPOTS, UNPAIRED_SPOTS)
 _SYNTH_FASTQ["ERR9999986_extra.fastq.gz"] = _SYNTH_FASTQ["ERR9999986.fastq.gz"]
 _READ_RUNS["ERR9999986"]["fastq_file"] += ";ERR9999986_extra.fastq.gz"
+# The unpaired file is plain FASTQ, which the md5 check cannot cover.
+_add_unpaired_run("ERR9999984", MATE_SPOTS, UNPAIRED_SPOTS)
+_SYNTH_FASTQ["ERR9999984.fastq"] = gzip.decompress(_SYNTH_FASTQ.pop("ERR9999984.fastq.gz"))
+_READ_RUNS["ERR9999984"]["fastq_file"] = _READ_RUNS["ERR9999984"]["fastq_file"].replace(
+    "ERR9999984.fastq.gz", "ERR9999984.fastq"
+)
 # More spots than one 2048-row batch holds, in both files, so the merge carries
 # both streams' positions and the last spot across batches: the odd spots are
 # unpaired, and so are 2048 and the run 4090..4100.

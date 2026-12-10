@@ -106,9 +106,20 @@ SELECT count(*) FROM read_ena_sequences('ERR9999993', include_unpaired => true);
 ----
 of run 'ERR9999993' (ENA reported none, or not one per file)
 
+# An unpaired file that is not gzip cannot be checked either.
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999984', include_unpaired => true);
+----
+the unpaired FASTQ '{ENA_WEBIN_MOCK_URL}/fastq/ERR9999984.fastq' of run 'ERR9999984' is not gzip-compressed
+
 # ...unless the caller turns the check off.
 query I
 SELECT count(*) FROM read_ena_sequences('ERR9999993', include_unpaired => true, verify_md5 => false);
+----
+10
+
+query I
+SELECT count(*) FROM read_ena_sequences('ERR9999984', include_unpaired => true, verify_md5 => false);
 ----
 10
 
