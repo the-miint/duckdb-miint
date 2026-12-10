@@ -1,0 +1,190 @@
+# name: test/sql/sequence_composition.test
+# description: sequence_{dna,rna}_composition, _gc and _kmer_counts count a sequence's bases and k-mers (#282)
+# group: [sql]
+
+require miint
+
+# Counts, not fractions, are the primitive: a genome's composition is the sum of its contigs',
+# which a fraction per contig cannot give. GC is G+C over A+C+G+T(U), case-insensitive, with
+# ambiguity codes in neither count, the definition Qiita's assembly export uses.
+
+# =============================================================================
+# sequence_dna_composition / sequence_rna_composition
+# =============================================================================
+
+query T
+SELECT typeof(sequence_dna_composition('ACGT'));
+----
+STRUCT(A BIGINT, C BIGINT, G BIGINT, T BIGINT, R BIGINT, Y BIGINT, S BIGINT, W BIGINT, K BIGINT, M BIGINT, B BIGINT, D BIGINT, H BIGINT, V BIGINT, N BIGINT, gap BIGINT)
+
+query T
+SELECT typeof(sequence_rna_composition('ACGU'));
+----
+STRUCT(A BIGINT, C BIGINT, G BIGINT, U BIGINT, R BIGINT, Y BIGINT, S BIGINT, W BIGINT, K BIGINT, M BIGINT, B BIGINT, D BIGINT, H BIGINT, V BIGINT, N BIGINT, gap BIGINT)
+
+# Every symbol the DNA functions accept is counted, lower case with upper, '-' and '.' as gaps.
+query IIIIIIIIIIIIIIII
+SELECT c.A, c.C, c.G, c.T, c.R, c.Y, c.S, c.W, c.K, c.M, c.B, c.D, c.H, c.V, c.N, c.gap
+FROM (SELECT sequence_dna_composition('AACCCGGGGTrysswkmbdhvnN-.') AS c);
+----
+2	3	4	1	1	1	2	1	1	1	1	1	1	1	2	2
+
+query IIII
+SELECT c.A, c.C, c.G, c.U FROM (SELECT sequence_rna_composition('ACGUuu') AS c);
+----
+1	1	1	3
+
+# An empty sequence has no bases; a NULL one has no composition.
+query IIII
+SELECT c.A, c.C, c.N, c.gap FROM (SELECT sequence_dna_composition('') AS c);
+----
+0	0	0	0
+
+query I
+SELECT sequence_dna_composition(NULL) IS NULL;
+----
+true
+
+# The counts add up: two contigs' summed counts are the counts of the two joined.
+query I
+SELECT (SELECT {'A': sum(c.A), 'C': sum(c.C), 'G': sum(c.G), 'T': sum(c.T), 'N': sum(c.N)}
+        FROM (SELECT sequence_dna_composition(s) AS c FROM (VALUES ('ACGTNN'), ('GGCCAT')) t(s)))
+     = (SELECT {'A': c.A, 'C': c.C, 'G': c.G, 'T': c.T, 'N': c.N}
+        FROM (SELECT sequence_dna_composition('ACGTNNGGCCAT') AS c));
+----
+true
+
+# A character outside the molecule's alphabet is refused, as the other sequence_dna_ and
+# sequence_rna_ functions refuse it.
+statement error
+SELECT sequence_dna_composition('ACGU');
+----
+Invalid DNA base 'U' at position 4
+
+statement error
+SELECT sequence_rna_composition('ACGT');
+----
+Invalid RNA base 'T' at position 4
+
+statement error
+SELECT sequence_dna_composition('ACGX');
+----
+Invalid DNA base 'X' at position 4
+
+# =============================================================================
+# sequence_dna_gc / sequence_rna_gc
+# =============================================================================
+
+query RRRR
+SELECT sequence_dna_gc('GGCC'), sequence_dna_gc('ATAT'), sequence_dna_gc('acgt'), sequence_rna_gc('GCAU');
+----
+1.0	0.0	0.5	0.5
+
+# Ambiguity codes count in neither G+C nor A+C+G+T: S (G or C) does not raise GC, N does not
+# lower it.
+query R
+SELECT sequence_dna_gc('ACGTSSNN--');
+----
+0.5
+
+# No A, C, G or T: GC is undefined, not 0.
+query III
+SELECT sequence_dna_gc('NNNN') IS NULL, sequence_dna_gc('') IS NULL, sequence_dna_gc(NULL) IS NULL;
+----
+true	true	true
+
+# GC is the composition's (G+C)/(A+C+G+T), so the two never disagree.
+query I
+SELECT bool_and(sequence_dna_gc(s) = (c.G + c.C) / (c.A + c.C + c.G + c.T))
+FROM (SELECT s, sequence_dna_composition(s) AS c
+      FROM (VALUES ('ACGTTTGCA'), ('gggcccAAAT'), ('ACNNRYSWGT'), ('C')) t(s));
+----
+true
+
+# The same definition as Qiita's assembly export, which it replaces.
+query I
+SELECT bool_and(sequence_dna_gc(s) = (length(s) - length(regexp_replace(s, '[GCgc]', '', 'g')))
+                                     / (length(s) - length(regexp_replace(s, '[ACGTacgt]', '', 'g'))))
+FROM (VALUES ('ACGTTTGCA'), ('gggcccAAAT'), ('ACNNRYSWGT'), ('C')) t(s);
+----
+true
+
+statement error
+SELECT sequence_rna_gc('GCAT');
+----
+Invalid RNA base 'T' at position 4
+
+# =============================================================================
+# sequence_dna_kmer_counts / sequence_rna_kmer_counts
+# =============================================================================
+
+query T
+SELECT typeof(sequence_dna_kmer_counts('ACGT', 2));
+----
+MAP(VARCHAR, BIGINT)
+
+# Overlapping windows, read on the strand given, keys upper case and in lexicographic order.
+query T
+SELECT sequence_dna_kmer_counts('ACGTT', 2);
+----
+{AC=1, CG=1, GT=1, TT=1}
+
+query T
+SELECT sequence_dna_kmer_counts('AAAA', 2);
+----
+{AA=3}
+
+query T
+SELECT sequence_dna_kmer_counts('acgtACGT', 3);
+----
+{ACG=2, CGT=2, GTA=1, TAC=1}
+
+query T
+SELECT sequence_rna_kmer_counts('ACGU', 2);
+----
+{AC=1, CG=1, GU=1}
+
+query T
+SELECT sequence_dna_kmer_counts('GATTACA', 4);
+----
+{ATTA=1, GATT=1, TACA=1, TTAC=1}
+
+# A window holding anything but A, C, G or T is skipped: an ambiguity code or gap names no
+# single k-mer.
+query T
+SELECT sequence_dna_kmer_counts('ACNGT-TA', 2);
+----
+{AC=1, GT=1, TA=1}
+
+# Shorter than k: no windows.
+query I
+SELECT cardinality(sequence_dna_kmer_counts('AC', 3));
+----
+0
+
+# A clean sequence of length L has L - k + 1 windows.
+query I
+SELECT list_sum(map_values(sequence_dna_kmer_counts(repeat('ACGTTGCA', 50), 4)));
+----
+397
+
+query II
+SELECT sequence_dna_kmer_counts(NULL, 2) IS NULL, sequence_dna_kmer_counts('ACGT', NULL) IS NULL;
+----
+true	true
+
+# k is the issue's di-, tri- or quad-nucleotide.
+statement error
+SELECT sequence_dna_kmer_counts('ACGT', 1);
+----
+k must be 2, 3 or 4
+
+statement error
+SELECT sequence_dna_kmer_counts('ACGT', 5);
+----
+k must be 2, 3 or 4
+
+statement error
+SELECT sequence_dna_kmer_counts('ACGU', 2);
+----
+Invalid DNA base 'U' at position 4
