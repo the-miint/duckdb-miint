@@ -124,6 +124,11 @@ static constexpr auto RNA_REGEXP_TABLE = CreateRnaRegexpTable();
 static constexpr const char DNA_TYPE[] = "DNA";
 static constexpr const char RNA_TYPE[] = "RNA";
 
+// The one wording for a byte outside the molecule's alphabet; position is 1-based.
+[[noreturn]] static void ThrowInvalidBase(const char *molecule, char base, idx_t position) {
+	throw InvalidInputException("Invalid %s base '%c' at position %llu", molecule, base, position);
+}
+
 // Templated reverse complement operator - works for both DNA and RNA
 template <const std::array<char, 256> &COMPLEMENT_TABLE, const char *MOLECULE_TYPE>
 struct ReverseComplementOperator {
@@ -144,8 +149,7 @@ struct ReverseComplementOperator {
 			char complement = COMPLEMENT_TABLE[base];
 
 			if (complement == 0) {
-				throw InvalidInputException("Invalid %s base '%c' at position %llu", MOLECULE_TYPE,
-				                            static_cast<char>(base), input_len - i);
+				ThrowInvalidBase(MOLECULE_TYPE, static_cast<char>(base), input_len - i);
 			}
 
 			result_data[i] = complement;
@@ -171,8 +175,7 @@ struct AsRegexpOperator {
 			const char *regexp = REGEXP_TABLE[base];
 
 			if (regexp == nullptr) {
-				throw InvalidInputException("Invalid %s base '%c' at position %llu", MOLECULE_TYPE,
-				                            static_cast<char>(base), i + 1);
+				ThrowInvalidBase(MOLECULE_TYPE, static_cast<char>(base), i + 1);
 			}
 
 			// Calculate length of this regexp fragment
@@ -380,7 +383,7 @@ static Composition CountComposition(const string_t &sequence) {
 	for (idx_t i = 0; i < len; i++) {
 		const auto field = TABLE[static_cast<unsigned char>(data[i])];
 		if (field < 0) {
-			throw InvalidInputException("Invalid %s base '%c' at position %llu", MOLECULE_TYPE, data[i], i + 1);
+			ThrowInvalidBase(MOLECULE_TYPE, data[i], i + 1);
 		}
 		counts[field]++;
 	}
@@ -497,7 +500,7 @@ static void SequenceKmerCountsFunction(DataChunk &args, ExpressionState &state, 
 		for (idx_t i = 0; i < len; i++) {
 			const auto field = TABLE[static_cast<unsigned char>(data[i])];
 			if (field < 0) {
-				throw InvalidInputException("Invalid %s base '%c' at position %llu", MOLECULE_TYPE, data[i], i + 1);
+				ThrowInvalidBase(MOLECULE_TYPE, data[i], i + 1);
 			}
 			if (field > static_cast<int8_t>(COMPOSITION_T_OR_U)) {
 				run = 0;

@@ -1,12 +1,10 @@
 # name: test/sql/sequence_composition.test
-# description: sequence_{dna,rna}_composition, _gc and _kmer_counts count a sequence's bases and k-mers (#282)
+# description: sequence_{dna,rna}_composition, _gc and _kmer_counts count a sequence's bases and k-mers
 # group: [sql]
 
 require miint
 
-# Counts, not fractions, are the primitive: a genome's composition is the sum of its contigs',
-# which a fraction per contig cannot give. GC is G+C over A+C+G+T(U), case-insensitive, with
-# ambiguity codes in neither count, the definition Qiita's assembly export uses.
+# GC is G+C over A+C+G+T(U), case-insensitive, with ambiguity codes in neither count.
 
 # =============================================================================
 # sequence_dna_composition / sequence_rna_composition
@@ -101,7 +99,8 @@ FROM (SELECT s, sequence_dna_composition(s) AS c
 ----
 true
 
-# The same definition as Qiita's assembly export, which it replaces.
+# An independent oracle for the same definition: G+C over A, C, G, T, case-insensitive, counted
+# by regexp_replace.
 query I
 SELECT bool_and(sequence_dna_gc(s) = (length(s) - length(regexp_replace(s, '[GCgc]', '', 'g')))
                                      / (length(s) - length(regexp_replace(s, '[ACGTacgt]', '', 'g'))))
@@ -173,7 +172,31 @@ SELECT sequence_dna_kmer_counts(NULL, 2) IS NULL, sequence_dna_kmer_counts('ACGT
 ----
 true	true
 
-# k is the issue's di-, tri- or quad-nucleotide.
+# Each row of a table gets its own map: a NULL row stays NULL and a row with no clean window is
+# an empty map, without shifting the rows after it.
+query IT
+SELECT id, sequence_dna_kmer_counts(s, 2)
+FROM (VALUES (1, 'ACGT'), (2, NULL), (3, 'NNNN'), (4, 'AAAAA'), (5, 'ACGTT')) t(id, s)
+ORDER BY id;
+----
+1	{AC=1, CG=1, GT=1}
+2	NULL
+3	{}
+4	{AA=4}
+5	{AC=1, CG=1, GT=1, TT=1}
+
+query IR
+SELECT id, sequence_dna_gc(s)
+FROM (VALUES (1, 'ACGT'), (2, NULL), (3, 'NNNN'), (4, 'AAAAA'), (5, 'ACGTT')) t(id, s)
+ORDER BY id;
+----
+1	0.5
+2	NULL
+3	NULL
+4	0.0
+5	0.4
+
+# k must be 2, 3 or 4.
 statement error
 SELECT sequence_dna_kmer_counts('ACGT', 1);
 ----
