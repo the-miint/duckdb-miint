@@ -179,7 +179,7 @@ TEST_CASE("CheckStreamIsGzip keeps failing a source that is not gzip", "[seqstre
 		int compressed_avail = 0;
 		char *compressed_next = nullptr;
 		bool input_eof = false;
-		bool start_checked = false;
+		bool gzip_confirmed = false;
 	} stream;
 	const std::string body = "<html>";
 	size_t off = 0;
@@ -194,7 +194,7 @@ TEST_CASE("CheckStreamIsGzip keeps failing a source that is not gzip", "[seqstre
 		CHECK_FALSE(miint::CheckStreamIsGzip(stream, sizeof(stream.compressed_buf), read_raw, "duckdb_seq_read", "u.gz",
 		                                     "read failed", error));
 		CHECK(error == "duckdb_seq_read: 'u.gz' is not gzip data: it starts with \"<html>\"");
-		CHECK_FALSE(stream.start_checked);
+		CHECK_FALSE(stream.gzip_confirmed);
 	}
 }
 

@@ -351,19 +351,21 @@ FROM read_ena_sequences('ERR1074767', include_filepath => true) LIMIT 5;
   retried once, and the retry fails the same way.
 - **A response that is not gzip**: before decompressing a `.fastq.gz`, the
   reader checks that it starts with the gzip magic bytes. When it does not, as
-  when ENA answers a FASTQ URL with an HTML page or directory listing (as
-  after a redirect) or with an empty body, the read fails with
-  `duckdb_seq_read: '<url>' is not gzip data: <what came>`, or
-  `aspera_seq_read: '<host:path>' ...` over Aspera, where `<what came>` is
-  `it is empty (0 bytes)` or `it starts with "<first 32 bytes>"` (a byte that
-  is not printable, a `\` or a `"` shown as `\xNN`), followed by `...` when
-  there is more. A gzip stream that ends before its end marker, a transfer cut
-  short, keeps its own message,
-  `gzip stream truncated before end marker`. **Message contract**: the marker
-  `is not gzip data` is stable and never appears in the truncation message, so
-  a caller can classify on the text alone: retrying a truncated transfer can
-  succeed, while a URL serving something other than the file usually needs
-  ENA's side to change. The check runs on a file's first read, so this is
+  when ENA answers a FASTQ URL with an HTML page or directory listing (such as
+  one reached through a redirect) or with an empty body, the read fails with an
+  error containing `duckdb_seq_read: '<url>' is not gzip data: <description>`,
+  or `aspera_seq_read: '<host:path>' ...` over Aspera, where `<description>` is
+  `it starts with "<first 32 bytes>"` (a byte that is not printable, a `\` or a
+  `"` shown as `\xNN`), followed by `...` when there is more, or, over HTTP,
+  `it is empty (0 bytes)` (an `ascp` that sends nothing fails earlier, as
+  described under `download_method`). A gzip stream that ends before its end
+  marker, a transfer cut short, keeps its own message,
+  `gzip stream truncated before end marker`; so does a whole file whose
+  compressed data is corrupt partway, which fails the same way on a retry.
+  **Message contract**: the marker `is not gzip data` is stable and never
+  appears in the truncation message, so a caller can classify on the text
+  alone: retrying a truncated transfer can succeed, while a URL serving
+  something other than the file usually needs ENA's side to change. The check runs on a file's first read, so this is
   always an open failure, and the run is retried once like any other (see
   Failure handling).
 - **md5 verification** (see `verify_md5` above, on by default): verification

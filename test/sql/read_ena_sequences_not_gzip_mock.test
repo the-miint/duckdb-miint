@@ -12,26 +12,26 @@ require-env MIINT_ENA_PORTAL_URL_BASE
 
 # run_tests.sh points the Portal API at test/scripts/ena_webin_mock.py, whose
 # runs ERR9999987..ERR9999989 each list one .fastq.gz that is not a whole gzip
-# file (_NOT_GZIP_BODIES). Retrying a cut transfer can help; retrying a URL that
+# file. Retrying a cut transfer can help; retrying a URL that
 # serves a web page or nothing cannot, so a caller must be able to tell them apart.
 
 # A page in place of the file: the error names the URL and shows what came.
 statement error
 SELECT count(*) FROM read_ena_sequences('ERR9999989');
 ----
-/fastq/ERR9999989.fastq.gz' is not gzip data: it starts with "<html><head><title>Index of /vol"...
+duckdb_seq_read: '{ENA_WEBIN_MOCK_URL}/fastq/ERR9999989.fastq.gz' is not gzip data: it starts with "<html><head><title>Index of /vol"...
 
 # An empty body.
 statement error
 SELECT count(*) FROM read_ena_sequences('ERR9999988');
 ----
-/fastq/ERR9999988.fastq.gz' is not gzip data: it is empty (0 bytes)
+duckdb_seq_read: '{ENA_WEBIN_MOCK_URL}/fastq/ERR9999988.fastq.gz' is not gzip data: it is empty (0 bytes)
 
 # The unpaired file include_unpaired reads is checked the same way.
 statement error
 SELECT count(*) FROM read_ena_sequences('ERR9999983', include_unpaired => true);
 ----
-/fastq/ERR9999983.fastq.gz' is not gzip data: it starts with "<html><head><title>Index of /vol"...
+duckdb_seq_read: '{ENA_WEBIN_MOCK_URL}/fastq/ERR9999983.fastq.gz' is not gzip data: it starts with "<html><head><title>Index of /vol"...
 
 # A gzip stream cut short keeps its own message, which callers match on.
 statement error
@@ -43,7 +43,7 @@ duckdb_seq_read: gzip stream truncated before end marker (download likely incomp
 statement error
 SELECT count(*) FROM read_fastx('{ENA_WEBIN_MOCK_URL}/fastq/ERR9999989.fastq.gz');
 ----
-/fastq/ERR9999989.fastq.gz' is not gzip data: it starts with "<html><head><title>Index of /vol"...
+duckdb_seq_read: '{ENA_WEBIN_MOCK_URL}/fastq/ERR9999989.fastq.gz' is not gzip data: it starts with "<html><head><title>Index of /vol"...
 
 query I
 SELECT count(*) > 0 FROM read_fastx('{ENA_WEBIN_MOCK_URL}/fastq/ERR1074767.fastq.gz');
