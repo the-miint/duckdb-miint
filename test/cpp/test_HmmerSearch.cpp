@@ -10,10 +10,15 @@
 // read by ParseProfile and built by BuildModel, and on the same sequences, and is
 // thresholded once every sequence is searched, as hmmsearch finishes a search.
 //
-// Reals are compared within 4 units in the last place of a FLOAT, at a magnitude of
-// at least 1: HMMER computes its scores in float, and a platform's libm can round a
-// last bit differently from the Linux build the expected rows come from. P-values
-// and E-values are compared on the log scale HMMER computes them on.
+// The expected rows come from x86-64, where HMMER computes without fused
+// multiply-adds. There a real must be within 4 units in the last place of a FLOAT,
+// at a magnitude of at least 1: HMMER computes its scores in float, and a
+// platform's libm can round a last bit differently. On arm64 the compiler fuses
+// multiply-adds, as it does when native HMMER is built there, so HMMER's own results
+// differ from x86-64's: on these searches, by up to 0.0064 bits in a score or a
+// bias, 0.0046 in a log P-value and 8.4e-7 in a mean posterior. There a score, a
+// bias or a log P-value must be within 0.05, and a mean posterior within 1e-5.
+// P-values and E-values are compared on the log scale HMMER computes them on.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -235,8 +240,23 @@ int64_t Integer(const OracleRow &row, const char *field) {
 	return std::stoll(row.at(field));
 }
 
+// Whether HMMER fuses multiply-adds here: on arm64.
+#if defined(__aarch64__)
+constexpr bool kFused = true;
+#else
+constexpr bool kFused = false;
+#endif
+
+bool NearWithin(double actual, double expected, double fused_tolerance) {
+	return std::fabs(actual - expected) <= (kFused ? fused_tolerance : 5e-7 * std::max(std::fabs(expected), 1.0));
+}
+// A score or a bias, in bits, or a log P-value.
 bool Near(double actual, double expected) {
-	return std::fabs(actual - expected) <= 5e-7 * std::max(std::fabs(expected), 1.0);
+	return NearWithin(actual, expected, 0.05);
+}
+// A mean posterior probability.
+bool NearPosterior(double actual, double expected) {
+	return NearWithin(actual, expected, 1e-5);
 }
 bool NearLog(double actual, double expected) {
 	if (expected == 0) {
@@ -276,7 +296,7 @@ std::string Difference(const DomainHit &hit, const OracleRow &expected) {
 	    !(d = real("domain_log_pvalue", hit.domain_log_pvalue, Near)).empty() ||
 	    !(d = real("domain_pvalue", hit.domain_pvalue, NearLog)).empty() ||
 	    !(d = real("domain_i_evalue", hit.domain_i_evalue, NearLog)).empty() ||
-	    !(d = real("domain_mean_posterior", hit.domain_mean_posterior, Near)).empty() ||
+	    !(d = real("domain_mean_posterior", hit.domain_mean_posterior, NearPosterior)).empty() ||
 	    !(d = integer("hmm_start", hit.hmm_start)).empty() || !(d = integer("hmm_stop", hit.hmm_stop)).empty() ||
 	    !(d = integer("position", hit.position)).empty() ||
 	    !(d = integer("stop_position", hit.stop_position)).empty() ||
