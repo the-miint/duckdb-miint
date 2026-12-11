@@ -76,6 +76,17 @@ SELECT count(*)
 ----
 1
 
+# Errors about the samples come before the database load: a NULL sample is
+# reported even when the .syldb path does not exist.
+statement ok
+CREATE TABLE null_sample_reads AS
+  SELECT NULL::VARCHAR AS sample_id, * EXCLUDE (sample_id) FROM multi_sample_reads WHERE sample_id = 'sample_a';
+
+statement error
+SELECT * FROM sylph_profile('null_sample_reads', 'data/sylph/does_not_exist.syldb', sample_id := 'sample_id');
+----
+NULL values in sample_id column
+
 # A prepared statement finds its samples when it runs, not when it is prepared:
 # sample C, inserted after PREPARE, must appear, and running the statement
 # again must not lose A or B. The samples differ, so a sample answered with

@@ -47,11 +47,11 @@ bool ClaimNextSample(PerSampleGlobalState &gstate, idx_t &out_idx);
 
 ### Why the samples are found in `InitGlobal`
 
-`BindSampleColumn` reads no rows: a `LIMIT 0` probe proves the column exists and gives its type, which is all the output schema needs. The `SELECT DISTINCT` that finds the samples runs in `InitPerSampleGlobal`, once per execution. Found at bind, the list would be fixed at `PREPARE`, and every `EXECUTE` of that statement would silently ignore a sample inserted since ([Do the work in `InitGlobal` / `Execute`](architecture.md#no-work-in-bind)). The cost is that the NULL and no-samples errors are raised when the query runs, not when it is bound. Because DuckDB does not bind a prepared statement again when the source changes, `InitPerSampleGlobal` also refuses a sample column whose type has changed since bind (`CheckBoundType`), rather than emit values of the new type under the old one.
+`BindSampleColumn` reads no rows: a `LIMIT 0` probe proves the column exists and gives its type, which is all the output schema needs. The `SELECT DISTINCT` that finds the samples runs in `InitPerSampleGlobal`, once per execution. Found at bind, the list would be fixed at `PREPARE`, and every `EXECUTE` of that statement would silently ignore a sample inserted since ([Do the work in `InitGlobal` / `Execute`](architecture.md#no-work-in-bind)). The cost is that the NULL and no-samples errors are raised when the query runs, not when it is bound. DuckDB does not know the relation a string argument names, so it does not bind the statement again when that relation changes; `InitPerSampleGlobal` also refuses a sample column whose type has changed since bind (`CheckBoundType`), rather than emit values of the new type under the old one.
 
 ### Error strings
 
-All helper-thrown errors are prefixed with `<fn_label>: `. The substrings that downstream tests have historically asserted on are preserved verbatim (`sample_id column '<X>' not found`, `sample_id column name must not be empty`, `NULL values in sample_id column '<X>'`, `sample_id column '<X>' has no non-NULL values`, `collides with an output column`, `is <T> now but was <U> when the statement was bound`). When adding a new per-sample function, reuse the same substrings in tests — they will all come out of the helper.
+All helper-thrown errors are prefixed with `<fn_label>: `. Tests assert on these substrings, all of which come from the helper (`sample_id column '<X>' not found`, `sample_id column name must not be empty`, `NULL values in sample_id column '<X>'`, `sample_id column '<X>' has no non-NULL values`, `collides with an output column`, `is <T> now but was <U> when the statement was bound`). When adding a new per-sample function, reuse the same substrings in tests — they will all come out of the helper.
 
 ### Thread-safety knob
 
@@ -172,6 +172,7 @@ Each new per-sample function gets a `test/sql/<fn>_sample_id.test` covering:
 8. Single-sample equivalence vs. the non-sample path
 9. `PRAGMA threads=4` parallelism cycle — exercises the atomic claim
 10. A prepared statement: a sample inserted after `PREPARE` appears at `EXECUTE`, and a second `EXECUTE` still returns every sample
-11. A prepared statement whose sample column changes type before `EXECUTE` → `is <T> now but was <U> when the statement was bound` (once, in the helper's tests: `deblur_sample_id.test`)
+
+The helper's refusal of a sample column retyped since `PREPARE` (`is <T> now but was <U> when the statement was bound`) is the same in every caller, and is tested once, in `deblur_sample_id.test`.
 
 `massql_sample_id.test` and `deblur_sample_id.test` are canonical references for layout.

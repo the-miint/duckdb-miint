@@ -294,4 +294,4 @@ CREATE OR REPLACE TABLE prep_deblur_retyped AS SELECT 1::BIGINT AS sample, * FRO
 statement error
 EXECUTE prep_deblur_retyped_run;
 ----
-is BIGINT now but was VARCHAR when the statement was bound
+<REGEX>:.*deblur: column 'sample' of 'prep_deblur_retyped' is BIGINT now but was VARCHAR when the statement was bound.*
