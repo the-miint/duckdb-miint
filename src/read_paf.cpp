@@ -1,5 +1,5 @@
 #include "read_paf.hpp"
-#include "miint_function_reference.hpp"
+#include "function_reference.hpp"
 
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -214,7 +214,7 @@ void ReadPafTableFunction::Register(ExtensionLoader &loader) {
 	tf.GetSignature().GetParameter(0).SetName("filename");
 	CreateTableFunctionInfo info(std::move(tf));
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	info.descriptions.push_back(::miint::reference::read_paf());
+	::miint::reference::Describe(info);
 	loader.RegisterFunction(std::move(info));
 }
 

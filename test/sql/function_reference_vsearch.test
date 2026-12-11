@@ -1,0 +1,19 @@
+# name: test/sql/function_reference_vsearch.test
+# description: An overloaded function built only with VSEARCH is described on every overload
+# group: [sql]
+
+require miint
+
+require-env VSEARCH_AVAILABLE
+
+# duckdb_functions() and .manual show one row per overload, each with the description DuckDB matches to it. A
+# description attached to one overload only would leave the other with none, so both of mask_dust's overloads
+# carry it, with the group as their category.
+query TIT
+SELECT parameter_types, ends_with(description, '/utilities/#low-complexity-masking'), categories
+FROM duckdb_functions()
+WHERE extension_name = 'miint' AND function_name = 'mask_dust'
+ORDER BY len(parameter_types);
+----
+[VARCHAR]	true	[utilities]
+[VARCHAR, BOOLEAN]	true	[utilities]

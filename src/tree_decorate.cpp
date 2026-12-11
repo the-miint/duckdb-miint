@@ -5,7 +5,7 @@
 #include "TreeIndex.hpp"
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
-#include "miint_function_reference.hpp"
+#include "function_reference.hpp"
 #include "miint_named_parameter.hpp"
 #include "table_function_common.hpp"
 #include "taxonomy_relation.hpp"
@@ -609,26 +609,23 @@ void LineagesExecute(ClientContext &, TableFunctionInput &data_p, DataChunk &out
 }
 
 // Registers `tf` with its reference entry, which .manual shows.
-void RegisterWithReference(ExtensionLoader &loader, TableFunction tf, FunctionDescription description) {
+void RegisterWithReference(ExtensionLoader &loader, TableFunction tf) {
 	CreateTableFunctionInfo info(std::move(tf));
 	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	info.descriptions.push_back(std::move(description));
+	::miint::reference::Describe(info);
 	loader.RegisterFunction(std::move(info));
 }
 
 } // namespace
 
 void TreeDecorateFunctions::Register(ExtensionLoader &loader) {
-	RegisterWithReference(loader, DecorateFunction<kDecorate, DecorateOutput::kTree>(DecorateTreeExecute),
-	                      ::miint::reference::tree_decorate());
+	RegisterWithReference(loader, DecorateFunction<kDecorate, DecorateOutput::kTree>(DecorateTreeExecute));
 	RegisterWithReference(loader,
-	                      DecorateFunction<kDiagnostics, DecorateOutput::kDiagnostics>(DecorateDiagnosticsExecute),
-	                      ::miint::reference::tree_decorate_diagnostics());
-	RegisterWithReference(loader, DecorateFunction<kScores, DecorateOutput::kScores>(DecorateScoresExecute),
-	                      ::miint::reference::tree_decorate_scores());
+	                      DecorateFunction<kDiagnostics, DecorateOutput::kDiagnostics>(DecorateDiagnosticsExecute));
+	RegisterWithReference(loader, DecorateFunction<kScores, DecorateOutput::kScores>(DecorateScoresExecute));
 	TableFunction lineages(kLineages, {LogicalType::VARCHAR}, LineagesExecute, LineagesBind, LineagesInit);
 	AddNamedParameter(lineages, "allow_repeated_ranks", LogicalType::BOOLEAN);
-	RegisterWithReference(loader, std::move(lineages), ::miint::reference::tree_lineages());
+	RegisterWithReference(loader, std::move(lineages));
 }
 
 } // namespace duckdb

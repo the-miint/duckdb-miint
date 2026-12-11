@@ -70,3 +70,20 @@ read_alignment_header	true	true	true	true
 read_alignments	true	true	true	true
 read_paf	true	true	true	true
 read_sequences_sam	true	true	true	true
+
+# The category is the function's group, the reference page that documents it.
+query T
+SELECT categories
+FROM duckdb_functions()
+WHERE extension_name = 'miint' AND function_name = 'read_fastx';
+----
+[reading]
+
+# read_sam is an alias of read_alignments, documented by the same fragment: .manual read_sam must point to the
+# same section, not show nothing.
+query I
+SELECT ends_with(description, '/reading/#sam-and-bam')
+FROM duckdb_functions()
+WHERE extension_name = 'miint' AND function_name = 'read_sam';
+----
+true
