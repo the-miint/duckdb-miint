@@ -10,19 +10,13 @@
 // read by ParseProfile and built by BuildModel, and on the same sequences, and is
 // thresholded once every sequence is searched, as hmmsearch finishes a search.
 //
-// The expected rows come from x86-64, whose baseline instruction set has no fused
-// multiply-add, so HMMER computes without one. There a real must be within 4 units
-// in the last place of a FLOAT, at a magnitude of at least 1: HMMER computes its
-// scores in float, and a platform's libm can round a last bit differently. (An
-// x86-64 build with fused multiply-adds, such as -march=native, differs as arm64
-// does.) On arm64 the compiler fuses multiply-adds, as it does when native HMMER is
-// built there, so HMMER's own results differ from x86-64's: on these searches, by up
-// to 0.0064 bits in a score or a bias, 0.0046 in a log P-value and 8.4e-7 in a mean
-// posterior. There a score, a bias or a log P-value must be within 0.05, and a mean
-// posterior within 1e-5, about eight times those: how far a result moves depends on
-// the search, and the largest moves come in steps (HMMER's sampled traceback of a
-// two-domain sequence), not in proportion to the score. P-values and E-values are
-// compared on the log scale HMMER computes them on.
+// The expected rows are x86-64 values. There a real must be within 4 units in the
+// last place of a FLOAT, at a magnitude of at least 1. On arm64, where the compiler
+// fuses multiply-adds and HMMER's own results differ from x86-64's, a score, a bias
+// or a log P-value must be within 0.05, and a mean posterior within 1e-5. P-values
+// and E-values are compared on the log scale HMMER computes them on.
+// docs/internals/embedded-tools.md (HMMER, "The expected values are x86-64 values")
+// says why, with the differences measured.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -244,17 +238,17 @@ int64_t Integer(const OracleRow &row, const char *field) {
 	return std::stoll(row.at(field));
 }
 
-// Whether HMMER fuses multiply-adds here: on arm64.
-#if defined(__aarch64__)
-constexpr bool kFused = true;
+// Whether this is arm64, where the compiler fuses multiply-adds in HMMER's code.
+#if defined(__aarch64__) || defined(__arm64__)
+constexpr bool kArm64 = true;
 #else
-constexpr bool kFused = false;
+constexpr bool kArm64 = false;
 #endif
 
-bool NearWithin(double actual, double expected, double fused_tolerance) {
-	return std::fabs(actual - expected) <= (kFused ? fused_tolerance : 5e-7 * std::max(std::fabs(expected), 1.0));
+bool NearWithin(double actual, double expected, double arm64_tolerance) {
+	return std::fabs(actual - expected) <= (kArm64 ? arm64_tolerance : 5e-7 * std::max(std::fabs(expected), 1.0));
 }
-// A score or a bias, in bits, or a log P-value.
+// A score or a bias, in bits, or the natural log of a P-value or an E-value.
 bool Near(double actual, double expected) {
 	return NearWithin(actual, expected, 0.05);
 }

@@ -16,19 +16,13 @@ require-env HMMER_AVAILABLE
 #   and --tblout lines for each pair's default run, at the precision it prints, keyed by pair.
 # data/hmmer/make_hmmsearch_expected.sh writes both.
 #
-# The expected rows come from x86-64, whose baseline instruction set has no fused multiply-add, so
-# HMMER computes without one. There a real must be within 4 units in the last place of a FLOAT, at
-# a magnitude of at least 1: HMMER computes its scores in float, and a platform's libm can round a
-# last bit differently. (An x86-64 build with fused multiply-adds, such as -march=native, differs as
-# arm64 does.) On arm64 the compiler fuses multiply-adds, as it does when native HMMER is built
-# there, so HMMER's own results differ from x86-64's: on these searches, by up to 0.0064 bits in a
-# score or a bias, 0.0046 in a log P-value and 8.4e-7 in a mean posterior. There a score, a bias or
-# a log P-value must be within 0.05, and a mean posterior within 1e-5, about eight times those: how
-# far a result moves depends on the search, and the largest moves come in steps (HMMER's sampled
-# traceback of a two-domain sequence), not in proportion to the score. P-values and E-values are
-# compared on the log scale HMMER computes them on. hmmsearch's own tables are compared as it prints them, each
-# real within one unit of its last printed digit: native hmmsearch's printed values differ by
-# that between the two platforms too. Everything else is compared exactly.
+# The expected rows are x86-64 values. There a real must be within 4 units in the last place of a
+# FLOAT, at a magnitude of at least 1. On arm64, where the compiler fuses multiply-adds and HMMER's
+# own results differ from x86-64's, a score, a bias or a log P-value must be within 0.05, and a mean
+# posterior within 1e-5. P-values and E-values are compared on the log scale HMMER computes them
+# on. hmmsearch's own tables are compared as it prints them, each real within one unit of the last
+# digit hmmsearch printed. Everything else is compared exactly. docs/internals/embedded-tools.md
+# (HMMER, "The expected values are x86-64 values") says why, with the differences measured.
 
 statement ok
 CREATE TABLE models AS SELECT * FROM read_hmm(['data/hmmer/globins4.hmm.gz', 'data/hmmer/fn3.hmm.gz', 'data/hmmer/Pkinase.hmm.gz', 'data/hmmer/MADE1.hmm.gz']);
@@ -59,17 +53,17 @@ SELECT count(*) FROM oracle;
 ----
 941
 
-# Whether HMMER fuses multiply-adds here: on arm64.
+# Whether this is arm64, where the compiler fuses multiply-adds in HMMER's code.
 statement ok
-SET VARIABLE fused = (SELECT platform LIKE '%arm64%' FROM pragma_platform());
+SET VARIABLE arm64 = (SELECT platform LIKE '%arm64%' FROM pragma_platform());
 
-# Two reals within 4 units in the last place of a FLOAT, at a magnitude of at least 1; where HMMER
-# fuses multiply-adds, within <fused_tolerance>.
+# Two reals within 4 units in the last place of a FLOAT, at a magnitude of at least 1; on arm64,
+# within <arm64_tolerance>.
 statement ok
-CREATE MACRO near_within(actual, expected, fused_tolerance) AS abs(actual - expected) <=
-    CASE WHEN getvariable('fused') THEN fused_tolerance ELSE 5e-7 * greatest(abs(expected), 1) END;
+CREATE MACRO near_within(actual, expected, arm64_tolerance) AS abs(actual - expected) <=
+    CASE WHEN getvariable('arm64') THEN arm64_tolerance ELSE 5e-7 * greatest(abs(expected), 1) END;
 
-# A score or a bias, in bits, or a log P-value.
+# A score or a bias, in bits, or the natural log of a P-value or an E-value.
 statement ok
 CREATE MACRO near(actual, expected) AS near_within(actual, expected, 0.05);
 
@@ -720,7 +714,7 @@ GROUP BY read_id, hmm_name;
 # Two fields of a table as hmmsearch prints them, the same: a real printed with <format> ('%.1f',
 # '%.2f' or '%.2g') within one unit of the last digit hmmsearch printed (<theirs>), any other field
 # the same text. A NULL is the same only as a NULL.
-# Native hmmsearch's printed values differ by that between platforms: one MADE1 domain's i-Evalue
+# hmmsearch's own printed values differ by that between platforms: one MADE1 domain's i-Evalue
 # prints 3.6e-13 on x86-64 and 3.5e-13 on arm64.
 statement ok
 CREATE MACRO printed_near(ours, theirs, format) AS ours IS NOT DISTINCT FROM theirs OR coalesce(CASE format
@@ -733,8 +727,8 @@ CREATE MACRO printed_near(ours, theirs, format) AS ours IS NOT DISTINCT FROM the
 # The fields compared: --domtblout's target and query names, the sequence's E-value, score and
 # bias, #, of, the domain's c-Evalue, i-Evalue, score and bias, the three intervals, and acc;
 # --tblout's names, the sequence's E-value, score and bias, the best domain's, and dom, rep and
-# inc. A domain is matched by its names and #, a sequence by its names. A row here is one only
-# one side has, or each side's row of a pair whose fields aren't the same.
+# inc. A domain is matched by its names and #, a sequence by its names. A row here is a row only
+# one side has or, for a pair whose fields aren't the same, each side's row.
 statement ok
 CREATE MACRO cli_mismatches(result_table, run_pair) AS TABLE
 WITH domtbl AS (SELECT [f[1], f[4], f[7], f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15], f[16], f[17], f[18],
@@ -754,8 +748,8 @@ WITH domtbl AS (SELECT [f[1], f[4], f[7], f[8], f[9], f[10], f[11], f[12], f[13]
          FROM ours_tbl o FULL OUTER JOIN tbl h ON o.f[1] = h.f[1] AND o.f[2] = h.f[2]),
      differing AS (
          SELECT * FROM paired
-         WHERE ours IS NULL OR theirs IS NULL OR NOT list_bool_and(list_transform(range(1, len(formats) + 1),
-               lambda i: printed_near(ours[i], theirs[i], formats[i]))))
+         WHERE ours IS NULL OR theirs IS NULL OR NOT list_bool_and(list_transform(
+               range(1, greatest(len(ours), len(theirs)) + 1), lambda i: printed_near(ours[i], theirs[i], formats[i]))))
 (SELECT t || ': only in the search' AS side, ours AS f FROM differing WHERE ours IS NOT NULL)
 UNION ALL
 (SELECT t || ': only in hmmsearch', theirs FROM differing WHERE theirs IS NOT NULL)
