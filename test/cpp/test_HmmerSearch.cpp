@@ -10,15 +10,19 @@
 // read by ParseProfile and built by BuildModel, and on the same sequences, and is
 // thresholded once every sequence is searched, as hmmsearch finishes a search.
 //
-// The expected rows come from x86-64, where HMMER computes without fused
-// multiply-adds. There a real must be within 4 units in the last place of a FLOAT,
-// at a magnitude of at least 1: HMMER computes its scores in float, and a
-// platform's libm can round a last bit differently. On arm64 the compiler fuses
-// multiply-adds, as it does when native HMMER is built there, so HMMER's own results
-// differ from x86-64's: on these searches, by up to 0.0064 bits in a score or a
-// bias, 0.0046 in a log P-value and 8.4e-7 in a mean posterior. There a score, a
-// bias or a log P-value must be within 0.05, and a mean posterior within 1e-5.
-// P-values and E-values are compared on the log scale HMMER computes them on.
+// The expected rows come from x86-64, whose baseline instruction set has no fused
+// multiply-add, so HMMER computes without one. There a real must be within 4 units
+// in the last place of a FLOAT, at a magnitude of at least 1: HMMER computes its
+// scores in float, and a platform's libm can round a last bit differently. (An
+// x86-64 build with fused multiply-adds, such as -march=native, differs as arm64
+// does.) On arm64 the compiler fuses multiply-adds, as it does when native HMMER is
+// built there, so HMMER's own results differ from x86-64's: on these searches, by up
+// to 0.0064 bits in a score or a bias, 0.0046 in a log P-value and 8.4e-7 in a mean
+// posterior. There a score, a bias or a log P-value must be within 0.05, and a mean
+// posterior within 1e-5, about eight times those: how far a result moves depends on
+// the search, and the largest moves come in steps (HMMER's sampled traceback of a
+// two-domain sequence), not in proportion to the score. P-values and E-values are
+// compared on the log scale HMMER computes them on.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>

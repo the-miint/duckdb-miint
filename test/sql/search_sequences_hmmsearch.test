@@ -16,14 +16,17 @@ require-env HMMER_AVAILABLE
 #   and --tblout lines for each pair's default run, at the precision it prints, keyed by pair.
 # data/hmmer/make_hmmsearch_expected.sh writes both.
 #
-# The expected rows come from x86-64, where HMMER computes without fused multiply-adds. There a
-# real must be within 4 units in the last place of a FLOAT, at a magnitude of at least 1: HMMER
-# computes its scores in float, and a platform's libm can round a last bit differently. On arm64
-# the compiler fuses multiply-adds, as it does when native HMMER is built there, so HMMER's own
-# results differ from x86-64's: on these searches, by up to 0.0064 bits in a score or a bias,
-# 0.0046 in a log P-value and 8.4e-7 in a mean posterior. There a score, a bias or a log P-value
-# must be within 0.05, and a mean posterior within 1e-5. P-values and E-values are compared on the
-# log scale HMMER computes them on. hmmsearch's own tables are compared as it prints them, each
+# The expected rows come from x86-64, whose baseline instruction set has no fused multiply-add, so
+# HMMER computes without one. There a real must be within 4 units in the last place of a FLOAT, at
+# a magnitude of at least 1: HMMER computes its scores in float, and a platform's libm can round a
+# last bit differently. (An x86-64 build with fused multiply-adds, such as -march=native, differs as
+# arm64 does.) On arm64 the compiler fuses multiply-adds, as it does when native HMMER is built
+# there, so HMMER's own results differ from x86-64's: on these searches, by up to 0.0064 bits in a
+# score or a bias, 0.0046 in a log P-value and 8.4e-7 in a mean posterior. There a score, a bias or
+# a log P-value must be within 0.05, and a mean posterior within 1e-5, about eight times those: how
+# far a result moves depends on the search, and the largest moves come in steps (HMMER's sampled
+# traceback of a two-domain sequence), not in proportion to the score. P-values and E-values are
+# compared on the log scale HMMER computes them on. hmmsearch's own tables are compared as it prints them, each
 # real within one unit of its last printed digit: native hmmsearch's printed values differ by
 # that between the two platforms too. Everything else is compared exactly.
 
@@ -715,15 +718,16 @@ FROM query_table(result_table)
 GROUP BY read_id, hmm_name;
 
 # Two fields of a table as hmmsearch prints them, the same: a real printed with <format> ('%.1f',
-# '%.2f' or '%.2g') within one unit of its last printed digit, any other field the same text.
+# '%.2f' or '%.2g') within one unit of the last digit hmmsearch printed (<theirs>), any other field
+# the same text. A NULL is the same only as a NULL.
 # Native hmmsearch's printed values differ by that between platforms: one MADE1 domain's i-Evalue
 # prints 3.6e-13 on x86-64 and 3.5e-13 on arm64.
 statement ok
-CREATE MACRO printed_near(ours, theirs, format) AS ours = theirs OR coalesce(CASE format
+CREATE MACRO printed_near(ours, theirs, format) AS ours IS NOT DISTINCT FROM theirs OR coalesce(CASE format
     WHEN '%.1f' THEN abs(TRY_CAST(ours AS DOUBLE) - TRY_CAST(theirs AS DOUBLE)) <= 0.1 + 1e-9
     WHEN '%.2f' THEN abs(TRY_CAST(ours AS DOUBLE) - TRY_CAST(theirs AS DOUBLE)) <= 0.01 + 1e-9
     WHEN '%.2g' THEN abs(TRY_CAST(ours AS DOUBLE) - TRY_CAST(theirs AS DOUBLE))
-        <= 10 ** (floor(log10(greatest(abs(TRY_CAST(ours AS DOUBLE)), abs(TRY_CAST(theirs AS DOUBLE))))) - 1) * (1 + 1e-9)
+        <= 10 ** (floor(log10(abs(TRY_CAST(theirs AS DOUBLE)))) - 1) * (1 + 1e-9)
     END, false);
 
 # The fields compared: --domtblout's target and query names, the sequence's E-value, score and
