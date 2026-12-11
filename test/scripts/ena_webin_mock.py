@@ -42,8 +42,8 @@ Behavior:
     at this mock's /fastq/ and the size and md5 computed from the file. The
     aspera and submitted-file fields are empty, so nothing reaches EBI.
     MD5_MISMATCH_RUN gets ERR1074767's file with a wrong md5, NO_MD5_RUN the
-    same file with no md5, and EMPTY_R2_RUN that file and an empty one as a
-    PAIRED run with no md5. A PAIRED run lists one file per mate, separated
+    same file with no md5, EMPTY_R2_RUN that file and an empty one as a
+    PAIRED run with no md5, and EMPTY_R2_MD5_RUN the same with each md5. A PAIRED run lists one file per mate, separated
     by ";", as ENA does.
   - On GET or HEAD to /fastq/<file>, serves that file from data/ena/, a
     `Range: bytes=FIRST-LAST` GET with 206 as ENA's file servers do. A file in
@@ -159,6 +159,16 @@ _READ_RUNS[EMPTY_R2_RUN] = dict(
     library_layout="PAIRED",
     fastq_file=f"{EMPTY_R2_RUN}_1.fastq.gz;{EMPTY_R2_RUN}_2.fastq.gz",
     fastq_md5="",
+)
+# The same PAIRED run with an md5 listed for each file (each computed from the file),
+# so the empty second file's dropped check has a digest to report.
+EMPTY_R2_MD5_RUN = "ERR9999981"
+_FASTQ_ALIASES[f"{EMPTY_R2_MD5_RUN}_1.fastq.gz"] = "ERR1074767.fastq.gz"
+_FASTQ_ALIASES[f"{EMPTY_R2_MD5_RUN}_2.fastq.gz"] = "empty.fastq.gz"
+_READ_RUNS[EMPTY_R2_MD5_RUN] = dict(
+    _READ_RUNS["ERR1074767"],
+    library_layout="PAIRED",
+    fastq_file=f"{EMPTY_R2_MD5_RUN}_1.fastq.gz;{EMPTY_R2_MD5_RUN}_2.fastq.gz",
 )
 _fault_cuts: dict[tuple[str, int], int] = {}
 _fault_stats: dict[str, dict[str, int]] = {}
