@@ -24,15 +24,17 @@ struct TaxonomyColumns {
 };
 
 // Checks that `columns` include feature_id, of an id type, and the eight rank columns, VARCHAR,
-// matched by name in any order and case; throws BinderException naming `fn` otherwise. Other
+// matched by name in any order and case; throws BinderException naming `fn` otherwise, and the
+// relation as "<kind> '<taxonomy>'" (tree_decorate's pins have the taxonomy's schema). Other
 // columns are not read, so a table that carries more than a taxonomy can be used as it is; a
 // misspelled rank column is reported as that rank's column missing.
-TaxonomyColumns BindTaxonomyColumns(const char *fn, const std::string &taxonomy, const TableOrViewColumns &columns);
+TaxonomyColumns BindTaxonomyColumns(const char *fn, const std::string &taxonomy, const TableOrViewColumns &columns,
+                                    const char *kind = "taxonomy");
 
 // The taxonomy's rows, in the relation's order, ids as text (ReadRelation, whose type-change error
-// names it "taxonomy '<name>'"). A NULL id is "" with id_null set, since its text cannot tell it
+// names it "<kind> '<name>'"). A NULL id is "" with id_null set, since its text cannot tell it
 // from an empty VARCHAR id.
 void ReadTaxonomy(ClientContext &context, const char *fn, const std::string &taxonomy, const TaxonomyColumns &columns,
-                  std::vector<miint::TaxonomyRow> &rows, std::vector<bool> &id_null);
+                  std::vector<miint::TaxonomyRow> &rows, std::vector<bool> &id_null, const char *kind = "taxonomy");
 
 } // namespace duckdb

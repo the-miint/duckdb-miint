@@ -2047,6 +2047,24 @@ FROM tree_decorate_diagnostics('forms', 'forms_tax', pins := 'forms_pins') WHERE
 pin_not_held	genus	Bacillus	3	T1	not injected: node 3 below the parent would lose g__Bacillus_A; pin: d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae; g__Bacillus; emitted: d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae
 pin_held_as_form	genus	Bacillus	3	a1	g__Bacillus_A; s__Bacillus_A cereus
 
+# The detail lists the forms only, not the ranks held as written: a strain pinned below the forms
+# goes on node 3, is held as written, and is not listed.
+statement ok
+CREATE TABLE forms_pins_strain AS SELECT * FROM (VALUES
+    ('a1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus cereus', 'Bacillus cereus 14579')
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+query IT
+SELECT node_index, label FROM tree_decorate('forms', 'forms_tax', pins := 'forms_pins_strain') WHERE node_index = 3;
+----
+3	g__Bacillus_A; s__Bacillus_A cereus; t__Bacillus cereus 14579
+
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('forms', 'forms_tax', pins := 'forms_pins_strain') WHERE kind LIKE 'pin_%';
+----
+pin_held_as_form	genus	Bacillus	3	a1	g__Bacillus_A; s__Bacillus_A cereus
+
 # A pinned tip that is the root has no node above it to take a name, and its lineage is empty.
 statement ok
 CREATE TABLE one_tip AS SELECT 0::BIGINT AS node_index, 'T1' AS name, NULL::BIGINT AS parent_index;

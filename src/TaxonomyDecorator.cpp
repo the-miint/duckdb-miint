@@ -675,10 +675,12 @@ private:
 		// The internal nodes below the parent with a label, in preorder.
 		std::vector<uint32_t> labeled;
 	};
-	// A node that stands in the way of a pin, and the rank at which it does; kNone for none.
+	// A node that stands in the way of a pin, the rank at which it does, and, for a label, its name
+	// there; kNone for none.
 	struct Found {
 		uint32_t node = kNone;
 		size_t rank = 0;
+		NameId name = kMissingName;
 	};
 
 	// Injects the pin, if the rule above InjectPins in the header allows it, and returns the record
@@ -692,7 +694,8 @@ private:
 		for (size_t r = 0; r < std::min(path.below_anchor, depth); r++) {
 			if (path.holder[r] == kNone ||
 			    !HoldsPinnedName(r, store_.NameText(r, path.held[r]), store_.NameText(r, store_.PinName(pin, r)))) {
-				return {PinInjectionOutcome::kDisagrees, tip, path.holder[r], r, kNone};
+				const NameId held = path.holder[r] == kNone ? kMissingName : path.held[r];
+				return {PinInjectionOutcome::kDisagrees, tip, path.holder[r], r, kNone, held};
 			}
 		}
 		if (path.below_anchor >= depth) {
@@ -705,7 +708,7 @@ private:
 		}
 		const auto losing = FirstLosingLabel(below, pin, path.below_anchor, depth);
 		if (losing.node != kNone) {
-			return {PinInjectionOutcome::kBelowHoldsOtherNames, tip, losing.node, losing.rank, kNone};
+			return {PinInjectionOutcome::kBelowHoldsOtherNames, tip, losing.node, losing.rank, kNone, losing.name};
 		}
 		Label(parent, pin, path.below_anchor, depth);
 		return {PinInjectionOutcome::kInjected, tip, parent, path.below_anchor, kNone};
@@ -832,7 +835,7 @@ private:
 				const bool to_inject = part.rank >= below_anchor && part.rank < depth;
 				if ((to_inject && part.name != store_.PinName(pin, part.rank)) ||
 				    (part.rank >= depth && holds_a_rank_to_inject)) {
-					return {v, part.rank};
+					return {v, part.rank, part.name};
 				}
 				holds_a_rank_to_inject = holds_a_rank_to_inject || to_inject;
 			}

@@ -77,12 +77,17 @@ void SetId(Vector &out, idx_t row, const std::optional<std::string> &id, const L
 
 enum class DecorateOutput { kTree, kDiagnostics, kScores };
 
+constexpr uint32_t kDefaultMinCount = 2;
+
 struct DecorateBindData : public TableFunctionData {
 	std::string tree;
 	std::string taxonomy;
+	// The pins relation, when given: known lineages for listed tips, in the taxonomy's schema.
+	std::optional<std::string> pins;
 	TreeColumns tree_columns;
 	TaxonomyColumns taxonomy_columns;
-	uint32_t min_count = 2;
+	TaxonomyColumns pins_columns;
+	uint32_t min_count = kDefaultMinCount;
 	std::vector<std::string> bad_name_tokens;
 	miint::CorrectionOptions correction;
 };
@@ -147,14 +152,25 @@ unique_ptr<FunctionData> DecorateBind(ClientContext &context, TableFunctionBindI
 	data->taxonomy_columns = BindTaxonomyColumns(
 	    kFn, data->taxonomy, GetTableOrViewColumns(context, data->taxonomy, std::string(kFn) + ": taxonomy table"));
 	// A VARCHAR tree matches ids of any type by their text. A typed tree takes only its own type: a
-	// taxonomy id is reported in the tree's type (feature_id in the diagnostics), which another type's
-	// id cannot always be written in, and matching by text would miss ids that are equal as values
-	// ('007' and 7).
+	// taxonomy id or a pin's is reported in the tree's type (feature_id in the diagnostics), which
+	// another type's id cannot always be written in, and matching by text would miss ids that are
+	// equal as values ('007' and 7).
 	const auto &name_type = data->tree_columns.name_type;
-	const auto &id_type = data->taxonomy_columns.id_type;
-	if (name_type.id() != LogicalTypeId::VARCHAR && id_type != name_type) {
-		throw BinderException("%s: the taxonomy's feature_id is %s, but the tree's names are %s; cast feature_id to %s",
-		                      kFn, id_type.ToString(), name_type.ToString(), name_type.ToString());
+	const auto require_tree_type = [&](const char *whose, const LogicalType &id_type) {
+		if (name_type.id() != LogicalTypeId::VARCHAR && id_type != name_type) {
+			throw BinderException("%s: %s feature_id is %s, but the tree's names are %s; cast feature_id to %s", kFn,
+			                      whose, id_type.ToString(), name_type.ToString(), name_type.ToString());
+		}
+	};
+	require_tree_type("the taxonomy's", data->taxonomy_columns.id_type);
+	auto pins = input.named_parameters.find(Identifier("pins"));
+	if (pins != input.named_parameters.end() && !pins->second.IsNull()) {
+		const auto &name = data->pins.emplace(StringValue::Get(pins->second));
+		RejectCTERelationName(input, name);
+		RejectTreeAs(kFn, data->tree, name, "pass the pins as a relation of their own");
+		data->pins_columns = BindTaxonomyColumns(
+		    kFn, name, GetTableOrViewColumns(context, name, std::string(kFn) + ": pins table"), "pins");
+		require_tree_type("the pins'", data->pins_columns.id_type);
 	}
 
 	auto min_count = input.named_parameters.find(Identifier("min_count"));
@@ -234,6 +250,11 @@ std::string RemovalConflict(const miint::LabelRemoval &removal, const miint::Tax
 	throw InternalException("unknown LabelConflict");
 }
 
+// label_removed's detail: the removed label, then how its path disagreed.
+std::string RemovalDetail(const miint::LabelRemoval &removal, const miint::TaxonomyStore &store, const TreeRows &rows) {
+	return miint::FormatLabel(removal.label, store) + ": " + RemovalConflict(removal, store, rows);
+}
+
 // Recovery's error, a length missing on a path it measured (TaxonomyDecorator.hpp), as the SQL
 // functions word it: with the way around it, and, when the tree has no branch_length column, so
 // that every length reads as NULL, saying so. It is the one error an input can cause there, so it
@@ -253,26 +274,53 @@ std::string RecoveryErrorReason(const char *message, bool has_branch_length) {
 	return reason + fix + ", or set recover_polyphyletic := false";
 }
 
-// The taxonomy, read and checked (TaxonomyStore's errors, prefixed with `fn`). Its problems name
-// the relation and point at taxonomy_violations, since the message lists only the first few.
+// The taxonomy and the pins, read and checked (TaxonomyStore's errors, prefixed with `fn`).
+// Problems within one relation name it and point at taxonomy_violations over it, since the message
+// lists only the first few; a conflict between the two is in neither alone, so it names both.
 miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const DecorateBindData &bind) {
-	std::vector<miint::TaxonomyRow> rows;
-	std::vector<bool> id_null;
-	ReadTaxonomy(context, fn, bind.taxonomy, bind.taxonomy_columns, rows, id_null);
-	// TaxonomyStore sees a NULL id as the empty text it was read as, so it is named here.
-	const auto null_id = std::find(id_null.begin(), id_null.end(), true);
-	if (null_id != id_null.end()) {
-		throw InvalidInputException("%s: taxonomy '%s': row %d has a NULL feature_id", fn, bind.taxonomy,
-		                            static_cast<int64_t>(null_id - id_null.begin() + 1));
+	const auto read = [&](const std::string &relation, const TaxonomyColumns &columns, const char *kind) {
+		std::vector<miint::TaxonomyRow> rows;
+		std::vector<bool> id_null;
+		ReadTaxonomy(context, fn, relation, columns, rows, id_null, kind);
+		// TaxonomyStore sees a NULL id as the empty text it was read as, so it is named here.
+		const auto null_id = std::find(id_null.begin(), id_null.end(), true);
+		if (null_id != id_null.end()) {
+			throw InvalidInputException("%s: %s '%s': row %d has a NULL feature_id", fn, kind, relation,
+			                            static_cast<int64_t>(null_id - id_null.begin() + 1));
+		}
+		return rows;
+	};
+	const auto rows = read(bind.taxonomy, bind.taxonomy_columns, "taxonomy");
+	std::vector<miint::TaxonomyRow> pins;
+	if (bind.pins) {
+		pins = read(*bind.pins, bind.pins_columns, "pins");
+		// A pin naming nothing holds its tip to nothing, which no one means to give; a pin cleaning
+		// empties is reported instead (pin_wiped), as a taxonomy row is.
+		for (const auto &pin : pins) {
+			if (std::none_of(pin.ranks.begin(), pin.ranks.end(), [](const auto &name) { return name.has_value(); })) {
+				throw InvalidInputException("%s: pins '%s': feature_id '%s' has every rank NULL, so it pins nothing",
+				                            fn, *bind.pins, pin.feature_id);
+			}
+		}
 	}
 	try {
-		return miint::TaxonomyStore(rows, bind.bad_name_tokens);
+		return miint::TaxonomyStore(rows, bind.bad_name_tokens, pins);
 	} catch (const miint::TaxonomyProblemsError &e) {
 		// The pointer is a call the user can copy and run, so the name in it is a SQL string literal,
 		// with each ' doubled; the name shown before it is as given, as other errors show it.
-		const std::string pointer =
-		    " (taxonomy_violations(" + SQLString::ToString(bind.taxonomy) + ") lists every one)";
-		throw InvalidInputException("%s: taxonomy '%s': %s", fn, bind.taxonomy, e.Message(pointer));
+		const auto pointer = [](const std::string &relation) {
+			return " (taxonomy_violations(" + SQLString::ToString(relation) + ") lists every one)";
+		};
+		switch (e.Relation()) {
+		case miint::TaxonomyRelation::kTaxonomy:
+			throw InvalidInputException("%s: taxonomy '%s': %s", fn, bind.taxonomy, e.Message(pointer(bind.taxonomy)));
+		case miint::TaxonomyRelation::kPins:
+			throw InvalidInputException("%s: pins '%s': %s", fn, *bind.pins, e.Message(pointer(*bind.pins)));
+		case miint::TaxonomyRelation::kTaxonomyAndPins:
+			throw InvalidInputException("%s: taxonomy '%s' and pins '%s': %s", fn, bind.taxonomy, *bind.pins,
+			                            e.Message(""));
+		}
+		throw InternalException("unknown TaxonomyRelation");
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: %s", fn, e.what());
 	}
@@ -346,7 +394,7 @@ void AddStageDiagnostics(const miint::NameAssignment &assignment, const std::vec
 		const auto &deepest = removal.label.back();
 		out.push_back({"label_removed", miint::kLineageRanks[removal.rank].column,
 		               store.NameText(deepest.rank, deepest.name), rows.node_ids[removal.node], std::nullopt,
-		               miint::FormatLabel(removal.label, store) + ": " + RemovalConflict(removal, store, rows)});
+		               RemovalDetail(removal, store, rows)});
 	}
 	for (const auto &b : corrected.binomials) {
 		out.push_back({"binomial_corrected", miint::kLineageRanks[miint::kSpeciesRank].column, b.to,
@@ -357,6 +405,196 @@ void AddStageDiagnostics(const miint::NameAssignment &assignment, const std::vec
 		               miint::PartAt(corrected.labels[numbered.node], numbered.rank)->name,
 		               rows.node_ids[numbered.node], std::nullopt, numbered.name});
 	}
+}
+
+// A name as a label writes it: "g__Bacillus".
+std::string RankedText(size_t rank, std::string name) {
+	return miint::FormatLabel(std::vector<miint::LabelPart> {{rank, std::move(name)}});
+}
+
+// Why a pin is not held, as pin_not_held's detail starts, and the node the reason names, if any.
+// `pinned` is the pin's name at check.rank, and `emitted` the output's there. Two reasons no SQL
+// test reaches: a path with no name at a rank at or above its anchor (backfill fills every rank
+// from a named node up to its nearest named ancestor), and an output with no name where no stage's
+// record explains it (no stage takes a name off a path without one); the unit tests reach both
+// outcomes.
+std::pair<std::string, std::optional<int64_t>>
+PinLossReason(const miint::PinCheck &check, const miint::PinInjection &injection,
+              const miint::CorrectedDecoration &corrected, const miint::TaxonomyStore &store, const TreeRows &rows,
+              const std::string &pinned, const std::optional<std::string> &emitted) {
+	const auto id = [&](uint32_t v) {
+		return std::to_string(rows.node_ids[v]);
+	};
+	// A node an injection or a check names, NULL for none.
+	static_assert(miint::PinCheck::kNone == miint::PinInjection::kNone, "one no-node value for both records");
+	const auto node = [&](uint32_t v) -> std::optional<int64_t> {
+		return v == miint::PinInjection::kNone ? std::nullopt : std::optional<int64_t>(rows.node_ids[v]);
+	};
+	const char *column = miint::kLineageRanks[check.rank].column;
+	switch (check.loss) {
+	case miint::PinLoss::kNotInjected: {
+		const char *injected_column = miint::kLineageRanks[injection.rank].column;
+		switch (injection.outcome) {
+		case miint::PinInjectionOutcome::kDisagrees:
+			if (injection.node == miint::PinInjection::kNone) {
+				return {std::string("not injected: the path names no ") + injected_column, std::nullopt};
+			}
+			return {"not injected: the path names " +
+			            RankedText(injection.rank, store.NameText(injection.rank, injection.name)) + " at node " +
+			            id(injection.node),
+			        node(injection.node)};
+		case miint::PinInjectionOutcome::kParentHoldsOtherNames:
+			return {"not injected: the parent holds tips of other names, first " + *rows.names[injection.other_tip] +
+			            " at " + injected_column + "; insert name-holders",
+			        node(injection.node)};
+		case miint::PinInjectionOutcome::kBelowHoldsOtherNames:
+			return {"not injected: node " + id(injection.node) + " below the parent would lose " +
+			            RankedText(injection.rank, store.NameText(injection.rank, injection.name)),
+			        node(injection.node)};
+		case miint::PinInjectionOutcome::kNoParent:
+			return {"not injected: the tip is the root", std::nullopt};
+		default:
+			// CheckPins blames injection only for a pin on a tip that it neither injected nor
+			// found held.
+			throw InternalException("pin not held for want of injection, with injection outcome %d",
+			                        static_cast<int>(injection.outcome));
+		}
+	}
+	case miint::PinLoss::kLabelRemoved: {
+		const auto &removal = corrected.removals[check.record];
+		return {"correction removed node " + id(removal.node) + "'s label, " + RemovalDetail(removal, store, rows),
+		        node(removal.node)};
+	}
+	case miint::PinLoss::kNameRecovered: {
+		const auto &recovery = corrected.recovered[check.record];
+		return {"recovery renamed " + RankedText(recovery.rank, store.NameText(recovery.rank, recovery.from)) + " to " +
+		            RankedText(recovery.rank, store.NameText(recovery.rank, recovery.to)) + " at node " +
+		            id(recovery.node),
+		        node(recovery.node)};
+	}
+	case miint::PinLoss::kDiffers:
+		return {(emitted ? "the output names " + RankedText(check.rank, *emitted)
+		                 : std::string("the output names no ") + column) +
+		            " where the pin names " + RankedText(check.rank, pinned),
+		        node(check.node)};
+	}
+	throw InternalException("unknown PinLoss");
+}
+
+// The pins, after every other kind: those cleaning cut short or emptied (as lineage_truncated and
+// lineage_wiped), those on no tip, then the final check's pins not held and held as a form; each
+// kind by pin. `checks` is CheckPins' over `injections`, `corrected` and `emitted`.
+void AddPinDiagnostics(const miint::TaxonomyStore &store, const std::vector<miint::PinInjection> &injections,
+                       const std::vector<miint::PinCheck> &checks, const miint::CorrectedDecoration &corrected,
+                       const miint::EmittedLineages &emitted, const TreeRows &rows, std::vector<DiagnosticRow> &out) {
+	for (const auto &cut : store.PinTruncations()) {
+		out.push_back({"pin_truncated", miint::kLineageRanks[cut.rank].column, std::nullopt, std::nullopt,
+		               store.PinFeatureId(cut.row), cut.token});
+	}
+	for (const size_t pin : store.WipedPins()) {
+		out.push_back({"pin_wiped", std::nullopt, std::nullopt, std::nullopt, store.PinFeatureId(pin), std::nullopt});
+	}
+	for (size_t pin = 0; pin < checks.size(); pin++) {
+		if (checks[pin].outcome == miint::PinCheckOutcome::kNoTip) {
+			out.push_back(
+			    {"pin_without_tip", std::nullopt, std::nullopt, std::nullopt, store.PinFeatureId(pin), std::nullopt});
+		}
+	}
+	// The name each part uniquing numbered had before it, by node and rank, which a pin is held to.
+	std::unordered_map<uint64_t, const std::string *> unnumbered;
+	for (const auto &numbering : corrected.numbered) {
+		unnumbered.emplace(uint64_t(numbering.node) * kRanks + numbering.rank, &numbering.name);
+	}
+	// A pinned tip's emitted names, as output, by rank (nullopt for none); and the name a pin is
+	// checked against, with uniquing's number taken off.
+	const auto emitted_names = [&](uint32_t tip) {
+		const auto found = std::lower_bound(emitted.tips.begin(), emitted.tips.end(), tip);
+		const auto &holders = emitted.holders[found - emitted.tips.begin()];
+		std::array<std::optional<std::string>, kRanks> names;
+		std::array<std::optional<std::string>, kRanks> checked;
+		for (size_t r = 0; r < kRanks; r++) {
+			if (holders[r] != miint::EmittedLineages::kNone) {
+				names[r] = miint::PartAt(corrected.labels[holders[r]], r)->name;
+				const auto before = unnumbered.find(uint64_t(holders[r]) * kRanks + r);
+				checked[r] = before == unnumbered.end() ? *names[r] : *before->second;
+			}
+		}
+		return std::pair {names, checked};
+	};
+	const auto lineage_text = [](const std::array<std::optional<std::string>, kRanks> &names) {
+		std::vector<miint::LabelPart> parts;
+		for (size_t r = 0; r < kRanks; r++) {
+			if (names[r]) {
+				parts.push_back({r, *names[r]});
+			}
+		}
+		return parts.empty() ? std::string("none") : miint::FormatLabel(parts);
+	};
+	const auto pin_names = [&](size_t pin) {
+		std::array<std::optional<std::string>, kRanks> names;
+		for (size_t r = 0; r < kRanks && store.PinName(pin, r) != miint::kMissingName; r++) {
+			names[r] = store.NameText(r, store.PinName(pin, r));
+		}
+		return names;
+	};
+	for (const auto outcome : {miint::PinCheckOutcome::kNotHeld, miint::PinCheckOutcome::kHeldAsForm}) {
+		for (size_t pin = 0; pin < checks.size(); pin++) {
+			const auto &check = checks[pin];
+			if (check.outcome != outcome) {
+				continue;
+			}
+			const auto pinned = pin_names(pin);
+			const auto [names, checked] = emitted_names(injections[pin].tip);
+			const char *column = miint::kLineageRanks[check.rank].column;
+			if (outcome == miint::PinCheckOutcome::kNotHeld) {
+				const auto [reason, node] = PinLossReason(check, injections[pin], corrected, store, rows,
+				                                          *pinned[check.rank], names[check.rank]);
+				out.push_back({"pin_not_held", column, *pinned[check.rank], node, store.PinFeatureId(pin),
+				               reason + "; pin: " + lineage_text(pinned) + "; emitted: " + lineage_text(names)});
+				continue;
+			}
+			// The forms: the ranks whose name holds the pin's without being it.
+			std::array<std::optional<std::string>, kRanks> forms;
+			for (size_t r = check.rank; r < kRanks && pinned[r]; r++) {
+				if (*checked[r] != *pinned[r]) {
+					forms[r] = names[r];
+				}
+			}
+			out.push_back({"pin_held_as_form", column, *pinned[check.rank], rows.node_ids[check.node],
+			               store.PinFeatureId(pin), lineage_text(forms)});
+		}
+	}
+}
+
+// The tree_decorate_diagnostics call that reruns this decoration, for the user to paste: the
+// relations as SQL string literals, then each parameter not at its default.
+std::string DiagnosticsCall(const DecorateBindData &bind) {
+	const auto boolean = [](bool value) {
+		return value ? "true" : "false";
+	};
+	std::string call = std::string(kDiagnostics) + "(" + SQLString::ToString(bind.tree) + ", " +
+	                   SQLString::ToString(bind.taxonomy) + ", pins := " + SQLString::ToString(*bind.pins);
+	if (bind.min_count != kDefaultMinCount) {
+		call += ", min_count := " + std::to_string(bind.min_count);
+	}
+	if (bind.bad_name_tokens != miint::DefaultBadNameTokens()) {
+		call += ", bad_name_tokens := [";
+		for (size_t i = 0; i < bind.bad_name_tokens.size(); i++) {
+			call += (i ? ", " : "") + SQLString::ToString(bind.bad_name_tokens[i]);
+		}
+		call += "]";
+	}
+	const miint::CorrectionOptions defaults;
+	if (bind.correction.recover_polyphyletic != defaults.recover_polyphyletic) {
+		call += std::string(", recover_polyphyletic := ") + boolean(bind.correction.recover_polyphyletic);
+	}
+	if (bind.correction.correct_binomials != defaults.correct_binomials) {
+		call += std::string(", correct_binomials := ") + boolean(bind.correction.correct_binomials);
+	}
+	if (bind.correction.unique_names != defaults.unique_names) {
+		call += std::string(", unique_names := ") + boolean(bind.correction.unique_names);
+	}
+	return call + ")";
 }
 
 template <const char *kFn, DecorateOutput kOutput>
@@ -375,6 +613,21 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 	for (const uint32_t v : tips) {
 		row_of_node[v] = store.FindRow(*rows.names[v]);
 	}
+	// Each tip's pin, found by its name's text as its row is; read only when there are pins.
+	std::vector<std::optional<size_t>> pin_of_node;
+	if (store.PinCount() > 0) {
+		std::unordered_map<std::string_view, size_t> pin_of_id;
+		for (size_t pin = 0; pin < store.PinCount(); pin++) {
+			pin_of_id.emplace(store.PinFeatureId(pin), pin);
+		}
+		pin_of_node.resize(n);
+		for (const uint32_t v : tips) {
+			const auto found = pin_of_id.find(*rows.names[v]);
+			if (found != pin_of_id.end()) {
+				pin_of_node[v] = found->second;
+			}
+		}
+	}
 	if (kOutput == DecorateOutput::kDiagnostics) {
 		AddInputDiagnostics(store, read, tips, row_of_node, state->diagnostics);
 	}
@@ -384,7 +637,7 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 	std::optional<miint::DecorateResult> result;
 	try {
 		index.emplace(std::move(read.index), store, row_of_node);
-		result.emplace(miint::Decorate(*index, store, bind.min_count));
+		result.emplace(miint::Decorate(*index, store, bind.min_count, row_of_node, pin_of_node));
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: the tree '%s' cannot be decorated: %s", kFn, bind.tree, e.what());
 	}
@@ -396,6 +649,23 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 		                                     rows.branch_lengths, &rows.node_ids);
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: %s", kFn, RecoveryErrorReason(e.what(), bind.tree_columns.has_branch_length));
+	}
+	// The final check, after every stage. A pin not held stops tree_decorate and
+	// tree_decorate_scores, whose output would not hold it, and is a row of the diagnostics, which
+	// list every one.
+	miint::EmittedLineages emitted;
+	std::vector<miint::PinCheck> checks;
+	if (store.PinCount() > 0) {
+		emitted = miint::EmitLineages(indexed, corrected.labels);
+		checks = miint::CheckPins(result->pins, corrected, emitted, store, indexed);
+	}
+	const auto not_held = std::count_if(checks.begin(), checks.end(), [](const miint::PinCheck &check) {
+		return check.outcome == miint::PinCheckOutcome::kNotHeld;
+	});
+	if (kOutput != DecorateOutput::kDiagnostics && not_held > 0) {
+		throw InvalidInputException("%s: %d of %d %s not held (%s lists each, kind 'pin_not_held')", kFn,
+		                            static_cast<int64_t>(not_held), static_cast<int64_t>(store.PinCount()),
+		                            store.PinCount() == 1 ? "pin" : "pins", DiagnosticsCall(bind));
 	}
 
 	switch (kOutput) {
@@ -414,6 +684,7 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 		break;
 	case DecorateOutput::kDiagnostics:
 		AddStageDiagnostics(result->assignment, result->inverted, corrected, store, rows, state->diagnostics);
+		AddPinDiagnostics(store, result->pins, checks, corrected, emitted, rows, state->diagnostics);
 		break;
 	case DecorateOutput::kScores:
 		for (const auto &s : result->assignment.Scores()) {
@@ -506,6 +777,7 @@ TableFunction DecorateFunction(table_function_t execute) {
 	AddNamedParameter(tf, "recover_polyphyletic", LogicalType::BOOLEAN);
 	AddNamedParameter(tf, "correct_binomials", LogicalType::BOOLEAN);
 	AddNamedParameter(tf, "unique_names", LogicalType::BOOLEAN);
+	AddNamedParameter(tf, "pins", LogicalType::VARCHAR);
 	return tf;
 }
 
