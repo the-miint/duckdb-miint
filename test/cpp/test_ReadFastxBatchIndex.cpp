@@ -78,7 +78,7 @@ TEST_CASE("read_fastx gives each chunk its own batch index, counted from 0 in it
 		auto partition_info = OperatorPartitionInfo::BatchIndex();
 		TableFunctionGetPartitionInput partition_input(&data, &local, &global, partition_info);
 		indexes[local.current_file_idx].push_back(
-		    ReadFastxTableFunction::GetPartitionData(context, partition_input).batch_index);
+		    ScanBatchIndex::GetPartitionData<ReadFastxTableFunction::LocalState>(context, partition_input).batch_index);
 	}
 
 	const auto stride = ScanBatchIndex::Stride(files.paths.size());

@@ -34,7 +34,7 @@ void ReadMzXMLTableFunction::Execute(ClientContext &context, TableFunctionInput 
 TableFunction ReadMzXMLTableFunction::GetFunction() {
 	auto tf = TableFunction("read_mzxml", {LogicalType::ANY}, Execute, BindMassSpec<Data>, InitGlobal, InitLocal);
 	AddNamedParameter(tf, "include_filepath", LogicalType::BOOLEAN);
-	tf.get_partition_data = GetMassSpecPartitionData;
+	tf.get_partition_data = ScanBatchIndex::GetPartitionData<MassSpecLocalState>;
 	return tf;
 }
 

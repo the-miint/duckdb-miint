@@ -47,7 +47,7 @@ TableFunction MakeLineScanFunction(const std::string &name, table_function_t exe
 	TableFunction tf(Identifier(name), {LogicalType::ANY}, execute, bind, InitLineScanGlobal, init_local);
 	AddNamedParameter(tf, "include_filepath", LogicalType::BOOLEAN);
 	tf.cardinality = LineScanCardinality;
-	tf.get_partition_data = GetLineScanPartitionData;
+	tf.get_partition_data = ScanBatchIndex::GetPartitionData<LineScanLocalState>;
 	return tf;
 }
 
@@ -75,23 +75,19 @@ bool ClaimNextFile(ClientContext &context, const LineScanData &data, LineScanGlo
 	}
 	local.file = make_uniq<LineFile>(FileSystem::GetFileSystem(context), data.file_paths[idx], data.function_name);
 	local.current_file_idx = idx;
-	local.file_chunks = 0;
+	local.batch_index_cursor.Claim(idx);
 	return true;
 }
 
 void FinishLineScanChunk(const LineScanData &data, const LineScanGlobalState &global, LineScanLocalState &local,
                          DataChunk &output, idx_t rows) {
 	if (rows > 0) {
-		local.batch_index = ScanBatchIndex::Index(local.current_file_idx, local.file_chunks++, global.batch_stride);
+		local.batch_index_cursor.FinishChunk(global.batch_stride);
 		if (data.include_filepath) {
 			SetResultVectorFilepath(output.data[output.ColumnCount() - 1], data.file_paths[local.current_file_idx]);
 		}
 	}
 	output.SetChildCardinality(rows);
-}
-
-OperatorPartitionData GetLineScanPartitionData(ClientContext &context, TableFunctionGetPartitionInput &input) {
-	return ScanBatchIndex::PartitionData(input, input.local_state->Cast<LineScanLocalState>().batch_index);
 }
 
 void SetString(Vector &vec, idx_t row, const std::string &value) {

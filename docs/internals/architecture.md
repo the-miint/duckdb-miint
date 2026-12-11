@@ -32,11 +32,10 @@ All table functions follow a similar structure:
 <a name="output-order"></a>
 **Output order.** Under the default `preserve_insertion_order`, a consumer that keeps order runs on one thread unless its source says how its rows are ordered; [duckdb-engine-notes.md](duckdb-engine-notes.md#output-order-costs-threads-and-memory) lists those consumers, DuckDB's rules for a batch index, and what a batch index costs in memory. A reader that can run on several threads (a `MaxThreads()` above 1) declares one of two things:
 - **Rows in no fixed order** (an aligner's output, or rows from async jobs): `order_preservation_type = OrderPreservationType::NO_ORDER`.
-- **Rows with an order** (a file's records, files in the order given): a batch index, set through `get_partition_data`. A reader that claims whole files in increasing order under its lock, and never puts two files in one chunk, uses `ScanBatchIndex` (`src/include/scan_batch_index.hpp`), with `read_fastx` and `read_sequences_sam` as examples (the line-scan helpers, [below](#shared-table-function-utilities), follow it for the readers built on them, and `src/include/mass_spec_scan.hpp` for `read_mzml`, `read_mzxml` and `read_mzml_chromatograms`):
+- **Rows with an order** (a file's records, files in the order given): a batch index, set through `get_partition_data`. A reader that claims whole files in increasing order under its lock, and never puts two files in one chunk, uses `src/include/scan_batch_index.hpp`, with `read_fastx` and `read_sequences_sam` as examples (the line-scan helpers, [below](#shared-table-function-utilities), follow it for the readers built on them, and `src/include/mass_spec_scan.hpp` for `read_mzml`, `read_mzxml` and `read_mzml_chromatograms`):
   - the global state computes `ScanBatchIndex::Stride` once, from the file count;
-  - the local state counts the chunks emitted from the claimed file, resetting the count at each claim;
-  - `Execute` sets the chunk's index with `ScanBatchIndex::Index`;
-  - `get_partition_data` returns it through `ScanBatchIndex::PartitionData`;
+  - the local state keeps a `BatchIndexCursor` named `batch_index_cursor`: the reader calls its `Claim` with each file the lock hands out, and its `FinishChunk`, with the stride, once a chunk is filled;
+  - `get_partition_data` is `ScanBatchIndex::GetPartitionData<LocalState>`, which returns the index of the chunk just finished;
   - `Bind` calls `ScanBatchIndex::KeepForSeveralFiles`, which withholds the index from a one-file scan;
   - a chunk's bytes are capped as well as its rows: by a parameter, such as the examples' `max_batch_bytes`, or by a fixed cap, such as the line-scan readers' 16 MiB (`LINE_SCAN_MAX_CHUNK_BYTES`) or the mass-spec readers' 64 MiB of decoded arrays (`MASS_SPEC_MAX_CHUNK_BYTES`).
 
@@ -191,7 +190,8 @@ DuckDB renders signatures from the catalog. The website reference should spell o
 6. If the function should run per-sample (partitioning an input relation by a column), follow `docs/internals/per-sample-pattern.md`
 7. If an argument names a relation to read, follow `docs/internals/reading-tables-views.md`, including its [CTE guard](reading-tables-views.md#ctes-reject-them-in-bind) and the matching `cte_relation_name_guard` test case
 8. If it reads a file format, add a row to `FORMAT_READERS` in `src/file_suffix_scan.cpp` with the format's suffixes and only the compressions the reader opens, so `FROM 'x.<suffix>'` reads with it; in `test/sql/file_suffix_scan.test`, read each suffix once and test the row once per compression (read where it claims it, refused where it does not), and add the row to the table in [reading.md](../reading.md#reading-a-file-by-its-name). A reader built only with an optional library goes under its `MIINT_HAS_*` guard, with its cases in a test file that has the matching `require-env`, as `.biom` does.
-9. If it can run on several threads, declare its output order ([Output order](#output-order)): `NO_ORDER`, or a batch index through `get_partition_data` (with `ScanBatchIndex` for a reader that claims whole files). Without either, its order-keeping consumers run on one thread. Test the order at 1 and at 8 threads, and check with `EXPLAIN` that the batch operators run (`test/sql/read_fastx_batch_index.test`).
+9. If it can run on several threads, declare its output order ([Output order](#output-order)): `NO_ORDER`, or a batch index through `get_partition_data` (for a reader that claims whole files, the cursor that section describes). Without either, its order-keeping consumers run on one thread. Test the order at 1 and at 8 threads, and check with `EXPLAIN` that the batch operators run (`test/sql/read_fastx_batch_index.test`).
+10. Add its entry to `INVENTORY` in `test/cpp/test_FunctionInventory.cpp`, in its class: `batch index`, `no order`, `one thread` (its `MaxThreads()` is 1), or `exempt` with the reason it runs on several threads and declares neither. `tests_duckdb` fails on a table function with no entry, or with an overload whose callbacks contradict its entry. It cannot see `MaxThreads()`, so it cannot tell `one thread` from `exempt`: the function's `MaxThreads()` decides that, and review checks it.
 
 <a name="no-work-in-bind"></a>
 ### Do the work in `InitGlobal` / `Execute` — never in `Bind`
@@ -253,6 +253,7 @@ steps the computation one wave at a time.
 5. Register in `LoadInternal()`
 6. Add to `MIINT_EXTENSION_SOURCES` ([build-system.md](build-system.md))
 7. Create comprehensive SQL tests (basic, compression, edge cases)
+8. Add its entry to `INVENTORY` in `test/cpp/test_FunctionInventory.cpp`: `batch writer` (it sets `execution_mode`, `prepare_batch` and `flush_batch`), `rebinds` with the registration its `plan` rebinds to, `rewrites to CSV`, or `exempt` with the reason it writes on one thread (it then sets none of those three). A format on the batch API (below) has an entry for each of its two registrations. `tests_duckdb` fails on a COPY format with no entry, or one whose callbacks contradict it; for `rebinds`, it checks that the named format is a registered `batch writer`, not that `plan` rebinds to it, which the format's own tests show.
 
 #### Record writers on DuckDB's batch API
 
