@@ -2,7 +2,7 @@
 
 A family of miint table functions accept a `sample_id` named parameter that partitions an input relation by a column and runs the function's pipeline once per distinct sample value. The output gains a prepended sample column whose type matches the source column.
 
-Functions currently using the pattern: `massql`, `woltka_ogu`, `deblur`, `align_mafft`, `align_abpoa`, `consensus_abpoa`, `sylph_profile`, `detect_chimera_uchime_denovo`, `detect_chimera_uchime`.
+Every C++ table function with a `sample_id` named parameter uses the pattern (`AddNamedParameter(…, "sample_id", …)` finds them).
 
 ## The macro exception
 
@@ -47,19 +47,19 @@ bool ClaimNextSample(PerSampleGlobalState &gstate, idx_t &out_idx);
 
 ### Why the samples are found in `InitGlobal`
 
-`BindSampleColumn` reads no rows: a `LIMIT 0` probe proves the column exists and gives its type, which is all the output schema needs. The `SELECT DISTINCT` that finds the samples runs in `InitPerSampleGlobal`, once per execution. Found at bind, the list would be fixed at `PREPARE`, and every `EXECUTE` of that statement would silently ignore a sample inserted since ([Do the work in `InitGlobal` / `Execute`](architecture.md#no-work-in-bind)). The cost is that the NULL and no-samples errors are raised when the query runs, not when it is bound.
+`BindSampleColumn` reads no rows: a `LIMIT 0` probe proves the column exists and gives its type, which is all the output schema needs. The `SELECT DISTINCT` that finds the samples runs in `InitPerSampleGlobal`, once per execution. Found at bind, the list would be fixed at `PREPARE`, and every `EXECUTE` of that statement would silently ignore a sample inserted since ([Do the work in `InitGlobal` / `Execute`](architecture.md#no-work-in-bind)). The cost is that the NULL and no-samples errors are raised when the query runs, not when it is bound. Because DuckDB does not bind a prepared statement again when the source changes, `InitPerSampleGlobal` also refuses a sample column whose type has changed since bind (`CheckBoundType`), rather than emit values of the new type under the old one.
 
 ### Error strings
 
-All helper-thrown errors are prefixed with `<fn_label>: `. The substrings that downstream tests have historically asserted on are preserved verbatim (`sample_id column '<X>' not found`, `sample_id column name must not be empty`, `NULL values in sample_id column '<X>'`, `sample_id column '<X>' has no non-NULL values`, `collides with an output column`). When adding a new per-sample function, reuse the same substrings in tests — they will all come out of the helper.
+All helper-thrown errors are prefixed with `<fn_label>: `. The substrings that downstream tests have historically asserted on are preserved verbatim (`sample_id column '<X>' not found`, `sample_id column name must not be empty`, `NULL values in sample_id column '<X>'`, `sample_id column '<X>' has no non-NULL values`, `collides with an output column`, `is <T> now but was <U> when the statement was bound`). When adding a new per-sample function, reuse the same substrings in tests — they will all come out of the helper.
 
 ### Thread-safety knob
 
 `max_threads_hint` controls the concurrency cap:
 
-- `0` (default): use the DuckDB scheduler's thread count, clamped to `num_samples`. Use when the per-sample backend is re-entrant.
+- `0` (default): use the DuckDB scheduler's thread count, clamped to the number of samples found. Use when the per-sample backend is re-entrant.
 - `1`: force serial execution. Use when the backend has a process-wide mutex (MAFFT) or is explicitly not thread-safe (vsearch's `VsearchChimeraWrapper`). Spawning more threads would just queue them behind the lock — worse, not better.
-- `N > 1`: cap to `min(N, num_samples, db_threads)`. Use if a backend has limited internal parallelism.
+- `N > 1`: cap to `min(N, samples found, db_threads)`. Use if a backend has limited internal parallelism.
 
 ## Adding per-sample support to a new function
 
@@ -89,7 +89,7 @@ if (data->has_sample_id) {
 }
 ```
 
-Store `PerSampleBindInfo sample_info` in the Data struct — not its fields individually; that's the historical anti-pattern this helper was carved out of.
+Store `PerSampleBindInfo sample_info` in the Data struct — not its fields individually: `InitPerSampleGlobal` takes the whole struct.
 
 ### 2. Global / local state
 
@@ -155,12 +155,7 @@ All per-sample predicates use `CAST(<col> AS VARCHAR) = CAST(<literal> AS VARCHA
 
 Each caller passes a list of lowercase output column names that the `sample_id` column must not collide with (case-insensitive). This prevents the output from having two columns with the same name.
 
-Current lists:
-- `deblur`: `{read_id, sequence, abundance}`
-- `align_mafft`: `{sequence_index, read_id, aligned_sequence, original_length, aligned_length}`
-- `uchime_denovo` and `uchime_ref`: `GetUchimeOutputNames()` (the 18 uchimeout columns).
-- `woltka_ogu`: `{feature_id, value}`
-- `massql`: `{}` (no fixed output schema — Bind infers it by running the pipeline for a NULL sample, which matches no rows).
+Each caller's list is its own fixed output columns, at its `BindSampleColumn` call. `massql` passes `{}`: it has no fixed output schema, and Bind infers it by running the pipeline for a NULL sample, which matches no rows.
 
 Input-column collisions (e.g. `sample_id := 'sequence1'`) are intentionally *not* rejected. The user picks their own foot, but there's no ambiguity in the output.
 
@@ -177,5 +172,6 @@ Each new per-sample function gets a `test/sql/<fn>_sample_id.test` covering:
 8. Single-sample equivalence vs. the non-sample path
 9. `PRAGMA threads=4` parallelism cycle — exercises the atomic claim
 10. A prepared statement: a sample inserted after `PREPARE` appears at `EXECUTE`, and a second `EXECUTE` still returns every sample
+11. A prepared statement whose sample column changes type before `EXECUTE` → `is <T> now but was <U> when the statement was bound` (once, in the helper's tests: `deblur_sample_id.test`)
 
 `massql_sample_id.test` and `deblur_sample_id.test` are canonical references for layout.

@@ -16,7 +16,8 @@ namespace duckdb {
 // it reads no rows.
 // InitGlobal: InitPerSampleGlobal() collects the distinct non-NULL values
 // (single DISTINCT … NULLS FIRST query + first-row NULL reject), so a prepared
-// statement sees the rows present when it runs, and caps thread count.
+// statement sees the rows present when it runs; refuses a column whose type
+// changed since bind; and caps thread count.
 // Exec time: ClaimNextSample() hands out sample indices via an atomic counter
 // so each thread processes a different sample.
 //
@@ -41,6 +42,7 @@ void BindSampleColumn(Connection &conn, const string &source_relation, const str
                       PerSampleBindInfo &out);
 
 struct PerSampleGlobalState : public GlobalTableFunctionState {
+	// Written only by InitPerSampleGlobal, before any Execute; read-only after.
 	vector<Value> sample_values;
 	atomic<idx_t> next_sample_idx {0};
 	idx_t max_threads = 1;
@@ -50,8 +52,8 @@ struct PerSampleGlobalState : public GlobalTableFunctionState {
 	}
 };
 
-// max_threads_hint: 0 → use DuckDB scheduler threads (clamped to num_samples).
-// N>0 → cap to min(N, num_samples). Pass 1 when the per-sample backend is not
+// max_threads_hint: 0 → use DuckDB scheduler threads (clamped to the number of
+// samples found). N>0 → cap to min(N, that number). Pass 1 when the per-sample backend is not
 // thread-safe (MAFFT mutex, VsearchChimeraWrapper).
 void InitPerSampleGlobal(ClientContext &context, Connection &conn, const PerSampleBindInfo &info,
                          PerSampleGlobalState &gstate, idx_t max_threads_hint = 0);

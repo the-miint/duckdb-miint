@@ -53,8 +53,8 @@ void InitPerSampleGlobal(ClientContext &context, Connection &conn, const PerSamp
 	if (distinct_result->HasError()) {
 		throw InvalidInputException("%s: failed to query sample_id values: %s", fn_label, distinct_result->GetError());
 	}
-	CheckBoundType(fn_label.c_str(), info.source_relation, info.sample_id_col, distinct_result->GetTypes()[0],
-	               info.sample_id_type);
+	CheckBoundType(fn_label.c_str(), "'" + info.source_relation + "'", info.sample_id_col,
+	               distinct_result->GetTypes()[0], info.sample_id_type);
 	auto &materialized = *distinct_result;
 	while (auto chunk = materialized.Fetch()) {
 		for (idx_t i = 0; i < chunk->size(); i++) {

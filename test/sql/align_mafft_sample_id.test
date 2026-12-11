@@ -103,7 +103,7 @@ SELECT typeof(sample_num) FROM align_mafft('int_sample', sample_id := 'sample_nu
 ----
 INTEGER
 
-# ----- Cycle 5: NULL sample values rejected when the query runs -----
+# ----- NULL sample values rejected -----
 
 statement ok
 CREATE VIEW null_sample AS SELECT NULL::VARCHAR AS sid, * FROM mafft_base;

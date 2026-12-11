@@ -107,7 +107,7 @@ SELECT typeof(sample_num) FROM detect_chimera_uchime_denovo('int_dn', sample_id 
 ----
 INTEGER
 
-# ----- Cycle 5: NULL sample values rejected when the query runs -----
+# ----- NULL sample values rejected -----
 
 statement ok
 CREATE VIEW dn_null AS SELECT NULL::VARCHAR AS sid, * FROM denovo_base;

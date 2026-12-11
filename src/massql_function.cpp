@@ -117,6 +117,7 @@ static unique_ptr<QueryResult> RunSamplePipeline(Connection &conn, const miint::
 		throw InvalidInputException(e.what());
 	}
 
+	// Cast to the column's type: ToSQLString() writes a BIGINT 1 as a bare `1`, which binds as INTEGER.
 	auto sample_literal = "CAST(" + sample_value.ToSQLString() + " AS " + sample_type.ToString() + ")";
 	auto wrapped_sql = "SELECT " + sample_literal + " AS " + quoted_col + ", __q.* FROM (" + exec_sql + ") __q";
 
@@ -170,7 +171,7 @@ static unique_ptr<FunctionData> MassQLBind(ClientContext &context, TableFunction
 	}
 
 	if (has_sample_id) {
-		// ── sample_id path: use stack-local conn for bind-time validation only ──
+		// ── sample_id path: stack-local conn for the column check and the schema run ──
 		Connection conn(db);
 
 		data->sample_info.sample_id_col = sample_id_col;
@@ -181,7 +182,7 @@ static unique_ptr<FunctionData> MassQLBind(ClientContext &context, TableFunction
 		data->parsed = parsed;
 		data->effective_source = effective_source;
 
-		// A NULL sample matches no rows, so this gives the output schema without reading data.
+		// A NULL sample matches no rows, so this run gives the output schema from an empty input.
 		auto &sample_type = data->sample_info.sample_id_type;
 		auto schema_probe =
 		    RunSamplePipeline(conn, parsed, effective_source, sample_id_col, Value(sample_type), sample_type);
@@ -215,6 +216,7 @@ static unique_ptr<GlobalTableFunctionState> MassQLInitGlobal(ClientContext &cont
 	auto &data = input.bind_data->CastNoConst<MassQLData>();
 	auto gstate = make_uniq<MassQLGlobalState>();
 	if (data.has_sample_id) {
+		// Isolated, like Bind's and the per-thread connections (their TEMP names are fixed), so all see one catalog.
 		Connection conn(DatabaseInstance::GetDatabase(context));
 		InitPerSampleGlobal(context, conn, data.sample_info, *gstate);
 	} else {

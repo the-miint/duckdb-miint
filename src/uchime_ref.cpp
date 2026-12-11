@@ -119,6 +119,13 @@ unique_ptr<GlobalTableFunctionState> UchimeRefTableFunction::InitGlobal(ClientCo
 	auto &data = input.bind_data->Cast<Data>();
 	auto gstate = make_uniq<GlobalState>();
 
+	// Samples first: before the reference load, and before set_reference takes vsearch's session lock.
+	if (data.has_sample_id) {
+		// detect_batch is documented as not thread-safe on the same wrapper instance.
+		auto conn = MakeReadOnlyHelperConnection(context);
+		InitPerSampleGlobal(context, conn, data.sample_info, *gstate, /*max_threads_hint=*/1);
+	}
+
 	gstate->wrapper = miint::VsearchChimeraWrapper(data.params);
 
 	// Reference load is always global — shared read-only by every sample's detect_batch.
@@ -126,9 +133,6 @@ unique_ptr<GlobalTableFunctionState> UchimeRefTableFunction::InitGlobal(ClientCo
 	gstate->wrapper.set_reference(ref.labels, ref.sequences);
 
 	if (data.has_sample_id) {
-		// detect_batch is documented as not thread-safe on the same wrapper instance.
-		auto conn = MakeReadOnlyHelperConnection(context);
-		InitPerSampleGlobal(context, conn, data.sample_info, *gstate, /*max_threads_hint=*/1);
 		return gstate;
 	}
 

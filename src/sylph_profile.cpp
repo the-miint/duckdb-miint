@@ -217,16 +217,11 @@ unique_ptr<GlobalTableFunctionState> SylphProfileTableFunction::InitGlobal(Clien
 	auto &data = input.bind_data->Cast<Data>();
 	auto gstate = make_uniq<GlobalState>();
 
-	try {
-		gstate->db = std::make_unique<miint::SylphDatabaseHandle>(data.syldb_path);
-	} catch (const std::runtime_error &e) {
-		throw IOException("sylph_profile: %s", e.what());
-	}
-
+	// Samples first, before the database load.
 	if (data.has_sample_id) {
 		// Per-sample mode: max_threads_hint=0 — let DuckDB's scheduler
 		// run as many samples in parallel as it has worker threads (clamped
-		// to num_samples). Each sample's inner sylph_profile call gets a
+		// to the number of samples found). Each sample's inner sylph_profile call gets a
 		// rayon thread count auto-balanced in BuildProfileParams so that
 		// (outer × inner) ≈ db_threads — same total core utilization as
 		// `sylph profile -t db_threads`. NOTE: this differs from
@@ -236,7 +231,15 @@ unique_ptr<GlobalTableFunctionState> SylphProfileTableFunction::InitGlobal(Clien
 		// throughput.
 		auto conn = MakeReadOnlyHelperConnection(context);
 		InitPerSampleGlobal(context, conn, data.sample_info, *gstate, /*max_threads_hint=*/0);
-	} else {
+	}
+
+	try {
+		gstate->db = std::make_unique<miint::SylphDatabaseHandle>(data.syldb_path);
+	} catch (const std::runtime_error &e) {
+		throw IOException("sylph_profile: %s", e.what());
+	}
+
+	if (!data.has_sample_id) {
 		// Single-sample mode: build the streaming reader and an empty sketch.
 		gstate->stream =
 		    std::make_unique<QuerySequenceStream>(context, data.source_table, data.schema, STANDARD_VECTOR_SIZE);
@@ -432,7 +435,7 @@ void SylphProfileTableFunction::Execute(ClientContext &context, TableFunctionInp
 
 	// Resolve thread split once per Execute call. db_threads is the underlying
 	// scheduler thread budget; gstate.max_threads is the outer per-sample
-	// concurrency (set by InitPerSampleGlobal, capped to num_samples).
+	// concurrency (set by InitPerSampleGlobal, capped to the number of samples found).
 	const idx_t db_threads = static_cast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
 	const SylphProfileParams pp = BuildProfileParams(data, gstate.max_threads, db_threads);
 

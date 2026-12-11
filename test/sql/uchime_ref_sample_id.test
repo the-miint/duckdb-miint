@@ -96,7 +96,7 @@ SELECT typeof(sample_num)
 ----
 INTEGER
 
-# ----- Cycle 5: NULL sample values rejected when the query runs -----
+# ----- NULL sample values rejected -----
 
 statement ok
 CREATE VIEW uref_null AS SELECT NULL::VARCHAR AS sid, * FROM uref_queries;

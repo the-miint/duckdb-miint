@@ -88,7 +88,7 @@ SELECT typeof(sample_num) FROM consensus_abpoa('int_sample', sample_id := 'sampl
 ----
 INTEGER
 
-# ----- Cycle 5: NULL sample values rejected when the query runs -----
+# ----- NULL sample values rejected -----
 
 statement ok
 CREATE VIEW null_sample AS SELECT NULL::VARCHAR AS sid, * FROM cons_base;
@@ -167,11 +167,16 @@ D	1
 # sample C, inserted after PREPARE, must appear, and running the statement
 # again must not lose A or B. The samples differ, so a sample answered with
 # another's rows changes the result.
+# Every sample has a majority base at each position, so its consensus does not
+# depend on read order: A = s1 s2 s3 (ACGTACGT), B = s1 and s2 twice
+# (ACGAACGT), C = s1 and s3 twice (ACGTACGA).
 statement ok
 CREATE TABLE prep_cons AS
   SELECT 'A' AS sample, * FROM cons_base
   UNION ALL
-  SELECT 'B' AS sample, * FROM cons_base WHERE read_id IN ('s1', 's2');
+  SELECT 'B' AS sample, * FROM cons_base WHERE read_id IN ('s1', 's2')
+  UNION ALL
+  SELECT 'B' AS sample, 's2b' AS read_id, sequence1 FROM cons_base WHERE read_id = 's2';
 
 statement ok
 PREPARE prep_cons_run AS
@@ -183,15 +188,17 @@ query TIT
 EXECUTE prep_cons_run;
 ----
 A	3	ACGTACGT
-B	2	ACGAACGT
+B	3	ACGAACGT
 
 statement ok
 INSERT INTO prep_cons
-  SELECT 'C' AS sample, * FROM cons_base WHERE read_id IN ('s2', 's3');
+  SELECT 'C' AS sample, * FROM cons_base WHERE read_id IN ('s1', 's3')
+  UNION ALL
+  SELECT 'C' AS sample, 's3b' AS read_id, sequence1 FROM cons_base WHERE read_id = 's3';
 
 query TIT
 EXECUTE prep_cons_run;
 ----
 A	3	ACGTACGT
-B	2	ACGAACGT
-C	2	ACGTACGA
+B	3	ACGAACGT
+C	3	ACGTACGA
