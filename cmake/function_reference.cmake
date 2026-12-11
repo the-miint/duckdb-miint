@@ -3,12 +3,12 @@
 # src/function_reference.cpp includes.
 #
 # It runs at configure time and writes the header only when its text changes;
-# docs/internals/build-system.md says why, under "Configuring needs Python 3.9
+# docs/internals/build-system.md says why, under "Configuring needs Python 3.12
 # or later" and "Write a generated header only when its text changes". Editing a
 # fragment or the script reconfigures, through CMAKE_CONFIGURE_DEPENDS, and a
 # fragment added or removed does too, through CONFIGURE_DEPENDS on the glob.
 
-find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
 
 set(MIINT_REFERENCE_SCRIPT
     ${CMAKE_CURRENT_SOURCE_DIR}/scripts/generate-reference.py)
