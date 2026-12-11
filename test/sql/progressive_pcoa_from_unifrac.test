@@ -259,6 +259,22 @@ SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', n_dims := 3, batch_siz
 ----
 must not contain NULL
 
+# an explicit empty list is refused, not read as "anchors omitted": a caller who
+# passes `anchors` means to fix the frame, so silently drawing n_anchors at random
+# instead would hand back a frame they did not choose
+statement error
+SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', n_dims := 3, n_anchors := 15, batch_size := 12,
+    anchors := []::VARCHAR[]);
+----
+anchors must not be empty
+
+# a NULL list likewise
+statement error
+SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', n_dims := 3, n_anchors := 15, batch_size := 12,
+    anchors := NULL);
+----
+anchors must not be NULL
+
 # ── id-type mirroring: an integer-keyed feature table emits BIGINT sample_id ──
 statement ok
 CREATE TABLE ft_int AS
@@ -302,6 +318,79 @@ SELECT count(*) FROM progressive_pcoa_from_unifrac('ftd', 'tree', n_dims := 2, n
 ----
 2
 
+# ── the supplied root is kept. UniFrac is defined on the rooted tree it is given.
+#    The edge above the samples' common ancestor is shared by every sample, so it
+#    adds nothing to the numerator, but its length is in the denominator (unweighted:
+#    the union of the two samples' branches; normalized weighted: each tip's
+#    distance to the root). Pruning the tree to a block's features must not move the
+#    root down to their common ancestor, or the block silently measures a different
+#    distance than unifrac_distances does on the same table.
+#
+#    Tree ((A:1,B:1)L:4,C:1)root. For a = {A} and b = {B}, the unique branches are A
+#    and B (2) and the union adds the stem L (4): unweighted = 2/6 = 1/3. Normalized
+#    weighted = (1 + 1) / (5 + 5) = 0.2, A and B each being 5 from the root. With the
+#    root moved to L both become 1. With exactly two anchors and n_dims := 1, the
+#    anchor ordination's one eigenvalue is d^2/2, so it exposes the distance itself:
+#    1/18 for unweighted and 0.02 for normalized weighted. ──
+statement ok
+CREATE TABLE stem_tree AS SELECT * FROM (VALUES
+  (0, 'A', 1.0, NULL::BIGINT, 2), (1, 'B', 1.0, NULL, 2), (2, 'L', 4.0, NULL, 4),
+  (3, 'C', 1.0, NULL, 4), (4, 'root', NULL, NULL, NULL)
+) t(node_index, name, branch_length, edge_id, parent_index);
+
+statement ok
+CREATE TABLE stem_ft AS SELECT * FROM (VALUES
+  ('a', 'A', 1.0), ('b', 'B', 1.0), ('c', 'A', 1.0), ('c', 'C', 1.0)
+) t(sample_id, feature_id, value);
+
+# the oracle: the full-table path already counts the stem
+query RR
+SELECT round(min(distance) FILTER (WHERE variant = 'unweighted'), 5),
+       round(min(distance) FILTER (WHERE variant = 'weighted_normalized'), 5)
+FROM (SELECT 'unweighted' AS variant, * FROM unifrac_distances('stem_ft', 'stem_tree', variant := 'unweighted')
+      UNION ALL
+      SELECT 'weighted_normalized', * FROM unifrac_distances('stem_ft', 'stem_tree', variant := 'weighted_normalized'))
+WHERE sample_a = 'a' AND sample_b = 'b';
+----
+0.33333	0.2
+
+# per-block pruning: the table reaches C, so it spans the root, but the anchor
+# block {a, b} lies under L
+query R
+SELECT round(min(eigenvalue), 5) FROM progressive_pcoa_from_unifrac('stem_ft', 'stem_tree', variant := 'unweighted',
+    anchors := ['a', 'b'], n_dims := 1, batch_size := 1, threads := 1, seed := 42);
+----
+0.05556
+
+query R
+SELECT round(min(eigenvalue), 5) FROM progressive_pcoa_from_unifrac('stem_ft', 'stem_tree', variant := 'weighted_normalized',
+    anchors := ['a', 'b'], n_dims := 1, batch_size := 1, threads := 1, seed := 42);
+----
+0.02
+
+# whole-table pruning: no feature of this table descends from C, so the table
+# itself lies under L
+statement ok
+CREATE TABLE stem_ft_one_side AS SELECT * FROM stem_ft WHERE sample_id IN ('a', 'b');
+
+# the oracle on this table too: the full-table path keeps the root even when every
+# feature lies under L
+query RR
+SELECT round(min(distance) FILTER (WHERE variant = 'unweighted'), 5),
+       round(min(distance) FILTER (WHERE variant = 'weighted_normalized'), 5)
+FROM (SELECT 'unweighted' AS variant, * FROM unifrac_distances('stem_ft_one_side', 'stem_tree', variant := 'unweighted')
+      UNION ALL
+      SELECT 'weighted_normalized', * FROM unifrac_distances('stem_ft_one_side', 'stem_tree', variant := 'weighted_normalized'))
+WHERE sample_a = 'a' AND sample_b = 'b';
+----
+0.33333	0.2
+
+query R
+SELECT round(min(eigenvalue), 5) FROM progressive_pcoa_from_unifrac('stem_ft_one_side', 'stem_tree', variant := 'unweighted',
+    n_anchors := 2, n_dims := 1, batch_size := 1, threads := 1, seed := 42);
+----
+0.05556
+
 # ── error matrix (fail loud) ──
 statement error
 SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', n_dims := 0, n_anchors := 15, batch_size := 12);
@@ -330,6 +419,46 @@ SELECT * FROM progressive_pcoa_from_unifrac('ft', '', n_dims := 3, n_anchors := 
 statement error
 SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', variant := 'not_a_variant', n_dims := 3, n_anchors := 15, batch_size := 12);
 ----
+
+# ── bypass_tips := true is refused, not approximated. It skips the tree's tip edges,
+#    and which edges are tips is decided after the tree is pruned to the features the
+#    computed table contains, so a block would measure a different distance than the
+#    full table does. The reason, pinned: on ((A:1,B:1)L:4,(C:1,D:1)R:9)root, x = {A, C}
+#    against y = {B} counts R (9 of L + R = 13, so 9/13) while D is in the table, and
+#    drops it once D is not, because R then merges into the tip C. The refusal rests
+#    on this difference. ──
+statement ok
+CREATE TABLE tip_tree AS SELECT * FROM (VALUES
+  (0, 'A', 1.0, NULL::BIGINT, 2), (1, 'B', 1.0, NULL, 2), (2, 'L', 4.0, NULL, 6),
+  (3, 'C', 1.0, NULL, 5), (4, 'D', 1.0, NULL, 5), (5, 'R', 9.0, NULL, 6),
+  (6, 'root', NULL, NULL, NULL)
+) t(node_index, name, branch_length, edge_id, parent_index);
+
+statement ok
+CREATE TABLE tip_ft AS SELECT * FROM (VALUES
+  ('x', 'A', 1.0), ('x', 'C', 1.0), ('y', 'B', 1.0), ('z', 'D', 1.0)
+) t(sample_id, feature_id, value);
+
+statement ok
+CREATE TABLE tip_ft_xy AS SELECT * FROM tip_ft WHERE sample_id IN ('x', 'y');
+
+query RR
+SELECT (SELECT round(distance, 5) FROM unifrac_distances('tip_ft', 'tip_tree', variant := 'unweighted', bypass_tips := true)
+        WHERE sample_a = 'x' AND sample_b = 'y'),
+       (SELECT round(distance, 5) FROM unifrac_distances('tip_ft_xy', 'tip_tree', variant := 'unweighted', bypass_tips := true));
+----
+0.69231	0.0
+
+statement error
+SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', bypass_tips := true, n_dims := 3, n_anchors := 15, batch_size := 12);
+----
+bypass_tips := true is not supported
+
+# false is the default, and stays accepted when given explicitly
+query I
+SELECT count(*) FROM progressive_pcoa_from_unifrac('ft', 'tree', bypass_tips := false, n_dims := 3, n_anchors := 15, batch_size := 12, seed := 42);
+----
+120
 
 # ── Per-batch quality evidence (batch, batch_anchor_m2) ──────────────────────
 # Same contract as progressive_pcoa_from_distances: the approximation reports the

@@ -144,8 +144,15 @@ std::vector<std::string> CollectIds(char **ids, int n) {
 // so results are unchanged). At 25k samples that copy is 2.5 GB, and it doubled
 // the ordination-phase peak. Callers must be done with `mat` afterwards; both
 // current ones drop it immediately.
-void RunPcoaOnMatrix(float *mat, uint32_t n, const std::vector<std::string> &ids, uint32_t n_dims, int seed,
-                     int n_threads, int32_t iteration_index, const char *caller_name, std::vector<PcoaRow> &out_rows) {
+//
+// Returns the negative-eigenvalue axis, if the ordination returned one (see
+// NegativeAxis), for the caller to warn about. It is found from the centered Gram
+// matrix the in-place call leaves in `mat`, so the check needs no N×N copy; that
+// is the backend's behavior rather than its documented contract, and a C++ test
+// pins it.
+miint::progressive::NegativeAxis RunPcoaOnMatrix(float *mat, uint32_t n, const std::vector<std::string> &ids,
+                                                 uint32_t n_dims, int seed, int n_threads, int32_t iteration_index,
+                                                 const char *caller_name, std::vector<PcoaRow> &out_rows) {
 	if (n < n_dims + 1) {
 		throw InvalidInputException("%s: only %u sample(s) available for ordination; n_dims=%u requires at least %u "
 		                            "samples (PCoA loses one dimension to centering)",
@@ -182,6 +189,34 @@ void RunPcoaOnMatrix(float *mat, uint32_t n, const std::vector<std::string> &ids
 			out_rows.push_back(std::move(row));
 		}
 	}
+	return miint::progressive::FindNegativeAxis(mat, /*is_distances=*/false, n, samples.data(), eigvals.data(), n_dims);
+}
+
+// The part of a negative-eigenvalue-axis warning that every PCoA function shares:
+// the values that show the axis is not a PCoA axis, and that the one PCoA would
+// have returned is missing (a positive axis, or a zero one when fewer than n_dims
+// eigenvalues are positive). Each caller adds what that means for its output,
+// which differs: see WarnIfNegativeAxisOnce.
+std::string NegativeAxisDetail(const miint::progressive::NegativeAxis &neg, uint32_t n_dims) {
+	return StringUtil::Format("signed eigenvalue %g, reported as %g (the largest reported eigenvalue is %g). The "
+	                          "distances are too far from Euclidean for n_dims := %d: the axis PCoA would have "
+	                          "returned in its place is missing",
+	                          neg.signed_value, neg.reported, neg.largest, n_dims);
+}
+
+// Warn when pcoa / unifrac_pcoa returned an axis with a negative eigenvalue.
+// `only_first`: the query runs more ordinations than this one and reports only the
+// first that returns such an axis, so the message says so.
+void WarnIfNegativeAxis(ClientContext &context, const std::string &caller, const miint::progressive::NegativeAxis &neg,
+                        uint32_t n_dims, bool only_first) {
+	if (neg.axis < 0) {
+		return;
+	}
+	miint::EmitWarning(context,
+	                   "%s: axis %d has a negative eigenvalue, so it is not a PCoA axis: %s. Do not interpret "
+	                   "this axis.%s",
+	                   caller, neg.axis, NegativeAxisDetail(neg, n_dims),
+	                   only_first ? " Only the first iteration with such an axis is reported." : "");
 }
 
 // Declare the PCoA output schema. Shared by unifrac_pcoa and pcoa so the two
@@ -216,11 +251,14 @@ void DeclarePcoaOutputSchema(const LogicalType &sample_id_type, vector<LogicalTy
 	}
 }
 
-void ComputeOneIteration(const miint::unifrac::UnifracSupportBiomView &biom_view,
-                         const miint::unifrac::UnifracBptreeView &bptree_view, const std::string &variant_fp32,
-                         bool variance_adjust, double alpha, bool bypass_tips, bool normalize_sample_counts,
-                         uint32_t subsample_depth, bool subsample_with_replacement, int seed_iter, uint32_t n_dims,
-                         int n_threads, int32_t iteration_index, std::vector<PcoaRow> &out_rows) {
+// Returns the iteration's negative-eigenvalue axis, if any (see RunPcoaOnMatrix).
+miint::progressive::NegativeAxis ComputeOneIteration(const miint::unifrac::UnifracSupportBiomView &biom_view,
+                                                     const miint::unifrac::UnifracBptreeView &bptree_view,
+                                                     const std::string &variant_fp32, bool variance_adjust,
+                                                     double alpha, bool bypass_tips, bool normalize_sample_counts,
+                                                     uint32_t subsample_depth, bool subsample_with_replacement,
+                                                     int seed_iter, uint32_t n_dims, int n_threads,
+                                                     int32_t iteration_index, std::vector<PcoaRow> &out_rows) {
 	// UnifracDistanceMatrix::Compute throws std::runtime_error on libssu
 	// errors (unknown_method, table_empty, table_and_tree_do_not_overlap,
 	// output_error). The tree/feature mismatch case is already caught
@@ -241,8 +279,8 @@ void ComputeOneIteration(const miint::unifrac::UnifracSupportBiomView &biom_view
 	// the input feature-table's n_samples. RunPcoaOnMatrix guards n vs n_dims
 	// (the same check the bind-time validation applies to the pre-subsample
 	// count) and emits the rows.
-	RunPcoaOnMatrix(dist.mutable_matrix(), dist.n_samples(), dist.sample_ids(), n_dims, seed_iter, n_threads,
-	                iteration_index, "unifrac_pcoa", out_rows);
+	return RunPcoaOnMatrix(dist.mutable_matrix(), dist.n_samples(), dist.sample_ids(), n_dims, seed_iter, n_threads,
+	                       iteration_index, "unifrac_pcoa", out_rows);
 }
 
 unique_ptr<FunctionData> UnifracPcoaBind(ClientContext &context, TableFunctionBindInput &input,
@@ -398,13 +436,19 @@ void RunUnifracPcoa(ClientContext &context, const UnifracPcoaData &data, std::ve
 
 	const auto rows_per_iter = static_cast<size_t>(n_samples) * static_cast<size_t>(data.n_dims);
 	out_rows.reserve(static_cast<size_t>(data.n_subsamples) * rows_per_iter);
+	bool warned_negative_axis = false; // once per query, not once per iteration
 	for (int32_t i = 0; i < data.n_subsamples; ++i) {
 		// seed + i overflow is prevented by the bind-time check.
 		const int seed_iter = (data.seed >= 0) ? (data.seed + i) : -1;
-		ComputeOneIteration(biom_view, bptree_view, data.variant_fp32, data.variance_adjust, data.alpha,
-		                    data.bypass_tips, data.normalize_sample_counts, static_cast<uint32_t>(data.subsample_depth),
-		                    data.subsample_with_replacement, seed_iter, static_cast<uint32_t>(data.n_dims),
-		                    data.n_threads, i, out_rows);
+		const auto neg = ComputeOneIteration(
+		    biom_view, bptree_view, data.variant_fp32, data.variance_adjust, data.alpha, data.bypass_tips,
+		    data.normalize_sample_counts, static_cast<uint32_t>(data.subsample_depth), data.subsample_with_replacement,
+		    seed_iter, static_cast<uint32_t>(data.n_dims), data.n_threads, i, out_rows);
+		if (neg.axis >= 0 && !warned_negative_axis) {
+			WarnIfNegativeAxis(context, StringUtil::Format("unifrac_pcoa (iteration %d)", i), neg,
+			                   static_cast<uint32_t>(data.n_dims), /*only_first=*/data.n_subsamples > 1);
+			warned_negative_axis = true;
+		}
 	}
 }
 
@@ -418,8 +462,10 @@ void RunPcoaFromDistances(ClientContext &context, const UnifracPcoaData &data, s
 		    dist.n_samples - 1);
 	}
 	out_rows.reserve(static_cast<size_t>(dist.n_samples) * static_cast<size_t>(data.n_dims));
-	RunPcoaOnMatrix(dist.matrix.data(), dist.n_samples, dist.sample_ids, static_cast<uint32_t>(data.n_dims), data.seed,
-	                data.n_threads, /*iteration_index*/ 0, "pcoa", out_rows);
+	const auto neg = RunPcoaOnMatrix(dist.matrix.data(), dist.n_samples, dist.sample_ids,
+	                                 static_cast<uint32_t>(data.n_dims), data.seed, data.n_threads,
+	                                 /*iteration_index*/ 0, "pcoa", out_rows);
+	WarnIfNegativeAxis(context, "pcoa", neg, static_cast<uint32_t>(data.n_dims), /*only_first=*/false);
 }
 
 // The ordination happens HERE, once per execution, rather than in Bind.
@@ -602,6 +648,29 @@ AnchorPartition PickAnchors(const std::vector<std::string> &sorted_ids, uint32_t
 	return part;
 }
 
+// Parse the `anchors` named parameter of a progressive_pcoa_from_* bind. Once given,
+// it must name anchors: an empty or NULL list is refused rather than read as
+// "omitted", because drawing n_anchors at random instead would hand back a frame the
+// caller did not choose. A non-empty result therefore always means explicit anchors.
+vector<string> ParseExplicitAnchors(const Value &value, const char *caller_name) {
+	if (value.IsNull()) {
+		throw BinderException("%s: anchors must not be NULL; to draw n_anchors at random, leave anchors out",
+		                      caller_name);
+	}
+	vector<string> anchors;
+	for (const auto &child : ListValue::GetChildren(value)) {
+		if (child.IsNull()) {
+			throw BinderException("%s: anchors list must not contain NULL", caller_name);
+		}
+		anchors.push_back(child.ToString());
+	}
+	if (anchors.empty()) {
+		throw BinderException("%s: anchors must not be empty; to draw n_anchors at random, leave anchors out",
+		                      caller_name);
+	}
+	return anchors;
+}
+
 // Partition sorted ids using an explicit, caller-supplied anchor set (in place of
 // the seeded random PickAnchors). Every anchor must be a distinct sample present
 // in the source relation. Both halves come out in sorted id order (anchors sorted
@@ -712,7 +781,6 @@ struct ProgressivePcoaData : public TableFunctionData {
 	std::string variant_fp32;
 	bool variance_adjust = false;
 	double alpha = 1.0;
-	bool bypass_tips = false;
 	bool normalize_sample_counts = true;
 };
 
@@ -1203,12 +1271,7 @@ unique_ptr<FunctionData> ProgressivePcoaFromDistancesBind(ClientContext &context
 		} else if (key == "global_rotation") {
 			global_rotation = kv.second.GetValue<bool>();
 		} else if (key == "anchors") {
-			for (const auto &child : ListValue::GetChildren(kv.second)) {
-				if (child.IsNull()) {
-					throw BinderException("progressive_pcoa_from_distances: anchors list must not contain NULL");
-				}
-				explicit_anchors.push_back(child.ToString());
-			}
+			explicit_anchors = ParseExplicitAnchors(kv.second, "progressive_pcoa_from_distances");
 		}
 	}
 	const int n_threads = ResolveThreadsParameter(context, threads, "progressive_pcoa_from_distances");
@@ -1600,11 +1663,12 @@ private:
 	std::vector<miint::unifrac::CooRow> anchor_rows_;
 };
 
-miint::progressive::DistanceBlock
-ComputeUnifracBlock(ClientContext &context, const std::string &qname, const std::vector<std::string> &requested,
-                    const miint::NewickTree &table_tree, const std::string &variant_fp32, bool variance_adjust,
-                    double alpha, bool bypass_tips, bool normalize_sample_counts, int seed, int n_threads,
-                    const AnchorFeatureRowCache &anchor_cache) {
+miint::progressive::DistanceBlock ComputeUnifracBlock(ClientContext &context, const std::string &qname,
+                                                      const std::vector<std::string> &requested,
+                                                      const miint::NewickTree &table_tree,
+                                                      const std::string &variant_fp32, bool variance_adjust,
+                                                      double alpha, bool normalize_sample_counts, int seed,
+                                                      int n_threads, const AnchorFeatureRowCache &anchor_cache) {
 	auto rows = [&]() {
 		return anchor_cache.RowsFor(context, qname, requested);
 	}();
@@ -1622,11 +1686,19 @@ ComputeUnifracBlock(ClientContext &context, const std::string &qname, const std:
 	// block needed 26,741 tips and the compute went 1.83 s -> 0.61 s, bit-identical
 	// (244,650 pairs, max abs diff 0.0). The shear and the bptree rebuild are
 	// charged below so the trade stays visible if a future table inverts it.
+	//
+	// keep_root: plain collapse would re-root at the block features' lowest common
+	// ancestor and drop the edge above it, which every sample shares and UniFrac
+	// counts in its denominator, so a block lying under one child of the root would
+	// measure a different distance than the full table. Collapsing is still needed:
+	// without it every pruned ancestor survives as a single-child node (60,120
+	// features of a 6.9M-node tree kept 1,849,740 nodes rather than 120,239).
 	miint::NewickTree block_tree = [&]() {
 		const auto &fids = biom_view.feature_ids();
 		std::unordered_set<std::string> keep(fids.begin(), fids.end());
 		try {
-			return table_tree.shear(keep, /*collapse=*/true, /*ignore_missing=*/false);
+			return table_tree.shear(keep, /*collapse=*/true, /*ignore_missing=*/false, /*source=*/nullptr,
+			                        /*keep_root=*/true);
 		} catch (const std::exception &e) {
 			throw InvalidInputException("progressive_pcoa_from_unifrac: failed to shear the tree to a batch's "
 			                            "features: %s",
@@ -1639,8 +1711,10 @@ ComputeUnifracBlock(ClientContext &context, const std::string &qname, const std:
 
 	miint::unifrac::UnifracDistanceMatrix dist = [&]() {
 		try {
+			// bypass_tips := true is refused at bind (ProgressivePcoaFromUnifracBind).
 			return miint::unifrac::UnifracDistanceMatrix::Compute(
-			    biom_view, block_bptree, variant_fp32, variance_adjust, alpha, bypass_tips, normalize_sample_counts,
+			    biom_view, block_bptree, variant_fp32, variance_adjust, alpha, /*bypass_tips=*/false,
+			    normalize_sample_counts,
 			    /*subsample_depth=*/0,
 			    /*subsample_with_replacement=*/false, seed, n_threads);
 		} catch (const std::runtime_error &e) {
@@ -1979,18 +2053,24 @@ unique_ptr<FunctionData> ProgressivePcoaFromUnifracBind(ClientContext &context, 
 		} else if (key == "global_rotation") {
 			global_rotation = kv.second.GetValue<bool>();
 		} else if (key == "anchors") {
-			for (const auto &child : ListValue::GetChildren(kv.second)) {
-				if (child.IsNull()) {
-					throw BinderException("progressive_pcoa_from_unifrac: anchors list must not contain NULL");
-				}
-				explicit_anchors.push_back(child.ToString());
-			}
+			explicit_anchors = ParseExplicitAnchors(kv.second, "progressive_pcoa_from_unifrac");
 		}
 	}
 	const int n_threads = ResolveThreadsParameter(context, threads, "progressive_pcoa_from_unifrac");
 	if (!IsValidVariant(variant)) {
 		throw BinderException("progressive_pcoa_from_unifrac: variant '%s' is not valid. Accepted variants: %s",
 		                      variant, AcceptedVariantList());
+	}
+	// Refused rather than approximated, like a metric that is not pairwise-local in
+	// progressive_pcoa_from_features: libssu decides which edges are tips after
+	// shearing the tree to the features of the table it is given, so each block
+	// would measure a different distance than the full table.
+	if (bypass_tips) {
+		throw BinderException(
+		    "progressive_pcoa_from_unifrac: bypass_tips := true is not supported. Which edges count as tips depends on "
+		    "the features a block contains, so each block would measure a different distance than the full table. "
+		    "Compute the matrix with unifrac_distances(..., bypass_tips := true) and pass it to "
+		    "progressive_pcoa_from_distances instead");
 	}
 	if (n_dims < 1) {
 		throw BinderException("progressive_pcoa_from_unifrac: n_dims must be >= 1 (got %d)", n_dims);
@@ -2038,12 +2118,14 @@ unique_ptr<FunctionData> ProgressivePcoaFromUnifracBind(ClientContext &context, 
 	// tips absent from the table cost ~0.49 s on EVERY block. Shear once here so
 	// each block's own shear (in ComputeUnifracBlock) starts from a tree already
 	// scoped to the table. Validation above guarantees every feature is a tip, so
-	// nothing can be missing and the LCA re-rooting drops only branches no sample
-	// traverses — distances are unchanged.
+	// nothing can be missing, and pruning drops only subtrees no sample reaches.
+	// keep_root, for the reason given in ComputeUnifracBlock: re-rooting at the
+	// features' common ancestor would drop an edge UniFrac counts.
 	{
 		std::unordered_set<std::string> table_features(ids.feature_ids.begin(), ids.feature_ids.end());
 		try {
-			tree = tree.shear(table_features, /*collapse=*/true, /*ignore_missing=*/false);
+			tree = tree.shear(table_features, /*collapse=*/true, /*ignore_missing=*/false, /*source=*/nullptr,
+			                  /*keep_root=*/true);
 		} catch (const std::exception &e) {
 			throw InvalidInputException(
 			    "progressive_pcoa_from_unifrac: failed to shear the tree to the feature-table's features: %s",
@@ -2116,7 +2198,6 @@ unique_ptr<FunctionData> ProgressivePcoaFromUnifracBind(ClientContext &context, 
 	data->variant_fp32 = variant_fp32;
 	data->variance_adjust = variance_adjust;
 	data->alpha = alpha;
-	data->bypass_tips = bypass_tips;
 	data->normalize_sample_counts = normalize_sample_counts;
 	data->block_threads = concurrency.block_threads;
 	// gram_operand_bytes deliberately unset: UniFrac blocks come from ComputeUnifracBlock,
@@ -2190,12 +2271,7 @@ unique_ptr<FunctionData> ProgressivePcoaFromFeaturesBind(ClientContext &context,
 		} else if (key == "global_rotation") {
 			global_rotation = kv.second.GetValue<bool>();
 		} else if (key == "anchors") {
-			for (const auto &child : ListValue::GetChildren(kv.second)) {
-				if (child.IsNull()) {
-					throw BinderException("progressive_pcoa_from_features: anchors list must not contain NULL");
-				}
-				explicit_anchors.push_back(child.ToString());
-			}
+			explicit_anchors = ParseExplicitAnchors(kv.second, "progressive_pcoa_from_features");
 		}
 	}
 	const int n_threads = ResolveThreadsParameter(context, threads, "progressive_pcoa_from_features");
@@ -2301,6 +2377,9 @@ struct ProgressivePcoaGlobalState : public GlobalTableFunctionState {
 	std::vector<PcoaRow> rows;
 	size_t cursor = 0;
 	LogicalType sample_id_type = LogicalType::VARCHAR;
+	// A run warns about a negative-eigenvalue axis once, for the first block that
+	// returned one, not once per batch.
+	bool warned_negative_axis = false;
 
 	// ── global_rotation staging ──────────────────────────────────────────────
 	// The whole configuration, one row per sample with d coordinate columns, held in
@@ -2412,8 +2491,8 @@ unique_ptr<miint::progressive::ProgressivePcoaRun> MakeProgressiveRun(ClientCont
 		const miint::progressive::BlockProvider provider = [&context, &data,
 		                                                    cache](const std::vector<std::string> &requested) {
 			return ComputeUnifracBlock(context, data.qname, requested, *data.tree, data.variant_fp32,
-			                           data.variance_adjust, data.alpha, data.bypass_tips, data.normalize_sample_counts,
-			                           data.seed, data.block_threads, *cache);
+			                           data.variance_adjust, data.alpha, data.normalize_sample_counts, data.seed,
+			                           data.block_threads, *cache);
 		};
 		// Run the blocks CONCURRENTLY. This is the one path where it pays: a block here
 		// is a UniFrac compute (seconds) rather than an fsvd (~9 ms at m=2000), and a
@@ -2549,6 +2628,39 @@ unique_ptr<miint::progressive::ProgressivePcoaRun> MakeProgressiveRun(ClientCont
 	    prefetch, wave_batches, static_cast<uint32_t>(data.n_threads), interrupt);
 }
 
+// Warn, once per run, that a block's ordination returned an axis with a negative
+// eigenvalue; `batch` is -1 for the anchor reference ordination. The axis number is
+// the block's own, which is an output axis only for the reference under
+// global_rotation := false: a batch's block is fitted into the reference frame by a
+// rotation, and global_rotation rotates the reference frame itself.
+void WarnIfNegativeAxisOnce(ClientContext &context, const ProgressivePcoaData &data, ProgressivePcoaGlobalState &gstate,
+                            const miint::progressive::NegativeAxis &neg, int32_t batch) {
+	if (neg.axis < 0 || gstate.warned_negative_axis) {
+		return;
+	}
+	gstate.warned_negative_axis = true;
+	std::string block, effect;
+	if (batch < 0) {
+		block = "the anchor reference ordination";
+		effect = data.global_rotation
+		             ? StringUtil::Format("Every sample is placed in that ordination's frame, and global_rotation "
+		                                  "mixes the negative axis into every output axis (with global_rotation := "
+		                                  "false it is output axis %d)",
+		                                  neg.axis)
+		             : StringUtil::Format("Every sample is placed in that ordination's frame, so output axis %d is "
+		                                  "not a PCoA axis: do not interpret it",
+		                                  neg.axis);
+	} else {
+		block = StringUtil::Format("the ordination of batch %d", batch);
+		effect = "That batch's samples are placed by fitting this ordination to the reference, so their coordinates "
+		         "are distorted on every output axis";
+	}
+	miint::EmitWarning(context,
+	                   "%s: axis %d of %s has a negative eigenvalue: %s. %s. Only the first ordination with such an "
+	                   "axis is reported.",
+	                   data.CallerName(), neg.axis, block, NegativeAxisDetail(neg, data.n_dims), effect);
+}
+
 // Refill `rows` with the next piece of the run: the anchor coordinates first (they
 // are the reference frame, and the whole batch phase depends on them), then one
 // wave of batches per call. Returns false once the run is complete.
@@ -2561,6 +2673,7 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 			gstate.run = MakeProgressiveRun(context, data);
 			AppendPcoaRows(gstate.run->Start(), gstate.run->eigvals(), gstate.run->proportion_explained(),
 			               /*anchor_m2=*/0.0, gstate.rows);
+			WarnIfNegativeAxisOnce(context, data, gstate, gstate.run->reference_negative_axis(), /*batch=*/-1);
 			return true;
 		}
 		std::vector<miint::progressive::BatchOutput> wave = gstate.run->NextWave();
@@ -2577,6 +2690,7 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 		for (const auto &out : wave) {
 			AppendPcoaRows(out.coords, gstate.run->eigvals(), gstate.run->proportion_explained(), out.diag.anchor_m2,
 			               gstate.rows);
+			WarnIfNegativeAxisOnce(context, data, gstate, out.diag.negative_axis, out.diag.batch);
 		}
 	} catch (const std::invalid_argument &e) {
 		// The core's own guards (see RunProgressivePcoa) — a bad anchor set, a provider

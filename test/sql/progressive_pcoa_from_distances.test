@@ -253,6 +253,22 @@ SELECT * FROM progressive_pcoa_from_distances('dcoo', n_dims := 3, batch_size :=
 ----
 must not contain NULL
 
+# an explicit empty list is refused, not read as "anchors omitted": a caller who
+# passes `anchors` means to fix the frame, so silently drawing n_anchors at random
+# instead would hand back a frame they did not choose
+statement error
+SELECT * FROM progressive_pcoa_from_distances('dcoo', n_dims := 3, n_anchors := 15, batch_size := 12,
+    anchors := []::VARCHAR[]);
+----
+anchors must not be empty
+
+# a NULL list likewise
+statement error
+SELECT * FROM progressive_pcoa_from_distances('dcoo', n_dims := 3, n_anchors := 15, batch_size := 12,
+    anchors := NULL);
+----
+anchors must not be NULL
+
 # ── Per-batch quality evidence (batch, batch_anchor_m2) ──────────────────────
 # The result is an approximation whose accuracy cannot be checked against a full
 # pcoa at the scale this function is for, so every run carries its own evidence:

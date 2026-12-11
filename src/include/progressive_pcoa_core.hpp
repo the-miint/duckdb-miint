@@ -133,19 +133,54 @@ struct ProgressiveCoord {
 	int32_t batch = -1;
 };
 
+// A returned PCoA axis that is really a negative-eigenvalue mode. The FSVD backend
+// ranks the Gram matrix's modes by |eigenvalue| and reports magnitudes, so when the
+// distances are far enough from Euclidean that a negative eigenvalue outranks one
+// PCoA would keep (positive, or zero once fewer than n_dims are positive), it
+// returns that mode as an axis with a positive eigenvalue.
+// `signed_value` is the axis's Rayleigh quotient y'Gy / y'y on the centered Gram
+// matrix G, which recovers the sign the backend drops.
+struct NegativeAxis {
+	int32_t axis = -1;         // -1: no returned axis is a negative mode
+	double signed_value = 0.0; // y'Gy / y'y of that axis (negative)
+	double reported = 0.0;     // the eigenvalue the backend reported for it
+	double largest = 0.0;      // the largest reported eigenvalue, for scale
+};
+
+// Find the most negative returned axis whose signed value is below
+// -kNegativeAxisTolerance times the largest reported eigenvalue. The tolerance is
+// scikit-bio pcoa's (warn_neg_eigval = 0.01): smaller negative modes are the
+// "usually safe to ignore" case, and fp32 noise on a numerically zero axis is far
+// below it. `mat` is n x n row-major: the distances when `is_distances`, else the
+// centered Gram matrix. `coords` is n x d sample-major and `eigvals` has size d, as
+// skbb_pcoa_fsvd_* return them. Costs one pass over `mat` per call, O(n^2 d).
+// Every PCoA function checks its ordinations with it.
+//
+// Not detected: an axis that mixes a positive and a negative mode of nearly equal
+// magnitude. The backend computes singular vectors, and when |+l| and |-l'| are close
+// it can return any blend of the two, whose quotient lands near 0. A stronger test
+// (reported minus signed value) would catch large blends but not small ones, and its
+// false-positive rate on real data is unmeasured.
+constexpr double kNegativeAxisTolerance = 0.01;
+NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, const float *coords,
+                              const float *eigvals, uint32_t d);
+
 // Per-batch quality evidence. Each batch is placed into the shared frame by a
 // procrustes fit on the anchor overlap; `anchor_m2` is that fit's disparity, i.e.
 // how well this batch's own view of the anchors agreed with the reference view.
-// It is the only accuracy signal available without computing a full PCoA — which
+// It is the only measure of fit available without computing a full PCoA — which
 // is by definition impossible at the scale this function exists for — so it is
 // reported rather than discarded. ~0 means the batch slotted into the frame
 // cleanly; a large value means this batch's samples are poorly determined by the
 // anchor set (typically too few anchors, or anchors that don't span the region
-// this batch lives in).
+// this batch lives in). `negative_axis` is a second, pass/fail signal: the batch's
+// own ordination returned an axis that is not a PCoA axis, which distorts its
+// placement whatever `anchor_m2` says.
 struct BatchDiagnostic {
-	int32_t batch = 0;      // 0-based batch index, in emission order
-	uint32_t n_samples = 0; // non-anchor samples placed by this batch
-	double anchor_m2 = 0.0; // procrustes disparity of the anchor-overlap fit
+	int32_t batch = 0;          // 0-based batch index, in emission order
+	uint32_t n_samples = 0;     // non-anchor samples placed by this batch
+	double anchor_m2 = 0.0;     // procrustes disparity of the anchor-overlap fit
+	NegativeAxis negative_axis; // set when this batch's block ordination returned one
 };
 
 // One batch's whole contribution: its coordinates and the diagnostic describing
@@ -164,6 +199,7 @@ struct ProgressivePcoaResult {
 	std::vector<double> proportion_explained; // size d — the anchor reference PCoA's proportions
 	uint32_t d = 0;                           // number of ordination axes actually emitted
 	std::vector<BatchDiagnostic> batches;     // one per batch, in order (empty when every sample is an anchor)
+	NegativeAxis reference_negative_axis;     // set when the anchor reference ordination returned one
 };
 
 // Second moments of the assembled configuration, accumulated one batch at a time,
@@ -332,6 +368,11 @@ public:
 	const std::vector<double> &proportion_explained() const {
 		return proportion_explained_;
 	}
+	// Set after Start() when the anchor reference ordination returned a
+	// negative-eigenvalue mode as an axis (see NegativeAxis).
+	const NegativeAxis &reference_negative_axis() const {
+		return reference_negative_axis_;
+	}
 
 private:
 	std::vector<std::string> BuildRequest(size_t start, size_t end) const;
@@ -357,6 +398,7 @@ private:
 	std::vector<double> ref_coords_;
 	std::vector<double> eigvals_;
 	std::vector<double> proportion_explained_;
+	NegativeAxis reference_negative_axis_;
 	bool started_ = false;
 	size_t next_wave_start_ = 0;
 };

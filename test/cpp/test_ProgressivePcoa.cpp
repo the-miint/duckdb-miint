@@ -87,16 +87,27 @@ Oracle MakeEuclideanOracle(uint32_t n, uint32_t d_true, uint64_t seed) {
 	return o;
 }
 
-// Full-matrix PCoA (the ground truth), returned as an n × n_dims row-major double
-// matrix in the oracle's id order. Mirrors RunPcoaOnMatrix's skbb call/layout.
-std::vector<double> FullPcoa(const Oracle &o, uint32_t n_dims, int seed) {
-	std::vector<float> eig(n_dims), samples(static_cast<size_t>(o.n) * n_dims), prop(n_dims);
-	skbb_pcoa_fsvd_fp32(o.n, o.dm.data(), n_dims, seed, eig.data(), samples.data(), prop.data());
-	std::vector<double> out(static_cast<size_t>(o.n) * n_dims);
-	for (size_t i = 0; i < out.size(); ++i) {
-		out[i] = static_cast<double>(samples[i]);
-	}
+// The backend's own output for the oracle's full matrix, as skbb_pcoa_fsvd_fp32
+// returns it: fp32 eigenvalues (magnitudes) and an n × n_dims row-major coordinate
+// matrix in the oracle's id order.
+struct Ordination {
+	std::vector<float> eig, coords;
+};
+
+Ordination OrdinateWithSkbb(const Oracle &o, uint32_t n_dims, int seed) {
+	Ordination out;
+	out.eig.resize(n_dims);
+	out.coords.resize(static_cast<size_t>(o.n) * n_dims);
+	std::vector<float> prop(n_dims);
+	skbb_pcoa_fsvd_fp32(o.n, o.dm.data(), n_dims, seed, out.eig.data(), out.coords.data(), prop.data());
 	return out;
+}
+
+// Full-matrix PCoA (the ground truth), returned as an n × n_dims row-major double
+// matrix in the oracle's id order.
+std::vector<double> FullPcoa(const Oracle &o, uint32_t n_dims, int seed) {
+	const Ordination ord = OrdinateWithSkbb(o, n_dims, seed);
+	return std::vector<double>(ord.coords.begin(), ord.coords.end());
 }
 
 // Slice the oracle's precomputed full DM into a dense block over exactly the
@@ -1236,4 +1247,172 @@ TEST_CASE("principal-axis accumulator fails loud on too few samples", "[progress
 	CHECK_THROWS_AS(acc.Rotation(), std::invalid_argument);
 	acc.Add(one, 1);
 	CHECK_NOTHROW(acc.Rotation());
+}
+
+// ============================================================================
+// Negative-eigenvalue modes returned as axes
+// ============================================================================
+//
+// The FSVD backend ranks the Gram matrix's modes by |eigenvalue| and reports
+// magnitudes. When the distances are far enough from Euclidean that a negative
+// eigenvalue outranks one PCoA would keep (positive, or zero once fewer than n_dims
+// are positive), it returns that mode as an axis with a positive eigenvalue; nothing
+// in its output says so. PCoA's target is the largest
+// POSITIVE eigenvalues, so such an axis is not a PCoA axis. These tests pin the
+// check that recovers the sign, which every PCoA function relies on.
+
+using miint::progressive::FindNegativeAxis;
+using miint::progressive::NegativeAxis;
+
+namespace {
+
+// Shortest-path distances on the complete bipartite graph K_{m,m}: 2 within a side,
+// 1 across. Its centered Gram matrix has one negative eigenvalue that outranks every
+// positive one (computed independently, numpy.linalg.eigvalsh of -1/2 J D^2 J: K3,3
+// is 2,2,2,2,0,-2.5 and K4,4 is 2 (x6),0,-4), so one requested axis returns it.
+Oracle MakeBipartiteOracle(uint32_t m) {
+	Oracle o;
+	o.n = 2 * m;
+	o.d_true = 0; // not a point configuration
+	for (uint32_t i = 0; i < o.n; ++i) {
+		char buf[16];
+		std::snprintf(buf, sizeof(buf), "s%04u", i);
+		o.ids.emplace_back(buf);
+		o.index.emplace(o.ids.back(), i);
+	}
+	o.dm.resize(static_cast<size_t>(o.n) * o.n, 0.0f);
+	for (uint32_t i = 0; i < o.n; ++i) {
+		for (uint32_t j = 0; j < o.n; ++j) {
+			if (i != j) {
+				o.dm[static_cast<size_t>(i) * o.n + j] = ((i < m) == (j < m)) ? 2.0f : 1.0f;
+			}
+		}
+	}
+	return o;
+}
+
+} // namespace
+
+TEST_CASE("FindNegativeAxis recovers the sign the backend drops", "[progressive][negative_axis]") {
+	const Oracle k33 = MakeBipartiteOracle(3);
+	const Ordination ord = OrdinateWithSkbb(k33, /*n_dims=*/1, /*seed=*/42);
+	// the backend reports the -2.5 mode as +2.5
+	REQUIRE(ord.eig[0] == Approx(2.5).epsilon(1e-4));
+
+	const NegativeAxis neg =
+	    FindNegativeAxis(k33.dm.data(), /*is_distances=*/true, k33.n, ord.coords.data(), ord.eig.data(), /*d=*/1);
+	REQUIRE(neg.axis == 0);
+	CHECK(neg.signed_value == Approx(-2.5).epsilon(1e-4));
+	CHECK(neg.reported == Approx(2.5).epsilon(1e-4));
+	CHECK(neg.largest == Approx(2.5).epsilon(1e-4));
+
+	// The same answer from the centered Gram matrix, the form pcoa / unifrac_pcoa use.
+	std::vector<float> gram(static_cast<size_t>(k33.n) * k33.n);
+	skbb_center_distance_matrix_fp32(k33.n, k33.dm.data(), gram.data());
+	const NegativeAxis from_gram =
+	    FindNegativeAxis(gram.data(), /*is_distances=*/false, k33.n, ord.coords.data(), ord.eig.data(), /*d=*/1);
+	REQUIRE(from_gram.axis == 0);
+	CHECK(from_gram.signed_value == Approx(neg.signed_value).epsilon(1e-5));
+}
+
+TEST_CASE("FindNegativeAxis passes positive axes, including a numerically zero one", "[progressive][negative_axis]") {
+	// Euclidean points in a plane: G is positive semidefinite of rank 2. Asking for
+	// three axes makes the third numerically zero, with whatever sign fp32 noise gives
+	// it; that is not a negative mode and must not be reported.
+	const Oracle plane = MakeEuclideanOracle(/*n=*/12, /*d_true=*/2, /*seed=*/7);
+	const Ordination ord = OrdinateWithSkbb(plane, /*n_dims=*/3, /*seed=*/42);
+	const NegativeAxis neg =
+	    FindNegativeAxis(plane.dm.data(), /*is_distances=*/true, plane.n, ord.coords.data(), ord.eig.data(), /*d=*/3);
+	CHECK(neg.axis == -1);
+}
+
+TEST_CASE("FindNegativeAxis reports a negative axis only past 1% of the largest eigenvalue",
+          "[progressive][negative_axis]") {
+	// The threshold is documented (scikit-bio's warn_neg_eigval): a returned negative
+	// axis under 1% of the largest eigenvalue is routine for ecological distances and
+	// must stay quiet, and one past it must be reported. G = 100 v1 v1' + 0.5 v2 v2' +
+	// s v3 v3', with v1..v3 orthonormal and orthogonal to the ones vector, is a
+	// centered Gram matrix whose two largest-magnitude modes are v1 and v3, so those
+	// are the axes the backend would return at d = 2. The largest eigenvalue is 100,
+	// not 1, so the test also fails a threshold that ignores it (an absolute 0.01
+	// would report s = -0.9). The check is driven directly, without the FSVD, so s
+	// sits exactly where the test puts it.
+	constexpr uint32_t n = 4, d = 2;
+	const double v1[n] = {0.5, 0.5, -0.5, -0.5};
+	const double v2[n] = {0.5, -0.5, 0.5, -0.5};
+	const double v3[n] = {0.5, -0.5, -0.5, 0.5};
+	const auto check = [&](double s) {
+		std::vector<float> gram(n * n);
+		for (uint32_t i = 0; i < n; ++i) {
+			for (uint32_t j = 0; j < n; ++j) {
+				gram[i * n + j] = static_cast<float>(100.0 * v1[i] * v1[j] + 0.5 * v2[i] * v2[j] + s * v3[i] * v3[j]);
+			}
+		}
+		std::vector<float> coords(n * d); // sample-major; axis 0 is v1, axis 1 is v3
+		for (uint32_t i = 0; i < n; ++i) {
+			coords[i * d + 0] = static_cast<float>(10.0 * v1[i]);
+			coords[i * d + 1] = static_cast<float>(v3[i] * std::sqrt(std::abs(s)));
+		}
+		const float eig[d] = {100.0f, static_cast<float>(std::abs(s))};
+		return FindNegativeAxis(gram.data(), /*is_distances=*/false, n, coords.data(), eig, d);
+	};
+	CHECK(check(-0.9).axis == -1);
+	const NegativeAxis past = check(-1.1);
+	REQUIRE(past.axis == 1);
+	CHECK(past.signed_value == Approx(-1.1).epsilon(1e-4));
+}
+
+// pcoa and unifrac_pcoa check their axes against the centered matrix that
+// skbb_pcoa_fsvd_inplace_fp32 leaves in its buffer, instead of copying an n x n
+// matrix first (2.5 GB at 25,000 samples). That is the backend's behavior, not its
+// documented contract, so it is pinned here: a submodule bump that changes it
+// fails this test rather than silently feeding the check the wrong matrix.
+TEST_CASE("skbb's in-place PCoA leaves the centered matrix in its buffer", "[progressive][negative_axis]") {
+	const Oracle o = MakeEuclideanOracle(/*n=*/16, /*d_true=*/4, /*seed=*/11);
+	std::vector<float> expected(o.dm.size());
+	skbb_center_distance_matrix_fp32(o.n, o.dm.data(), expected.data());
+
+	std::vector<float> buf = o.dm;
+	const uint32_t d = 3;
+	std::vector<float> eig(d), coords(static_cast<size_t>(o.n) * d), prop(d);
+	skbb_pcoa_fsvd_inplace_fp32(o.n, buf.data(), d, /*seed=*/42, eig.data(), coords.data(), prop.data());
+	for (size_t i = 0; i < buf.size(); ++i) {
+		REQUIRE(buf[i] == expected[i]);
+	}
+}
+
+TEST_CASE("progressive PCoA reports a negative-eigenvalue axis from the reference and from a batch",
+          "[progressive][negative_axis]") {
+	// K4,4 with three anchors from each side: the anchor block is the induced K3,3,
+	// and the one batch's block (anchors + the other two) is all of K4,4. Both
+	// ordinations return their negative mode as the single axis.
+	const Oracle k44 = MakeBipartiteOracle(4);
+	const std::vector<std::string> anchors {"s0000", "s0001", "s0002", "s0004", "s0005", "s0006"};
+	const std::vector<std::string> remaining {"s0003", "s0007"};
+	const auto provider = [&k44](const std::vector<std::string> &req) {
+		return SliceBlock(k44, req);
+	};
+	const ProgressivePcoaResult result =
+	    RunProgressivePcoa(anchors, remaining, /*n_dims=*/1, /*batch_size=*/2, /*seed=*/42, /*n_threads=*/1, provider);
+	REQUIRE(result.reference_negative_axis.axis == 0);
+	CHECK(result.reference_negative_axis.signed_value == Approx(-2.5).epsilon(1e-4));
+	REQUIRE(result.batches.size() == 1);
+	REQUIRE(result.batches[0].negative_axis.axis == 0);
+	CHECK(result.batches[0].negative_axis.signed_value == Approx(-4.0).epsilon(1e-4));
+}
+
+TEST_CASE("progressive PCoA reports no negative-eigenvalue axis on Euclidean input", "[progressive][negative_axis]") {
+	const Oracle oracle = MakeEuclideanOracle(/*n=*/60, /*d_true=*/3, /*seed=*/5);
+	const std::vector<std::string> anchors(oracle.ids.begin(), oracle.ids.begin() + 15);
+	const std::vector<std::string> remaining(oracle.ids.begin() + 15, oracle.ids.end());
+	const auto provider = [&oracle](const std::vector<std::string> &req) {
+		return SliceBlock(oracle, req);
+	};
+	const ProgressivePcoaResult result =
+	    RunProgressivePcoa(anchors, remaining, /*n_dims=*/3, /*batch_size=*/10, /*seed=*/1, /*n_threads=*/1, provider);
+	CHECK(result.reference_negative_axis.axis == -1);
+	REQUIRE(!result.batches.empty());
+	for (const auto &b : result.batches) {
+		CHECK(b.negative_axis.axis == -1);
+	}
 }
