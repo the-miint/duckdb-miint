@@ -14,8 +14,11 @@ permissions:
 
 jobs:
   reference-docs:
-    runs-on: ubuntu-latest
+    # actions/setup-python builds 3.9 for Ubuntu 24.04 and older, not for 26.04.
+    runs-on: ubuntu-24.04
     strategy:
+      # Each Python's result stands alone; one failing does not cancel the other.
+      fail-fast: false
       matrix:
         # 3.9 is the oldest Python the build accepts (cmake/function_reference.cmake).
         python-version: ['3.9', '3.12']
