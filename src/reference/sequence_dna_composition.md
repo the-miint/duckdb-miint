@@ -1,0 +1,25 @@
+### DNA base counts
+
+<!-- manual:url /utilities/#dna-base-counts -->
+<!-- manual:description -->
+Count each symbol of a DNA sequence: A, C, G, T, each IUPAC ambiguity code, and gaps.
+
+<!-- manual:example -->
+```sql
+SELECT sequence_dna_composition('ACGTNN-');
+-- {'A': 1, 'C': 1, 'G': 1, 'T': 1, 'R': 0, 'Y': 0, 'S': 0, 'W': 0, 'K': 0, 'M': 0, 'B': 0, 'D': 0, 'H': 0, 'V': 0, 'N': 2, 'gap': 1}
+```
+
+**Parameters:**
+
+- `sequence` (VARCHAR): A DNA sequence.
+
+**Returns:** `STRUCT(A, C, G, T, R, Y, S, W, K, M, B, D, H, V, N, gap)`, each BIGINT. Lower case counts with upper case, and `gap` counts both `-` and `.`. An empty sequence counts zero of each; a NULL one returns NULL.
+
+The counts of several sequences add up to the counts of the sequences joined, so a genome's composition is the sum of its contigs':
+
+<!-- manual:example -->
+```sql
+SELECT sum(c.G + c.C) / sum(c.A + c.C + c.G + c.T) AS gc
+FROM (SELECT sequence_dna_composition(sequence1) AS c FROM read_fastx('genome.fa'));
+```

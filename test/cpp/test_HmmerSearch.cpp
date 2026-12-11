@@ -235,6 +235,9 @@ int64_t Integer(const OracleRow &row, const char *field) {
 	return std::stoll(row.at(field));
 }
 
+// The oracle's values are x86 (SSE) values. On arm64 HMMER's NEON code gives values further apart
+// than this, and the oracle tests fail: data/hmmer/README.md, "The search's expected values are
+// x86 values", says why and how to check the search there.
 bool Near(double actual, double expected) {
 	return std::fabs(actual - expected) <= 5e-7 * std::max(std::fabs(expected), 1.0);
 }
