@@ -103,7 +103,7 @@ query II
 SELECT * FROM woltka_ogu('empty_alignments', 'read_id');
 ----
 
-# Empty relation in per-sample mode: bind-time error (no sample values to iterate)
+# Empty relation in per-sample mode: an error when the query runs (no sample values to iterate)
 statement error
 SELECT * FROM woltka_ogu('empty_alignments', 'read_id', sample_id := 'common_sample_name')
 ----
@@ -316,6 +316,38 @@ DROP TABLE aln_both_bigint;
 
 statement ok
 DROP TABLE aln_ref_double;
+
+# A prepared statement finds its samples when it runs, not when it is prepared:
+# sample baz, inserted after PREPARE, must appear, and running the statement
+# again must not lose bar or foo. The samples differ, so a sample answered with
+# another's rows changes the result.
+statement ok
+CREATE TABLE prep_woltka AS
+  SELECT * FROM test_sam_data;
+
+statement ok
+PREPARE prep_woltka_run AS
+  SELECT common_sample_name, COUNT(*), round(SUM(value), 3)
+  FROM woltka_ogu('prep_woltka', 'read_id', sample_id := 'common_sample_name')
+  GROUP BY common_sample_name ORDER BY common_sample_name;
+
+query TIR
+EXECUTE prep_woltka_run;
+----
+bar	11	142254.0
+foo	8	51.0
+
+statement ok
+INSERT INTO prep_woltka
+  SELECT * REPLACE ('baz' AS common_sample_name) FROM test_sam_data
+  WHERE common_sample_name = 'foo' AND reference LIKE 'H%';
+
+query TIR
+EXECUTE prep_woltka_run;
+----
+bar	11	142254.0
+baz	4	21.0
+foo	8	51.0
 
 # Cleanup
 statement ok

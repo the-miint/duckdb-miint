@@ -11,12 +11,14 @@ namespace duckdb {
 // Shared machinery for table functions that accept a `sample_id` named
 // parameter and run their pipeline once per distinct sample value.
 //
-// Bind time: DiscoverSamples() validates the column, rejects empty names
-// and output-column collisions, collects distinct non-NULL values (single
-// DISTINCT … NULLS FIRST query + first-row NULL reject), captures the type.
-// Exec time: InitPerSampleGlobal() caps thread count; ClaimNextSample() hands
-// out sample indices via an atomic counter so each thread processes a
-// different sample.
+// Bind time: BindSampleColumn() validates the column, rejects empty names
+// and output-column collisions, and captures the type with a LIMIT 0 probe;
+// it reads no rows.
+// InitGlobal: InitPerSampleGlobal() collects the distinct non-NULL values
+// (single DISTINCT … NULLS FIRST query + first-row NULL reject), so a prepared
+// statement sees the rows present when it runs, and caps thread count.
+// Exec time: ClaimNextSample() hands out sample indices via an atomic counter
+// so each thread processes a different sample.
 //
 // Out of scope: per-sample data loading, result buffering, and the
 // non-sample branch. Callers own those; they dispatch on `has_sample_id`
@@ -25,7 +27,8 @@ namespace duckdb {
 struct PerSampleBindInfo {
 	string sample_id_col;
 	LogicalType sample_id_type;
-	vector<Value> sample_values;
+	string source_relation;
+	string fn_label;
 };
 
 // reserved_lowercase_output_names: output column names (already lowercased)
@@ -33,11 +36,12 @@ struct PerSampleBindInfo {
 // Accepts std::vector so callers with existing std::vector<std::string> fields
 // (uchime's `names`) don't need to round-trip through duckdb::vector.
 // fn_label: short function name prepended to error messages, e.g. "deblur".
-void DiscoverSamples(Connection &conn, const string &source_relation, const string &sample_id_col,
-                     const std::vector<std::string> &reserved_lowercase_output_names, const string &fn_label,
-                     PerSampleBindInfo &out);
+void BindSampleColumn(Connection &conn, const string &source_relation, const string &sample_id_col,
+                      const std::vector<std::string> &reserved_lowercase_output_names, const string &fn_label,
+                      PerSampleBindInfo &out);
 
 struct PerSampleGlobalState : public GlobalTableFunctionState {
+	vector<Value> sample_values;
 	atomic<idx_t> next_sample_idx {0};
 	idx_t max_threads = 1;
 
@@ -49,10 +53,10 @@ struct PerSampleGlobalState : public GlobalTableFunctionState {
 // max_threads_hint: 0 → use DuckDB scheduler threads (clamped to num_samples).
 // N>0 → cap to min(N, num_samples). Pass 1 when the per-sample backend is not
 // thread-safe (MAFFT mutex, VsearchChimeraWrapper).
-void InitPerSampleGlobal(ClientContext &context, PerSampleGlobalState &gstate, idx_t num_samples,
-                         idx_t max_threads_hint = 0);
+void InitPerSampleGlobal(ClientContext &context, Connection &conn, const PerSampleBindInfo &info,
+                         PerSampleGlobalState &gstate, idx_t max_threads_hint = 0);
 
 // Returns false once every sample has been claimed.
-bool ClaimNextSample(PerSampleGlobalState &gstate, idx_t num_samples, idx_t &out_idx);
+bool ClaimNextSample(PerSampleGlobalState &gstate, idx_t &out_idx);
 
 } // namespace duckdb

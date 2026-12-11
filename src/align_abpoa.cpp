@@ -100,9 +100,9 @@ static unique_ptr<FunctionData> AlignAbpoaBind(ClientContext &context, TableFunc
 
 	if (data->has_sample_id) {
 		auto conn = MakeReadOnlyHelperConnection(context);
-		DiscoverSamples(conn, data->table_name, data->sample_info.sample_id_col,
-		                {"sequence_index", "read_id", "aligned_sequence", "original_length", "aligned_length"},
-		                "align_abpoa", data->sample_info);
+		BindSampleColumn(conn, data->table_name, data->sample_info.sample_id_col,
+		                 {"sequence_index", "read_id", "aligned_sequence", "original_length", "aligned_length"},
+		                 "align_abpoa", data->sample_info);
 		names.emplace_back(data->sample_info.sample_id_col);
 		return_types.push_back(data->sample_info.sample_id_type);
 	}
@@ -127,7 +127,8 @@ static unique_ptr<GlobalTableFunctionState> AlignAbpoaInitGlobal(ClientContext &
 	auto gstate = make_uniq<AlignAbpoaGlobalState>();
 
 	if (data.has_sample_id) {
-		InitPerSampleGlobal(context, *gstate, data.sample_info.sample_values.size(), /*max_threads_hint=*/0);
+		auto conn = MakeReadOnlyHelperConnection(context);
+		InitPerSampleGlobal(context, conn, data.sample_info, *gstate, /*max_threads_hint=*/0);
 		return gstate;
 	}
 
@@ -205,11 +206,11 @@ static void AlignAbpoaExecute(ClientContext & /*context*/, TableFunctionInput &d
 			return;
 		}
 		idx_t sample_idx;
-		if (!ClaimNextSample(gstate, data.sample_info.sample_values.size(), sample_idx)) {
+		if (!ClaimNextSample(gstate, sample_idx)) {
 			output.SetChildCardinality(0);
 			return;
 		}
-		lstate.sample_value = data.sample_info.sample_values[sample_idx];
+		lstate.sample_value = gstate.sample_values[sample_idx];
 		auto sample_literal = lstate.sample_value.ToSQLString();
 		auto q_col = SQLIdentifier::ToString(data.sample_info.sample_id_col);
 		auto where_sql = "CAST(" + q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR)";

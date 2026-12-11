@@ -103,7 +103,7 @@ SELECT typeof(sample_num) FROM align_mafft('int_sample', sample_id := 'sample_nu
 ----
 INTEGER
 
-# ----- Cycle 5: NULL sample values rejected at bind -----
+# ----- Cycle 5: NULL sample values rejected when the query runs -----
 
 statement ok
 CREATE VIEW null_sample AS SELECT NULL::VARCHAR AS sid, * FROM mafft_base;
@@ -239,3 +239,36 @@ A	3
 B	3
 C	3
 D	3
+
+# A prepared statement finds its samples when it runs, not when it is prepared:
+# sample C, inserted after PREPARE, must appear, and running the statement
+# again must not lose A or B. The samples differ, so a sample answered with
+# another's rows changes the result.
+statement ok
+CREATE TABLE prep_align_mafft AS
+  SELECT 'A' AS sample, * FROM mafft_base
+  UNION ALL
+  SELECT 'B' AS sample, * FROM mafft_base WHERE read_id IN ('s1', 's2');
+
+statement ok
+PREPARE prep_align_mafft_run AS
+  SELECT sample, COUNT(*), string_agg(read_id, ',' ORDER BY read_id)
+  FROM align_mafft('prep_align_mafft', sample_id := 'sample')
+  GROUP BY sample ORDER BY sample;
+
+query TIT
+EXECUTE prep_align_mafft_run;
+----
+A	3	s1,s2,s3
+B	2	s1,s2
+
+statement ok
+INSERT INTO prep_align_mafft
+  SELECT 'C' AS sample, * FROM mafft_base WHERE read_id IN ('s2', 's3');
+
+query TIT
+EXECUTE prep_align_mafft_run;
+----
+A	3	s1,s2,s3
+B	2	s1,s2
+C	2	s2,s3

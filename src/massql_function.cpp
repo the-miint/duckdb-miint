@@ -25,9 +25,6 @@ struct MassQLData : public TableFunctionData {
 	bool has_sample_id = false;
 	PerSampleBindInfo sample_info;
 
-	// Sample_id: sample[0] pre-run for schema inference; moved to GlobalState at InitGlobal.
-	unique_ptr<QueryResult> sample0_result;
-
 	// Deferred execution state (kept alive for per-sample pipeline in Execute)
 	miint::MassQLQuery parsed;
 	string effective_source;
@@ -37,12 +34,6 @@ struct MassQLGlobalState : public PerSampleGlobalState {
 	// Non-sample_id: pre-run result transferred from MassQLData at InitGlobal.
 	// Single thread drains it from Execute; no synchronization needed.
 	unique_ptr<QueryResult> non_sample_result;
-
-	// Sample_id: sample[0] pre-run result (schema probe); claimed by the first Execute thread.
-	// Each per-thread Connection owns its own TEMP objects (__massql_base, __massql_per_sample,
-	// __massql_ms1), so parallel threads never collide on those names despite the shared names.
-	unique_ptr<QueryResult> sample0_result;
-	atomic<bool> sample0_claimed {false};
 };
 
 struct MassQLLocalState : public LocalTableFunctionState {
@@ -100,7 +91,7 @@ static unique_ptr<QueryResult> RunPipeline(Connection &conn, const miint::MassQL
 // scoped to `conn`. Since each thread has its own Connection, parallel calls are safe.
 static unique_ptr<QueryResult> RunSamplePipeline(Connection &conn, const miint::MassQLQuery &parsed,
                                                  const string &effective_source, const string &sample_id_col,
-                                                 const Value &sample_value) {
+                                                 const Value &sample_value, const LogicalType &sample_type) {
 	auto quoted_col = SQLIdentifier::ToString(sample_id_col);
 	auto quoted_source = SQLIdentifier::ToString(effective_source);
 
@@ -126,7 +117,7 @@ static unique_ptr<QueryResult> RunSamplePipeline(Connection &conn, const miint::
 		throw InvalidInputException(e.what());
 	}
 
-	auto sample_literal = sample_value.ToSQLString();
+	auto sample_literal = "CAST(" + sample_value.ToSQLString() + " AS " + sample_type.ToString() + ")";
 	auto wrapped_sql = "SELECT " + sample_literal + " AS " + quoted_col + ", __q.* FROM (" + exec_sql + ") __q";
 
 	auto result = conn.Query(wrapped_sql);
@@ -151,7 +142,7 @@ static unique_ptr<FunctionData> MassQLBind(ClientContext &context, TableFunction
 	auto source_str = input.inputs[1].GetValue<string>();
 	RejectCTERelationName(input, source_str);
 
-	// Read optional sample_id named parameter (validation deferred to DiscoverSamples)
+	// Read optional sample_id named parameter (validation deferred to BindSampleColumn)
 	string sample_id_col;
 	bool has_sample_id = false;
 	auto it = input.named_parameters.find("sample_id");
@@ -183,18 +174,18 @@ static unique_ptr<FunctionData> MassQLBind(ClientContext &context, TableFunction
 		Connection conn(db);
 
 		data->sample_info.sample_id_col = sample_id_col;
-		DiscoverSamples(conn, effective_source, sample_id_col, {}, "massql", data->sample_info);
+		BindSampleColumn(conn, effective_source, sample_id_col, {}, "massql", data->sample_info);
 
 		// Store state for deferred execution
 		data->has_sample_id = true;
 		data->parsed = parsed;
 		data->effective_source = effective_source;
 
-		// Run sample[0] to determine the output schema. The result is stored here and
-		// moved to GlobalState at InitGlobal so it is not re-run in Execute.
-		data->sample0_result =
-		    RunSamplePipeline(conn, parsed, effective_source, sample_id_col, data->sample_info.sample_values[0]);
-		ExtractSchema(*data->sample0_result, return_types, names);
+		// A NULL sample matches no rows, so this gives the output schema without reading data.
+		auto &sample_type = data->sample_info.sample_id_type;
+		auto schema_probe =
+		    RunSamplePipeline(conn, parsed, effective_source, sample_id_col, Value(sample_type), sample_type);
+		ExtractSchema(*schema_probe, return_types, names);
 	} else {
 		// ── non-sample_id path: existing behavior, conn is stack-local ──
 		Connection conn(db);
@@ -224,10 +215,8 @@ static unique_ptr<GlobalTableFunctionState> MassQLInitGlobal(ClientContext &cont
 	auto &data = input.bind_data->CastNoConst<MassQLData>();
 	auto gstate = make_uniq<MassQLGlobalState>();
 	if (data.has_sample_id) {
-		InitPerSampleGlobal(context, *gstate, data.sample_info.sample_values.size());
-		// Transfer sample[0]'s pre-run result; Execute threads start claiming from index 1.
-		gstate->sample0_result = std::move(data.sample0_result);
-		gstate->next_sample_idx = 1;
+		Connection conn(DatabaseInstance::GetDatabase(context));
+		InitPerSampleGlobal(context, conn, data.sample_info, *gstate);
 	} else {
 		// Transfer the pre-run result; single Execute thread drains it from global state.
 		gstate->non_sample_result = std::move(data.non_sample_result);
@@ -274,19 +263,14 @@ static void MassQLExecute(ClientContext &context, TableFunctionInput &input, Dat
 			}
 			lstate.result.reset();
 		}
-		// Claim sample[0]'s pre-run result before pulling new samples from the counter.
-		// exchange returns the old value: false means this thread is the claimant.
-		if (!gstate.sample0_claimed.exchange(true, std::memory_order_acq_rel)) {
-			lstate.result = std::move(gstate.sample0_result);
-			continue;
-		}
 		idx_t sample_idx;
-		if (!ClaimNextSample(gstate, data.sample_info.sample_values.size(), sample_idx)) {
+		if (!ClaimNextSample(gstate, sample_idx)) {
 			output.SetChildCardinality(0);
 			return;
 		}
-		lstate.result = RunSamplePipeline(*lstate.conn, data.parsed, data.effective_source,
-		                                  data.sample_info.sample_id_col, data.sample_info.sample_values[sample_idx]);
+		lstate.result =
+		    RunSamplePipeline(*lstate.conn, data.parsed, data.effective_source, data.sample_info.sample_id_col,
+		                      gstate.sample_values[sample_idx], data.sample_info.sample_id_type);
 	}
 }
 

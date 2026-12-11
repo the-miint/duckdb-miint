@@ -158,9 +158,9 @@ static unique_ptr<FunctionData> AlignMafftBind(ClientContext &context, TableFunc
 
 	if (data->has_sample_id) {
 		auto conn = MakeReadOnlyHelperConnection(context);
-		DiscoverSamples(conn, data->table_name, data->sample_info.sample_id_col,
-		                {"sequence_index", "read_id", "aligned_sequence", "original_length", "aligned_length"},
-		                "align_mafft", data->sample_info);
+		BindSampleColumn(conn, data->table_name, data->sample_info.sample_id_col,
+		                 {"sequence_index", "read_id", "aligned_sequence", "original_length", "aligned_length"},
+		                 "align_mafft", data->sample_info);
 		names.emplace_back(data->sample_info.sample_id_col);
 		return_types.push_back(data->sample_info.sample_id_type);
 	}
@@ -195,7 +195,8 @@ static unique_ptr<GlobalTableFunctionState> AlignMafftInitGlobal(ClientContext &
 		// would only queue them behind the same lock. Force serial to avoid
 		// the illusion of parallelism. (MAFFT itself still threads internally
 		// via gstate->mafft_threads.)
-		InitPerSampleGlobal(context, *gstate, data.sample_info.sample_values.size(), /*max_threads_hint=*/1);
+		auto conn = MakeReadOnlyHelperConnection(context);
+		InitPerSampleGlobal(context, conn, data.sample_info, *gstate, /*max_threads_hint=*/1);
 		return gstate;
 	}
 
@@ -275,11 +276,11 @@ static void AlignMafftExecute(ClientContext & /*context*/, TableFunctionInput &d
 			return;
 		}
 		idx_t sample_idx;
-		if (!ClaimNextSample(gstate, data.sample_info.sample_values.size(), sample_idx)) {
+		if (!ClaimNextSample(gstate, sample_idx)) {
 			output.SetChildCardinality(0);
 			return;
 		}
-		lstate.sample_value = data.sample_info.sample_values[sample_idx];
+		lstate.sample_value = gstate.sample_values[sample_idx];
 		auto sample_literal = lstate.sample_value.ToSQLString();
 		auto q_col = SQLIdentifier::ToString(data.sample_info.sample_id_col);
 		// Same CAST-as-VARCHAR equality as the other per-sample call sites; see the note

@@ -184,8 +184,8 @@ unique_ptr<FunctionData> SylphProfileTableFunction::Bind(ClientContext &context,
 
 	SetupBaseOutputSchema(data->output_types, data->output_names);
 
-	// Per-sample mode prepends a sample_id column to the output. DiscoverSamples
-	// validates the column, captures its type, and collects the distinct values.
+	// Per-sample mode prepends a sample_id column to the output. BindSampleColumn
+	// validates the column and captures its type; InitGlobal collects the samples.
 	if (data->has_sample_id) {
 		auto conn = MakeReadOnlyHelperConnection(context);
 		std::vector<std::string> reserved_lower;
@@ -193,8 +193,8 @@ unique_ptr<FunctionData> SylphProfileTableFunction::Bind(ClientContext &context,
 		for (auto &n : data->output_names) {
 			reserved_lower.push_back(StringUtil::Lower(n));
 		}
-		DiscoverSamples(conn, data->source_table, data->sample_info.sample_id_col, reserved_lower, "sylph_profile",
-		                data->sample_info);
+		BindSampleColumn(conn, data->source_table, data->sample_info.sample_id_col, reserved_lower, "sylph_profile",
+		                 data->sample_info);
 		// Prepend sample_id column to outputs.
 		vector<std::string> out_names = {"sample_id"};
 		vector<LogicalType> out_types = {data->sample_info.sample_id_type};
@@ -234,7 +234,8 @@ unique_ptr<GlobalTableFunctionState> SylphProfileTableFunction::InitGlobal(Clien
 		// process-wide g_run_mutex that serializes everything; sylph's
 		// profile path is mutex-free, so cross-sample parallelism is real
 		// throughput.
-		InitPerSampleGlobal(context, *gstate, data.sample_info.sample_values.size(), /*max_threads_hint=*/0);
+		auto conn = MakeReadOnlyHelperConnection(context);
+		InitPerSampleGlobal(context, conn, data.sample_info, *gstate, /*max_threads_hint=*/0);
 	} else {
 		// Single-sample mode: build the streaming reader and an empty sketch.
 		gstate->stream =
@@ -448,7 +449,6 @@ void SylphProfileTableFunction::Execute(ClientContext &context, TableFunctionInp
 
 	// ---- Per-sample path ----
 	auto &lstate = data_p.local_state->Cast<LocalState>();
-	const idx_t num_samples = data.sample_info.sample_values.size();
 
 	// Loop: drain current sample's buffered batch, then claim the next sample.
 	// A sample that produces zero passing genomes (every genome fell below the
@@ -464,11 +464,11 @@ void SylphProfileTableFunction::Execute(ClientContext &context, TableFunctionInp
 		}
 
 		idx_t sample_idx = 0;
-		if (!ClaimNextSample(gstate, num_samples, sample_idx)) {
+		if (!ClaimNextSample(gstate, sample_idx)) {
 			output.SetChildCardinality(0);
 			return;
 		}
-		lstate.sample_value = data.sample_info.sample_values[sample_idx];
+		lstate.sample_value = gstate.sample_values[sample_idx];
 
 		// Per-sample TEMP VIEW filtered to this sample. CAST-as-VARCHAR equality
 		// matches uchime_ref's per-sample path. The view name is fixed because

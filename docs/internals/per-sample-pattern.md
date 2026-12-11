@@ -2,7 +2,7 @@
 
 A family of miint table functions accept a `sample_id` named parameter that partitions an input relation by a column and runs the function's pipeline once per distinct sample value. The output gains a prepended sample column whose type matches the source column.
 
-Functions currently using the pattern: `massql`, `woltka_ogu`, `deblur`, `align_mafft`, `detect_chimera_uchime_denovo`, `detect_chimera_uchime`.
+Functions currently using the pattern: `massql`, `woltka_ogu`, `deblur`, `align_mafft`, `align_abpoa`, `consensus_abpoa`, `sylph_profile`, `detect_chimera_uchime_denovo`, `detect_chimera_uchime`.
 
 ## The macro exception
 
@@ -18,30 +18,36 @@ If you need per-sample behavior on a new *macro*, follow that sibling-macro shap
 
 ## The helper
 
-`src/include/per_sample_table_function.hpp` exposes a small, opinionated API. Callers use it for bind-time sample discovery and exec-time atomic claim; everything else — the non-sample branch, data loading, result buffering, chunk emission — stays in the caller.
+`src/include/per_sample_table_function.hpp` exposes a small, opinionated API. Callers use it to check the sample column at bind, to find the samples in `InitGlobal`, and to claim them atomically during execution; everything else — the non-sample branch, data loading, result buffering, chunk emission — stays in the caller.
 
 ```cpp
 struct PerSampleBindInfo {
     string sample_id_col;
     LogicalType sample_id_type;
-    vector<Value> sample_values;
+    string source_relation;
+    string fn_label;
 };
 
-void DiscoverSamples(Connection &conn, const string &source, const string &sample_id_col,
-                     const std::vector<std::string> &reserved_lowercase_output_names,
-                     const string &fn_label, PerSampleBindInfo &out);
+void BindSampleColumn(Connection &conn, const string &source, const string &sample_id_col,
+                      const std::vector<std::string> &reserved_lowercase_output_names,
+                      const string &fn_label, PerSampleBindInfo &out);
 
 struct PerSampleGlobalState : GlobalTableFunctionState {
+    vector<Value> sample_values;
     atomic<idx_t> next_sample_idx{0};
     idx_t max_threads = 1;
     idx_t MaxThreads() const override { return max_threads; }
 };
 
-void InitPerSampleGlobal(ClientContext &context, PerSampleGlobalState &gstate,
-                         idx_t num_samples, idx_t max_threads_hint = 0);
+void InitPerSampleGlobal(ClientContext &context, Connection &conn, const PerSampleBindInfo &info,
+                         PerSampleGlobalState &gstate, idx_t max_threads_hint = 0);
 
-bool ClaimNextSample(PerSampleGlobalState &gstate, idx_t num_samples, idx_t &out_idx);
+bool ClaimNextSample(PerSampleGlobalState &gstate, idx_t &out_idx);
 ```
+
+### Why the samples are found in `InitGlobal`
+
+`BindSampleColumn` reads no rows: a `LIMIT 0` probe proves the column exists and gives its type, which is all the output schema needs. The `SELECT DISTINCT` that finds the samples runs in `InitPerSampleGlobal`, once per execution. Found at bind, the list would be fixed at `PREPARE`, and every `EXECUTE` of that statement would silently ignore a sample inserted since ([Do the work in `InitGlobal` / `Execute`](architecture.md#no-work-in-bind)). The cost is that the NULL and no-samples errors are raised when the query runs, not when it is bound.
 
 ### Error strings
 
@@ -59,7 +65,7 @@ All helper-thrown errors are prefixed with `<fn_label>: `. The substrings that d
 
 Three steps.
 
-### 1. Named parameter + bind-time discovery
+### 1. Named parameter + bind-time column check
 
 ```cpp
 AddNamedParameter(tf, "sample_id", LogicalType::VARCHAR);  // miint_named_parameter.hpp
@@ -73,26 +79,26 @@ if (sample_it != input.named_parameters.end()) {
 }
 
 if (data->has_sample_id) {
-    auto &db = DatabaseInstance::GetDatabase(context);
-    Connection conn(db);
-    DiscoverSamples(conn, data->input_table, data->sample_info.sample_id_col,
-                    /*reserved=*/ {/* lowercase output column names */},
-                    "<fn_name>", data->sample_info);
+    auto conn = MakeReadOnlyHelperConnection(context);
+    BindSampleColumn(conn, data->input_table, data->sample_info.sample_id_col,
+                     /*reserved=*/ {/* lowercase output column names */},
+                     "<fn_name>", data->sample_info);
 
     names.emplace_back(data->sample_info.sample_id_col);
     return_types.push_back(data->sample_info.sample_id_type);
 }
 ```
 
-Store `PerSampleBindInfo sample_info` in the Data struct — not its three fields individually; that's the historical anti-pattern this helper was carved out of.
+Store `PerSampleBindInfo sample_info` in the Data struct — not its fields individually; that's the historical anti-pattern this helper was carved out of.
 
 ### 2. Global / local state
 
-Inherit the GlobalState from `PerSampleGlobalState`; initialize it at `InitGlobal`:
+Inherit the GlobalState from `PerSampleGlobalState`; initialize it at `InitGlobal`, which finds the samples, on the same kind of connection Bind used:
 
 ```cpp
 if (data.has_sample_id) {
-    InitPerSampleGlobal(context, *gstate, data.sample_info.sample_values.size(),
+    auto conn = MakeReadOnlyHelperConnection(context);
+    InitPerSampleGlobal(context, conn, data.sample_info, *gstate,
                         /*max_threads_hint=*/0 /* or 1 for non-re-entrant backends */);
 } else {
     gstate->max_threads = 1;
@@ -104,7 +110,7 @@ Provide a `LocalState` with a `unique_ptr<Connection> conn` (for the per-thread 
 
 ### 3. Per-sample Execute loop
 
-Template used by all six existing callers:
+Template the callers follow:
 
 ```cpp
 while (true) {
@@ -113,11 +119,11 @@ while (true) {
         return;
     }
     idx_t sample_idx;
-    if (!ClaimNextSample(gstate, data.sample_info.sample_values.size(), sample_idx)) {
+    if (!ClaimNextSample(gstate, sample_idx)) {
         output.SetChildCardinality(0);
         return;
     }
-    lstate.sample_value = data.sample_info.sample_values[sample_idx];
+    lstate.sample_value = gstate.sample_values[sample_idx];
     // Load this sample's rows and run the algorithm. Use the per-thread lstate.conn.
     lstate.results = RunAlgorithmForSample(*lstate.conn, data, lstate.sample_value);
     lstate.current_row = 0;
@@ -154,7 +160,7 @@ Current lists:
 - `align_mafft`: `{sequence_index, read_id, aligned_sequence, original_length, aligned_length}`
 - `uchime_denovo` and `uchime_ref`: `GetUchimeOutputNames()` (the 18 uchimeout columns).
 - `woltka_ogu`: `{feature_id, value}`
-- `massql`: `{}` (no fixed output schema — the schema is inferred from sample[0]).
+- `massql`: `{}` (no fixed output schema — Bind infers it by running the pipeline for a NULL sample, which matches no rows).
 
 Input-column collisions (e.g. `sample_id := 'sequence1'`) are intentionally *not* rejected. The user picks their own foot, but there's no ambiguity in the output.
 
@@ -170,5 +176,6 @@ Each new per-sample function gets a `test/sql/<fn>_sample_id.test` covering:
 7. Integer-typed sample_id round-trips
 8. Single-sample equivalence vs. the non-sample path
 9. `PRAGMA threads=4` parallelism cycle — exercises the atomic claim
+10. A prepared statement: a sample inserted after `PREPARE` appears at `EXECUTE`, and a second `EXECUTE` still returns every sample
 
 `massql_sample_id.test` and `deblur_sample_id.test` are canonical references for layout.
