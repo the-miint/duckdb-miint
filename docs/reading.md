@@ -1189,7 +1189,9 @@ For `read_jplace_newick`, the output schema is consistent with `read_newick`:
 
 `read_jplace_newick` specific items:
 
-- Reads the `"tree"` field from each jplace JSON file and parses it as Newick
+- Reads the top-level `"tree"` member of each jplace file and parses it as Newick. A `"tree"` inside another value, such as `metadata` or a placement name, is not the tree. The string is decoded as JSON, `\uXXXX` escapes included
+- A file is read by the rules `read_jplace` reads it by: `NaN`, `Inf` and `Infinity` in any letter case, optionally negative, and a trailing comma are accepted, and a file that is not valid JSON is an error. So is a file with two top-level `"tree"` members
+- Holds the whole file in memory while it finds the tree: peak resident memory can reach two to three times the file size
 - Schema is UNION ALL-compatible with `read_newick`
 
 General items:

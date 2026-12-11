@@ -23,6 +23,123 @@ SELECT * FROM read_jplace_newick('__TEST_DIR__/unclosed.jplace');
 <REGEX>:IO Error: Error parsing tree from jplace file '.*unclosed\.jplace': Unmatched opening parenthesis in Newick string.*
 
 # =============================================================================
+# The tree is the top-level "tree" member, read as JSON
+# jplace leaves metadata free-form and placement names are any string, so "tree"
+# can appear elsewhere in a valid file; only the top-level member is the tree.
+# =============================================================================
+
+# metadata holds a "tree" of its own, written first
+query T
+SELECT name FROM read_jplace_newick('data/jplace/tree_in_metadata.jplace') WHERE is_tip ORDER BY name;
+----
+a
+b
+
+# a placement is named "tree", written before the tree
+query T
+SELECT name FROM read_jplace_newick('data/jplace/tree_as_name.jplace') WHERE is_tip ORDER BY name;
+----
+a
+b
+
+# Escapes decode as JSON defines them: Python's json.dump writes every non-ASCII
+# character as \uXXXX (a surrogate pair above U+FFFF), and a writer may escape '/'.
+query T
+SELECT name FROM read_jplace_newick('data/jplace/escaped_names.jplace') WHERE is_tip ORDER BY name;
+----
+c/d🧬
+Ésp
+
+# The file is read by read_json's rules, so a file read_jplace reads gives its tree here:
+# NaN and -Infinity likelihoods and trailing commas, which read_json accepts
+query I
+SELECT count(*) FROM read_jplace('data/jplace/nonfinite_trailing_commas.jplace');
+----
+1
+
+query T
+SELECT name FROM read_jplace_newick('data/jplace/nonfinite_trailing_commas.jplace') WHERE is_tip ORDER BY name;
+----
+a
+b
+
+# Only the spellings read_json accepts: '+inf' is not one
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/plus_inf.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*plus_inf\.jplace': malformed JSON at byte \d+: .*
+
+# The tree member must hold a non-empty string
+statement ok
+COPY (SELECT 1 AS tree) TO '__TEST_DIR__/tree_number.jplace' (FORMAT JSON);
+
+statement error
+SELECT * FROM read_jplace_newick('__TEST_DIR__/tree_number.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*tree_number\.jplace': 'tree' field value is not a string.*
+
+statement ok
+COPY (SELECT '' AS tree) TO '__TEST_DIR__/tree_empty.jplace' (FORMAT JSON);
+
+statement error
+SELECT * FROM read_jplace_newick('__TEST_DIR__/tree_empty.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*tree_empty\.jplace': 'tree' field is empty.*
+
+statement ok
+COPY (SELECT 3 AS version) TO '__TEST_DIR__/no_tree.jplace' (FORMAT JSON);
+
+statement error
+SELECT * FROM read_jplace_newick('__TEST_DIR__/no_tree.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*no_tree\.jplace' does not contain a 'tree' field.*
+
+# A UTF-8 byte-order mark before the object is read past, as read_json reads past it
+query T
+SELECT name FROM read_jplace_newick('data/jplace/bom.jplace') WHERE is_tip ORDER BY name;
+----
+a
+b
+
+# A string that is not UTF-8 is malformed JSON, in the tree or anywhere else
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/invalid_utf8.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*invalid_utf8\.jplace': malformed JSON at byte \d+: invalid UTF-8 in a string.*
+
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/invalid_utf8_elsewhere.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*invalid_utf8_elsewhere\.jplace': malformed JSON at byte \d+: invalid UTF-8 in a string.*
+
+# Two top-level trees: neither is the file's tree
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/duplicate_tree.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*duplicate_tree\.jplace': duplicate 'tree' field.*
+
+# A file that is not valid JSON is refused, even where the tree came before the fault
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/truncated.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*truncated\.jplace': malformed JSON at byte \d+: .*
+
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/trailing_text.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*trailing_text\.jplace': malformed JSON at byte \d+: .*
+
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/bad_escape.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*bad_escape\.jplace': malformed JSON at byte \d+: .*escape.*
+
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/lone_surrogate.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*lone_surrogate\.jplace': malformed JSON at byte \d+: .*surrogate.*
+
+# =============================================================================
 # Basic parsing: test.jplace
 # Tree: ((A:0.1,B:0.2):0.3{0},(C:0.4,D:0.5):0.6{1}):0.0{2};
 # 7 nodes: 4 tips (A,B,C,D) + 3 internal
