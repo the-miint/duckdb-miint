@@ -46,6 +46,10 @@ void SkbArrowAvailableExecute(DataChunk &args, ExpressionState &state, Vector &r
 
 } // namespace
 
+std::string SkbArrowProtocol() {
+	return "protocol " + std::to_string(sk::kProtocolVersion);
+}
+
 void RegisterSkbArrowInstallFunctions(ExtensionLoader &loader) {
 	loader.RegisterFunction(InstallFunctionSet("install_skb_arrow", InstallSkbArrowExecute));
 	// Volatile: a false answer folded into a plan would outlive the install.

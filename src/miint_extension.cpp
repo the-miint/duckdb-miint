@@ -303,6 +303,12 @@ static unique_ptr<FunctionData> MiintVersionsBind(ClientContext &context, TableF
 	data->versions.emplace_back("unifrac", UNIFRAC_GIT_VERSION);
 	data->versions.emplace_back("scikit-bio-binaries", SKBB_GIT_VERSION);
 #endif
+#ifdef MIINT_HAS_GPL_BOUNDARY
+	// The process hosts are installed at run time, so these rows report the protocol this build speaks to each, not
+	// a release; asking the hosts would spawn them. install_gpl_boundary() and install_skb_arrow() report releases.
+	data->versions.emplace_back("gpl-boundary", GplBoundaryProtocol());
+	data->versions.emplace_back("skb-arrow", SkbArrowProtocol());
+#endif
 	return data;
 }
 

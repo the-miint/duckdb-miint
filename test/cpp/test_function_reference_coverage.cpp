@@ -7,7 +7,10 @@
 //   it off;
 // - each documented function carries its description and its group on every catalog entry;
 // - duckdb_functions() lists no COPY format. The COPY fragments are compiled apart from the functions, with no
-//   FunctionDescription, because nothing would show one; a DuckDB that starts listing COPY formats must be noticed.
+//   FunctionDescription, because nothing would show one; a DuckDB that starts listing COPY formats must be noticed;
+// - in reverse, each documented name is registered, unless its fragment requires a library the build lacks
+//   (<!-- manual:requires ... -->). The scans above start from the catalog, so they cannot see a fragment whose name
+//   is never registered.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -20,6 +23,7 @@
 #include "duckdb/main/database.hpp"
 #include "function_reference.hpp"
 
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -182,4 +186,88 @@ TEST_CASE("duckdb_functions() lists no COPY format", "[reference]") {
 	INFO("duckdb_functions() now lists these COPY formats; their fragments could carry a FunctionDescription:"
 	     << Lines(listed));
 	CHECK(listed.empty());
+}
+
+TEST_CASE("The reverse check reports a documented name that is not registered", "[reference]") {
+	// A registration dropped or renamed leaves its fragment documenting a name no build has.
+	std::vector<miint::reference::DocumentedName> documented {{"dropped", {}}, {"kept", {}}};
+	CHECK(miint::reference::MissingDocumented(documented, {"kept"}, {"hmmer"}) == std::set<std::string> {"dropped"});
+}
+
+TEST_CASE("The reverse check excuses a missing name only when a library it requires is absent", "[reference]") {
+	// A name behind an #ifdef MIINT_HAS_* is registered by every build that has its libraries, so in such a build it
+	// is as missing as any other name. Any one absent library is enough to excuse it: the registration needs them
+	// all.
+	std::vector<miint::reference::DocumentedName> documented {
+	    {"needs_absent", {"vsearch"}},
+	    {"needs_present", {"hmmer"}},
+	    {"needs_one_absent", {"hmmer", "vsearch"}},
+	};
+	CHECK(miint::reference::MissingDocumented(documented, {}, {"hmmer"}) == std::set<std::string> {"needs_present"});
+}
+
+TEST_CASE("The reverse check passes a registered name, optional or not", "[reference]") {
+	std::vector<miint::reference::DocumentedName> documented {{"plain", {}}, {"optional", {"hmmer"}}, {"dropped", {}}};
+	CHECK(miint::reference::MissingDocumented(documented, {"plain", "optional"}, {"hmmer"}) ==
+	      std::set<std::string> {"dropped"});
+}
+
+TEST_CASE("The reverse check reports a registered name whose required library is absent", "[reference]") {
+	// A library misspelled in manual:requires, Vsearch for vsearch, is absent from every build, so it would excuse the
+	// name everywhere, even in a build that has vsearch and dropped the registration. A build that registers the name
+	// has every library the name needs, so there the misspelling shows.
+	std::vector<miint::reference::DocumentedName> documented {
+	    {"misspelled", {"Vsearch"}},
+	    {"spelled", {"vsearch"}},
+	    {"plain", {}},
+	    {"misspelled_and_missing", {"Vsearch"}},
+	};
+	CHECK(miint::reference::RegisteredWithAbsentLibrary(documented, {"misspelled", "spelled", "plain"}, {"vsearch"}) ==
+	      std::set<std::string> {"misspelled"});
+}
+
+TEST_CASE("Every documented name is registered, unless a library it requires is absent from the build", "[reference]") {
+	Fixture fixture;
+	std::set<std::string> registered;
+	for (auto &entry : fixture.registered) {
+		registered.insert(entry.name);
+	}
+	auto result = fixture.con.Query("SELECT library FROM miint_versions()");
+	REQUIRE_FALSE(result->HasError());
+	std::set<std::string> libraries;
+	while (auto chunk = result->Fetch()) {
+		for (idx_t row = 0; row < chunk->size(); row++) {
+			libraries.insert(chunk->GetValue(0, row).ToString());
+		}
+	}
+	auto documented = miint::reference::DocumentedNames();
+
+	// Without these, an empty list on any side would pass the check below. read_fastx is a documented function and
+	// fasta a documented COPY format.
+	REQUIRE(libraries.count("htslib") == 1);
+	std::map<std::string, std::vector<std::string>> requires_by_name;
+	for (auto &name : documented) {
+		requires_by_name[name.name] = name.libraries;
+	}
+	for (auto name : {"read_fastx", "fasta"}) {
+		INFO(name << " is documented but missing from DocumentedNames(), which must hold every documented function "
+		             "and COPY format");
+		CHECK(requires_by_name.count(name) == 1);
+	}
+	// And the names carry their libraries, for a function and for a COPY format. Without them, a build lacking
+	// vsearch or HDF5 would fail the check below on a name it cannot register.
+	CHECK(requires_by_name["mask_dust"] == std::vector<std::string> {"vsearch"});
+	CHECK(requires_by_name["biom"] == std::vector<std::string> {"HDF5"});
+
+	auto missing = miint::reference::MissingDocumented(documented, registered, libraries);
+	INFO("These documented names are not registered, though this build has every library their fragments require "
+	     "(<!-- manual:requires ... -->): register each, or correct its fragment:"
+	     << Lines(missing));
+	CHECK(missing.empty());
+
+	auto misdeclared = miint::reference::RegisteredWithAbsentLibrary(documented, registered, libraries);
+	INFO("These documented names are registered, though their fragments require a library miint_versions() does not "
+	     "list: correct the library's spelling in the fragment's manual:requires, or remove it:"
+	     << Lines(misdeclared));
+	CHECK(misdeclared.empty());
 }

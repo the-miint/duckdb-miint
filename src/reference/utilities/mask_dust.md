@@ -1,3 +1,4 @@
+<!-- manual:requires vsearch -->
 ## Low-complexity masking
 
 `mask_dust(sequence, [hardmask=false])`

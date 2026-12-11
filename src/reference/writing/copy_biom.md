@@ -1,5 +1,6 @@
 <!-- manual:kind copy -->
 <!-- manual:names biom -->
+<!-- manual:requires HDF5 -->
 ### BIOM
 
 <!-- manual:summary -->

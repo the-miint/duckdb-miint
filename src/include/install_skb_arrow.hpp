@@ -14,4 +14,7 @@ namespace duckdb {
 ///   the handshake (`skb_arrow::Probe`).
 void RegisterSkbArrowInstallFunctions(ExtensionLoader &loader);
 
+/// The protocol this build speaks to skb-arrow, such as `protocol 1`: miint_versions()'s skb-arrow row.
+std::string SkbArrowProtocol();
+
 } // namespace duckdb

@@ -58,10 +58,28 @@ SELECT (SELECT COUNT(*) FROM miint_versions() WHERE library IN ('hmmer', 'easel'
 ----
 true
 
+# Likewise the gpl-boundary row, present only when align_bowtie2 is
+# (MIINT_ENABLE_GPL_BOUNDARY: not on WASM or Windows). The reference names it
+# in <!-- manual:requires --> for the functions that run a tool over
+# gpl-boundary, so their absence from such a build is excused.
+query I
+SELECT (SELECT COUNT(*) FROM miint_versions() WHERE library = 'gpl-boundary')
+     = (SELECT (COUNT(*) > 0)::INTEGER FROM duckdb_functions() WHERE function_name = 'align_bowtie2');
+----
+true
+
+# Likewise the skb-arrow row, present only when skb_mantel is. skb-arrow is its
+# own interface, though it shares gpl-boundary's transport and build switch.
+query I
+SELECT (SELECT COUNT(*) FROM miint_versions() WHERE library = 'skb-arrow')
+     = (SELECT (COUNT(*) > 0)::INTEGER FROM duckdb_functions() WHERE function_name = 'skb_mantel');
+----
+true
+
 # Every row matches either a core or optional library name
 query I
 SELECT COUNT(*) FROM miint_versions()
-WHERE library NOT IN ('miint', 'htslib', 'minimap2', 'kseq++', 'LBFGS++', 'WFA2-lib', 'HDF5', 'zlib', 'libdeflate', 'libcurl', 'rype', 'sc', 'vsearch', 'mafft', 'abpoa', 'sylph', 'st3', 'unifrac', 'scikit-bio-binaries', 'krepp', 'krepp-version', 'krepp-openmp', 'sortmerna', 'parasail', 'hmmer', 'easel');
+WHERE library NOT IN ('miint', 'htslib', 'minimap2', 'kseq++', 'LBFGS++', 'WFA2-lib', 'HDF5', 'zlib', 'libdeflate', 'libcurl', 'rype', 'sc', 'vsearch', 'mafft', 'abpoa', 'sylph', 'st3', 'unifrac', 'scikit-bio-binaries', 'krepp', 'krepp-version', 'krepp-openmp', 'sortmerna', 'parasail', 'hmmer', 'easel', 'gpl-boundary', 'skb-arrow');
 ----
 0
 

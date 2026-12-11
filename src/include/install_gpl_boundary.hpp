@@ -23,4 +23,7 @@ public:
 	static void Register(ExtensionLoader &loader);
 };
 
+/// The protocol this build speaks to gpl-boundary, such as `protocol 3`: miint_versions()'s gpl-boundary row.
+std::string GplBoundaryProtocol();
+
 } // namespace duckdb
