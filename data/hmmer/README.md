@@ -47,6 +47,9 @@ source byte for byte.
 | `hmmsearch_oracle.tsv.gz` | written by `make_hmmsearch_expected.sh` | The oracle's rows for the tutorial's searches (globins4 against `globins45.fa`; fn3 and Pkinase against `7LESS_DROME.fa`), by default and once per `hmmsearch` option a search parameter stands for, Pkinase against `globins45.fa` with the filter options, and MADE1 against `MADE1_seeds.fa` by default. Each row is a domain of a reported sequence, after the run's pair, name and options |
 | `hmmsearch_domtblout.tsv.gz`, `hmmsearch_tblout.tsv.gz` | written by `make_hmmsearch_expected.sh` | The fork's `hmmsearch --domtblout` and `--tblout` for each tutorial pair, for MADE1 against `MADE1_seeds.fa`, and for globins4 against `residues.fa`, by default, without their comment lines (which name paths and the date). Each line is as `hmmsearch` writes it, after its pair (`globins4-globins45`, as in `hmmsearch_oracle.tsv.gz`) |
 
+Write the search's expected values on x86-64, with HMMER built without fused multiply-adds (the default there):
+`docs/internals/embedded-tools.md`, HMMER, "The expected values are x86-64 values", says why.
+
 `ecori.hmm2` was extracted with
 
 ```sh

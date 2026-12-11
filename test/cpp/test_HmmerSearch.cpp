@@ -10,10 +10,13 @@
 // read by ParseProfile and built by BuildModel, and on the same sequences, and is
 // thresholded once every sequence is searched, as hmmsearch finishes a search.
 //
-// Reals are compared within 4 units in the last place of a FLOAT, at a magnitude of
-// at least 1: HMMER computes its scores in float, and a platform's libm can round a
-// last bit differently from the Linux build the expected rows come from. P-values
+// The expected rows are x86-64 values. There a real must be within 4 units in the
+// last place of a FLOAT, at a magnitude of at least 1. On arm64, where the compiler
+// fuses multiply-adds and HMMER's own results differ from x86-64's, a score, a bias
+// or a log P-value must be within 0.05, and a mean posterior within 1e-5. P-values
 // and E-values are compared on the log scale HMMER computes them on.
+// docs/internals/embedded-tools.md (HMMER, "The expected values are x86-64 values")
+// says why, with the differences measured.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -235,8 +238,23 @@ int64_t Integer(const OracleRow &row, const char *field) {
 	return std::stoll(row.at(field));
 }
 
+// Whether this is arm64, where the compiler fuses multiply-adds in HMMER's code.
+#if defined(__aarch64__) || defined(__arm64__)
+constexpr bool kArm64 = true;
+#else
+constexpr bool kArm64 = false;
+#endif
+
+bool NearWithin(double actual, double expected, double arm64_tolerance) {
+	return std::fabs(actual - expected) <= (kArm64 ? arm64_tolerance : 5e-7 * std::max(std::fabs(expected), 1.0));
+}
+// A score or a bias, in bits, or the natural log of a P-value or an E-value.
 bool Near(double actual, double expected) {
-	return std::fabs(actual - expected) <= 5e-7 * std::max(std::fabs(expected), 1.0);
+	return NearWithin(actual, expected, 0.05);
+}
+// A mean posterior probability.
+bool NearPosterior(double actual, double expected) {
+	return NearWithin(actual, expected, 1e-5);
 }
 bool NearLog(double actual, double expected) {
 	if (expected == 0) {
@@ -276,7 +294,7 @@ std::string Difference(const DomainHit &hit, const OracleRow &expected) {
 	    !(d = real("domain_log_pvalue", hit.domain_log_pvalue, Near)).empty() ||
 	    !(d = real("domain_pvalue", hit.domain_pvalue, NearLog)).empty() ||
 	    !(d = real("domain_i_evalue", hit.domain_i_evalue, NearLog)).empty() ||
-	    !(d = real("domain_mean_posterior", hit.domain_mean_posterior, Near)).empty() ||
+	    !(d = real("domain_mean_posterior", hit.domain_mean_posterior, NearPosterior)).empty() ||
 	    !(d = integer("hmm_start", hit.hmm_start)).empty() || !(d = integer("hmm_stop", hit.hmm_stop)).empty() ||
 	    !(d = integer("position", hit.position)).empty() ||
 	    !(d = integer("stop_position", hit.stop_position)).empty() ||

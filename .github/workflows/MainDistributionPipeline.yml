@@ -57,9 +57,13 @@ jobs:
       # so this one line covers both.
       # HMMER_AVAILABLE, which run_tests.sh detects, is set here instead: every lane
       # that runs tests builds HMMER (it is off only on Windows, excluded below, and
-      # the wasm job has no test target). Without it the read_hmm tests skip, also
-      # on osx_arm64, the one lane that tests HMMER's NEON code (linux_arm64 runs
-      # no tests).
+      # the wasm job has no test target). Without it the HMMER tests skip.
+      # linux_arm64 and osx_arm64 run the SQL tests on HMMER's NEON code (osx_arm64
+      # only once every linux lane has passed; the C++ tests run only on x86-64, in
+      # run_tests.sh), but they build only on a push to a branch or tag listed under
+      # `on: push`, or on workflow_dispatch; never on a pull request or a push to a
+      # feature branch. Run the workflow by hand on a branch that changes HMMER or
+      # its tests.
       test_config: '{"test_env_variables": {"MIINT_SIMD": "baseline", "HMMER_AVAILABLE": "1"}}'
       # Restore caches everywhere, but only SAVE on push to a tracked branch
       # or tag. The reusable workflow keys each arch's ccache with a timestamp,
@@ -68,15 +72,12 @@ jobs:
       # the tracked branches. PRs now ride the base-branch cache read-only.
       save_cache: ${{ github.event_name != 'pull_request' }}
       # Always exclude: windows MSVC (broken), windows_amd64_rtools (broken),
-      # osx_amd64 (Intel mac, sunsetting), wasm_mvp + wasm_threads (we only
-      # ship wasm_eh).
-      # On pull_request also exclude windows_amd64_mingw and wasm_eh — Windows
-      # and WASM build/verify only on push to a tracked branch or tag so
-      # release candidates still cover them, while PRs only pay for Linux + macOS.
-      # WASM (wasm_eh) is an expensive build, so it runs ONLY on tag pushes —
-      # excluded on branch pushes and PRs. Windows (all variants) + osx_amd64 +
-      # wasm_mvp/wasm_threads stay excluded everywhere (broken / not shipped).
-      # Tag builds drop wasm_eh from the exclude list so release artifacts carry it.
+      # windows_amd64_mingw (not shipped), osx_amd64 (Intel mac, sunsetting), wasm_mvp +
+      # wasm_threads (we only ship wasm_eh).
+      # WASM (wasm_eh) is an expensive build, so it runs ONLY on tag pushes:
+      # excluded on branch pushes, and tag builds drop it from the exclude list
+      # so release artifacts carry it. A pull request builds linux_amd64 alone
+      # (reduced CI mode; see `on:` above), whatever this list says.
       exclude_archs: ${{ startsWith(github.ref, 'refs/tags/') && 'windows_amd64_rtools;windows_amd64;windows_amd64_mingw;osx_amd64;wasm_mvp;wasm_threads' || 'windows_amd64_rtools;windows_amd64;windows_amd64_mingw;osx_amd64;wasm_eh;wasm_mvp;wasm_threads' }}
 
   cmake-format:
