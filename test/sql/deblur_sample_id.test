@@ -272,3 +272,26 @@ PREPARE prep_deblur_no_column AS
   SELECT * FROM deblur('prep_deblur_empty', sample_id := 'no_such_column');
 ----
 sample_id column 'no_such_column' not found
+
+# A prepared statement keeps the sample column type it was bound with. If the
+# source's sample column changes type before EXECUTE, the statement is refused,
+# rather than emitting values of the new type under the old one.
+statement ok
+CREATE TABLE prep_deblur_retyped AS SELECT '1' AS sample, * FROM deblur_base;
+
+statement ok
+PREPARE prep_deblur_retyped_run AS
+  SELECT sample, COUNT(*) FROM deblur('prep_deblur_retyped', sample_id := 'sample') GROUP BY sample;
+
+query TI
+EXECUTE prep_deblur_retyped_run;
+----
+1	1
+
+statement ok
+CREATE OR REPLACE TABLE prep_deblur_retyped AS SELECT 1::BIGINT AS sample, * FROM deblur_base;
+
+statement error
+EXECUTE prep_deblur_retyped_run;
+----
+is BIGINT now but was VARCHAR when the statement was bound
