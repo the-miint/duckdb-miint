@@ -714,8 +714,8 @@ GROUP BY read_id, hmm_name;
 # Two fields of a table as hmmsearch prints them, the same: a real printed with <format> ('%.1f',
 # '%.2f' or '%.2g') within one unit of the last digit hmmsearch printed (<theirs>), any other field
 # the same text. A NULL is the same only as a NULL.
-# hmmsearch's own printed values differ by that between platforms: one MADE1 domain's i-Evalue
-# prints 3.6e-13 on x86-64 and 3.5e-13 on arm64.
+# hmmsearch's own printed values differ by that between platforms (docs/internals/embedded-tools.md,
+# HMMER, "The expected values are x86-64 values").
 statement ok
 CREATE MACRO printed_near(ours, theirs, format) AS ours IS NOT DISTINCT FROM theirs OR coalesce(CASE format
     WHEN '%.1f' THEN abs(TRY_CAST(ours AS DOUBLE) - TRY_CAST(theirs AS DOUBLE)) <= 0.1 + 1e-9

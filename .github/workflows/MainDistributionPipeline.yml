@@ -72,7 +72,7 @@ jobs:
       # the tracked branches. PRs now ride the base-branch cache read-only.
       save_cache: ${{ github.event_name != 'pull_request' }}
       # Always exclude: windows MSVC (broken), windows_amd64_rtools (broken),
-      # windows_amd64_mingw, osx_amd64 (Intel mac, sunsetting), wasm_mvp +
+      # windows_amd64_mingw (not shipped), osx_amd64 (Intel mac, sunsetting), wasm_mvp +
       # wasm_threads (we only ship wasm_eh).
       # WASM (wasm_eh) is an expensive build, so it runs ONLY on tag pushes:
       # excluded on branch pushes, and tag builds drop it from the exclude list

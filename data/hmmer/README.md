@@ -48,9 +48,7 @@ source byte for byte.
 | `hmmsearch_domtblout.tsv.gz`, `hmmsearch_tblout.tsv.gz` | written by `make_hmmsearch_expected.sh` | The fork's `hmmsearch --domtblout` and `--tblout` for each tutorial pair, for MADE1 against `MADE1_seeds.fa`, and for globins4 against `residues.fa`, by default, without their comment lines (which name paths and the date). Each line is as `hmmsearch` writes it, after its pair (`globins4-globins45`, as in `hmmsearch_oracle.tsv.gz`) |
 
 Write the search's expected values on x86-64, with HMMER built without fused multiply-adds (the default there):
-the tests hold the search to them within 4 units in the last place of a FLOAT, and allow only arm64 the wider
-differences its fused multiply-adds make (`docs/internals/embedded-tools.md`, HMMER, "The expected values are
-x86-64 values").
+`docs/internals/embedded-tools.md`, HMMER, "The expected values are x86-64 values", says why.
 
 `ecori.hmm2` was extracted with
 
