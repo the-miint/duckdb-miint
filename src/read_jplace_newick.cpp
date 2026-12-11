@@ -5,50 +5,9 @@
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 
-#include <cctype>
 #include "miint_named_parameter.hpp"
 
 namespace duckdb {
-
-// Convert jplace square-bracket edge numbers [n] to curly-brace syntax {n}
-// that the Newick parser understands. The Newick parser treats [...] as comments
-// and skips them, but jplace files use [integer] for edge numbering.
-// Only converts brackets whose content is a non-negative integer (digits only).
-// Non-integer bracket content (e.g., [some comment]) is left as-is for the
-// Newick parser to handle as a standard comment.
-// Note: jplace edge numbers are non-negative per spec (Matsen et al. 2012).
-static std::string ConvertBracketEdgeIds(const std::string &newick) {
-	std::string result;
-	result.reserve(newick.size());
-
-	size_t i = 0;
-	while (i < newick.size()) {
-		if (newick[i] == '[') {
-			// Check if content is a non-negative integer
-			size_t start = i + 1;
-			size_t j = start;
-			while (j < newick.size() && std::isdigit(static_cast<unsigned char>(newick[j]))) {
-				++j;
-			}
-			if (j > start && j < newick.size() && newick[j] == ']') {
-				// It's [digits] — convert to {digits}
-				result += '{';
-				result.append(newick, start, j - start);
-				result += '}';
-				i = j + 1;
-			} else {
-				// Not a pure integer — keep as-is (actual comment)
-				result += newick[i];
-				++i;
-			}
-		} else {
-			result += newick[i];
-			++i;
-		}
-	}
-
-	return result;
-}
 
 // Extract the "tree" string value from jplace JSON content.
 // The jplace format (Matsen et al., 2012) has a top-level "tree" key whose value
@@ -97,10 +56,7 @@ std::string ReadJplaceNewickTableFunction::ExtractTreeFromJplaceContent(const st
 		throw IOException("Jplace file '%s': 'tree' field is empty", path);
 	}
 
-	// Convert [integer] edge IDs to {integer} syntax.
-	// Many jplace tools (pplacer, SEPP, gappa) use square brackets for edge numbering,
-	// but the Newick parser treats [...] as comments. Only pure integers are converted.
-	return ConvertBracketEdgeIds(result);
+	return result;
 }
 
 ReadJplaceNewickTableFunction::Data::Data(const std::vector<std::string> &paths, bool include_fp)
@@ -201,7 +157,9 @@ void ReadJplaceNewickTableFunction::Execute(ClientContext &context, TableFunctio
 		std::string newick_str = ExtractTreeFromJplaceContent(content, path);
 		miint::NewickTree tree;
 		try {
-			tree = miint::NewickTree::parse(newick_str);
+			// Some jplace files number edges [N] rather than {N}. Strict: an [N] where no edge
+			// number can go fails, since a placement could not join to the edge it numbers.
+			tree = miint::NewickTree::parse(newick_str, miint::NewickTree::BracketEdgeIds::Strict);
 		} catch (const std::exception &e) {
 			throw IOException("Error parsing tree from jplace file '%s': %s", path, ErrorData(e).RawMessage());
 		}

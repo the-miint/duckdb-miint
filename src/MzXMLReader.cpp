@@ -63,7 +63,8 @@ struct MzXMLScanState {
 	int32_t ms1_scan_index = 0;
 	bool ms1_scan_index_valid = false;
 
-	// Index into completed_spectra when this scan opened (for parent backfill)
+	// The scans completed when this scan opened, handed out or still queued: the place of its first nested scan among
+	// all the file's scans, for the backfill when it closes
 	size_t children_start = 0;
 };
 
@@ -120,6 +121,8 @@ struct MzXMLReader::Impl {
 	std::vector<MzXMLContext> context_stack;
 	std::vector<MzXMLScanState> scan_stack;
 	std::deque<MzXMLScanState> completed_spectra;
+	// Scans read_spectra has handed out: completed_spectra[i] is the file's scan handed_out + i
+	size_t handed_out = 0;
 
 	int32_t next_spectrum_index = 0;
 	int32_t last_ms1_index = -1;
@@ -189,14 +192,28 @@ struct MzXMLReader::Impl {
 		}
 	}
 
-	void parse_until(size_t spectra_needed) {
+	// Queued scans read_spectra may hand out: those before the nested scans of the outermost open MS1 scan, which get
+	// its spectrum_index only when it closes. An open MS1 scan's children_start is at least handed_out, and the result
+	// at most the queue's size, because read_spectra hands out no more than this returns.
+	size_t releasable() const {
+		for (const auto &open : scan_stack) {
+			if (open.ms_level == 1) {
+				return open.children_start - handed_out;
+			}
+		}
+		return completed_spectra.size();
+	}
+
+	// Parse until enough() holds or the file ends
+	template <class Enough>
+	void parse_until(Enough enough) {
 		if (parse_done) {
 			return;
 		}
 
-		char buffer[65536];
+		char buffer[XML_PARSE_STEP_BYTES];
 		while (true) {
-			if (completed_spectra.size() >= spectra_needed) {
+			if (enough()) {
 				return;
 			}
 
@@ -218,7 +235,7 @@ struct MzXMLReader::Impl {
 				return;
 			}
 
-			if (completed_spectra.size() >= spectra_needed) {
+			if (enough()) {
 				return;
 			}
 		}
@@ -300,7 +317,7 @@ struct MzXMLReader::Impl {
 			context_stack.push_back(MzXMLContext::SCAN);
 
 			MzXMLScanState scan;
-			scan.children_start = completed_spectra.size();
+			scan.children_start = handed_out + completed_spectra.size();
 
 			safe_stoi(get_attr(attrs, "num"), scan.scan_num);
 			safe_stoi(get_attr(attrs, "msLevel"), scan.ms_level);
@@ -414,8 +431,8 @@ struct MzXMLReader::Impl {
 		scan_num_to_index[scan.scan_num] = scan.spectrum_index;
 
 		if (scan.ms_level == 1) {
-			// Backfill: nested children emitted while this scan was open
-			for (size_t i = scan.children_start; i < completed_spectra.size(); i++) {
+			// Backfill: nested children emitted while this scan was open, all still queued (releasable())
+			for (size_t i = scan.children_start - handed_out; i < completed_spectra.size(); i++) {
 				auto &child = completed_spectra[i];
 				if (child.ms_level > 1 && !child.ms1_scan_index_valid) {
 					child.ms1_scan_index = scan.spectrum_index;
@@ -594,17 +611,29 @@ static void drain_scan_to_batch(MzMLSpectrumBatch &batch, MzXMLScanState &&scan)
 	batch.ms1_scan_index_valid.push_back(scan.ms1_scan_index_valid);
 }
 
-MzMLSpectrumBatch MzXMLReader::read_spectra(size_t n) {
+MzMLSpectrumBatch MzXMLReader::read_spectra(size_t n, uint64_t max_bytes) {
 	MzMLSpectrumBatch batch;
 	if (n == 0) {
 		return batch;
 	}
 
-	if (impl_->completed_spectra.size() < n && !impl_->parse_done) {
-		impl_->parse_until(n);
+	// The scans the batch takes, of those it may (releasable()), parsing more until no later one could join it or the
+	// file ends
+	const auto &queue = impl_->completed_spectra;
+	bool complete = false;
+	auto scans_for_batch = [&] {
+		return RecordsForBatch(
+		    queue, impl_->releasable(), n, max_bytes,
+		    [](const MzXMLScanState &scan) { return ArrayBytes(scan.mz_array, scan.intensity_array); }, complete);
+	};
+	size_t count = scans_for_batch();
+	if (!complete && !impl_->parse_done) {
+		impl_->parse_until([&] {
+			scans_for_batch();
+			return complete;
+		});
+		count = scans_for_batch();
 	}
-
-	size_t count = std::min(n, impl_->completed_spectra.size());
 
 	batch.spectrum_index.reserve(count);
 	batch.spectrum_id.reserve(count);
@@ -655,6 +684,7 @@ MzMLSpectrumBatch MzXMLReader::read_spectra(size_t n) {
 		drain_scan_to_batch(batch, std::move(impl_->completed_spectra.front()));
 		impl_->completed_spectra.pop_front();
 	}
+	impl_->handed_out += count;
 
 	return batch;
 }

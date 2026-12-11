@@ -626,11 +626,13 @@ myloasm tells strains apart with **SNPmers**: k-mers that span a variable site. 
 
 See [Coordinate conventions](#coordinate-conventions).
 
+**Contig numbers.** myloasm names a contig `u<N>ctg`, where N is the index of the contig's first read in myloasm's own read numbering. Every column that names a contig has a BIGINT column beside it holding N: `contig_num`, `secondary_to_contig_num`, `from_contig_num`, `to_contig_num`. Use it as an integer key instead of parsing the name. N and the name determine each other, and N means nothing outside its run: two runs can both have a `u491ctg`.
+
 **Behavior:**
 
 - Every member file a function reads is required. A missing one fails with the reader's file error, which names it.
 - A directory path containing `*`, `?` or `[` is refused: the readers would expand it as a glob, so `run[1]` would read a directory named `run1`.
-- Values that are not in myloasm's format fail the scan, naming the record. This covers headers, `a` lines, tags, breakpoint lines and PAF names, as well as files that contradict each other: a FASTA contig with no `S` record, or a split piece no breakpoint creates. The checks fire whichever columns are selected.
+- Values that are not in myloasm's format fail the scan, naming the record. This covers headers, `a` lines, tags, breakpoint lines, PAF names and contig names (anything but `u<N>ctg`, with N a BIGINT written without leading zeros), as well as files that contradict each other: a FASTA contig with no `S` record, or a split piece no breakpoint creates. The checks fire whichever columns are selected.
 - myloasm writes its three FASTA files even when it has no contigs for one, so an empty one is read as no contigs.
 - myloasm drops reads under 1 kb and reads it finds repetitive before assembling. They appear in no output.
 - A read can map to several contigs (strain variants, repeats), so `read_myloasm_mappings` does not partition the reads.
@@ -641,7 +643,7 @@ See [Coordinate conventions](#coordinate-conventions).
 
 Every contig in the GFA, with its FASTA header's values. myloasm writes the GFA before its last filter, so a contig dropped after that is in the GFA and in no FASTA: `filtered`.
 
-- `contig_id` (VARCHAR): The contig's name, e.g. `u491ctg`
+- `contig_id` (VARCHAR), `contig_num` (BIGINT): The contig's name, e.g. `u491ctg`, and its number, `491`
 - `dereplication_status` (VARCHAR): `primary`, `alternate`, `duplicated` (which FASTA the contig is in) or `filtered` (none)
 - `fasta_id` (VARCHAR, nullable): The contig's FASTA record name, which is `read_fastx`'s `read_id`
 - `polished_length` (BIGINT, nullable): Length of the polished FASTA sequence
@@ -650,14 +652,14 @@ Every contig in the GFA, with its FASTA header's values. myloasm writes the GFA 
 - `depth_identity_99`, `depth_identity_99_75`, `depth_identity_100` (DOUBLE): The contig's depth at three SNPmer-identity tiers: the median, over its reads, of each read's minimum depth counting only reads at ≥ 99%, ≥ 99.75% and 100% identity to it. These are the GFA's `DP`, `DP2` and `DP3` and the header's `depth-<d1>-<d2>-<d3>`.
 - `median_depth_identity_100` (DOUBLE): The median of the reads' median depths at the 100% tier: the GFA's `MEDIAN_DP1`, although the GFA's read placements use `DP1` for the 99% tier
 - `kmer_multiplicity` (DOUBLE, nullable) and `kmer_multiplicity_flag` (VARCHAR, nullable): The header's `mult=` and `duplicated-<no|possibly|yes>`: how repetitive the contig's own k-mers are (below 1.10 is `no`, below 1.50 `possibly`). **This is not the dereplication status**: a contig in `duplicated_contigs.fa` can say `duplicated-no`. myloasm computes the multiplicity from a 1-in-15 sample of the contig's canonical 21-mers, whatever the run's `-k` and `-c`. A contig of 1 kb or more with fewer than two distinct k-mers in that sample, such as a short tandem repeat, has no defined multiplicity: myloasm writes `mult=NaN` with `duplicated-yes`, read as a NULL `kmer_multiplicity` and a `yes` flag.
-- `secondary_to_contig_id` (VARCHAR, nullable): For an alternate or duplicated contig, the contig myloasm compared it to and kept in its place. That contig can itself be an alternate.
+- `secondary_to_contig_id` (VARCHAR, nullable), `secondary_to_contig_num` (BIGINT, nullable): For an alternate or duplicated contig, the contig myloasm compared it to and kept in its place. That contig can itself be an alternate.
 - `secondary_aligned_percent`, `secondary_ani_percent` (DOUBLE, nullable): The aligned fraction and ANI of that comparison, in percent
 
 #### `read_myloasm_layout(dir)`
 
 The read slices each unpolished contig is built from, in order: the contig is these slices laid end to end. Only backbone reads are listed, a small fraction of the reads; `read_myloasm_mappings` has every read.
 
-- `contig_id` (VARCHAR), `layout_order` (BIGINT): The contig and the slice's 1-based place in it
+- `contig_id` (VARCHAR), `contig_num` (BIGINT), `layout_order` (BIGINT): The contig and the slice's 1-based place in it
 - `position`, `stop_position` (BIGINT): The slice on the unpolished contig. Consecutive slices abut, and the last stops at `unpolished_length + 1`. A slice can be empty when its neighbours cover the read entirely.
 - `read_id` (VARCHAR), `split_suffix` (VARCHAR, nullable), `piece_offset` (BIGINT), `piece_length` (BIGINT): The read, and the piece of it this is
 - `query_start`, `query_stop` (BIGINT): The slice on the original read
@@ -672,7 +674,7 @@ myloasm's final mapping of every read, contained ones included, to the unpolishe
 - `read_id` (VARCHAR), `split_suffix` (VARCHAR, nullable), `piece_offset` (BIGINT), `piece_length` (BIGINT): The read, and the piece of it that was mapped
 - `query_start`, `query_stop` (BIGINT): The aligned block on the original read
 - `strand` (VARCHAR): `+` or `-`
-- `contig_id` (VARCHAR), `position`, `stop_position` (BIGINT): The aligned block on the unpolished contig
+- `contig_id` (VARCHAR), `contig_num`, `position`, `stop_position` (BIGINT): The aligned block on the unpolished contig
 - `query_anchor_span`, `contig_anchor_span` (BIGINT): PAF columns 10 and 11, which myloasm fills with the distance from the first anchor's start to the last anchor's end, not residue matches and block length
 - `shared_minimizers`, `shared_snpmers`, `differing_snpmers` (BIGINT): The strain-level evidence: minimizers the read shares with the contig, and SNPmers it shares and contradicts
 
@@ -682,7 +684,7 @@ myloasm's own SNPmer identity estimate for a mapping is `1 / (1 + differing_snpm
 
 The contig graph's edges, from the GFA's `L` lines.
 
-- `from_contig_id`, `from_orientation`, `to_contig_id`, `to_orientation` (VARCHAR): The edge
+- `from_contig_id` (VARCHAR), `from_contig_num` (BIGINT), `from_orientation` (VARCHAR), `to_contig_id` (VARCHAR), `to_contig_num` (BIGINT), `to_orientation` (VARCHAR): The edge
 - `overlap_length` (BIGINT): Overlap between the two contig ends, in bases
 - `shared_snpmers`, `differing_snpmers`, `shared_minimizers` (BIGINT): The overlap's evidence
 - `snpmer_identity_percent` (DOUBLE, nullable): myloasm's identity estimate for the overlap; NULL when the ends share no minimizers
@@ -994,6 +996,10 @@ FROM read_mzml('sample.mzML') s;
 SELECT * FROM read_mzml('data/mzml/*.mzML', include_filepath=true);
 ```
 
+**Parallel reads and memory:**
+
+`read_mzml`, `read_mzxml` and `read_mzml_chromatograms` read files in parallel, one thread per file, up to DuckDB's `threads` setting. A glob's matches are sorted alphabetically. Rows come out in groups of up to 2,048 records (spectra or chromatograms). A group also closes early at 64 MiB of decoded arrays, counting 16 bytes for each peak (an m/z and an intensity as `DOUBLE`) or chromatogram point (a time and an intensity): a record whose arrays would take the group past 64 MiB waits for the next group, so only a group of one record passes the cap. This keeps profile-mode spectra, with many peaks each, from being held 2,048 at a time. Under the default `preserve_insertion_order`, rows come out file by file, in the order the files are given, and each file's records in `spectrum_index` (or `chromatogram_index`) order. The memory it costs to keep that order while reading several files is as for `read_fastx` ([Memory and parallel reads](#memory-and-parallel-reads)), with this fixed cap in place of `max_batch_bytes`.
+
 **mzML Notes:**
 
 - Stdin is not supported (mzML requires file seeking)
@@ -1004,7 +1010,7 @@ SELECT * FROM read_mzml('data/mzml/*.mzML', include_filepath=true);
 **mzXML Notes:**
 
 - Handles big-endian interleaved binary data (mzXML spec)
-- Supports nested `<scan>` elements (child scans emitted before parents)
+- Supports nested `<scan>` elements (child scans emitted before parents). A nested scan's `ms1_scan_index` is the `spectrum_index` of the MS1 scan it is nested in. That index is known only once the MS1 scan closes, so the reader holds an MS1 scan's nested scans in memory until then, beyond the 64 MiB cap if need be. Usually that is one acquisition cycle; a file that nests every scan under one MS1 scan is held whole.
 - `scan_number` always populated from the `<scan num>` attribute
 - Supports zlib compression, 32-bit and 64-bit precision
 
@@ -1169,7 +1175,7 @@ For `read_jplace_newick`, the output schema is consistent with `read_newick`:
 - `node_index` (BIGINT): 0-based index of node in tree, in the same postorder numbering as `read_newick` (see [Newick](#newick), "Node numbering")
 - `name` (VARCHAR): Node label (empty string for unlabeled internal nodes)
 - `branch_length` (DOUBLE, nullable): Branch length
-- `edge_id` (BIGINT, nullable): Edge identifier from `{n}` syntax
+- `edge_id` (BIGINT, nullable): Edge identifier from `{n}` syntax, or `[n]`, read as `read_newick` reads it ([Newick](#newick), "Edge numbers written `[N]`")
 - `parent_index` (BIGINT, nullable): Parent node's node_index (NULL for root)
 - `is_tip` (BOOLEAN): Whether node is a tip/leaf
 - `filepath` (VARCHAR, optional): File path when include_filepath=true
@@ -1298,7 +1304,7 @@ SELECT * FROM 'tree.nwk';
 | `node_index` | BIGINT | 0-based index of node in tree, in postorder (see "Node numbering" below) |
 | `name` | VARCHAR | Node label (empty string for unlabeled internal nodes) |
 | `branch_length` | DOUBLE, nullable | Branch length (NULL if not specified in file) |
-| `edge_id` | BIGINT, nullable | Edge identifier from jplace format `{n}` syntax (NULL if not specified) |
+| `edge_id` | BIGINT, nullable | Edge identifier from jplace format `{n}` syntax, or `[n]` (see "Edge numbers written `[N]`" below); NULL if not specified |
 | `parent_index` | BIGINT, nullable | Parent node's node_index (NULL for root) |
 | `is_tip` | BOOLEAN | Whether node is a tip/leaf (has no children) |
 | `filepath` | VARCHAR, optional | File path when include_filepath=true |
@@ -1308,11 +1314,29 @@ SELECT * FROM 'tree.nwk';
 - Parses standard Newick format including:
     - Node names (quoted or unquoted)
     - Branch lengths (`:0.123`)
-    - Edge identifiers for jplace compatibility (`{0}`, `{1}`, etc.)
+    - Edge identifiers for jplace compatibility (`{0}`, `{1}`, etc.), and the same numbers written `[0]`, `[1]`
 - Supports gzip-compressed files (auto-detected from `.gz` extension)
 - Supports stdin input using `-` or `/dev/stdin` (single file only)
 - Returns exactly one row per node in the tree
 - Root node has `parent_index = NULL`
+
+**Edge numbers written `[N]`:** some jplace files number a tree's edges `[N]` rather than `{N}`, so `read_newick`
+reads both, as [`read_jplace_newick`](#jplace) does. A jplace's tree saved to a `.nwk` file then
+reads with the edge numbers its placements name.
+
+- A comment that is only digits is the edge number where a `{N}` would be: after the branch length, or after the
+  label when there is no length. `((A:0.1[0],B:0.2[1]):0.3[2]);` gives A 0, B 1 and their parent 2, and
+  `([0],[1]);` numbers its two unlabelled tips 0 and 1.
+- A `{N}` on the same node wins over any `[N]` there, in either order; the `[N]` are then comments.
+- Two such numbers in that place, with no `{N}`, are an error, and so is one too large for a 64-bit integer.
+- Every other comment is dropped: one with anything but digits (a sign, a point, a space, NHX's `[&&NHX:...]`), one
+  nested in another comment, and numbers before a `(`, a `:` or a label, however many and however large. A bracket
+  inside a quoted label is part of the name: `'x[7]'` is named `x[7]`. `read_jplace_newick` instead refuses a number
+  before a `(`, a `:` or a label, since a placement could not join to the edge it was meant to number.
+- A tree that puts other numbers there, such as support values written `[95]`, gets them as `edge_id`. They can
+  then be on only some nodes, or repeat. Before joining placements on `edge_id`, or numbering a tree only when it
+  has no edge numbers, check that every edge has one and no two share it:
+  `SELECT count(*) FILTER (edge_id IS NULL), count(edge_id) - count(DISTINCT edge_id) FROM read_newick('t.nwk') WHERE parent_index IS NOT NULL`.
 
 **Node numbering:** `node_index` is a postorder numbering, and code may rely on it:
 
@@ -1575,6 +1599,8 @@ SELECT parse_gff_attributes('ID=gene1;Name=TEST1;biotype=protein_coding');
 
 Read the profile HMMs in a HMMER model file, as `hmmbuild` writes it and as Pfam and Dfam distribute it, through the `read_hmm` table function, or by naming a `.hmm` or `.hmm.gz` file in `FROM` ([Reading a file by its name](#reading-a-file-by-its-name)). Each row is one whole model: its header, its E-value statistics, its emission and transition probabilities, and its per-node annotation lines.
 
+A table or view of these rows is what [`search_sequences_hmmsearch`](search.md#profile-hmm-search) searches sequences against, as HMMER's `hmmsearch` does: select the models you want, and search only those.
+
 **Basic example:**
 
 ```sql
@@ -1598,7 +1624,7 @@ SELECT hmm_name, hmm_accession, hmm_length FROM read_hmm('models/*.hmm');
 | `hmm_accession` | VARCHAR | `ACC` |
 | `hmm_description` | VARCHAR | `DESC` |
 | `hmm_length` | BIGINT | `LENG`, the number of match states |
-| `alphabet` | VARCHAR | `ALPH`: `amino`, `DNA` or `RNA`, or HMMER's toy alphabets `coins` and `dice` (Easel 0.49 reports a `dice` model as `coins`) |
+| `alphabet` | VARCHAR | `ALPH`: `amino`, `DNA` or `RNA`, or HMMER's toy alphabets `coins` and `dice` |
 | `format` | VARCHAR | The format tag on the model's first line: `HMMER3/a` to `HMMER3/f`, or `HMMER2.0` |
 | `max_instance_length` | BIGINT | `MAXL`, the longest an instance of the model is expected to be, in residues (nhmmer uses it). From `HMMER3/c` on; HMMER skips the line in an older model |
 | `sequence_count` | BIGINT | `NSEQ` |
@@ -1650,7 +1676,7 @@ HMMER holds the cutoffs, `EFFN`, the statistics and the probabilities as 32-bit 
 - For a HMMER3 model, `checksum` is NULL only when the model has no `CKSUM` line; `CKSUM 0` gives 0.
 - Lines with no column are not output: `DATE`, `COM`, and HMMER2's `XT`, `NULT`, `NULE` and `EVD` lines and each node's `b->m` and `m->e` scores.
 - Blank lines and lines whose first word starts with `#` are skipped, as HMMER skips them. A file of nothing else returns no rows.
-- HMMER checks few of a model's numbers. It rejects a `LENG` outside 1 to 100000, an `EFFN` that is not positive, an `NSEQ` that reads as 0 (a `HMMER2.0` model's `NSEQ 0` itself is NULL), and from `HMMER3/c` on a `MAXL` that reads as 0. It reads each by its leading number (`LENG 5x` is 5). It reads the cutoffs, the statistics and the model's probabilities without checking them: a value there that does not start with a number reads as 0, in read_hmm as in HMMER's own programs. So `GA xx yy;` gives cutoffs of 0.0 and 0.0, and in a HMMER3 model a probability field written `xx` reads as a score of 0, which is a probability of 1.0. `nan` and `inf` are numbers to `atof`, which reads these: `GA nan inf;` gives NaN and infinity, and a HMMER3 probability field written `nan` reads as NaN, and `inf` as 0. A `HMMER2.0` model's scores are read with `atoi`, so `xx`, `nan` and `inf` there each read as a score of 0.
+- HMMER checks a model's cutoffs, statistics and probabilities. Each must be one finite number, a `HMMER2.0` score an integer, or in a probability field `*` (probability 0); otherwise the model is rejected with a message naming the field, such as `Invalid value on GA line: should be a real number, not xx` or `Invalid match emission on node 1: should be a real number or *, not nan`. A cutoff line may end in `;`, as Pfam writes it. Of the other header numbers, HMMER rejects a `LENG` outside 1 to 100000, an `EFFN` that is not positive, an `NSEQ` that reads as 0 (a `HMMER2.0` model's `NSEQ 0` itself is NULL), and from `HMMER3/c` on a `MAXL` that reads as 0. It reads each of those by its leading number (`LENG 5x` is 5).
 - gzip-compressed files (`.gz`) are decompressed transparently, including multi-member (bgzip) files. Remote paths (`s3://`, `https://`) are read through DuckDB's file system.
 - Reads files in parallel, one thread per file, up to DuckDB's `threads` setting. Rows come out in groups of up to 2,048 models, closed early once a group's model text reaches 16 MiB. Under the default `preserve_insertion_order`, the output order, file by file and each file's models in order, and the memory it costs to keep that order while reading several files, are as for `read_fastx` ([Memory and parallel reads](#memory-and-parallel-reads)), with this fixed cap in place of `max_batch_bytes`.
 - An empty file returns no rows.
@@ -1671,7 +1697,8 @@ Among the defects HMMER rejects:
 - no `NAME`, `LENG`, `ALPH` or `HMM` line; an alphabet HMMER doesn't know; a `GA`, `TC` or `NC` line before `ALPH`;
 - an `MM` line in a file older than `HMMER3/f`; a `HMMER2.0` model with no `NULE` line;
 - a model longer than 100000 match states;
-- a node line with too few fields.
+- a node line with too few fields;
+- a cutoff, statistic or probability that is not a finite number.
 
 read_hmm also rejects a single model of 1 GiB of text or more.
 
@@ -1712,6 +1739,11 @@ WHERE hmm_name = 'Pkinase';
 SELECT hmm_name, node, t.mm, t.md
 FROM read_hmm('globins4.hmm'), UNNEST(transitions) WITH ORDINALITY AS u(t, node)
 ORDER BY node;
+
+-- Two of Pfam's protein kinase families, searched against a set of proteins (Sequence search)
+CREATE TABLE kinases AS SELECT * FROM read_hmm('Pfam-A.hmm.gz') WHERE hmm_name IN ('Pkinase', 'PK_Tyr_Ser-Thr');
+CREATE TABLE proteins AS SELECT read_id, sequence1 FROM read_fastx('proteins.fasta');
+SELECT hmm_name, read_id, sequence_evalue FROM search_sequences_hmmsearch('proteins', 'kinases');
 ```
 
 ### Coordinate conventions
@@ -1722,14 +1754,15 @@ ORDER BY node;
 |---|---|---|
 | A reference, contig or annotated sequence | `position`, `stop_position` | `[position, stop_position)` |
 | A read, in the orientation it was sequenced | `query_start`, `query_stop` | `[query_start, query_stop)` |
+| A profile HMM, by node | `hmm_start`, `hmm_stop` | `[hmm_start, hmm_stop)` |
 
 #### References
 
-`position` / `stop_position` are used by `read_alignments`, `align_minimap2` / `align_bowtie2` and friends, `alignment_slice`, `compute_coverage_depth`, `genome_coverage` / `genome_coverage_per_sample`, `read_gff`, `read_ncbi_annotation`, `read_paf`, `read_myloasm_layout` and `read_myloasm_mappings`.
+`position` / `stop_position` are used by `read_alignments`, `align_minimap2` / `align_bowtie2` and friends, `alignment_slice`, `compute_coverage_depth`, `genome_coverage` / `genome_coverage_per_sample`, `read_gff`, `read_ncbi_annotation`, `read_paf`, `read_myloasm_layout`, `read_myloasm_mappings` and `search_sequences_hmmsearch`.
 
 | Source convention | Formats | How miint converts it |
 |---|---|---|
-| 1-based closed `[start, end]` | GFF3, NCBI annotation | `position = start`, `stop_position = end + 1` |
+| 1-based closed `[start, end]` | GFF3, NCBI annotation, HMMER's from–to coordinates (`search_sequences_hmmsearch`, which converts `hmm_stop` the same way) | `position = start`, `stop_position = end + 1` |
 | 0-based half-open `[start, end)` | PAF target columns | `position = start + 1`, `stop_position = end + 1` |
 | 1-based `POS` plus the CIGAR's reference span | SAM / BAM | `position = POS`, `stop_position = POS + span` |
 

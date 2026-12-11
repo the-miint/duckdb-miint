@@ -237,19 +237,17 @@ struct MzMLReader::Impl {
 		}
 	}
 
-	// Parse until we have enough completed items or EOF
-	void parse_until(size_t spectra_needed, size_t chromatograms_needed) {
+	// Parse until enough() holds, or until the spectra end (when reading spectra) or the file does
+	template <class Enough>
+	void parse_until(Enough enough) {
 		if (parse_done) {
 			return;
 		}
 
-		char buffer[65536];
+		char buffer[XML_PARSE_STEP_BYTES];
 		while (true) {
 			// Check if we have enough data
-			if (!in_chromatogram_mode && completed_spectra.size() >= spectra_needed) {
-				return;
-			}
-			if (in_chromatogram_mode && completed_chromatograms.size() >= chromatograms_needed) {
+			if (enough()) {
 				return;
 			}
 			// When fast-forwarding spectra, stop as soon as spectra_done is set
@@ -280,10 +278,7 @@ struct MzMLReader::Impl {
 			}
 
 			// Check again after parsing
-			if (!in_chromatogram_mode && completed_spectra.size() >= spectra_needed) {
-				return;
-			}
-			if (in_chromatogram_mode && completed_chromatograms.size() >= chromatograms_needed) {
+			if (enough()) {
 				return;
 			}
 			if (!in_chromatogram_mode && spectra_done) {
@@ -967,20 +962,29 @@ MzMLReader::~MzMLReader() = default;
 MzMLReader::MzMLReader(MzMLReader &&) noexcept = default;
 MzMLReader &MzMLReader::operator=(MzMLReader &&) noexcept = default;
 
-MzMLSpectrumBatch MzMLReader::read_spectra(size_t n) {
+MzMLSpectrumBatch MzMLReader::read_spectra(size_t n, uint64_t max_bytes) {
 	MzMLSpectrumBatch batch;
 	if (n == 0) {
 		return batch;
 	}
 
-	// Parse more if needed and not done
-	if (impl_->completed_spectra.size() < n && !impl_->spectra_done) {
+	// The spectra the batch takes, parsing more until no later one could join it or the spectra end
+	const auto &queue = impl_->completed_spectra;
+	bool complete = false;
+	auto spectra_for_batch = [&] {
+		return RecordsForBatch(
+		    queue, queue.size(), n, max_bytes,
+		    [](const SpectrumState &spec) { return ArrayBytes(spec.mz_array, spec.intensity_array); }, complete);
+	};
+	size_t count = spectra_for_batch();
+	if (!complete && !impl_->spectra_done) {
 		impl_->in_chromatogram_mode = false;
-		impl_->parse_until(n, 0);
+		impl_->parse_until([&] {
+			spectra_for_batch();
+			return complete;
+		});
+		count = spectra_for_batch();
 	}
-
-	// Move completed spectra into batch (up to n)
-	size_t count = std::min(n, impl_->completed_spectra.size());
 
 	// Pre-allocate all batch vectors to avoid geometric reallocation
 	batch.spectrum_index.reserve(count);
@@ -1081,29 +1085,40 @@ MzMLSpectrumBatch MzMLReader::read_spectra(size_t n) {
 	return batch;
 }
 
-MzMLChromatogramBatch MzMLReader::read_chromatograms(size_t n) {
+MzMLChromatogramBatch MzMLReader::read_chromatograms(size_t n, uint64_t max_bytes) {
 	MzMLChromatogramBatch batch;
 	if (n == 0) {
 		return batch;
 	}
 
-	// Fast-forward past all spectra. Clear after each parse chunk to avoid
-	// accumulating unbounded spectrum data (binary arrays can be huge).
+	// Fast-forward past all spectra, dropping them after each parse step that completes one, so the spectra held are
+	// only those of one step (binary arrays can be huge), not the file's.
 	if (!impl_->spectra_done) {
 		impl_->in_chromatogram_mode = false;
 		while (!impl_->spectra_done && !impl_->parse_done) {
-			impl_->parse_until(SIZE_MAX, 0);
+			impl_->parse_until([&] { return !impl_->completed_spectra.empty(); });
 			impl_->completed_spectra.clear();
 		}
 	}
 
-	// Parse more chromatograms if needed
-	if (impl_->completed_chromatograms.size() < n && !impl_->chromatograms_done) {
+	// The chromatograms the batch takes, parsing more until no later one could join it or the file ends
+	const auto &queue = impl_->completed_chromatograms;
+	bool complete = false;
+	auto chromatograms_for_batch = [&] {
+		return RecordsForBatch(
+		    queue, queue.size(), n, max_bytes,
+		    [](const ChromatogramState &chrom) { return ArrayBytes(chrom.time_array, chrom.intensity_array); },
+		    complete);
+	};
+	size_t count = chromatograms_for_batch();
+	if (!complete && !impl_->chromatograms_done) {
 		impl_->in_chromatogram_mode = true;
-		impl_->parse_until(0, n);
+		impl_->parse_until([&] {
+			chromatograms_for_batch();
+			return complete;
+		});
+		count = chromatograms_for_batch();
 	}
-
-	size_t count = std::min(n, impl_->completed_chromatograms.size());
 
 	// Pre-allocate all batch vectors to avoid geometric reallocation
 	batch.chromatogram_index.reserve(count);

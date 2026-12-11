@@ -278,6 +278,48 @@ pipeline task waits on. In detail:
 - A library error kept in a thread-local, such as `rype_get_last_error()`, is read inside the
   job that made the call.
 
+### A table function's async tasks
+
+Verified on DuckDB 2.0 (`d54cbbe`). `search_sequences_hmmsearch` uses it
+(`src/search_sequences_hmmsearch.cpp`).
+
+**A table function can hand work to the scheduler and be called again once it is done.** It
+puts `AsyncResult(tasks, pool)` in `async_result` through `input.HandleBlocked(...)` and returns
+an empty chunk. `PhysicalTableScan` schedules every task under the query's producer token and
+blocks the scan; when the last task finishes, the scan's task is rescheduled and the function is
+called again (`physical_table_scan.cpp`, `async_result.cpp`). The tasks are not pipeline tasks,
+so every thread runs them whatever the sink: work that must finish before the first row still
+uses every thread under a sink that keeps insertion order. DuckDB's own table scan does its I/O
+this way, on the `ASYNC` pool; CPU work goes on `REGULAR`. `dbgen` hands over one no-op task to
+yield (`extension/tpch/tpch_extension.cpp`). Handing work over this way fits work that must all
+finish before the first row; to output rows while work runs elsewhere, park instead
+([Waiting and background work](#waiting-and-background-work-duckdb-20)).
+
+- **Where the scan can't wait, the tasks run on the calling thread, one after another.**
+  `HandleBlocked` hands them over only under `TASK_EXECUTOR`. Under the debug `SYNCHRONOUS`
+  strategy it runs them itself and returns false, and the function carries on in the same call.
+  With no callback (under a positional join) or in a pipeline that is finishing, the scan runs
+  them, then calls again.
+- **The scan wakes at the first failure, before the error is recorded.** A failing task signals
+  the scan, then rethrows (`AsyncExecutionTask`, `async_result.cpp`). `ExecutorTask::Execute`
+  records the error only after that, and `PipelineTask` calls the source without checking for
+  one. So the function can run again while other tasks are still running. Keep your own record of
+  failure and completion; don't take the wake-up as "all done".
+- **Running tasks are not stopped.** `Executor::CancelTasks` discards the queued tasks but waits
+  for the running ones. A task looks for another's failure, and calls `BlockingInterruptCheck()`,
+  between units of work. An error that one of the query's tasks raises reaches that check:
+  `Executor::PushError` marks the context interrupted (`executor.cpp`). An operator that keeps
+  its own jobs' errors (a `TaskExecutor`'s, COPY's) reaches it only when it rethrows one. A query
+  closed without an interrupt (`ClientContext::CleanupInternal`) sends running tasks no signal at
+  all, and waits for them.
+- **A task may reference the global state.** `CancelTasks` drains every task before the
+  pipelines and their states are freed.
+- **A task has no thread context,** so its time doesn't show under the operator in
+  `EXPLAIN ANALYZE`.
+- **DuckDB logs each set of tasks it schedules** (`AsyncTaskSchedule`: pool and task count), so a
+  test can check that work was handed over: `CALL enable_logging('AsyncTaskSchedule', storage =
+  'memory')`, then `duckdb_logs_parsed('AsyncTaskSchedule')`.
+
 ### COPY TO
 
 Verified on DuckDB 2.0 (`d54cbbe`).
@@ -363,9 +405,14 @@ Verified on DuckDB 2.0 (`d54cbbe`). Under the default `preserve_insertion_order`
 - **A source that declares no order and no batch index runs its consumer on one thread.** A
   table function left at `INSERTION_ORDER` without `get_partition_data` gets a
   `SOURCE_ORDERED` result sink (`physical_result_collector.cpp`), which is not a parallel sink
-  (`PhysicalResultSink::ParallelSink`), and a CTAS gets a single-threaded insert
-  (`plan_create_table.cpp`). Its own threads then go unused. A function whose rows come out
-  in no fixed order sets `order_preservation_type = OrderPreservationType::NO_ORDER`.
+  (`PhysicalResultSink::ParallelSink`), a CTAS gets a single-threaded insert
+  (`plan_create_table.cpp`), and a COPY a single-threaded writer (`plan_copy_to_file.cpp`; a
+  format without an `execution_mode` never writes in parallel). Work the function does in its
+  scan function then runs on one thread, whatever `SET threads` says. A function whose
+  rows come out in no fixed order sets `order_preservation_type = OrderPreservationType::NO_ORDER`,
+  which covers those sinks but not a COPY format without a parallel mode. Work that must finish
+  before the first row can instead run as async tasks, whatever the sink
+  ([A table function's async tasks](#a-table-functions-async-tasks)).
 - **A batch index lets the consumer run on every thread and still keep the order.**
   - **Setting `get_partition_data` is all it takes.** DuckDB does not check what the request
     asks for (`PhysicalTableScan::SupportsPartitioning`, a FIXME).
@@ -594,7 +641,11 @@ through unchanged, except `std::bad_alloc`'s, which becomes "Allocation failure"
 (`duckdb/src/common/error_data.cpp`); `Message()` adds the type prefix
 ("IO Error: ...") and, for an internal error, DuckDB's assertion notice and stack trace. A
 catch of `std::exception` or `std::runtime_error` can receive a DuckDB exception; a catch of
-`std::invalid_argument` or another `std::logic_error` cannot.
+`std::invalid_argument` or another `std::logic_error` cannot. An interrupt check throws one too
+(`InterruptException`), so a `catch (const std::runtime_error &)` that turns a library's failures
+into the caller's own error, around a call that runs such a check, turns a cancel or a deadline
+into that error as well: "Invalid Input Error: ...: {"exception_type":"INTERRUPT",...}". Catch
+`duckdb::Exception` first and rethrow it (`SearchUntilDone`, `src/search_sequences_hmmsearch.cpp`).
 
 ## HTTP
 

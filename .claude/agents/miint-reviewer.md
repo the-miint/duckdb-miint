@@ -141,7 +141,8 @@ Only rules whose trigger appears in the diff can fire.
 | Logic that parses or writes a bioinformatics format, computes over sequences, alignments, intervals, trees or feature tables, or builds COO / sparse tables | R6 |
 | A coordinate or interval column in a function's output; a reader of a format that carries coordinates | R9 |
 | A MAP or key-value column holding a format's optional fields; a parser of typed fields | R2 |
-| A `switch` or comparison on a format's code letters; a hand-written character-class, case or number helper | R6 |
+| A `switch` or comparison on a format's code letters; a hand-written character-class, case or number helper; a byte compared with numeric bounds | R6 |
+| One line per member of a library's enum or a struct's fields (a name, an index or a member each), or the same members listed again at a second site | R6 |
 | Two structurally similar code paths; a repeated literal or error message; a helper in a feature-named file | R6, R8 |
 | A new data error in one of several writers that build the same record, or a change to the check helper they share | R6 |
 | A reader of a binary format: header offsets, record sizes, bit masks or shifts, version or type checks | R6 |
@@ -296,7 +297,8 @@ When two similar code paths solve the same problem differently, factor out the s
 - **State a class keeps is not kept again by its callers.** When a class gains state a caller already keeps for itself (a held-back record, a cursor, a buffer), the caller moves to the class's, or a comment says why it keeps its own.
 - **Reader boilerplate comes from `table_function_common.hpp`.** A reader's shared columns, path-argument expansion and file-exists check use the helpers there, not a copy of them.
 - **Elsewhere, a literal with format meaning is named when it recurs.** A record's marker byte, a record or tag type letter, or a field separator compared at several sites becomes a named constant or enum, so each comparison says what it tests; error messages and comments keep the literal.
-- **Character classes and number parsing come from the standard library or DuckDB** where one matches the grammar. A hand-written one says why the library's does not fit: a locale dependence, or a header the code cannot include.
+- **One table for a library's fixed set.** Code that handles each member of a library's enum or fixed set (its state transitions, a struct's fields) and gives each a name or a member does so from one `constexpr` table in the library's order, indexed by the library's own constants, with a `static_assert` tying each entry to its constant. Each site loops over the table or indexes it, rather than spelling the members out again, and a message takes the name from the table.
+- **Character classes and number parsing come from the standard library or DuckDB** where one matches the grammar. A hand-written one says why the library's does not fit: a locale dependence, or a header the code cannot include. Its bounds are character literals (`' '` to `'~'`), not their numeric codes.
 - **Never compute through spec-invalid input.** A result is not computed by building input the format's specification forbids and passing it to a parser that accepts it, such as concatenating CIGAR strings so clipping operations land in the interior. Correctness would rest on the parser's laxity. Combine the components the parser already computes; if nothing exposes them, add an accessor.
 - **Underusing a tool is reinventing it** [soft]: check whether DuckDB or the embedded tool already does the expensive part (parallelism, list inputs, a documented pivot) before building around it.
 - **Don't rename columns or parameters in transit**, and don't change a wrapped tool's semantics without saying so.

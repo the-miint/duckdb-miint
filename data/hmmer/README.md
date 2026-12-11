@@ -1,10 +1,16 @@
 # HMMER profile fixtures
 
-Inputs for the `read_hmm` tests: profile HMMs from HMMER's and Easel's own source distributions, copied
-from the vendored fork (`ext/hmmer`, the-miint/hmmer at `3a9f83bd`, which is HMMER 3.4 with Easel 0.49).
+Inputs for the HMMER tests: profile HMMs, and the tutorial's target sequences, from HMMER's and Easel's own
+source distributions, copied from the vendored fork (`ext/hmmer`, the-miint/hmmer at `3a9f83bd`, which is
+HMMER 3.4 with Easel 0.49).
 Each test's expected header values are as written in these files. Where HMMER computes a value as it reads
 a model (the consensus of a model older than HMMER3/e, and every statistic of a HMMER2 model), the expected
 value is what the fork's `hmmconvert` prints for the same file.
+A search's expected values come from the fork's parity oracle, `ext/hmmer/miint/oracle_hmmsearch.c`, run on
+these files. It runs `hmmsearch`'s pipeline and prints every domain at full precision. The fork's
+`miint/README.md`, under "Building the parity oracle", says how to build it.
+`make_hmmsearch_expected.sh` writes the search's expected-value files below from the oracle and the fork's
+`hmmsearch`; its header says how to run it.
 
 ## Licence and attribution
 
@@ -34,6 +40,12 @@ source byte for byte.
 | `XYPPX.hmm` | `testsuite/XYPPX.hmm` | `XYPPX` (PF02162.8): HMMER3/e, amino; GA, TC and NC. Small and plain, so tests derive malformed models from it with `read_text` |
 | `XYPPX.hmm.gz` | the same | The same bytes, gzipped |
 | `ecori.hmm2` | `testsuite/i15-hmmconvert.pl`, the `h2_nt_file` here-document | `ecori`: HMMER2.0, nucleic (DNA to HMMER 3). Plain, for the same reason as `XYPPX.hmm` |
+| `globins45.fa` | `tutorial/globins45.fa` | 45 globin sequences, FASTA: the targets the tutorial searches with `globins4` |
+| `7LESS_DROME.fa` | `tutorial/7LESS_DROME`, converted | `7LESS_DROME`, the Drosophila sevenless protein (UniProt P13368), 2554 residues: the target the tutorial searches with `fn3` and `Pkinase`. Converted from UniProt text to FASTA with the fork's `esl-reformat fasta` |
+| `residues.fa` | written by `make_hmmsearch_expected.sh` from `globins45.fa` | 13 records of `globins45.fa`'s first sequence, `MYG_ESCGI`: as is, in lower case, with `*` at its end, and with each other character hmmsearch's FASTA reader takes inserted after residue 70 (the gap synonyms `.` and `_`, `*`, `~`, and `X B Z J U O`), each record named for its change |
+| `MADE1_seeds.fa` | written by `make_hmmsearch_expected.sh` from `tutorial/MADE1.sto` | The 100 sequences of MADE1's seed alignment (segments of the human genome, named by their coordinates), without the alignment's gaps, each followed by its reverse complement (`<name>_rc`): 200 DNA records. `hmmsearch` searches only the strand it is given |
+| `hmmsearch_oracle.tsv.gz` | written by `make_hmmsearch_expected.sh` | The oracle's rows for the tutorial's searches (globins4 against `globins45.fa`; fn3 and Pkinase against `7LESS_DROME.fa`), by default and once per `hmmsearch` option a search parameter stands for, Pkinase against `globins45.fa` with the filter options, and MADE1 against `MADE1_seeds.fa` by default. Each row is a domain of a reported sequence, after the run's pair, name and options |
+| `hmmsearch_domtblout.tsv.gz`, `hmmsearch_tblout.tsv.gz` | written by `make_hmmsearch_expected.sh` | The fork's `hmmsearch --domtblout` and `--tblout` for each tutorial pair, for MADE1 against `MADE1_seeds.fa`, and for globins4 against `residues.fa`, by default, without their comment lines (which name paths and the date). Each line is as `hmmsearch` writes it, after its pair (`globins4-globins45`, as in `hmmsearch_oracle.tsv.gz`) |
 
 `ecori.hmm2` was extracted with
 
@@ -49,3 +61,7 @@ was written with
 ```sh
 python3 -c 'import gzip; body = ">seq1 not a model\n" + ("ACGT" * 15 + "\n") * 20000; data = gzip.compress(body.encode(), mtime=0); open("data/hmmer/truncated_fasta.fa.gz", "wb").write(data[:-200])'
 ```
+
+One model is made here as well: `dice.hmm`, `dice`, a HMMER3/f model of two nodes with HMMER's toy `dice`
+alphabet, which no file in HMMER's or Easel's distributions uses. It was written by hand and then rewritten by
+the fork's `hmmconvert`, which writes it back unchanged, so it is in HMMER's own form.

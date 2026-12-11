@@ -1,0 +1,132 @@
+#pragma once
+
+// What the HMMER layer's tests share: test_HmmerProfile.cpp, test_HmmerModel.cpp
+// and test_HmmerSearch.cpp.
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#ifndef __EMSCRIPTEN__
+#include <zlib.h>
+#endif
+
+#include "HmmerModel.hpp"
+#include "HmmerProfile.hpp"
+
+namespace miint_test {
+
+inline miint::hmmer::TransitionsRow Transitions(float mm, float mi, float md, float im, float ii, float dm, float dd) {
+	miint::hmmer::TransitionsRow t;
+	t.mm = mm;
+	t.mi = mi;
+	t.md = md;
+	t.im = im;
+	t.ii = ii;
+	t.dm = dm;
+	t.dd = dd;
+	return t;
+}
+
+// HMMER's rows <first>..<last> of a [node][value] array, node after node.
+inline std::vector<float> Nodes(float *const *rows, int first, int last, int values) {
+	std::vector<float> flat;
+	for (int k = first; k <= last; k++) {
+		flat.insert(flat.end(), rows[k], rows[k] + values);
+	}
+	return flat;
+}
+
+// The row read_hmm returns for <h>: its values, with each list of nodes nested
+// by node.
+inline miint::hmmer::ModelRow RowOf(const miint::hmmer::ProfileHmm &h) {
+	using miint::hmmer::FloatList;
+	using miint::hmmer::FloatLists;
+	using miint::hmmer::TransitionsRow;
+	const auto K = static_cast<size_t>(h.alphabet_size);
+	const auto nodes = [K](const std::vector<float> &flat) {
+		FloatLists lists;
+		for (size_t at = 0; at < flat.size(); at += K) {
+			lists.emplace_back(FloatList(flat.begin() + at, flat.begin() + at + K));
+		}
+		return lists;
+	};
+	const auto transitions = [](const miint::hmmer::NodeTransitions &n) {
+		return Transitions(n.mm, n.mi, n.md, n.im, n.ii, n.dm, n.dd);
+	};
+	miint::hmmer::ModelRow row;
+	row.hmm_name = h.name;
+	row.hmm_accession = h.accession;
+	row.hmm_length = h.length;
+	row.alphabet = h.alphabet;
+	row.gathering_threshold_sequence = h.gathering_threshold_sequence;
+	row.gathering_threshold_domain = h.gathering_threshold_domain;
+	row.trusted_cutoff_sequence = h.trusted_cutoff_sequence;
+	row.trusted_cutoff_domain = h.trusted_cutoff_domain;
+	row.noise_cutoff_sequence = h.noise_cutoff_sequence;
+	row.noise_cutoff_domain = h.noise_cutoff_domain;
+	row.consensus = h.consensus;
+	row.msv_mu = h.msv_mu;
+	row.msv_lambda = h.msv_lambda;
+	row.viterbi_mu = h.viterbi_mu;
+	row.viterbi_lambda = h.viterbi_lambda;
+	row.forward_tau = h.forward_tau;
+	row.forward_lambda = h.forward_lambda;
+	row.match_emissions = nodes(h.match_emissions);
+	row.insert_emissions = nodes(h.insert_emissions);
+	std::vector<std::optional<TransitionsRow>> node_transitions;
+	for (const auto &n : h.transitions) {
+		node_transitions.emplace_back(transitions(n));
+	}
+	row.transitions = std::move(node_transitions);
+	row.node0_insert_emissions = FloatList(h.node0_insert_emissions.begin(), h.node0_insert_emissions.end());
+	row.node0_transitions = transitions(h.node0_transitions);
+	if (h.composition) {
+		row.composition = FloatList(h.composition->begin(), h.composition->end());
+	}
+	row.model_mask = h.model_mask;
+	return row;
+}
+
+#ifndef __EMSCRIPTEN__
+// The whole of a file, gzipped or not: zlib reads both. gzread returns what it
+// could of a file cut short, and gzclose then fails, so its result is checked.
+inline std::string ReadFile(const std::string &path) {
+	gzFile in = gzopen(path.c_str(), "rb");
+	REQUIRE(in != nullptr);
+	std::string text;
+	char buffer[1 << 16];
+	int read;
+	while ((read = gzread(in, buffer, sizeof(buffer))) > 0) {
+		text.append(buffer, static_cast<size_t>(read));
+	}
+	const int closed = gzclose(in);
+	REQUIRE(read == 0);
+	REQUIRE(closed == Z_OK);
+	return text;
+}
+
+// A file split at its // lines: each model with the lines before it, through
+// its //. Text after the last // is dropped.
+inline std::vector<std::string> Records(const std::string &text) {
+	std::vector<std::string> records;
+	size_t start = 0;
+	size_t at = 0;
+	while (at < text.size()) {
+		size_t end = text.find('\n', at);
+		end = end == std::string::npos ? text.size() : end + 1;
+		if (miint::hmmer::IsModelEnd(miint::hmmer::FirstWord(std::string_view(text).substr(at, end - at)))) {
+			records.push_back(text.substr(start, end - start));
+			start = end;
+		}
+		at = end;
+	}
+	return records;
+}
+#endif
+
+} // namespace miint_test

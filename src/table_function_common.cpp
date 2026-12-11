@@ -204,6 +204,18 @@ void RequireLocalFilesExist(FileSystem &fs, const std::vector<std::string> &path
 	}
 }
 
+std::vector<std::string> ExpandFilePathsNoStdin(FileSystem &fs, ClientContext &context, const Value &arg,
+                                                const std::string &function_name) {
+	auto paths = ExpandPathArgument(fs, context, arg, function_name).paths;
+	for (const auto &path : paths) {
+		if (IsStdinPath(path)) {
+			throw InvalidInputException(function_name + ": stdin is not supported");
+		}
+	}
+	RequireLocalFilesExist(fs, paths);
+	return paths;
+}
+
 std::vector<std::string> SequenceColumnNames() {
 	return {"sequence_index", "read_id", "comment", "sequence1", "sequence2", "qual1", "qual2"};
 }
