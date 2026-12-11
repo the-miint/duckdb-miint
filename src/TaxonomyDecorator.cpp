@@ -634,8 +634,6 @@ struct TipsAtRank {
 // pins before it left them.
 class PinInjector {
 public:
-	static constexpr uint32_t kNone = PinInjection::kNone;
-
 	// `pins` are InjectPins' records, where an informative pin on a tip reads kInjected until its
 	// tip is reached.
 	PinInjector(std::vector<NodeLabel> &labels, const TaxonomyStore &store, const TreeIndex &tree,
@@ -651,7 +649,8 @@ public:
 	}
 
 	// Injects the informative pin `pin`, on `tip`, below `parent`, and returns the record of what
-	// it did.
+	// it did; after the parent's last pin, lets go of what is below it. It is called once for each
+	// pin the constructor counted: an informative pin on a tip with a parent.
 	PinInjection Inject(uint32_t tip, size_t pin, uint32_t parent) {
 		const auto record = TryInject(tip, pin, parent);
 		if (--pins_left_[parent] == 0) {
@@ -662,6 +661,8 @@ public:
 	}
 
 private:
+	static constexpr uint32_t kNone = PinInjection::kNone;
+
 	// The path's name at each rank, its shallowest holder, and the ranks to the anchor.
 	struct Path {
 		std::array<uint32_t, kRanks> holder;
@@ -680,9 +681,8 @@ private:
 		size_t rank = 0;
 	};
 
-	// The pin's names below the path's anchor go on the parent when the path holds, at every rank
-	// to the anchor, a name that holds the pin's; every other tip below the parent agrees with the
-	// names; and no label below the parent would lose a name.
+	// Injects the pin, if the rule above InjectPins in the header allows it, and returns the record
+	// of what it did.
 	PinInjection TryInject(uint32_t tip, size_t pin, uint32_t parent) {
 		const auto path = ReadPath(parent);
 		size_t depth = 0;
@@ -703,9 +703,9 @@ private:
 		if (other_tip.node != kNone) {
 			return {PinInjectionOutcome::kParentHoldsOtherNames, tip, parent, other_tip.rank, other_tip.node};
 		}
-		const auto label = FirstLosingLabel(below, pin, path.below_anchor, depth);
-		if (label.node != kNone) {
-			return {PinInjectionOutcome::kBelowHoldsOtherNames, tip, label.node, label.rank, kNone};
+		const auto losing = FirstLosingLabel(below, pin, path.below_anchor, depth);
+		if (losing.node != kNone) {
+			return {PinInjectionOutcome::kBelowHoldsOtherNames, tip, losing.node, losing.rank, kNone};
 		}
 		Label(parent, pin, path.below_anchor, depth);
 		return {PinInjectionOutcome::kInjected, tip, parent, path.below_anchor, kNone};
@@ -840,8 +840,8 @@ private:
 		return {};
 	}
 
-	// Appends the pin's names from `below_anchor` to `depth` to the parent's label. A parent
-	// labeled now joins the labeled nodes of each parent above it already read.
+	// Appends the pin's names below the anchor to the parent's label, and keeps the labeled nodes
+	// of the parents above it current (see the class comment).
 	void Label(uint32_t parent, size_t pin, size_t below_anchor, size_t depth) {
 		if (labels_[parent].empty()) {
 			for (uint32_t a = tree_.parent(parent); a != TreeIndex::NO_PARENT; a = tree_.parent(a)) {
