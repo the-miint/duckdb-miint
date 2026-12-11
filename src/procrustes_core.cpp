@@ -119,6 +119,62 @@ double FullDisparity(const double *ref, const double *other, uint32_t n, uint32_
 	return Disparity(ref_std.data(), other_fit.data(), n, d);
 }
 
+AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *others, uint32_t b, uint32_t d, double tol) {
+	for (std::size_t i = 0; i < static_cast<std::size_t>(a) * d; ++i) {
+		if (!std::isfinite(anchors[i])) {
+			throw std::invalid_argument("procrustes: anchor leverage input contains non-finite values (NaN or Inf)");
+		}
+	}
+	for (std::size_t i = 0; i < static_cast<std::size_t>(b) * d; ++i) {
+		if (!std::isfinite(others[i])) {
+			throw std::invalid_argument("procrustes: anchor leverage input contains non-finite values (NaN or Inf)");
+		}
+	}
+	AnchorSpan out;
+	if (b == 0) {
+		return out; // no rows to place
+	}
+
+	// With the anchors centered, H_A = [1, A_c] times an invertible map, and 1 is
+	// orthogonal to A_c's columns. So, from A_c = U S V^T over the r singular values
+	// above tol, the minimum-norm weights are [1/sqrt(a) | D V_r S_r^-1] [1/sqrt(a) | U_r]^T,
+	// with D the rows less the anchor centroid. The right factor has orthonormal
+	// columns, so the left factor's largest singular value is the leverage, and the
+	// b x a weight matrix is never formed.
+	Map<const RowMajorMatrix> A(anchors, a, d);
+	Map<const RowMajorMatrix> B(others, b, d);
+	const Eigen::RowVectorXd centroid = A.colwise().mean();
+	const Eigen::MatrixXd anchors_c = A.rowwise() - centroid;
+	Eigen::JacobiSVD<Eigen::MatrixXd> svd(anchors_c, Eigen::ComputeThinV);
+	const Eigen::VectorXd &sv = svd.singularValues(); // descending
+	uint32_t r = 0;
+	while (static_cast<Eigen::Index>(r) < sv.size() && sv(r) > tol) {
+		++r;
+	}
+	out.rank = r;
+	const Eigen::MatrixXd v_r = svd.matrixV().leftCols(r);
+	const Eigen::MatrixXd dev = B.rowwise() - centroid;
+	const Eigen::MatrixXd coeff = dev * v_r; // b x r
+
+	// A row with more than tol outside the anchors' span is reproduced by no affine
+	// weights on them, so its placement is not determined.
+	if (r < d) {
+		const Eigen::MatrixXd off_span = dev - coeff * v_r.transpose();
+		for (uint32_t i = 0; i < b; ++i) {
+			if (off_span.row(i).norm() > tol) {
+				out.leverage = std::numeric_limits<double>::infinity();
+				return out;
+			}
+		}
+	}
+
+	Eigen::MatrixXd weights(b, r + 1);
+	weights.col(0).setConstant(1.0 / std::sqrt(static_cast<double>(a)));
+	weights.rightCols(r) = coeff * sv.head(r).cwiseInverse().asDiagonal();
+	out.leverage = Eigen::JacobiSVD<Eigen::MatrixXd>(weights).singularValues()(0);
+	return out;
+}
+
 double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint32_t d, double true_m2,
                         uint32_t permutations, uint64_t seed) {
 	if (permutations == 0) {

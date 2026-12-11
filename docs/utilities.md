@@ -441,12 +441,13 @@ SELECT timestamp, message FROM miint_warnings();
 **Behavior:**
 
 - The log is process-scoped and in-memory by default; entries accumulate across queries within a single DuckDB session.
-- Warnings are captured regardless of the `enable_logging` / `logging_level` settings — miint writes directly to DuckDB's global log sink so `miint_warnings()` works without any setup.
+- Warnings are captured regardless of the `enable_logging` / `logging_level` settings — miint writes directly to DuckDB's global log sink so `miint_warnings()` works without any setup, except in DuckDB's command-line shell (see below).
 - Under the hood, entries have type `'MiintWarning'` and live alongside DuckDB's own logs in `duckdb_logs()`; the macro just filters on type.
 
 **Interactions with DuckDB logging settings:**
 
 - `SET logging_storage='stderr'` — entries go straight to stderr instead of the in-memory sink, so `miint_warnings()` stops returning rows in that mode (the stderr output is the workaround). Default storage is in-memory; leave it alone unless you have reason to change it.
+- **DuckDB's command-line shell (2.0 and later)** replaces the default storage with its own, which prints each warning to the console and keeps none. There, `miint_warnings()` fails with "Log storage 'shell_log_storage' does not support this query", and each miint warning prints twice, once from miint and once from the shell. Run `SET logging_storage='memory';` before the query whose warnings you want to read: miint's warnings then print once and `miint_warnings()` returns them, but the shell stops printing DuckDB's own warnings. Other clients, such as Python, keep the default and need nothing.
 - `SET warnings_as_errors=true` — miint suppresses the log-storage write for that query so a skip-warning doesn't abort the retry or the partial-data path it was designed to allow. The stderr message still fires, so nothing is silently dropped, but `miint_warnings()` will not see the row for that call.
 
 ## Installing optional tools

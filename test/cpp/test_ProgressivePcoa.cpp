@@ -8,11 +8,13 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <random>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // POSIX-only calls used by a test below (a resource limit in a forked child); that test is
@@ -54,22 +56,18 @@ struct Oracle {
 	std::unordered_map<std::string, uint32_t> index;
 };
 
-Oracle MakeEuclideanOracle(uint32_t n, uint32_t d_true, uint64_t seed) {
+// An oracle over given points (ids.size() × d_true, row-major) and their exact
+// Euclidean distances.
+Oracle OracleFromPoints(std::vector<std::string> ids, std::vector<double> points, uint32_t d_true) {
 	Oracle o;
-	o.n = n;
+	o.n = static_cast<uint32_t>(ids.size());
 	o.d_true = d_true;
-	std::mt19937_64 rng(seed);
-	std::uniform_real_distribution<double> u(-5.0, 5.0);
-	o.points.resize(static_cast<size_t>(n) * d_true);
-	o.ids.reserve(n);
+	o.ids = std::move(ids);
+	o.points = std::move(points);
+	REQUIRE(o.points.size() == static_cast<size_t>(o.n) * d_true);
+	const uint32_t n = o.n;
 	for (uint32_t i = 0; i < n; ++i) {
-		for (uint32_t k = 0; k < d_true; ++k) {
-			o.points[i * d_true + k] = u(rng);
-		}
-		char buf[16];
-		std::snprintf(buf, sizeof(buf), "s%04u", i);
-		o.ids.emplace_back(buf);
-		o.index.emplace(o.ids.back(), i);
+		o.index.emplace(o.ids[i], i);
 	}
 	o.dm.resize(static_cast<size_t>(n) * n, 0.0f);
 	for (uint32_t i = 0; i < n; ++i) {
@@ -85,6 +83,23 @@ Oracle MakeEuclideanOracle(uint32_t n, uint32_t d_true, uint64_t seed) {
 		}
 	}
 	return o;
+}
+
+Oracle MakeEuclideanOracle(uint32_t n, uint32_t d_true, uint64_t seed) {
+	std::mt19937_64 rng(seed);
+	std::uniform_real_distribution<double> u(-5.0, 5.0);
+	std::vector<double> points(static_cast<size_t>(n) * d_true);
+	std::vector<std::string> ids;
+	ids.reserve(n);
+	for (uint32_t i = 0; i < n; ++i) {
+		for (uint32_t k = 0; k < d_true; ++k) {
+			points[i * d_true + k] = u(rng);
+		}
+		char buf[16];
+		std::snprintf(buf, sizeof(buf), "s%04u", i);
+		ids.emplace_back(buf);
+	}
+	return OracleFromPoints(std::move(ids), std::move(points), d_true);
 }
 
 // The backend's own output for the oracle's full matrix, as skbb_pcoa_fsvd_fp32
@@ -315,6 +330,105 @@ TEST_CASE("progressive PCoA batch disparity rises when a batch disagrees with th
 	REQUIRE(r.batches[3].anchor_m2 > 1e-6);
 }
 
+namespace {
+
+// One batch of 2-D points, its anchors a00.. and its other samples b00.., with the
+// diagnostics it should report. Expected values are exact up to float64, from
+// test/scripts/gen_anchor_conditioning_oracle.py (numpy 1.26.4, dense eigh PCoA),
+// to 12 significant digits; the run's fp32 ordinations reproduce them to `rel_tol`.
+struct ConditioningFixture {
+	const char *name;
+	std::vector<double> anchors; // a × 2 row-major
+	std::vector<double> batch;   // b × 2 row-major
+	uint32_t n_dims;
+	double scale;
+	double leverage; // +inf when the anchors do not determine some placement
+	uint32_t anchor_rank;
+	double rel_tol; // on scale and leverage
+	double max_m2;  // the exact anchor_m2 is 0 for every fixture
+};
+
+miint::progressive::BatchDiagnostic RunFixtureAsOneBatch(const ConditioningFixture &f) {
+	const uint32_t a = static_cast<uint32_t>(f.anchors.size() / 2);
+	const uint32_t b = static_cast<uint32_t>(f.batch.size() / 2);
+	std::vector<std::string> ids;
+	for (uint32_t i = 0; i < a + b; ++i) {
+		char buf[8];
+		std::snprintf(buf, sizeof(buf), "%c%02u", i < a ? 'a' : 'b', i < a ? i : i - a);
+		ids.emplace_back(buf);
+	}
+	std::vector<double> points = f.anchors;
+	points.insert(points.end(), f.batch.begin(), f.batch.end());
+	const Oracle o = OracleFromPoints(ids, std::move(points), 2);
+	const std::vector<std::string> anchors(ids.begin(), ids.begin() + a);
+	const std::vector<std::string> remaining(ids.begin() + a, ids.end());
+	const auto provider = [&o](const std::vector<std::string> &req) {
+		return SliceBlock(o, req);
+	};
+	const ProgressivePcoaResult r =
+	    RunProgressivePcoa(anchors, remaining, f.n_dims, /*batch_size=*/b, /*seed=*/42, /*n_threads=*/1, provider);
+	REQUIRE(r.batches.size() == 1);
+	return r.batches[0];
+}
+
+} // namespace
+
+TEST_CASE("progressive PCoA reports each batch's scale, leverage and anchor rank", "[progressive]") {
+	// WHY: anchor_m2 only says whether the batch's own view of the anchors agrees with
+	// the reference. A batch can agree there and still be placed badly: its block can
+	// squeeze the anchors (scale far above 1), or place samples far outside them
+	// (leverage far above 1), or not determine a placement at all (leverage +inf).
+	// Each fixture isolates one of those, and anchor_m2 is ~0 in all of them, so only
+	// the new diagnostics tell them apart.
+	const double inf = std::numeric_limits<double>::infinity();
+	// 30 Gaussian points, numpy default_rng(0); the oracle prints them.
+	const std::vector<double> gauss = {
+	    0.1257302210933933,   -0.1321048632913019,  0.6404226504432821,    0.10490011715303971,  -0.535669373161111,
+	    0.36159505490948474,  1.3040000451301372,   0.9470809631292422,    -0.7037352358069926,  -1.2654214710460525,
+	    -0.6232744625373522,  0.0413259793472436,   -2.3250307746388343,   -0.21879166393254573, -1.2459109472530652,
+	    -0.7322673547034516,  -0.5442589828573099,  -0.31630015636915454,  0.4116305363741328,   1.0425133694426776,
+	    -0.12853466294403426, 1.3664634705496859,   -0.6651946734866135,   0.3515100700930197,   0.9034701816518086,
+	    0.09401229776087457,  -0.7434992493538084,  -0.9217253762584194,   -0.45772582566733916, 0.2201951234700494,
+	    -1.009618183538736,   -0.20917557487171307, -0.15922500991447772,  0.5408455846858077,   0.2146591225063409,
+	    0.3553727090399214,   -0.6538286094183394,  -0.12961363369276946,  0.7839754700613295,   1.4934311452207607,
+	    -1.2590655321041202,  1.5139237747390626,   1.3458754237823045,    0.7813114007004275,   0.2644556303293035,
+	    -0.3139228145364278,  1.4580206835369587,   1.9602583164499647,    1.801634869866125,    1.31510376473437,
+	    0.357380410658956,    -1.2083186322821715,  -0.004454133120083229, 0.6564749350763358,   -1.2883614637495544,
+	    0.39512206018200824,  0.42986369482223,     0.6960427239628685,    -1.184117966757189,   -0.6617025720390349};
+	const double r15 = std::sqrt(1.5);
+	const std::vector<ConditioningFixture> fixtures = {
+	    // The batch sample dominates the block's one axis and squeezes the two anchors
+	    // about 40 fp32 ulps apart, hence the wide tolerance; anchor_m2 stays at rounding.
+	    {"near_collapse", {-1, 0, 1, 0}, {1e-5, 4}, 1, 325000.000016, 919238.815591, 1, 0.25, 1e-12},
+	    // Both overlap residuals vanish, yet the block does not reproduce the anchors.
+	    {"example", {1, 0, -1, 0}, {1, 1, -1, -1}, 1, 1.17557050458, 1.61803398875, 1, 1e-3, 1e-6},
+	    // A batch sample off the anchors' line: its placement is not determined.
+	    {"collinear", {-1, 0, 0, 0, 1, 0}, {0, 1}, 2, 1.0, inf, 1, 1e-3, 1e-6},
+	    // On the line: exactly lower-dimensional data. The block's second axis is fp32
+	    // noise, and rank 1 with this leverage needs that floor dropped first.
+	    {"lower_dimensional", {-1, 0, 0, 0, 1, 0}, {2.5, 0}, 2, 1.0, 1.85965946704, 1, 1e-3, 1e-6},
+	    // A small anchor residual hiding a large leverage.
+	    {"counterexample", {1, 0, -1, 0}, {0.01, r15, -0.01, -r15}, 1, 40.8533899101, 50.029988012, 1, 1e-3, 1e-6},
+	    // Euclidean, full rank, anchors spanning the data: the block reproduces them.
+	    {"exact_euclidean", std::vector<double>(gauss.begin(), gauss.begin() + 20),
+	     std::vector<double>(gauss.begin() + 20, gauss.end()), 2, 1.0, 2.26308916336, 2, 1e-3, 1e-6},
+	};
+	for (const ConditioningFixture &f : fixtures) {
+		DYNAMIC_SECTION(f.name) {
+			const miint::progressive::BatchDiagnostic diag = RunFixtureAsOneBatch(f);
+			CHECK(diag.anchor_rank == f.anchor_rank);
+			CHECK(diag.scale == Approx(f.scale).epsilon(f.rel_tol));
+			if (std::isinf(f.leverage)) {
+				CHECK(std::isinf(diag.leverage));
+				CHECK(diag.leverage > 0.0);
+			} else {
+				CHECK(diag.leverage == Approx(f.leverage).epsilon(f.rel_tol));
+			}
+			CHECK(diag.anchor_m2 < f.max_m2);
+		}
+	}
+}
+
 TEST_CASE("progressive PCoA announces each wave's requests and is unchanged by wave width", "[progressive]") {
 	// WHY: the per-block provider for a stored relation costs one full scan of the
 	// relation per batch — O(B · pairs). Waves exist so a provider can satisfy many
@@ -381,12 +495,16 @@ TEST_CASE("progressive PCoA announces each wave's requests and is unchanged by w
 	for (size_t i = 0; i < plain_m.size(); ++i) {
 		REQUIRE(waved_m[i] == Approx(plain_m[i]).margin(1e-12));
 	}
-	// Diagnostics too: same batches, same disparities.
+	// Diagnostics too: same batches, same disparities, same conditioning.
 	REQUIRE(waved.batches.size() == plain.batches.size());
 	for (size_t b = 0; b < plain.batches.size(); ++b) {
 		REQUIRE(waved.batches[b].batch == plain.batches[b].batch);
 		REQUIRE(waved.batches[b].n_samples == plain.batches[b].n_samples);
 		REQUIRE(waved.batches[b].anchor_m2 == Approx(plain.batches[b].anchor_m2).margin(1e-12));
+		REQUIRE(plain.batches[b].scale > 0.0); // so that two unset diagnostics cannot pass as equal
+		REQUIRE(waved.batches[b].scale == plain.batches[b].scale);
+		REQUIRE(waved.batches[b].leverage == plain.batches[b].leverage);
+		REQUIRE(waved.batches[b].anchor_rank == plain.batches[b].anchor_rank);
 	}
 
 	// A wave wider than the batch count is legal: one announcement, everything in it.
@@ -478,6 +596,10 @@ TEST_CASE("progressive PCoA runs a wave's batches concurrently without changing 
 		REQUIRE(par.batches[b].batch == static_cast<int32_t>(b));
 		REQUIRE(par.batches[b].n_samples == ser.batches[b].n_samples);
 		REQUIRE(par.batches[b].anchor_m2 == ser.batches[b].anchor_m2);
+		REQUIRE(ser.batches[b].scale > 0.0); // so that two unset diagnostics cannot pass as equal
+		REQUIRE(par.batches[b].scale == ser.batches[b].scale);
+		REQUIRE(par.batches[b].leverage == ser.batches[b].leverage);
+		REQUIRE(par.batches[b].anchor_rank == ser.batches[b].anchor_rank);
 	}
 	REQUIRE(par.eigvals == ser.eigvals);
 	REQUIRE(par.proportion_explained == ser.proportion_explained);
@@ -843,6 +965,10 @@ TEST_CASE("the resumable run produces exactly what the one-shot call does", "[pr
 		REQUIRE(streamed_diags[b].batch == one_shot.batches[b].batch);
 		REQUIRE(streamed_diags[b].n_samples == one_shot.batches[b].n_samples);
 		REQUIRE(streamed_diags[b].anchor_m2 == one_shot.batches[b].anchor_m2);
+		REQUIRE(one_shot.batches[b].scale > 0.0); // so that two unset diagnostics cannot pass as equal
+		REQUIRE(streamed_diags[b].scale == one_shot.batches[b].scale);
+		REQUIRE(streamed_diags[b].leverage == one_shot.batches[b].leverage);
+		REQUIRE(streamed_diags[b].anchor_rank == one_shot.batches[b].anchor_rank);
 	}
 	REQUIRE(run.eigvals() == one_shot.eigvals);
 	REQUIRE(run.proportion_explained() == one_shot.proportion_explained);

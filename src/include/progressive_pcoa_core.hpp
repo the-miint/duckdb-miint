@@ -166,20 +166,31 @@ NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, c
                               const float *eigvals, uint32_t d);
 
 // Per-batch quality evidence. Each batch is placed into the shared frame by a
-// procrustes fit on the anchor overlap; `anchor_m2` is that fit's disparity, i.e.
-// how well this batch's own view of the anchors agreed with the reference view.
-// It is the only measure of fit available without computing a full PCoA — which
-// is by definition impossible at the scale this function exists for — so it is
-// reported rather than discarded. ~0 means the batch slotted into the frame
-// cleanly; a large value means this batch's samples are poorly determined by the
-// anchor set (typically too few anchors, or anchors that don't span the region
-// this batch lives in). `negative_axis` is a second, pass/fail signal: the batch's
-// own ordination returned an axis that is not a PCoA axis, which distorts its
-// placement whatever `anchor_m2` says.
+// procrustes fit on the anchor overlap. Checking the placement against a full PCoA
+// is by definition impossible at the scale this function exists for, so the run
+// reports what it can observe about each fit instead.
+//   - `anchor_m2` is that fit's disparity: how well this batch's own view of the
+//     anchors agreed with the reference view. A large value means this batch's
+//     samples are poorly determined by the anchor set (typically too few anchors,
+//     or anchors that don't span the region this batch lives in). ~0 is not enough
+//     on its own: the batch's block can agree with the anchors and still place its
+//     samples badly, which the next three show.
+//   - `scale` is the fit's stretch in original units: 1 when the block reproduces
+//     the anchors' geometry, far above 1 when it squeezed them.
+//   - `leverage` is the size of the affine weights that place the batch's samples
+//     from its anchors in the block, so how far the anchors' errors can move them;
+//     +inf when a sample lies off the anchors' span there and its placement is not
+//     determined. `anchor_rank` is how many directions the anchors span there.
+// `negative_axis` is a pass/fail signal: the batch's own ordination returned an
+// axis that is not a PCoA axis, which distorts its placement whatever the others
+// say.
 struct BatchDiagnostic {
 	int32_t batch = 0;          // 0-based batch index, in emission order
 	uint32_t n_samples = 0;     // non-anchor samples placed by this batch
 	double anchor_m2 = 0.0;     // procrustes disparity of the anchor-overlap fit
+	double scale = 0.0;         // the fit's scale in original units; 1 when the block reproduces the anchors
+	double leverage = 0.0;      // the batch's leverage on its anchors in the block (procrustes::AnchorSpan)
+	uint32_t anchor_rank = 0;   // numerical rank of the batch's anchors in the block
 	NegativeAxis negative_axis; // set when this batch's block ordination returned one
 };
 

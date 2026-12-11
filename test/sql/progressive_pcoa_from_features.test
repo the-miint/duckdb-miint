@@ -169,6 +169,46 @@ WHERE batch IS NULL AND batch_anchor_m2 IS NOT NULL;
 ----
 0
 
+# The three anchor-conditioning columns, as in progressive_pcoa_from_distances: after
+# batch_anchor_m2, so the first eight keep their positions...
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM progressive_pcoa_from_features('ft', 'bray_curtis', n_dims := 3, n_anchors := 15, batch_size := 12, seed := 42, threads := 1));
+----
+iteration	INTEGER
+sample_id	VARCHAR
+axis	INTEGER
+coordinate	DOUBLE
+eigenvalue	DOUBLE
+proportion_explained	DOUBLE
+batch	INTEGER
+batch_anchor_m2	DOUBLE
+batch_scale	DOUBLE
+batch_leverage	DOUBLE
+batch_anchor_rank	INTEGER
+
+# ...NULL on the anchor rows, never NULL on a batch row, one value per batch, and a
+# rank of at most n_dims.
+query III
+SELECT count(*) FILTER (WHERE batch IS NULL
+                          AND (batch_scale IS NOT NULL OR batch_leverage IS NOT NULL OR batch_anchor_rank IS NOT NULL)),
+       count(*) FILTER (WHERE batch IS NOT NULL
+                          AND (batch_scale IS NULL OR batch_leverage IS NULL OR batch_anchor_rank IS NULL)),
+       count(*) FILTER (WHERE batch IS NOT NULL AND batch_anchor_rank NOT BETWEEN 0 AND 3)
+FROM progressive_pcoa_from_features('ft', 'bray_curtis', n_dims := 3, n_anchors := 15, batch_size := 12, seed := 42, threads := 1);
+----
+0	0	0
+
+query I
+SELECT count(*) FROM (
+    SELECT batch FROM progressive_pcoa_from_features('ft', 'bray_curtis', n_dims := 3, n_anchors := 15,
+        batch_size := 12, seed := 42, threads := 1)
+    WHERE batch IS NOT NULL GROUP BY batch
+    HAVING count(DISTINCT batch_scale) <> 1 OR count(DISTINCT batch_leverage) <> 1
+        OR count(DISTINCT batch_anchor_rank) <> 1);
+----
+0
+
 # ══════════════════════════════════════════════════════════════════════════════
 # THE SHARED REFERENCE FRAME
 #
