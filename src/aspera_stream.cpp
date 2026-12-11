@@ -483,7 +483,7 @@ std::string AsperaProcess::StderrText() const {
 
 AsperaSeqStream::AsperaSeqStream()
     : process(nullptr), is_gzipped(false), zs({}), zs_initialized(false), compressed_avail(0), compressed_next(nullptr),
-      input_eof(false), stream_end(false) {
+      input_eof(false), stream_end(false), gzip_confirmed(false) {
 }
 
 AsperaSeqStream::~AsperaSeqStream() {
@@ -491,6 +491,8 @@ AsperaSeqStream::~AsperaSeqStream() {
 		inflateEnd(&zs);
 	}
 }
+
+static constexpr const char *ASPERA_SEQ_READ_FAILED = "aspera_seq_read: ascp pipe read failed";
 
 int aspera_seq_read(AsperaSeqStream *stream, void *dst, unsigned int len) {
 	// On error: set the thread-local error channel and return -1; SequenceReader
@@ -500,7 +502,7 @@ int aspera_seq_read(AsperaSeqStream *stream, void *dst, unsigned int len) {
 		if (!stream->is_gzipped) {
 			int n = stream->process->ReadBounded(dst, len);
 			if (n < 0) {
-				g_seq_read_error = "aspera_seq_read: ascp pipe read failed";
+				g_seq_read_error = ASPERA_SEQ_READ_FAILED;
 				return -1;
 			}
 			return n;
@@ -509,6 +511,12 @@ int aspera_seq_read(AsperaSeqStream *stream, void *dst, unsigned int len) {
 		auto read_raw = [stream](void *buf, size_t sz) -> int {
 			return stream->process->ReadBounded(buf, sz);
 		};
+
+		if (!stream->gzip_confirmed &&
+		    !CheckStreamIsGzip(*stream, AsperaSeqStream::COMPRESSED_BUF_SIZE, read_raw, "aspera_seq_read",
+		                       stream->source, ASPERA_SEQ_READ_FAILED, g_seq_read_error)) {
+			return -1;
+		}
 
 		int result = InflateFromSource(stream->zs, stream->compressed_buf, AsperaSeqStream::COMPRESSED_BUF_SIZE,
 		                               stream->compressed_avail, stream->compressed_next, stream->input_eof,

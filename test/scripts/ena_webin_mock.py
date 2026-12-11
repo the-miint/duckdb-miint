@@ -44,7 +44,8 @@ Behavior:
     MD5_MISMATCH_RUN gets ERR1074767's file with a wrong md5, NO_MD5_RUN the
     same file with no md5, EMPTY_R2_RUN that file and an empty one as a
     PAIRED run with no md5, and EMPTY_R2_MD5_RUN the same with each md5. A PAIRED run lists one file per mate, separated
-    by ";", as ENA does.
+    by ";", as ENA does. ERR9999987..ERR9999989 serve a file that is not whole
+    gzip (_NOT_GZIP_BODIES).
   - On GET or HEAD to /fastq/<file>, serves that file from data/ena/, a
     `Range: bytes=FIRST-LAST` GET with 206 as ENA's file servers do. A file in
     _FASTQ_FAULTS has a GET whose range covers a listed byte offset reset
@@ -87,6 +88,7 @@ ENA_WEBIN_MOCK_URL and the base URLs miint reads from the environment.
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -170,6 +172,31 @@ _READ_RUNS[EMPTY_R2_MD5_RUN] = dict(
     library_layout="PAIRED",
     fastq_file=f"{EMPTY_R2_MD5_RUN}_1.fastq.gz;{EMPTY_R2_MD5_RUN}_2.fastq.gz",
 )
+
+
+def _spots_fastq(read_prefix: str, spots: list[int]) -> bytes:
+    """A gzipped FASTQ of one read per spot, named `<read_prefix>.<spot>` as ENA names
+    them; a read is 10 to 59 bases."""
+    records = []
+    for spot in spots:
+        bases = "ACGT"[spot % 4] * (10 + spot % 50)
+        records.append(f"@{read_prefix}.{spot} {spot}\n{bases}\n+\n{'I' * len(bases)}\n")
+    return gzip.compress("".join(records).encode(), mtime=0)
+
+
+# FASTQs built here rather than kept in data/ena/, served at /fastq/<name> like those.
+_SYNTH_FASTQ: dict[str, bytes] = {}
+# SINGLE runs whose FASTQ URL answers with what is not a whole gzip file: an HTML
+# directory listing (what ENA once served for a file, after a redirect), an empty
+# body, and a gzip stream cut in half.
+_NOT_GZIP_BODIES = {
+    "ERR9999989": b"<html><head><title>Index of /vol1/fastq/ERR9999989.fastq.gz/</title></head></html>\n",
+    "ERR9999988": b"",
+    "ERR9999987": _spots_fastq("ERR9999987", list(range(1, 200)))[:300],
+}
+for _run, _body in _NOT_GZIP_BODIES.items():
+    _SYNTH_FASTQ[f"{_run}.fastq.gz"] = _body
+    _READ_RUNS[_run] = dict(_READ_RUNS["ERR1074767"], fastq_file=f"{_run}.fastq.gz")
 _fault_cuts: dict[tuple[str, int], int] = {}
 _fault_stats: dict[str, dict[str, int]] = {}
 _NO_FAULTS = {"ranged": 0, "full": 0, "cuts": 0, "errors": 0}
@@ -193,9 +220,18 @@ def _fastq_path(name: str) -> Path:
     return _ENA_DATA_DIR / _FASTQ_ALIASES.get(name, name)
 
 
+def _fastq_bytes(name: str) -> bytes | None:
+    if name in _SYNTH_FASTQ:
+        return _SYNTH_FASTQ[name]
+    path = _fastq_path(name)
+    return path.read_bytes() if "/" not in name and path.is_file() else None
+
+
 @cache
 def _fastq_size_and_md5(name: str) -> tuple[int, str]:
-    payload = _fastq_path(name).read_bytes()
+    payload = _fastq_bytes(name)
+    if payload is None:
+        raise FileNotFoundError(f"no FASTQ {name!r} for a listed run")
     return len(payload), hashlib.md5(payload).hexdigest()
 
 
@@ -539,8 +575,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_fastq(self, head_only: bool):
         name = self.path[len("/fastq/") :]
-        path = _fastq_path(name)
-        if "/" in name or not path.is_file():
+        data = _fastq_bytes(name)
+        if data is None:
             self.send_response(404)
             self.end_headers()
             return
@@ -549,7 +585,6 @@ class Handler(BaseHTTPRequestHandler):
             stats["cuts"] += 1
             self._reset_connection()
             return
-        data = path.read_bytes()
         m = _RANGE.fullmatch(self.headers.get("Range", ""))
         ranged = not head_only and m is not None and int(m[1]) <= int(m[2]) and int(m[1]) < len(data)
         first = int(m[1]) if ranged else 0

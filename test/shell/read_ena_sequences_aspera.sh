@@ -12,6 +12,8 @@
 #   - an ascp that exits 0 without sending anything fails the same way;
 #   - a scan of several runs that all fail raises instead of returning no rows,
 #     and so does one run that fails partway, instead of returning part of it.
+# - A transfer cut short reports a truncated gzip stream; one that sends
+#   something other than gzip says so instead.
 # - A malformed record fails the run, and the error names the Aspera path.
 # - With ASPERA_AVAILABLE, the real ascp neither hangs nor fails silently.
 #
@@ -184,8 +186,22 @@ echo "Running: a single-run transfer that breaks partway"
 run_query "SELECT COUNT(*) FROM read_ena_sequences('ERR1074767', download_method => 'aspera');" \
     MIINT_ASCP_STUB_MODE=truncated "MIINT_ASCP_STUB_DATA_R1=$R1"
 ok=0
-if [ "$RC" -ne 0 ] && [ "$RC" -ne 137 ] && error_has "every run failed (1): ERR1074767"; then ok=1; fi
-check "the error says the run failed" "$ok"
+if [ "$RC" -ne 0 ] && [ "$RC" -ne 137 ] && error_has "every run failed (1): ERR1074767" &&
+    error_has "aspera_seq_read: gzip stream truncated before end marker"; then
+    ok=1
+fi
+check "the error says the run failed, with a truncated gzip stream" "$ok"
+
+# Retrying a cut transfer can help; retrying a source that sends a plain file cannot.
+echo "Running: a transfer that sends a file that is not gzip"
+run_query "SELECT COUNT(*) FROM read_ena_sequences('ERR1074767', download_method => 'aspera');" \
+    MIINT_ASCP_STUB_MODE=raw "MIINT_ASCP_STUB_DATA_R1=$R1"
+ok=0
+if [ "$RC" -ne 0 ] && [ "$RC" -ne 137 ] && error_has "aspera_seq_read: 'fasp.sra.ebi.ac.uk:" &&
+    error_has "' is not gzip data" && ! error_has "truncated"; then
+    ok=1
+fi
+check "the error names the Aspera path and says it is not gzip" "$ok"
 
 # The error must say which file to look at, as it does over HTTP, not just "sequence1".
 echo "Running: a transfer whose file has a malformed record"
