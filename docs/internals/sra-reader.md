@@ -143,6 +143,16 @@ in `miint_warnings()` when its pool has fetched at least 64 blocks it had fetche
 them than distinct blocks (`MIN_REFETCHES_TO_WARN`, `SraFetchPool::Fetches`): a recurrence shows as
 a warning rather than as a scan many times slower.
 
+Read-ahead also runs past the end of every region a decoder reads (a skipped column, a trailer), and
+those blocks are never read. Counted against the reserve, they would fill it after a few such regions
+and stop read-ahead for good, leaving each reader to wait for every block in turn. So a block not yet
+read that nothing has asked for while readers read a cache's worth of other blocks gives way to new
+read-ahead: a reader still on its way to a block asks for it again with each read short of it. In a
+model of one reader taking 10 blocks of every 20 through a cache of 16 (20 ms per fetch), 200 blocks
+took 3.65 s with the reserve alone, about the 4 s of fetching one block at a time, and 1.2 s with this
+(1.0 s before the reserve). Whether a real run reaches that state (one with large columns no decoder
+reads, or a FASTA scan skipping QUALITY) has not been measured.
+
 On 2026-12-11 the same harness read the objects from the bucket instead (one libcurl connection per
 fetch thread, from a workstation, not the compute node), with the floor and the reserve. At
 `threads = 2`, DRR658782 took 1060 requests for its 1016 blocks in 417 s (peak RSS 327 MB), and
@@ -163,7 +173,8 @@ false`, a COPY to Parquet).
   every fixture's spots, routing and names against the `fasterq-dump` oracles. The fixtures fit in
   one 2 MiB block, so the scan's cache size is held to a model of DRR658782's access pattern
   (`ScanLargeRunShape` in `test_SraPrefetch.cpp`) at 1 to 8 threads, and the read-ahead reserve to
-  the same model through the cache sized before the floor.
+  the same model through the cache sized before the floor; blocks fetched ahead and never read must
+  not stop read-ahead (regions read and skipped in turn, slow backend, a time bound).
 - `read_sra.test`: `read_fastx` over the oracles equals `read_sra`, in both modes.
 - `read_sra_fastq_render.test`: the rows rendered as FASTQ match the md5 of every oracle file.
 - `read_sra_real_data.test` (`SRA_REAL_DATA`): two whole real runs against `fasterq-dump`'s md5s.

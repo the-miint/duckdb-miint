@@ -76,6 +76,7 @@ struct SraFetchPool::State {
 		bool read = false; // a reader has taken bytes from it
 		std::exception_ptr error;
 		uint64_t last_use = 0;
+		uint64_t wanted_at = 0; // first_reads when a reader or hint last asked for it (Ensure)
 	};
 	struct File {
 		std::shared_ptr<const SraByteSource> backend;
@@ -96,7 +97,8 @@ struct SraFetchPool::State {
 	std::deque<Key> queue; // blocks to fetch, demanded ones first
 	bool stopping = false;
 	uint64_t clock = 0;
-	size_t unread = 0; // blocks held that no reader has taken bytes from
+	uint64_t first_reads = 0; // blocks readers have taken bytes from for the first time
+	size_t unread = 0;        // blocks held that no reader has taken bytes from
 	FetchCounts counts;
 
 	// Holds the lock. Drops a block from the cache.
@@ -115,7 +117,9 @@ struct SraFetchPool::State {
 	//
 	// The reserve keeps blocks still being read in the cache: without it, a cache full of blocks
 	// fetched ahead dropped the blocks every unit reads again (a run's small columns) and fetched
-	// them again for each unit (docs/internals/sra-reader.md, "Measurements").
+	// them again for each unit (docs/internals/sra-reader.md, "Measurements"). A block fetched ahead
+	// and never read (past the end of a region a decoder reads) still ages out under the reserve
+	// (EvictStale), or such blocks fill it and read-ahead stops for good.
 	std::shared_ptr<Block> Ensure(Key k, bool demand) {
 		auto it = blocks.find(k);
 		if (it != blocks.end() && demand && it->second->done && it->second->error && it->second.use_count() == 1) {
@@ -125,6 +129,7 @@ struct SraFetchPool::State {
 			it = blocks.end();
 		}
 		if (it != blocks.end()) {
+			it->second->wanted_at = first_reads;
 			if (demand && !it->second->started) {
 				queue.erase(std::remove(queue.begin(), queue.end(), k), queue.end());
 				queue.push_front(k);
@@ -132,7 +137,8 @@ struct SraFetchPool::State {
 			}
 			return it->second;
 		}
-		if (!demand && unread + options.max_cached_blocks / READ_RESERVE_DIVISOR >= options.max_cached_blocks) {
+		if (!demand && unread + options.max_cached_blocks / READ_RESERVE_DIVISOR >= options.max_cached_blocks &&
+		    !EvictStale()) {
 			return nullptr;
 		}
 		while (blocks.size() >= options.max_cached_blocks && EvictOne()) {
@@ -141,6 +147,7 @@ struct SraFetchPool::State {
 			return nullptr;
 		}
 		auto block = std::make_shared<Block>();
+		block->wanted_at = first_reads;
 		blocks.emplace(k, block);
 		unread++;
 		if (demand) {
@@ -150,6 +157,31 @@ struct SraFetchPool::State {
 		}
 		work_ready.notify_one();
 		return block;
+	}
+
+	// Holds the lock. Drops a fetched block nobody holds, that no reader has read and nothing has
+	// asked for while readers read as many other blocks as the cache holds: the longest unasked
+	// such block. A reader on its way to a block fetched ahead asks for it again with each read
+	// short of it (its read-ahead); one that left the region before reaching it (bytes past a
+	// column, a trailer) never does. Counted in blocks read, not fetched: read-ahead fetches far
+	// ahead of the readers. Returns false if there is none.
+	bool EvictStale() {
+		auto victim = blocks.end();
+		for (auto it = blocks.begin(); it != blocks.end(); ++it) {
+			const auto &blk = it->second;
+			if (blk.use_count() != 1 || !blk->done || blk->read ||
+			    blk->wanted_at + options.max_cached_blocks > first_reads) {
+				continue;
+			}
+			if (victim == blocks.end() || blk->wanted_at < victim->second->wanted_at) {
+				victim = it;
+			}
+		}
+		if (victim == blocks.end()) {
+			return false;
+		}
+		Erase(victim);
+		return true;
 	}
 
 	// Drops one block nobody holds: the least recently used fetched block that has been read, so a
@@ -388,6 +420,7 @@ void SraPrefetchingSource::ReadAt(uint64_t pos, uint8_t *buf, size_t n) const {
 		if (!block->read) {
 			block->read = true;
 			st.unread--;
+			st.first_reads++;
 		}
 		if (block->error) {
 			// The failure is the reader's to handle; drop the block so a later read retries it.

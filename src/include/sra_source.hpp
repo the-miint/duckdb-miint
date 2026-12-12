@@ -77,7 +77,9 @@ private:
 // recently used first, then blocks fetched ahead and not yet read. The bound must hold every
 // reader's current and previous block and its read-ahead, or blocks are fetched twice. Blocks
 // fetched ahead and not yet read may fill at most three quarters of it, so they cannot push out
-// the blocks readers read again and again (a run's small columns).
+// the blocks readers read again and again (a run's small columns); one nothing has asked for while
+// readers read a cache's worth of other blocks (past a region a decoder reads) gives way to new
+// read-ahead, so such blocks cannot fill that share and stop read-ahead.
 //
 // One pool serves every file of a scan, so neither its threads nor its memory grow with the number
 // of runs read; each file is read through an SraPrefetchingSource.

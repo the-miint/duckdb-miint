@@ -292,6 +292,28 @@ TEST_CASE("SraPrefetchingSource keeps reading ahead when blocks are never read t
 	CHECK(backend->MostFetchesOfOneRange() == 1);
 }
 
+TEST_CASE("SraPrefetchingSource keeps reading ahead past blocks fetched ahead and never read", "[sra]") {
+	// Read-ahead runs past the end of every region a decoder reads (a column, an index) into bytes
+	// it never reads (a column it skips, a trailer). Those blocks stay unread, and unread blocks
+	// count against the share of the cache read-ahead may fill: if they never age out, a few
+	// skipped regions fill that share, read-ahead stops for good, and the reader waits for every
+	// block in turn. One reader takes 10 blocks of every 20 (4 more fetched ahead and never read)
+	// of 400 slow blocks through a cache of 16.
+	auto backend = std::make_shared<RecordingSource>(400'000, std::chrono::milliseconds(20));
+	SraPrefetchingSource src(backend, SmallBlocks(16));
+	std::vector<uint8_t> buf(100);
+	auto start = std::chrono::steady_clock::now();
+	for (uint64_t region = 0; region < 400; region += 20) {
+		for (uint64_t b = region; b < region + 10; b++) {
+			src.ReadAt(b * 1000, buf.data(), buf.size());
+		}
+	}
+	// Fetched one at a time the 200 blocks read take 200 x 20 ms; with read-ahead about a quarter.
+	CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2000));
+	CHECK(backend->MostFetchesOfOneRange() == 1);
+	CHECK(src.CachedBlocks() <= 16);
+}
+
 TEST_CASE("SraPrefetchingSource gives a failed fetch's error to the reader that needs the block", "[sra]") {
 	auto backend = std::make_shared<RecordingSource>(10'000);
 	backend->fail_at_ = 5500;
