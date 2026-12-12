@@ -133,6 +133,20 @@ SELECT sequence_dna_gc('ACGT', NULL) IS NULL;
 ----
 true
 
+# The mode is read per row, so a table can carry it, NULLs included: a literal NULL is folded
+# away when the query is bound, and only a stored one reaches the function.
+query IR
+SELECT id, sequence_dna_gc(s, m)
+FROM (VALUES (1, 'ACTGN', 'remove'), (2, 'ACTGN', 'ignore'), (3, 'ACTGN', 'weighted'),
+             (4, 'ACTGN', NULL), (5, NULL, 'ignore')) t(id, s, m)
+ORDER BY id;
+----
+1	0.5
+2	0.4
+3	0.5
+4	NULL
+5	NULL
+
 statement error
 SELECT sequence_dna_gc('ACGT', 'Remove');
 ----

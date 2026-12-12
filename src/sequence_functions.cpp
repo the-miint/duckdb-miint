@@ -327,8 +327,8 @@ static void SequenceSplitFunction(DataChunk &args, ExpressionState &state, Vecto
 // Base composition, GC and k-mer counts
 //
 // Counts are the primitive: a genome's composition is the sum of its contigs', which a
-// fraction per contig cannot give. GC is G+C over A+C+G+T (U for RNA), case-insensitive, with
-// ambiguity codes in neither count.
+// fraction per contig cannot give. GC follows Biopython's gc_fraction and its three treatments of
+// ambiguity codes (see GcMode).
 // ---------------------------------------------------------------------------
 
 // The composition STRUCT's fields, in order: A, C, G, T or U, the IUPAC ambiguity codes, gaps.
@@ -337,8 +337,12 @@ static constexpr idx_t COMPOSITION_A = 0;
 static constexpr idx_t COMPOSITION_C = 1;
 static constexpr idx_t COMPOSITION_G = 2;
 static constexpr idx_t COMPOSITION_T_OR_U = 3;
+static constexpr idx_t COMPOSITION_S = 6;
+static constexpr idx_t COMPOSITION_W = 7;
 static constexpr idx_t COMPOSITION_GAP = 15;
 static constexpr char COMPOSITION_SYMBOLS[] = "ACG?RYSWKMBDHVN"; // '?' is T or U
+static_assert(COMPOSITION_SYMBOLS[COMPOSITION_S] == 'S' && COMPOSITION_SYMBOLS[COMPOSITION_W] == 'W',
+              "GC counts S and W by these indices");
 
 // The field of each character a molecule accepts, either case, or -1.
 static constexpr std::array<int8_t, 256> CreateCompositionTable(char t_or_u) {
@@ -434,7 +438,7 @@ static void SequenceCompositionFunction(DataChunk &args, ExpressionState &state,
 enum class GcMode { REMOVE, IGNORE, WEIGHTED };
 
 // The share of each composition field's bases that are G or C, in COMPOSITION_SYMBOLS' order then gap: the IUPAC
-// definitions, as Biopython tabulates them (_gc_values in Bio/SeqUtils/__init__.py; BSD-3-Clause, see
+// definitions, as Biopython tabulates them (_gc_values in Bio/SeqUtils/__init__.py; its license is in
 // THIRD_PARTY_LICENSES.md).
 static constexpr std::array<double, COMPOSITION_FIELDS> GC_WEIGHT = {
     0.0,       1.0,       1.0,       0.0,       // A C G T(U)
@@ -442,9 +446,6 @@ static constexpr std::array<double, COMPOSITION_FIELDS> GC_WEIGHT = {
     0.5,       0.5,       2.0 / 3.0, 1.0 / 3.0, // K M B D
     1.0 / 3.0, 2.0 / 3.0, 0.5,       0.0,       // H V N gap
 };
-static constexpr idx_t COMPOSITION_S = 6;
-static constexpr idx_t COMPOSITION_W = 7;
-
 template <const char *FUNCTION_NAME>
 static GcMode ParseGcMode(const string_t &mode) {
 	const auto text = mode.GetString();

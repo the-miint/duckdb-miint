@@ -212,6 +212,8 @@ The counts of several sequences add up to the counts of the sequences joined, so
 SELECT sum(c.G + c.C + c.S) / sum(c.A + c.C + c.G + c.T + c.S + c.W) AS gc
 FROM (SELECT sequence_dna_composition(sequence1) AS c FROM read_fastx('genome.fa'));
 ```
+
+Where a genome has none of A, C, G, T, S or W, this division gives NULL, while `sequence_dna_gc` gives 0 for such a sequence.
 <!-- END REFERENCE: sequence_dna_composition -->
 
 <!-- BEGIN REFERENCE: sequence_rna_composition -->
