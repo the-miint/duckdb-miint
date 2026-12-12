@@ -155,7 +155,8 @@ std::shared_ptr<const SraTable> OpenTable(ClientContext &context, const std::str
 #else
 		if (!pool) {
 			// As many fetches in flight as DuckDB may use threads, and cache for the threads that
-			// decode (SraFetchPool::Options::ForScan).
+			// decode. Size it through SraFetchPool::Options::ForScan, not here: ScanLargeRunShape in
+			// test_SraPrefetch.cpp holds ForScan to a model of a large run, and nothing tests this call.
 			idx_t threads = std::max<idx_t>(1, TaskScheduler::GetScheduler(context).NumberOfThreads());
 			// 32 requests in flight matched a 32-way plain download of the object; more were not
 			// measured (docs/internals/sra-reader.md, "Measurements"), so more threads open no more
