@@ -1,7 +1,6 @@
 ### RNA base counts
 
-<!-- manual:url /utilities/#rna-base-counts -->
-<!-- manual:description -->
+<!-- manual:summary -->
 Count each symbol of an RNA sequence: A, C, G, U, each IUPAC ambiguity code, and gaps.
 
 <!-- manual:example -->

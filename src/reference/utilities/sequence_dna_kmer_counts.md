@@ -1,7 +1,6 @@
 ### DNA k-mer counts
 
-<!-- manual:url /utilities/#dna-k-mer-counts -->
-<!-- manual:description -->
+<!-- manual:summary -->
 Count the di-, tri- or tetranucleotides of a DNA sequence, over overlapping windows on the strand given.
 
 <!-- manual:example -->

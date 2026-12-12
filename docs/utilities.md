@@ -206,10 +206,10 @@ SELECT sequence_dna_composition('ACGTNN-');
 
 **Returns:** `STRUCT(A, C, G, T, R, Y, S, W, K, M, B, D, H, V, N, gap)`, each BIGINT. Lower case counts with upper case, and `gap` counts both `-` and `.`. An empty sequence counts zero of each; a NULL one returns NULL.
 
-The counts of several sequences add up to the counts of the sequences joined, so a genome's composition is the sum of its contigs':
+The counts of several sequences add up to the counts of the sequences joined, so a genome's composition is the sum of its contigs'. Its GC, as [`sequence_dna_gc`](#dna-gc-content) takes it by default:
 
 ```sql
-SELECT sum(c.G + c.C) / sum(c.A + c.C + c.G + c.T) AS gc
+SELECT sum(c.G + c.C + c.S) / sum(c.A + c.C + c.G + c.T + c.S + c.W) AS gc
 FROM (SELECT sequence_dna_composition(sequence1) AS c FROM read_fastx('genome.fa'));
 ```
 <!-- END REFERENCE: sequence_dna_composition -->
@@ -230,33 +230,37 @@ As [`sequence_dna_composition`](#dna-base-counts), with `U` in place of `T`: `ST
 <!-- BEGIN REFERENCE: sequence_dna_gc -->
 ### DNA GC content
 
-The fraction of a DNA sequence's A, C, G and T that are G or C.
+The fraction of a DNA sequence that is G or C, with ambiguity codes treated as Biopython's gc_fraction treats them.
 
 ```sql
-SELECT sequence_dna_gc('ACGTSSNN');
--- 0.5
+SELECT sequence_dna_gc('ACTGN'), sequence_dna_gc('ACTGN', 'ignore');
+-- 0.5    0.4
 ```
 
 **Parameters:**
 
 - `sequence` (VARCHAR): A DNA sequence.
+- `ambiguous` (VARCHAR, optional, default `'remove'`): how ambiguity codes count, as the `ambiguous` argument of Biopython's [`gc_fraction`](https://biopython.org/docs/latest/api/Bio.SeqUtils.html#Bio.SeqUtils.gc_fraction) takes it:
+    - `'remove'`: G, C and S (G or C) are GC, over A, C, G, T, S and W (A or T). Every other code, and gaps, count in neither.
+    - `'ignore'`: G, C and S are GC, over the whole sequence, other codes and gaps included.
+    - `'weighted'`: as `'ignore'`, and each other code adds the share of its bases that are G or C: 0.5 for R, Y, K, M and N, 2/3 for B and V, 1/3 for D and H.
 
-**Returns:** `DOUBLE`: (G + C) / (A + C + G + T), counting either case. Ambiguity codes count in neither, so `S` (G or C) does not raise it and `N` does not lower it. NULL when the sequence has no A, C, G or T, and for a NULL sequence.
+**Returns:** `DOUBLE`, counting either case. 0 when there is nothing to count (no A, C, G, T, S or W under `'remove'`, an empty sequence under the others), as Biopython returns. NULL for a NULL sequence or mode. Any other mode is an error.
 
-It is [`sequence_dna_composition`](#dna-base-counts)'s `(G + C) / (A + C + G + T)`. For the GC of several sequences together, sum the counts rather than averaging this fraction, which would weight a short sequence as much as a long one.
+The default is [`sequence_dna_composition`](#dna-base-counts)'s `(G + C + S) / (A + C + G + T + S + W)`. For the GC of several sequences together, sum the counts rather than averaging this fraction, which would weight a short sequence as much as a long one.
 <!-- END REFERENCE: sequence_dna_gc -->
 
 <!-- BEGIN REFERENCE: sequence_rna_gc -->
 ### RNA GC content
 
-The fraction of an RNA sequence's A, C, G and U that are G or C.
+The fraction of an RNA sequence that is G or C, with ambiguity codes treated as Biopython's gc_fraction treats them.
 
 ```sql
 SELECT sequence_rna_gc('GCAU');
 -- 0.5
 ```
 
-As [`sequence_dna_gc`](#dna-gc-content), with `U` in place of `T`.
+As [`sequence_dna_gc`](#dna-gc-content), with `U` in place of `T`, and the same `ambiguous` modes.
 <!-- END REFERENCE: sequence_rna_gc -->
 
 <!-- BEGIN REFERENCE: sequence_dna_kmer_counts -->

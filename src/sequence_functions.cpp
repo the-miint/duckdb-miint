@@ -425,29 +425,95 @@ static void SequenceCompositionFunction(DataChunk &args, ExpressionState &state,
 	}
 }
 
-// NULL when the sequence holds no A, C, G or T (U): GC is undefined, not 0.
-template <const std::array<int8_t, 256> &TABLE, const char *MOLECULE_TYPE>
+// The three treatments of ambiguity codes in Biopython's Bio.SeqUtils.gc_fraction (its `ambiguous` argument), so a
+// sequence's GC here is the value a Biopython user gets for it:
+// - remove (the default): G, C and S are GC, over A, C, G, T (U), S and W; other codes and gaps are dropped;
+// - ignore: G, C and S are GC, over every symbol, gaps included;
+// - weighted: as ignore, with each other code adding the share of its bases that are G or C.
+// Nothing to count gives 0, as gc_fraction returns. Biopython also takes X, which these alphabets refuse.
+enum class GcMode { REMOVE, IGNORE, WEIGHTED };
+
+// The share of each composition field's bases that are G or C, in COMPOSITION_SYMBOLS' order then gap: the IUPAC
+// definitions, as Biopython tabulates them (_gc_values in Bio/SeqUtils/__init__.py; BSD-3-Clause, see
+// THIRD_PARTY_LICENSES.md).
+static constexpr std::array<double, COMPOSITION_FIELDS> GC_WEIGHT = {
+    0.0,       1.0,       1.0,       0.0,       // A C G T(U)
+    0.5,       0.5,       1.0,       0.0,       // R Y S W
+    0.5,       0.5,       2.0 / 3.0, 1.0 / 3.0, // K M B D
+    1.0 / 3.0, 2.0 / 3.0, 0.5,       0.0,       // H V N gap
+};
+static constexpr idx_t COMPOSITION_S = 6;
+static constexpr idx_t COMPOSITION_W = 7;
+
+template <const char *FUNCTION_NAME>
+static GcMode ParseGcMode(const string_t &mode) {
+	const auto text = mode.GetString();
+	if (text == "remove") {
+		return GcMode::REMOVE;
+	}
+	if (text == "ignore") {
+		return GcMode::IGNORE;
+	}
+	if (text == "weighted") {
+		return GcMode::WEIGHTED;
+	}
+	throw InvalidInputException("%s: ambiguous must be 'remove', 'ignore' or 'weighted', got '%s'", FUNCTION_NAME,
+	                            text);
+}
+
+static double GcFraction(const Composition &counts, GcMode mode) {
+	const auto gc_symbols = counts[COMPOSITION_G] + counts[COMPOSITION_C] + counts[COMPOSITION_S];
+	int64_t length = 0;
+	if (mode == GcMode::REMOVE) {
+		length = gc_symbols + counts[COMPOSITION_A] + counts[COMPOSITION_T_OR_U] + counts[COMPOSITION_W];
+	} else {
+		for (const auto count : counts) {
+			length += count;
+		}
+	}
+	if (length == 0) {
+		return 0.0;
+	}
+	double gc = static_cast<double>(gc_symbols);
+	if (mode == GcMode::WEIGHTED) {
+		gc = 0.0;
+		for (idx_t field = 0; field < COMPOSITION_FIELDS; field++) {
+			gc += static_cast<double>(counts[field]) * GC_WEIGHT[field];
+		}
+	}
+	return gc / static_cast<double>(length);
+}
+
+// One or two arguments: the sequence, and the mode (default 'remove'). A NULL in either gives NULL.
+template <const std::array<int8_t, 256> &TABLE, const char *MOLECULE_TYPE, const char *FUNCTION_NAME>
 static void SequenceGcFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	const idx_t count = args.size();
-	UnifiedVectorFormat seq_fmt;
+	const bool has_mode = args.ColumnCount() > 1;
+	UnifiedVectorFormat seq_fmt, mode_fmt;
 	args.data[0].ToUnifiedFormat(seq_fmt);
+	if (has_mode) {
+		args.data[1].ToUnifiedFormat(mode_fmt);
+	}
 	const auto seq_data = UnifiedVectorFormat::GetData<string_t>(seq_fmt);
+	const auto mode_data = has_mode ? UnifiedVectorFormat::GetData<string_t>(mode_fmt) : nullptr;
 	auto out = FlatVector::GetDataMutable<double>(result);
 	auto &validity = FlatVector::ValidityMutable(result);
 	for (idx_t row = 0; row < count; row++) {
 		const auto si = seq_fmt.sel->get_index(row);
+		GcMode mode = GcMode::REMOVE;
+		if (has_mode) {
+			const auto mi = mode_fmt.sel->get_index(row);
+			if (!mode_fmt.validity.RowIsValid(mi)) {
+				validity.SetInvalid(row);
+				continue;
+			}
+			mode = ParseGcMode<FUNCTION_NAME>(mode_data[mi]);
+		}
 		if (!seq_fmt.validity.RowIsValid(si)) {
 			validity.SetInvalid(row);
 			continue;
 		}
-		const auto counts = CountComposition<TABLE, MOLECULE_TYPE>(seq_data[si]);
-		const auto gc = counts[COMPOSITION_G] + counts[COMPOSITION_C];
-		const auto acgt = gc + counts[COMPOSITION_A] + counts[COMPOSITION_T_OR_U];
-		if (acgt == 0) {
-			validity.SetInvalid(row);
-			continue;
-		}
-		out[row] = static_cast<double>(gc) / static_cast<double>(acgt);
+		out[row] = GcFraction(CountComposition<TABLE, MOLECULE_TYPE>(seq_data[si]), mode);
 	}
 }
 
@@ -539,12 +605,28 @@ static void SequenceKmerCountsFunction(DataChunk &args, ExpressionState &state, 
 	}
 }
 
+static constexpr const char SEQUENCE_DNA_GC[] = "sequence_dna_gc";
+static constexpr const char SEQUENCE_RNA_GC[] = "sequence_rna_gc";
 static constexpr const char SEQUENCE_DNA_KMER_COUNTS[] = "sequence_dna_kmer_counts";
 static constexpr const char SEQUENCE_RNA_KMER_COUNTS[] = "sequence_rna_kmer_counts";
 
 static void RegisterWithReference(ExtensionLoader &loader, ScalarFunction fn) {
 	fn.SetFallible();
 	::miint::reference::Register(loader, std::move(fn));
+}
+
+// sequence_dna_gc / sequence_rna_gc take the mode as an optional second argument, as Biopython's gc_fraction does.
+static void RegisterGc(ExtensionLoader &loader, const char *name, scalar_function_t function) {
+	const auto sequence = FunctionParameter(Identifier("sequence"), LogicalType::VARCHAR);
+	const auto ambiguous = FunctionParameter(Identifier("ambiguous"), LogicalType::VARCHAR);
+	ScalarFunction one(name, {sequence}, LogicalType::DOUBLE, function);
+	ScalarFunction two(name, {sequence, ambiguous}, LogicalType::DOUBLE, function);
+	ScalarFunctionSet set(name);
+	for (auto *overload : {&one, &two}) {
+		overload->SetFallible();
+		set.AddFunction(*overload);
+	}
+	::miint::reference::Register(loader, std::move(set));
 }
 
 void SequenceFunctions::Register(ExtensionLoader &loader) {
@@ -576,26 +658,18 @@ void SequenceFunctions::Register(ExtensionLoader &loader) {
 
 	const auto sequence = FunctionParameter(Identifier("sequence"), LogicalType::VARCHAR);
 	const auto k = FunctionParameter(Identifier("k"), LogicalType::INTEGER);
-	RegisterWithReference(loader,
-	                      ScalarFunction("sequence_dna_composition", {sequence}, CompositionType("T"),
-	                                     SequenceCompositionFunction<DNA_COMPOSITION_TABLE, DNA_TYPE>));
-	RegisterWithReference(loader,
-	                      ScalarFunction("sequence_rna_composition", {sequence}, CompositionType("U"),
-	                                     SequenceCompositionFunction<RNA_COMPOSITION_TABLE, RNA_TYPE>));
-	RegisterWithReference(loader,
-	                      ScalarFunction("sequence_dna_gc", {sequence}, LogicalType::DOUBLE,
-	                                     SequenceGcFunction<DNA_COMPOSITION_TABLE, DNA_TYPE>));
-	RegisterWithReference(loader,
-	                      ScalarFunction("sequence_rna_gc", {sequence}, LogicalType::DOUBLE,
-	                                     SequenceGcFunction<RNA_COMPOSITION_TABLE, RNA_TYPE>));
+	RegisterWithReference(loader, ScalarFunction("sequence_dna_composition", {sequence}, CompositionType("T"),
+	                                             SequenceCompositionFunction<DNA_COMPOSITION_TABLE, DNA_TYPE>));
+	RegisterWithReference(loader, ScalarFunction("sequence_rna_composition", {sequence}, CompositionType("U"),
+	                                             SequenceCompositionFunction<RNA_COMPOSITION_TABLE, RNA_TYPE>));
+	RegisterGc(loader, SEQUENCE_DNA_GC, SequenceGcFunction<DNA_COMPOSITION_TABLE, DNA_TYPE, SEQUENCE_DNA_GC>);
+	RegisterGc(loader, SEQUENCE_RNA_GC, SequenceGcFunction<RNA_COMPOSITION_TABLE, RNA_TYPE, SEQUENCE_RNA_GC>);
 	RegisterWithReference(
-	    loader,
-	    ScalarFunction("sequence_dna_kmer_counts", {sequence, k}, KmerCountsType(),
-	                   SequenceKmerCountsFunction<DNA_COMPOSITION_TABLE, DNA_TYPE, SEQUENCE_DNA_KMER_COUNTS>));
+	    loader, ScalarFunction("sequence_dna_kmer_counts", {sequence, k}, KmerCountsType(),
+	                           SequenceKmerCountsFunction<DNA_COMPOSITION_TABLE, DNA_TYPE, SEQUENCE_DNA_KMER_COUNTS>));
 	RegisterWithReference(
-	    loader,
-	    ScalarFunction("sequence_rna_kmer_counts", {sequence, k}, KmerCountsType(),
-	                   SequenceKmerCountsFunction<RNA_COMPOSITION_TABLE, RNA_TYPE, SEQUENCE_RNA_KMER_COUNTS>));
+	    loader, ScalarFunction("sequence_rna_kmer_counts", {sequence, k}, KmerCountsType(),
+	                           SequenceKmerCountsFunction<RNA_COMPOSITION_TABLE, RNA_TYPE, SEQUENCE_RNA_KMER_COUNTS>));
 }
 
 } // namespace duckdb
