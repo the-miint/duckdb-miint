@@ -15,9 +15,10 @@ comments describe a fragment:
     <!-- manual:parameters -->    the line after it is a heading, which starts a section; also
                                   columns, examples, notes and related
 
-The names, also, kind and requires markers come before the fragment's first heading, its title; the section URL is the
-group's page and the title's slug. src/reference/_undocumented.txt lists the public names not yet
-documented. See docs/internals/architecture.md, "Documenting a new public function".
+The names, also, kind and requires markers come before the fragment's first heading, its title;
+the section URL is the group's page and the title's slug. src/reference/_undocumented.txt lists
+the public names not yet documented. See docs/internals/architecture.md, "Documenting a new
+public function".
 """
 
 import argparse

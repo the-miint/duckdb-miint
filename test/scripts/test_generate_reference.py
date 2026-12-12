@@ -373,8 +373,7 @@ class CheckTest(TreeTestCase):
             "summary",
         )
 
-    # The summary limit. A summary is the one line .manual and duckdb_functions() show for a function, so one that
-    # runs to a paragraph is no longer a summary; the detail belongs in the section.
+    # The summary limit; SUMMARY_LIMIT in the generator says why.
 
     def test_a_summary_over_200_characters_is_refused(self):
         self.check_fragment(READ_THING.replace("Read things into a table.", "x" * 201), "reading/read_thing.md", "200")

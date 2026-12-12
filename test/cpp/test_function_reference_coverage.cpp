@@ -256,8 +256,8 @@ TEST_CASE("Every documented name is registered, unless a library it requires is 
 		             "and COPY format");
 		CHECK(requires_by_name.count(name) == 1);
 	}
-	// And the names carry their libraries, for a function and for a COPY format. Without them, a build lacking
-	// vsearch or HDF5 would fail the check below on a name it cannot register.
+	// And the names carry their libraries, for functions and for a COPY format. Without them, a build lacking one of
+	// these libraries would fail the check below on a name it cannot register.
 	CHECK(requires_by_name["mask_dust"] == std::vector<std::string> {"vsearch"});
 	CHECK(requires_by_name["search_sequences_hmmsearch"] == std::vector<std::string> {"hmmer"});
 	CHECK(requires_by_name["biom"] == std::vector<std::string> {"HDF5"});
