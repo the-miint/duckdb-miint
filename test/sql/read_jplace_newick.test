@@ -23,6 +23,45 @@ SELECT * FROM read_jplace_newick('__TEST_DIR__/unclosed.jplace');
 <REGEX>:IO Error: Error parsing tree from jplace file '.*unclosed\.jplace': Unmatched opening parenthesis in Newick string.*
 
 # =============================================================================
+# The tree string's escapes decode as JSON defines them (#413)
+# =============================================================================
+
+# Python's json.dump writes every non-ASCII character as \uXXXX (a surrogate pair above
+# U+FFFF), and a writer may escape '/'. Decoding only \\ and \" turned É into "u00c9".
+query T
+SELECT name FROM read_jplace_newick('data/jplace/escaped_names.jplace') WHERE is_tip ORDER BY name;
+----
+c/d🧬
+Ésp
+
+# A tip name holding a quote and a backslash, as JSON escapes them.
+statement ok
+COPY (SELECT '((''a"\b'':1{0},c:1{1}):1{2});' AS tree) TO '__TEST_DIR__/quote_backslash.jplace' (FORMAT JSON);
+
+query T
+SELECT name FROM read_jplace_newick('__TEST_DIR__/quote_backslash.jplace') WHERE is_tip ORDER BY name;
+----
+a"\b
+c
+
+# An escape JSON does not define, a lone surrogate, and a tree string with no closing quote
+# are refused rather than read as some other tree.
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/bad_escape.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*bad_escape\.jplace': 'tree' field has an invalid escape.*
+
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/lone_surrogate.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*lone_surrogate\.jplace': 'tree' field has an unpaired surrogate.*
+
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/unterminated_tree.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*unterminated_tree\.jplace': 'tree' field is not terminated.*
+
+# =============================================================================
 # Basic parsing: test.jplace
 # Tree: ((A:0.1,B:0.2):0.3{0},(C:0.4,D:0.5):0.6{1}):0.0{2};
 # 7 nodes: 4 tips (A,B,C,D) + 3 internal
