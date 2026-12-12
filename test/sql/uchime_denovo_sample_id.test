@@ -107,7 +107,7 @@ SELECT typeof(sample_num) FROM detect_chimera_uchime_denovo('int_dn', sample_id 
 ----
 INTEGER
 
-# ----- Cycle 5: NULL sample values rejected at bind -----
+# ----- NULL sample values rejected -----
 
 statement ok
 CREATE VIEW dn_null AS SELECT NULL::VARCHAR AS sid, * FROM denovo_base;
@@ -178,3 +178,36 @@ A	6
 B	6
 C	6
 D	6
+
+# A prepared statement finds its samples when it runs, not when it is prepared:
+# sample C, inserted after PREPARE, must appear, and running the statement
+# again must not lose A or B. The samples differ, so a sample answered with
+# another's rows changes the result.
+statement ok
+CREATE TABLE prep_dn AS
+  SELECT 'A' AS sample, * FROM denovo_base
+  UNION ALL
+  SELECT 'B' AS sample, * FROM denovo_base WHERE read_id IN ('seq1', 'seq2', 'seq3', 'seq4');
+
+statement ok
+PREPARE prep_dn_run AS
+  SELECT sample, COUNT(*), COUNT(*) FILTER (WHERE flag = 'Y')
+  FROM detect_chimera_uchime_denovo('prep_dn', sample_id := 'sample')
+  GROUP BY sample ORDER BY sample;
+
+query TII
+EXECUTE prep_dn_run;
+----
+A	6	2
+B	4	1
+
+statement ok
+INSERT INTO prep_dn
+  SELECT 'C' AS sample, * FROM denovo_base WHERE read_id <> 'seq6';
+
+query TII
+EXECUTE prep_dn_run;
+----
+A	6	2
+B	4	1
+C	5	2

@@ -172,8 +172,8 @@ static unique_ptr<FunctionData> WoltkaOguBind(ClientContext &context, TableFunct
 	}
 
 	if (data->has_sample_id) {
-		DiscoverSamples(conn, data->source, data->sample_info.sample_id_col, {"feature_id", "value"}, "woltka_ogu",
-		                data->sample_info);
+		BindSampleColumn(conn, data->source, data->sample_info.sample_id_col, {"feature_id", "value"}, "woltka_ogu",
+		                 data->sample_info);
 
 		names.emplace_back(data->sample_info.sample_id_col);
 		return_types.push_back(data->sample_info.sample_id_type);
@@ -197,7 +197,8 @@ static unique_ptr<GlobalTableFunctionState> WoltkaOguInitGlobal(ClientContext &c
 	auto &data = input.bind_data->CastNoConst<WoltkaOguData>();
 	auto gstate = make_uniq<WoltkaOguGlobalState>();
 	if (data.has_sample_id) {
-		InitPerSampleGlobal(context, *gstate, data.sample_info.sample_values.size());
+		auto conn = MakeReadOnlyHelperConnection(context);
+		InitPerSampleGlobal(context, conn, data.sample_info, *gstate);
 	} else {
 		gstate->max_threads = 1;
 		gstate->non_sample_result = std::move(data.non_sample_result);
@@ -243,13 +244,12 @@ static void WoltkaOguExecute(ClientContext &context, TableFunctionInput &input, 
 			lstate.result.reset();
 		}
 		idx_t sample_idx;
-		if (!ClaimNextSample(gstate, data.sample_info.sample_values.size(), sample_idx)) {
+		if (!ClaimNextSample(gstate, sample_idx)) {
 			output.SetChildCardinality(0);
 			return;
 		}
-		lstate.result =
-		    RunSampleAggregation(*lstate.conn, data.source, data.seq_id_col, data.sample_info.sample_id_col,
-		                         data.sample_info.sample_values[sample_idx], data.sample_info.sample_id_type);
+		lstate.result = RunSampleAggregation(*lstate.conn, data.source, data.seq_id_col, data.sample_info.sample_id_col,
+		                                     gstate.sample_values[sample_idx], data.sample_info.sample_id_type);
 	}
 }
 

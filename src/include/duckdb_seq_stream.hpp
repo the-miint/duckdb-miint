@@ -25,6 +25,16 @@ namespace miint {
 // it afterward.
 extern thread_local std::string g_seq_read_error;
 
+// The gzip magic, which opens every gzip member.
+static constexpr unsigned char GZIP_MAGIC_0 = 0x1f;
+static constexpr unsigned char GZIP_MAGIC_1 = 0x8b;
+
+// Whether the `avail` bytes at `p` start with the gzip magic.
+inline bool IsGzipMagic(const char *p, int avail) {
+	return avail >= 2 && static_cast<unsigned char>(p[0]) == GZIP_MAGIC_0 &&
+	       static_cast<unsigned char>(p[1]) == GZIP_MAGIC_1;
+}
+
 // Shared zlib inflate helper used by both DuckDBSeqStream and AsperaSeqStream.
 // ReadRawFn signature: int(void *dst, size_t len) — returns bytes read (>0), 0=EOF, <0=error.
 // Returns: decompressed bytes written to dst, or -1 on error (decompression error, upstream
@@ -101,9 +111,7 @@ int InflateFromSource(z_stream &zs, char *compressed_buf, size_t buf_size, int &
 					compressed_avail += static_cast<int>(n);
 				}
 			}
-			bool next_is_gzip_member = compressed_avail >= 2 &&
-			                           static_cast<unsigned char>(compressed_next[0]) == 0x1f &&
-			                           static_cast<unsigned char>(compressed_next[1]) == 0x8b;
+			bool next_is_gzip_member = IsGzipMagic(compressed_next, compressed_avail);
 			if (next_is_gzip_member) {
 				if (inflateReset(&zs) != Z_OK) {
 					return -1;
@@ -128,6 +136,61 @@ int InflateFromSource(z_stream &zs, char *compressed_buf, size_t buf_size, int &
 	return static_cast<int>(len - zs.avail_out);
 }
 
+// Run before a gzip stream's first InflateFromSource call: reads until the
+// compressed buffer holds the 2 bytes of the gzip magic, the first byte rules it
+// out, or the source ends, leaving what it read for InflateFromSource to decode.
+// Returns -1 when a read fails, 0 for a source that starts with the gzip magic, and
+// 1 for one that does not, such as an HTML page or an empty body. A transfer cut
+// short later is InflateFromSource's truncation, which this keeps apart.
+template <typename ReadRawFn>
+int CheckGzipStart(char *compressed_buf, size_t buf_size, int &compressed_avail, char *&compressed_next,
+                   bool &input_eof, ReadRawFn read_raw) {
+	compressed_next = compressed_buf;
+	while (compressed_avail < 2 && !input_eof &&
+	       !(compressed_avail == 1 && static_cast<unsigned char>(compressed_buf[0]) != GZIP_MAGIC_0)) {
+		auto n = read_raw(compressed_buf + compressed_avail, buf_size - static_cast<size_t>(compressed_avail));
+		if (n < 0) {
+			return -1;
+		}
+		if (n == 0) {
+			input_eof = true;
+		} else {
+			compressed_avail += static_cast<int>(n);
+		}
+	}
+	return IsGzipMagic(compressed_buf, compressed_avail) ? 0 : 1;
+}
+
+// The error for a source CheckGzipStart found not to be gzip. `reader` is the
+// callback's name (duckdb_seq_read, aspera_seq_read). The text is a published
+// contract; see "A response that is not gzip" in docs/insdc_ena.md.
+inline std::string BuildNotGzipMessage(const std::string &reader, const std::string &source) {
+	return reader + ": '" + source + "' is not gzip data";
+}
+
+// A gzip stream reader's first-read check (`Stream` is DuckDBSeqStream or
+// AsperaSeqStream). True once CheckGzipStart finds the gzip magic, which it
+// records in gzip_confirmed. Otherwise false with `error` set: `read_failed`
+// when a read fails, else BuildNotGzipMessage. A source that is not gzip
+// leaves gzip_confirmed false, so a later call fails the same way instead of
+// inflating it.
+template <typename Stream, typename ReadRawFn>
+bool CheckStreamIsGzip(Stream &stream, size_t buf_size, ReadRawFn read_raw, const std::string &reader,
+                       const std::string &source, const char *read_failed, std::string &error) {
+	const int start = CheckGzipStart(stream.compressed_buf, buf_size, stream.compressed_avail, stream.compressed_next,
+	                                 stream.input_eof, read_raw);
+	if (start < 0) {
+		error = read_failed;
+		return false;
+	}
+	if (start > 0) {
+		error = BuildNotGzipMessage(reader, source);
+		return false;
+	}
+	stream.gzip_confirmed = true;
+	return true;
+}
+
 #ifdef MIINT_STATIC_BUILD
 
 // Stream adapter that reads from DuckDB FileHandle with optional gzip decompression.
@@ -145,7 +208,8 @@ struct DuckDBSeqStream {
 	int compressed_avail;
 	char *compressed_next;
 	bool input_eof;
-	bool stream_end; // Z_STREAM_END observed → subsequent reads are legitimately EOF
+	bool stream_end;     // Z_STREAM_END observed → subsequent reads are legitimately EOF
+	bool gzip_confirmed; // gzip magic confirmed (CheckStreamIsGzip)
 
 	// Optional md5 verification tap over the raw (pre-decompression) bytes as
 	// they arrive from `handle`. Null when verification isn't requested for

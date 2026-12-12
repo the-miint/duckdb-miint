@@ -9,9 +9,8 @@
 #include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include <read_fastx.hpp>
-#include "miint_function_reference.hpp"
+#include "function_reference.hpp"
 #include "miint_named_parameter.hpp"
-#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 namespace duckdb {
 
@@ -305,9 +304,6 @@ TableFunction ReadFastxTableFunction::GetFunction() {
 }
 
 void ReadFastxTableFunction::Register(ExtensionLoader &loader) {
-	CreateTableFunctionInfo info(GetFunction());
-	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	info.descriptions.push_back(::miint::reference::read_fastx());
-	loader.RegisterFunction(std::move(info));
+	::miint::reference::Register(loader, GetFunction());
 }
 }; // namespace duckdb

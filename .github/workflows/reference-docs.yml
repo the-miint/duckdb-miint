@@ -6,8 +6,8 @@ on:
       - '.github/workflows/reference-docs.yml'
       - 'docs/**'
       - 'scripts/generate-reference.py'
-      - 'src/include/miint_function_reference.hpp'
       - 'src/reference/**'
+      - 'test/scripts/test_generate_reference.py'
 
 permissions:
   contents: read
@@ -15,9 +15,18 @@ permissions:
 jobs:
   reference-docs:
     runs-on: ubuntu-latest
+    strategy:
+      # Each Python's result stands alone; one failing does not cancel the other.
+      fail-fast: false
+      matrix:
+        # The oldest Python the build accepts (cmake/function_reference.cmake), and the newest.
+        python-version: ['3.12', '3.14']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - run: python scripts/generate-reference.py --check
+          python-version: ${{ matrix.python-version }}
+      - name: The generator's tests
+        run: python -m unittest discover -s test/scripts -p test_generate_reference.py
+      - name: Fragments, pages and the gap list
+        run: python scripts/generate-reference.py check

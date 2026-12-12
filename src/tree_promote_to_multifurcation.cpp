@@ -2,14 +2,13 @@
 
 #include "TaxonomyDecorator.hpp"
 #include "catalog_utils.hpp"
-#include "miint_function_reference.hpp"
+#include "function_reference.hpp"
 #include "miint_named_parameter.hpp"
 #include "tree_function_utils.hpp"
 #include "tree_table_reader.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table_function.hpp"
-#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 #include <limits>
 #include <stdexcept>
@@ -115,10 +114,7 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 void TreePromoteToMultifurcationTableFunction::Register(ExtensionLoader &loader) {
 	TableFunction tf(kFn, {LogicalType::VARCHAR, LogicalType::VARCHAR}, TreeOutputExecute, Bind, InitGlobal);
 	AddNamedParameter(tf, "ignore_missing", LogicalType::BOOLEAN);
-	CreateTableFunctionInfo info(tf);
-	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	info.descriptions.push_back(::miint::reference::tree_promote_to_multifurcation());
-	loader.RegisterFunction(std::move(info));
+	::miint::reference::Register(loader, std::move(tf));
 }
 
 } // namespace duckdb

@@ -3,8 +3,8 @@
 #include "HmmerModel.hpp"
 #include "HmmerSearch.hpp"
 #include "catalog_utils.hpp"
+#include "function_reference.hpp"
 #include "id_column_utils.hpp"
-#include "miint_function_reference.hpp"
 #include "miint_named_parameter.hpp"
 #include "read_hmm.hpp"
 #include "sequence_table_reader.hpp"
@@ -16,7 +16,6 @@
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
-#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -696,10 +695,7 @@ TableFunction SearchSequencesHmmsearchTableFunction::GetFunction() {
 }
 
 void SearchSequencesHmmsearchTableFunction::Register(ExtensionLoader &loader) {
-	CreateTableFunctionInfo info(GetFunction());
-	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	info.descriptions.push_back(::miint::reference::search_sequences_hmmsearch());
-	loader.RegisterFunction(std::move(info));
+	::miint::reference::Register(loader, GetFunction());
 }
 
 } // namespace duckdb

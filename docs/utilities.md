@@ -185,11 +185,14 @@ FROM (SELECT UNNEST(sequence_split('ACGTACGTAC', 4)) AS c);
 
 **Note:** `chunk_data` is `VARCHAR`. Chunking is by byte width, which is byte-exact for ASCII sequence data; splitting arbitrary multi-byte UTF-8 text at a byte boundary can produce invalid-UTF-8 chunks.
 
+<!-- BEGIN REFERENCE: mask_dust -->
 ## Low-complexity masking
 
 `mask_dust(sequence, [hardmask=false])`
 
-DUST low-complexity masking, powered by the [vsearch](https://github.com/torognes/vsearch) library (Rognes et al. 2016, PeerJ 4:e2584). Identifies low-complexity regions (e.g., homopolymers, dinucleotide repeats) and masks them.
+Mask low-complexity regions of a DNA sequence, such as homopolymers and dinucleotide repeats, with DUST.
+
+Masking is powered by the [vsearch](https://github.com/torognes/vsearch) library (Rognes et al. 2016, PeerJ 4:e2584).
 
 ```sql
 -- Soft-mask (lowercase low-complexity regions)
@@ -220,6 +223,7 @@ SELECT mask_dust('AAAAAAAAAAAACCCCCCCC', true);
 SELECT read_id, mask_dust(sequence1) AS masked_seq
 FROM read_fastx('sequences.fasta');
 ```
+<!-- END REFERENCE: mask_dust -->
 
 ## Merging paired-end reads
 
@@ -403,13 +407,13 @@ SELECT miint_version();
 
 ### `miint_versions()`
 
-Returns a table of the pinned versions of miint and every embedded library, one row per component. Which rows appear depends on the build's compile-time features (HDF5, vsearch, mafft, abpoa, sylph, st3, krepp, unifrac, sortmerna, parasail, libcurl, libdeflate, hmmer and easel are conditional). The `krepp-openmp` row, whose version is `enabled`, appears only when krepp's OpenMP regions are compiled in, which is what lets [`krepp_index_create`](phylogeny.md#build-a-krepp-index) accept `threads` > 1. The `krepp-version` row, present whenever `krepp` is, is krepp's own `VERSION` string, the one a krepp index records as `krepp version:` in each `metadata*.txt`; the `krepp` row is `git describe` of the submodule and agrees with it only on a clean, tagged checkout. See the [`place_krepp` Availability note](phylogeny.md#phylogenetic-placement-krepp) for comparing it against a prebuilt index.
+Returns a table of the pinned versions of miint and every embedded library, one row per component. Which rows appear depends on the build's compile-time features (HDF5, vsearch, mafft, abpoa, sylph, st3, krepp, unifrac, scikit-bio-binaries, sortmerna, parasail, libcurl, libdeflate, hmmer, easel, gpl-boundary and skb-arrow are conditional). The `gpl-boundary` and `skb-arrow` rows appear in builds that include gpl-boundary support; WASM and Windows builds do not. The gpl-boundary daemon and the skb-arrow program are installed separately, so each row's version is the interface version this build requires of the installed one, such as `protocol 3`, not its release: [`install_gpl_boundary()`](#install_gpl_boundaryforce) and [`install_skb_arrow()`](scikit_bio.md#install_skb_arrowforce) report the release they find or install. The `krepp-openmp` row, whose version is `enabled`, appears only when krepp's OpenMP regions are compiled in, which is what lets [`krepp_index_create`](phylogeny.md#build-a-krepp-index) accept `threads` > 1. The `krepp-version` row, present whenever `krepp` is, is krepp's own `VERSION` string, the one a krepp index records as `krepp version:` in each `metadata*.txt`; the `krepp` row is `git describe` of the submodule and agrees with it only on a clean, tagged checkout. See the [`place_krepp` Availability note](phylogeny.md#phylogenetic-placement-krepp) for comparing it against a prebuilt index.
 
 **Output schema:**
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `library` | VARCHAR | Component name (`miint`, `htslib`, `minimap2`, `kseq++`, `LBFGS++`, `WFA2-lib`, `zlib`, `rype`, and conditionally `HDF5`, `libdeflate`, `libcurl`, `vsearch`, `mafft`, `abpoa`, `sylph`, `st3`, `krepp`, `krepp-version`, `krepp-openmp`, `unifrac`, `scikit-bio-binaries`, `sortmerna`, `parasail`, `hmmer`, `easel`) |
+| `library` | VARCHAR | Component name (`miint`, `htslib`, `minimap2`, `kseq++`, `LBFGS++`, `WFA2-lib`, `zlib`, `rype`, `sc`, and conditionally `HDF5`, `libdeflate`, `libcurl`, `vsearch`, `mafft`, `abpoa`, `sylph`, `st3`, `krepp`, `krepp-version`, `krepp-openmp`, `unifrac`, `scikit-bio-binaries`, `sortmerna`, `parasail`, `hmmer`, `easel`, `gpl-boundary`, `skb-arrow`) |
 | `version` | VARCHAR | Version / git description for that component |
 
 ```sql
@@ -440,8 +444,8 @@ SELECT timestamp, message FROM miint_warnings();
 
 **Behavior:**
 
-- The log is process-scoped and in-memory by default; entries accumulate across queries within a single DuckDB session.
-- Warnings are captured regardless of the `enable_logging` / `logging_level` settings — miint writes directly to DuckDB's global log sink so `miint_warnings()` works without any setup, except in DuckDB's command-line shell (see below).
+- The log belongs to the database: every connection to it sees the same entries, which accumulate across queries, and a new database instance starts with an empty log (a database `ATTACH`ed to it shares its log). It is in-memory by default.
+- Warnings are captured regardless of the `enable_logging` / `logging_level` settings — miint writes directly to the database's global logger so `miint_warnings()` works without any setup, except in DuckDB's command-line shell (see below).
 - Under the hood, entries have type `'MiintWarning'` and live alongside DuckDB's own logs in `duckdb_logs()`; the macro just filters on type.
 
 **Interactions with DuckDB logging settings:**

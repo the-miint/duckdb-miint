@@ -34,7 +34,7 @@ SELECT * FROM woltka_ogu('my_alignments', 'read_id');
 - Column named by `sequence_id_field`: read/sequence identifier
 - `reference` (VARCHAR, BIGINT, or UUID): reference sequence name (becomes `feature_id`, preserving the storage type). A non-identifier type is rejected at bind time.
 - `flags` (USMALLINT): SAM alignment flags
-- When `sample_id` is supplied: the named column (any comparable type) — NULLs are rejected at bind time
+- When `sample_id` is supplied: the named column (any comparable type) — NULLs are rejected when the query runs
 
 **Output schema:**
 

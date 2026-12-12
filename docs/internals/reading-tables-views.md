@@ -220,7 +220,7 @@ before trusting it. `test/sql/rype_single_read.test` documents both forms.
 | `rype_classify`, `rype_log_ratio`, `rype_extract_*` | once | fixed, remedy (1) — guarded by `test/sql/rype_single_read.test` |
 | `rype_filter` | once | remedy (1) by design: the scan's chunks are held for minimap2 and the output, never re-read — guarded by `test/sql/rype_filter.test` and `test/sql/rype_filter_minimap2.test` |
 | `align_sortmerna`, `align_sortmerna_rrna` | query once, streamed; `subject_table` once, materialized in InitGlobal by `ReadSubjectTable` | guarded by `test/sql/align_sortmerna_single_read.test` |
-| `per_sample_table_function` (`DiscoverSamples` + per-sample re-read) | once per sample | **exposed** — shared by `woltka_ogu`, `sylph_profile`, `detect_chimera_uchime`, `align_abpoa`, `consensus_abpoa`, `align_mafft`, `uchime_denovo`, `deblur`, `massql` |
+| `per_sample_table_function` (`InitPerSampleGlobal`'s sample discovery + per-sample re-read) | once to find the samples, then once per sample, all at execution; `Bind` probes with `LIMIT 0`, and massql's `Bind` also runs its pipeline for a NULL sample, which matches no rows | **exposed** — shared by `woltka_ogu`, `sylph_profile`, `detect_chimera_uchime`, `align_abpoa`, `consensus_abpoa`, `align_mafft`, `uchime_denovo`, `deblur`, `massql` |
 | `ena_upload_reads` | plan scan + per-sample scan | **exposed** |
 | sc: `fit_*`, `cross_validate_*`, `predict`, `predict_proba`, `shap` | counts once, streamed; `fit_*` and `cross_validate_*` also read the metadata once, materialized (one row per sample). Each after a `LIMIT 0` probe at bind | fixed, remedy (1) for the counts; guarded by `test/sql/sc_model_relation_reads.test` |
 | sc: model relation (`predict`, `predict_proba`, `shap`, `feature_importances`, `model_features`) | twice: once at bind for `feature_id_type`, plus `task` where it types the output (all but `feature_importances` and `model_features`); once at execution for the blob with those columns again | fixed by failing loud: execution compares the re-read columns with bind's and refuses a change, guarded by `test/sql/sc_model_relation_reads.test` |
@@ -241,7 +241,7 @@ before trusting it. `test/sql/rype_single_read.test` documents both forms.
 | everything else taking a relation by name | unaudited | unknown |
 
 The per-sample family is the highest-value remaining target precisely because the
-N+1 read lives in *shared* infrastructure: `DiscoverSamples` already scans the
+N+1 read lives in *shared* infrastructure: `InitPerSampleGlobal` already scans the
 relation to find the sample keys, so it is the natural place to emit a sample-keyed
 snapshot in that same pass and hand consumers a stable name — one change covering
 nine functions instead of nine bespoke fixes.

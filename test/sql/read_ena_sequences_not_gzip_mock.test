@@ -1,0 +1,45 @@
+# name: test/sql/read_ena_sequences_not_gzip_mock.test
+# description: read_ena_sequences and read_fastx tell a FASTQ URL that answers with something other than gzip from a gzip transfer cut short
+# group: [sql]
+
+require httpfs
+
+require miint
+
+require-env ENA_WEBIN_MOCK_URL
+
+require-env MIINT_ENA_PORTAL_URL_BASE
+
+# run_tests.sh points the Portal API at test/scripts/ena_webin_mock.py, whose
+# runs ERR9999987..ERR9999989 each list one .fastq.gz that is not a whole gzip
+# file. Retrying a cut transfer can help; retrying a URL that
+# serves a web page or nothing cannot, so a caller must be able to tell them apart.
+
+# A page in place of the file: the error names the URL.
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999989');
+----
+duckdb_seq_read: '{ENA_WEBIN_MOCK_URL}/fastq/ERR9999989.fastq.gz' is not gzip data
+
+# An empty body.
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999988');
+----
+duckdb_seq_read: '{ENA_WEBIN_MOCK_URL}/fastq/ERR9999988.fastq.gz' is not gzip data
+
+# A gzip stream cut short keeps its own message, which callers match on.
+statement error
+SELECT count(*) FROM read_ena_sequences('ERR9999987');
+----
+duckdb_seq_read: gzip stream truncated before end marker (download likely incomplete)
+
+# read_fastx reads a remote .gz through the same reader, so it says the same.
+statement error
+SELECT count(*) FROM read_fastx('{ENA_WEBIN_MOCK_URL}/fastq/ERR9999989.fastq.gz');
+----
+duckdb_seq_read: '{ENA_WEBIN_MOCK_URL}/fastq/ERR9999989.fastq.gz' is not gzip data
+
+query I
+SELECT count(*) > 0 FROM read_fastx('{ENA_WEBIN_MOCK_URL}/fastq/ERR1074767.fastq.gz');
+----
+true

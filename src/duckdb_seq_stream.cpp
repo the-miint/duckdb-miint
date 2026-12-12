@@ -9,7 +9,7 @@ thread_local std::string g_seq_read_error;
 
 DuckDBSeqStream::DuckDBSeqStream()
     : is_gzipped(false), zs({}), zs_initialized(false), compressed_avail(0), compressed_next(nullptr), input_eof(false),
-      stream_end(false) {
+      stream_end(false), gzip_confirmed(false) {
 }
 
 DuckDBSeqStream::~DuckDBSeqStream() {
@@ -17,6 +17,8 @@ DuckDBSeqStream::~DuckDBSeqStream() {
 		inflateEnd(&zs);
 	}
 }
+
+static constexpr const char *DUCKDB_SEQ_READ_FAILED = "duckdb_seq_read: upstream read failed";
 
 int duckdb_seq_read(DuckDBSeqStream *stream, void *dst, unsigned int len) {
 	// On any error: write a message to the thread-local error channel and
@@ -27,7 +29,7 @@ int duckdb_seq_read(DuckDBSeqStream *stream, void *dst, unsigned int len) {
 		if (!stream->is_gzipped) {
 			auto n = stream->handle->Read(dst, len);
 			if (n < 0) {
-				g_seq_read_error = "duckdb_seq_read: upstream read failed";
+				g_seq_read_error = DUCKDB_SEQ_READ_FAILED;
 				return -1;
 			}
 			if (stream->md5_tap && n > 0) {
@@ -48,6 +50,12 @@ int duckdb_seq_read(DuckDBSeqStream *stream, void *dst, unsigned int len) {
 			}
 			return static_cast<int>(n);
 		};
+
+		if (!stream->gzip_confirmed &&
+		    !CheckStreamIsGzip(*stream, DuckDBSeqStream::COMPRESSED_BUF_SIZE, read_raw, "duckdb_seq_read",
+		                       stream->handle->GetPath(), DUCKDB_SEQ_READ_FAILED, g_seq_read_error)) {
+			return -1;
+		}
 
 		int result = InflateFromSource(stream->zs, stream->compressed_buf, DuckDBSeqStream::COMPRESSED_BUF_SIZE,
 		                               stream->compressed_avail, stream->compressed_next, stream->input_eof,

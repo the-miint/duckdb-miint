@@ -229,8 +229,8 @@ unique_ptr<FunctionData> UchimeDenovoTableFunction::Bind(ClientContext &context,
 	if (data->has_sample_id) {
 		auto conn = MakeReadOnlyHelperConnection(context);
 		// Reserved = 18 uchime output columns (case-insensitive, lowercase already).
-		DiscoverSamples(conn, data->input_table, data->sample_info.sample_id_col, data->names,
-		                "detect_chimera_uchime_denovo", data->sample_info);
+		BindSampleColumn(conn, data->input_table, data->sample_info.sample_id_col, data->names,
+		                 "detect_chimera_uchime_denovo", data->sample_info);
 
 		names.emplace_back(data->sample_info.sample_id_col);
 		return_types.push_back(data->sample_info.sample_id_type);
@@ -253,7 +253,8 @@ unique_ptr<GlobalTableFunctionState> UchimeDenovoTableFunction::InitGlobal(Clien
 
 	if (data.has_sample_id) {
 		// Wrapper is explicitly not thread-safe per its header; clamp to 1.
-		InitPerSampleGlobal(context, *gstate, data.sample_info.sample_values.size(), /*max_threads_hint=*/1);
+		auto conn = MakeReadOnlyHelperConnection(context);
+		InitPerSampleGlobal(context, conn, data.sample_info, *gstate, /*max_threads_hint=*/1);
 		return gstate;
 	}
 
@@ -357,11 +358,11 @@ void UchimeDenovoTableFunction::Execute(ClientContext & /*context*/, TableFuncti
 		}
 
 		idx_t sample_idx;
-		if (!ClaimNextSample(gstate, data.sample_info.sample_values.size(), sample_idx)) {
+		if (!ClaimNextSample(gstate, sample_idx)) {
 			output.SetChildCardinality(0);
 			return;
 		}
-		lstate.sample_value = data.sample_info.sample_values[sample_idx];
+		lstate.sample_value = gstate.sample_values[sample_idx];
 		auto sample_literal = lstate.sample_value.ToSQLString();
 		auto q_col = SQLIdentifier::ToString(data.sample_info.sample_id_col);
 		// CAST-as-VARCHAR equality: see note in deblur_table_function.cpp re: DECIMAL.

@@ -433,7 +433,9 @@ TO 'output.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_table', SEQUENCE_DATA 'seque
 <!-- BEGIN REFERENCE: copy_ubam -->
 ### UBAM
 
-Write query results to an **unaligned reads BAM** (uBAM): reads with SEQ/QUAL and no reference alignment. This is the BAM counterpart of `FORMAT FASTQ` — it takes the same `read_id`/`sequence1`/`qual1` columns — and exists for tools that require a BAM (rather than FASTQ) input for unaligned reads, e.g. PacBio's `lima`, which selects CCS-vs-CLR demultiplexing from the input **format**.
+Write query results to an **unaligned reads BAM** (uBAM): reads with SEQ/QUAL and no reference alignment.
+
+This is the BAM counterpart of `FORMAT FASTQ` — it takes the same `read_id`/`sequence1`/`qual1` columns — and exists for tools that require a BAM (rather than FASTQ) input for unaligned reads, e.g. PacBio's `lima`, which selects CCS-vs-CLR demultiplexing from the input **format**.
 
 Every record is written unmapped (`FLAG=4`), with no `@SQ` header and no reference table. `read_id` is the record name (QNAME), written unchanged: the writer makes no assumption about its contents, but refuses an empty one and one longer than 254 bytes, which a BAM record cannot hold. Output is always BAM (block-gzip).
 
@@ -806,6 +808,8 @@ SELECT * FROM read_newick('copy.nwk');
 
 <!-- BEGIN REFERENCE: copy_gff -->
 ## GFF
+
+Write query results to GFF: GFF3 from `read_gff`'s columns, or Prodigal's own GFF from `predict_genes`' columns.
 
 `COPY ... TO 'out.gff' (FORMAT GFF)` writes GFF, a line per row. A path ending in `.gff` is FORMAT GFF without saying so. The rows are made into lines in SQL and DuckDB's CSV writer writes them (as DuckDB's own `FORMAT JSON` does), so `COMPRESSION` (and gzip for a path ending in `.gz`), `PARTITION_BY`, `FILE_EXTENSION`, `OVERWRITE`, `OVERWRITE_OR_IGNORE`, `FILENAME_PATTERN`, `USE_TMP_FILE` and `RETURN_FILES` are the CSV writer's. Options that would break the file (`APPEND`, `PER_THREAD_OUTPUT`, `FILE_SIZE_BYTES`, `WRITE_PARTITION_COLUMNS`, `PRESERVE_ORDER`, and CSV's own) are refused, and so is `PARTITION_PATH`. The lines come out in the query's order, and the count COPY returns is the lines written, the version and header lines included.
 

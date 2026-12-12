@@ -6,6 +6,7 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
+#include "function_reference.hpp"
 
 #include "mask.h"
 
@@ -51,7 +52,8 @@ void MaskDustFunction::Register(ExtensionLoader &loader) {
 	set.AddFunction(
 	    ScalarFunction({LogicalType::VARCHAR, LogicalType::BOOLEAN}, LogicalType::VARCHAR, MaskDustHardmaskFunction));
 
-	loader.RegisterFunction(set);
+	// One description for the set: DuckDB shows it on both overloads.
+	::miint::reference::Register(loader, std::move(set));
 }
 
 } // namespace duckdb
