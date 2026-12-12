@@ -6,7 +6,6 @@
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
-#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "function_reference.hpp"
 
 // htslib comes in via SAMReader.hpp, which owns the SAMFilePtr/SAMHeaderPtr RAII
@@ -118,10 +117,7 @@ TableFunction ReadAlignmentHeaderTableFunction::GetFunction() {
 }
 
 void ReadAlignmentHeaderTableFunction::Register(ExtensionLoader &loader) {
-	CreateTableFunctionInfo info(GetFunction());
-	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	::miint::reference::Describe(info);
-	loader.RegisterFunction(std::move(info));
+	::miint::reference::Register(loader, GetFunction());
 }
 
 } // namespace duckdb

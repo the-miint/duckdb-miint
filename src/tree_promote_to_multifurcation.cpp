@@ -9,7 +9,6 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/function/table_function.hpp"
-#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 #include <limits>
 #include <stdexcept>
@@ -115,10 +114,7 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 void TreePromoteToMultifurcationTableFunction::Register(ExtensionLoader &loader) {
 	TableFunction tf(kFn, {LogicalType::VARCHAR, LogicalType::VARCHAR}, TreeOutputExecute, Bind, InitGlobal);
 	AddNamedParameter(tf, "ignore_missing", LogicalType::BOOLEAN);
-	CreateTableFunctionInfo info(tf);
-	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	::miint::reference::Describe(info);
-	loader.RegisterFunction(std::move(info));
+	::miint::reference::Register(loader, std::move(tf));
 }
 
 } // namespace duckdb

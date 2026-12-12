@@ -1,5 +1,9 @@
 #include "function_reference.hpp"
 
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
+
 // Generated in the build tree by cmake/function_reference.cmake.
 #include "miint_reference_data.hpp"
 
@@ -14,6 +18,15 @@ const data::Function *FindFunction(const std::string &name) {
 	auto found = std::find_if(data::functions.begin(), data::functions.end(),
 	                          [&](const data::Function &function) { return name == function.name; });
 	return found == data::functions.end() ? nullptr : &*found;
+}
+
+// INFO is the Create*FunctionInfo for FUNCTIONS, as ExtensionLoader::RegisterFunction builds it.
+template <class INFO, class FUNCTIONS>
+void RegisterDescribed(duckdb::ExtensionLoader &loader, FUNCTIONS functions) {
+	INFO info(std::move(functions));
+	info.on_conflict = duckdb::OnCreateConflict::ALTER_ON_CONFLICT;
+	Describe(info);
+	loader.RegisterFunction(std::move(info));
 }
 
 bool HasEveryLibrary(const DocumentedName &name, const std::set<std::string> &libraries) {
@@ -33,6 +46,18 @@ void Describe(duckdb::CreateFunctionInfo &info) {
 	description.examples.assign(function->examples, function->examples + function->example_count);
 	description.categories = {function->group};
 	info.descriptions.push_back(std::move(description));
+}
+
+void Register(duckdb::ExtensionLoader &loader, duckdb::ScalarFunction function) {
+	RegisterDescribed<duckdb::CreateScalarFunctionInfo>(loader, std::move(function));
+}
+
+void Register(duckdb::ExtensionLoader &loader, duckdb::ScalarFunctionSet functions) {
+	RegisterDescribed<duckdb::CreateScalarFunctionInfo>(loader, std::move(functions));
+}
+
+void Register(duckdb::ExtensionLoader &loader, duckdb::TableFunction function) {
+	RegisterDescribed<duckdb::CreateTableFunctionInfo>(loader, std::move(function));
 }
 
 const char *FunctionGroup(const std::string &name) {

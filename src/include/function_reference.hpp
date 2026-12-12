@@ -6,6 +6,13 @@
 #include <string>
 #include <vector>
 
+namespace duckdb {
+class ExtensionLoader;
+class ScalarFunction;
+class ScalarFunctionSet;
+class TableFunction;
+} // namespace duckdb
+
 // The function reference compiled from the fragments under src/reference/: what .manual and duckdb_functions() show
 // for each documented name. scripts/generate-reference.py writes the data at configure time; only
 // function_reference.cpp reads it.
@@ -16,6 +23,13 @@ namespace miint::reference {
 // on every overload. A name without a fragment is left as it is; the coverage test reports it unless
 // src/reference/_undocumented.txt lists it.
 void Describe(duckdb::CreateFunctionInfo &info);
+
+// Registers a function as ExtensionLoader::RegisterFunction does, with ALTER_ON_CONFLICT, after giving it its
+// reference entry (Describe). Register native functions through these; the [reference] test fails a documented name
+// registered without its description. Macros are described by register_macro (miint_macros.hpp).
+void Register(duckdb::ExtensionLoader &loader, duckdb::ScalarFunction function);
+void Register(duckdb::ExtensionLoader &loader, duckdb::ScalarFunctionSet functions);
+void Register(duckdb::ExtensionLoader &loader, duckdb::TableFunction function);
 
 // Lookups for tests that check the catalog against the reference.
 // The group of a documented function, or nullptr when no fragment documents the name as a function.

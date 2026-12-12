@@ -6,7 +6,6 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
-#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "function_reference.hpp"
 
 #include "mask.h"
@@ -54,10 +53,7 @@ void MaskDustFunction::Register(ExtensionLoader &loader) {
 	    ScalarFunction({LogicalType::VARCHAR, LogicalType::BOOLEAN}, LogicalType::VARCHAR, MaskDustHardmaskFunction));
 
 	// One description for the set: DuckDB shows it on both overloads.
-	CreateScalarFunctionInfo info(std::move(set));
-	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	::miint::reference::Describe(info);
-	loader.RegisterFunction(std::move(info));
+	::miint::reference::Register(loader, std::move(set));
 }
 
 } // namespace duckdb

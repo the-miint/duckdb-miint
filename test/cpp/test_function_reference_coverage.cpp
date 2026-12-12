@@ -158,7 +158,7 @@ TEST_CASE("Every documented function carries its description and its group", "[r
 		}
 	}
 	INFO("Documented functions registered without their reference description; register them through "
-	     "miint::reference::Describe:"
+	     "miint::reference::Register:"
 	     << Lines(problems));
 	CHECK(problems.empty());
 }
