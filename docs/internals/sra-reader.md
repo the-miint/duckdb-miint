@@ -143,8 +143,19 @@ in `miint_warnings()` when its pool has fetched at least 64 blocks it had fetche
 them than distinct blocks (`MIN_REFETCHES_TO_WARN`, `SraFetchPool::Fetches`): a recurrence shows as
 a warning rather than as a scan many times slower.
 
-Not yet measured: a build of the extension against the bucket from an HPC compute node, in the
-production shape (`threads = 2`, `preserve_insertion_order = false`, a COPY to Parquet).
+On 2026-12-11 the same harness read the objects from the bucket instead (one libcurl connection per
+fetch thread, from a workstation, not the compute node), with the floor and the reserve. At
+`threads = 2`, DRR658782 took 1060 requests for its 1016 blocks in 417 s (peak RSS 327 MB), and
+SRR8387662 (3.66 GB, 51,493,345 spots, HiSeq 1500, a run of PRJNA494824, the study whose import
+stalled) 1790 requests for its 1746 blocks in 712 s (361 MB), every block fetched at most twice; at
+`threads = 8`, DRR658782 took 1058 requests in 177 s (684 MB). Through the cache sized before the
+floor (72 blocks) and without the reserve, SRR8387662 re-fetched nothing for its first 120 s, then
+did: stopped at 1400 s, it had read 35.1 million of its spots with 3271 requests for 1231 blocks
+(6.9 GB on the wire for 2.9 GB of the object), one block fetched 281 times.
+
+Not yet measured: a build of the extension (httpfs's requests, DuckDB's own scan) against the bucket
+from an HPC compute node, in the production shape (`threads = 2`, `preserve_insertion_order =
+false`, a COPY to Parquet).
 
 ## Tests
 
