@@ -64,8 +64,9 @@ using unifrac_internal::ResolveThreadsParameter;
 
 // The per-batch values a progressive row carries after `batch`, one per output column
 // (batch_anchor_m2, batch_scale, batch_leverage, batch_anchor_rank): the part of its
-// batch's BatchDiagnostic that is emitted. Kept as one value so that emitting,
-// staging and refilling a row each copy it whole.
+// batch's BatchDiagnostic that is emitted. Kept as one value so that a row's batch
+// values are set in one assignment wherever rows are built (AppendPcoaRows,
+// RefillFromStaged).
 struct PcoaBatchValues {
 	double anchor_m2 = 0.0;
 	double scale = 0.0;
@@ -83,7 +84,7 @@ struct PcoaRow {
 	// Progressive PCoA only (see BatchDiagnostic): which batch placed this sample,
 	// that batch's anchor-overlap disparity and how well its anchors determine it.
 	// batch < 0 means "not placed by a batch" — the anchor rows, which ARE the
-	// reference frame — and emits NULL for all five columns. Unused (and unemitted) by
+	// reference frame — and emits NULL for all the batch columns. Unused (and unemitted) by
 	// pcoa / unifrac_pcoa.
 	int32_t batch = -1;
 	PcoaBatchValues batch_values;
@@ -242,7 +243,12 @@ void WarnIfNegativeAxis(ClientContext &context, const std::string &caller, const
 // an approximation and must therefore carry its own quality evidence. Appending
 // (rather than interleaving) keeps the first six columns positionally identical to
 // pcoa's, so `SELECT sample_id, axis, coordinate` and column-name-based consumers
-// work across all four functions.
+// work across all the PCoA functions. The appended columns start at
+// PCOA_BATCH_FIRST_COLUMN and number PCOA_BATCH_COLUMNS; EmitPcoaChunk writes them by
+// those positions.
+constexpr idx_t PCOA_BATCH_FIRST_COLUMN = 6;
+constexpr idx_t PCOA_BATCH_COLUMNS = 5;
+
 void DeclarePcoaOutputSchema(const LogicalType &sample_id_type, vector<LogicalType> &return_types,
                              vector<Identifier> &names, bool with_batch_diagnostics = false) {
 	names.emplace_back("iteration");
@@ -257,6 +263,7 @@ void DeclarePcoaOutputSchema(const LogicalType &sample_id_type, vector<LogicalTy
 	return_types.emplace_back(LogicalType::DOUBLE);
 	names.emplace_back("proportion_explained");
 	return_types.emplace_back(LogicalType::DOUBLE);
+	D_ASSERT(names.size() == PCOA_BATCH_FIRST_COLUMN);
 	if (with_batch_diagnostics) {
 		names.emplace_back("batch");
 		return_types.emplace_back(LogicalType::INTEGER);
@@ -268,6 +275,7 @@ void DeclarePcoaOutputSchema(const LogicalType &sample_id_type, vector<LogicalTy
 		return_types.emplace_back(LogicalType::DOUBLE);
 		names.emplace_back("batch_anchor_rank");
 		return_types.emplace_back(LogicalType::INTEGER);
+		D_ASSERT(names.size() == PCOA_BATCH_FIRST_COLUMN + PCOA_BATCH_COLUMNS);
 	}
 }
 
@@ -532,11 +540,12 @@ void EmitPcoaChunk(const std::vector<PcoaRow> &rows, size_t &cursor, const Logic
 	double *leverage_data = nullptr;
 	int32_t *rank_data = nullptr;
 	if (with_batch_diagnostics) {
-		batch_data = FlatVector::GetDataMutable<int32_t>(output.data[6]);
-		m2_data = FlatVector::GetDataMutable<double>(output.data[7]);
-		scale_data = FlatVector::GetDataMutable<double>(output.data[8]);
-		leverage_data = FlatVector::GetDataMutable<double>(output.data[9]);
-		rank_data = FlatVector::GetDataMutable<int32_t>(output.data[10]);
+		const idx_t first = PCOA_BATCH_FIRST_COLUMN;
+		batch_data = FlatVector::GetDataMutable<int32_t>(output.data[first]);
+		m2_data = FlatVector::GetDataMutable<double>(output.data[first + 1]);
+		scale_data = FlatVector::GetDataMutable<double>(output.data[first + 2]);
+		leverage_data = FlatVector::GetDataMutable<double>(output.data[first + 3]);
+		rank_data = FlatVector::GetDataMutable<int32_t>(output.data[first + 4]);
 	}
 
 	for (idx_t i = 0; i < n; ++i) {
@@ -554,7 +563,7 @@ void EmitPcoaChunk(const std::vector<PcoaRow> &rows, size_t &cursor, const Logic
 			// batch — NULL rather than a fabricated 0 disparity, which would read as
 			// "perfect fit" and quietly flatter the run.
 			if (r.batch < 0) {
-				for (idx_t col = 6; col <= 10; ++col) {
+				for (idx_t col = PCOA_BATCH_FIRST_COLUMN; col < PCOA_BATCH_FIRST_COLUMN + PCOA_BATCH_COLUMNS; ++col) {
 					FlatVector::SetNull(output.data[col], i, true);
 				}
 			} else {
@@ -2411,11 +2420,10 @@ struct ProgressivePcoaGlobalState : public GlobalTableFunctionState {
 	// returned one, not once per batch.
 	bool warned_negative_axis = false;
 	// Batches whose leverage is +inf (their anchors do not determine some placement),
-	// counted as they are placed and reported once, when the run ends: the count and
+	// counted as they are placed and reported once, with the last wave: the count and
 	// the total are only known then.
 	uint64_t n_infinite_leverage = 0;
 	int32_t first_infinite_leverage = -1;
-	bool warned_infinite_leverage = false;
 
 	// ── global_rotation staging ──────────────────────────────────────────────
 	// The whole configuration, one row per sample with d coordinate columns, held in
@@ -2702,23 +2710,22 @@ void WarnIfNegativeAxisOnce(ClientContext &context, const ProgressivePcoaData &d
 	                   data.CallerName(), neg.axis, block, NegativeAxisDetail(neg, data.n_dims), effect);
 }
 
-// Warn, once, at the end of the run, when any batch's leverage was +inf: some of its
-// samples are off the span of its anchors in the batch's own ordination, so no
-// affine weights on the anchors place them, and where they land along that direction
-// is not determined by the data. Unlike a large finite leverage this needs no
-// threshold. Called when the run has no batch left, so a query that stops early is
-// not warned about.
-void WarnIfInfiniteLeverageOnce(ClientContext &context, const ProgressivePcoaData &data,
-                                ProgressivePcoaGlobalState &gstate) {
-	if (gstate.n_infinite_leverage == 0 || gstate.warned_infinite_leverage) {
+// Warn when any batch's leverage was +inf: some of its samples are off the affine span
+// of its anchors in the batch's own ordination, so no affine weights on the anchors
+// place them, and where they land along that direction is not determined by the data.
+// Unlike a large finite leverage this needs no threshold. Called once, as the last wave
+// is placed: a query that receives the last batch is warned even if it stops there,
+// and one that stops before it is not.
+void WarnIfInfiniteLeverage(ClientContext &context, const ProgressivePcoaData &data,
+                            ProgressivePcoaGlobalState &gstate) {
+	if (gstate.n_infinite_leverage == 0) {
 		return;
 	}
-	gstate.warned_infinite_leverage = true;
 	miint::EmitWarning(context,
 	                   "%s: batch_leverage is +inf in %llu of %llu batches, the first being batch %d. In each such "
-	                   "batch, some samples lie outside the span of their anchors in the batch's own ordination, so "
-	                   "the anchors do not determine where those samples are placed along that direction. Use anchors "
-	                   "that span the data, such as from pick_anchors, or more of them.",
+	                   "batch, some samples lie outside the affine span of their anchors in the batch's own "
+	                   "ordination, so the anchors do not determine where those samples are placed along that "
+	                   "direction. Use anchors that span the data, such as from pick_anchors, or more of them.",
 	                   data.CallerName(), static_cast<unsigned long long>(gstate.n_infinite_leverage),
 	                   static_cast<unsigned long long>(gstate.run->n_batches()), gstate.first_infinite_leverage);
 }
@@ -2739,9 +2746,6 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 			return true;
 		}
 		std::vector<miint::progressive::BatchOutput> wave = gstate.run->NextWave();
-		if (wave.empty()) {
-			WarnIfInfiniteLeverageOnce(context, data, gstate);
-		}
 		// Sized for the whole wave before appending any of it: reserving per batch
 		// instead reallocates once per batch and copies everything appended so far,
 		// which is quadratic in the wave's width (and a wave can be over a hundred
@@ -2765,6 +2769,9 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 				++gstate.n_infinite_leverage;
 			}
 		}
+		if (!wave.empty() && gstate.run->Done()) {
+			WarnIfInfiniteLeverage(context, data, gstate);
+		}
 	} catch (const std::invalid_argument &e) {
 		// The core's own guards (see RunProgressivePcoa) — a bad anchor set, a provider
 		// that returned the wrong samples. Bind pre-validates the parameter forms, so
@@ -2783,7 +2790,7 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 // coordinates together, and a wide row cannot be split across a chunk boundary.
 //
 // The coordinates start at STAGED_COORD_OFFSET, after the sample id, batch and the
-// four PcoaBatchValues.
+// PcoaBatchValues.
 constexpr idx_t STAGED_COORD_OFFSET = 6;
 
 vector<LogicalType> StagedRowTypes(uint32_t d) {

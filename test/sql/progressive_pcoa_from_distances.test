@@ -321,9 +321,9 @@ SELECT count(*) FROM (
 0
 
 # batch_anchor_m2 is ~0 whenever a batch's ordination agrees with the reference about
-# the anchors, which a badly placed batch can still do. Three more columns say how well
-# the anchors determine the batch (progressive_pcoa_anchor_conditioning.test pins their
-# values): they follow batch_anchor_m2, so the first eight keep their positions.
+# the anchors, which a badly placed batch can still do. batch_scale, batch_leverage and
+# batch_anchor_rank say how well the anchors determine the batch. They follow
+# batch_anchor_m2, so the first eight columns keep their positions.
 query II
 SELECT column_name, column_type
 FROM (DESCRIBE SELECT * FROM progressive_pcoa_from_distances('dcoo', n_dims := 3, n_anchors := 15, batch_size := 12, seed := 42));
@@ -483,8 +483,8 @@ WHERE batch IS NULL AND batch_anchor_m2 IS NOT NULL;
 ----
 0
 
-# Rotation moves coordinates only: each sample's batch and its batch's four
-# diagnostics are the same with either setting. The rotated path stages every row
+# Rotation moves coordinates only: each sample's batch and its batch's diagnostics
+# are the same with either setting. The rotated path stages every row
 # and emits it again, so this is what catches a diagnostic dropped or shifted there.
 query II
 WITH d_on AS (

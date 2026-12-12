@@ -292,7 +292,8 @@ TEST_CASE("anchor leverage of a row at an anchor", "[procrustes]") {
 
 	// With more anchors the weights are not unique, and the leverage is the minimum-norm
 	// weights' (the pseudo-inverse's), which spread over the anchors: for anchors
-	// {-1, 0, 1} and a row at 1 it is sqrt(1/3 + 1/2), that anchor's hat-matrix diagonal.
+	// {-1, 0, 1} and a row at 1 it is sqrt(1/3 + 1/2), the square root of that anchor's
+	// hat-matrix diagonal.
 	const std::vector<double> line = {-1.0, 0.0, 1.0};
 	const std::vector<double> at_end = {1.0};
 	const AnchorSpan spread = AnchorLeverage(line.data(), 3, at_end.data(), 1, 1, 1e-12);
@@ -422,4 +423,20 @@ TEST_CASE("anchor leverage of coincident anchors, and of non-finite input", "[pr
 	REQUIRE_THROWS_AS(AnchorLeverage(nan_anchor.data(), 3, at.data(), 1, 2, 1e-12), std::invalid_argument);
 	const std::vector<double> inf_row = {inf, 0.0};
 	REQUIRE_THROWS_AS(AnchorLeverage(kRef5.data(), 5, inf_row.data(), 1, 2, 1e-12), std::invalid_argument);
+}
+
+TEST_CASE("anchor leverage rejects inputs it cannot measure", "[procrustes]") {
+	// WHY: never NaN, and fail loud. No anchors or no axes leave nothing to place from,
+	// and a negative or non-finite tolerance would count zero singular values toward the
+	// rank and divide by them.
+	const std::vector<double> row = {0.5, 0.5};
+	REQUIRE_THROWS_AS(AnchorLeverage(nullptr, 0, row.data(), 1, 2, 1e-12), std::invalid_argument);
+	REQUIRE_THROWS_AS(AnchorLeverage(kRef5.data(), 5, row.data(), 1, 0, 1e-12), std::invalid_argument);
+	REQUIRE_THROWS_AS(AnchorLeverage(kRef5.data(), 5, row.data(), 1, 2, -1e-12), std::invalid_argument);
+	REQUIRE_THROWS_AS(AnchorLeverage(kRef5.data(), 5, row.data(), 1, 2, std::numeric_limits<double>::quiet_NaN()),
+	                  std::invalid_argument);
+	REQUIRE_THROWS_AS(AnchorLeverage(kRef5.data(), 5, row.data(), 1, 2, std::numeric_limits<double>::infinity()),
+	                  std::invalid_argument);
+	// tol = 0 is the exact-arithmetic case, and allowed.
+	REQUIRE(AnchorLeverage(kRef5.data(), 5, row.data(), 1, 2, 0.0).rank == 2);
 }

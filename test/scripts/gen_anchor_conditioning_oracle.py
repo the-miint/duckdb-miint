@@ -31,10 +31,8 @@ Rank and span follow the extension's rule, here applied to float64 coordinates:
   4. The leverage is +inf when the rank is below the kept dimension and some batch row's
      component outside the anchors' span has Euclidean norm above tau.
 
-The extension computes the same quantities from fp32 coordinates, so its tests compare
-with tolerances: 1e-3 relative for the well-conditioned fixtures, 25% for the near
-collapse (its block places the two anchors about 40 fp32 ulps apart). Rank and +inf are
-compared exactly.
+The extension computes the same quantities from fp32 coordinates; its tests set the
+tolerances.
 
 The exact Euclidean fixture's points are printed as a C++ initializer and as an SQL
 VALUES list, for the tests that rebuild it.
@@ -47,29 +45,71 @@ import numpy as np
 EPS32 = float(np.finfo(np.float32).eps)
 
 
+# 30 Gaussian points, first drawn with numpy 1.26.4's default_rng(0).normal(size=(30, 2)) and kept
+# as literals, since numpy does not promise that stream across versions.
+GAUSS = np.array(
+    [
+        [0.1257302210933933, -0.1321048632913019],
+        [0.6404226504432821, 0.10490011715303971],
+        [-0.535669373161111, 0.36159505490948474],
+        [1.3040000451301372, 0.9470809631292422],
+        [-0.7037352358069926, -1.2654214710460525],
+        [-0.6232744625373522, 0.0413259793472436],
+        [-2.3250307746388343, -0.21879166393254573],
+        [-1.2459109472530652, -0.7322673547034516],
+        [-0.5442589828573099, -0.31630015636915454],
+        [0.4116305363741328, 1.0425133694426776],
+        [-0.12853466294403426, 1.3664634705496859],
+        [-0.6651946734866135, 0.3515100700930197],
+        [0.9034701816518086, 0.09401229776087457],
+        [-0.7434992493538084, -0.9217253762584194],
+        [-0.45772582566733916, 0.2201951234700494],
+        [-1.009618183538736, -0.20917557487171307],
+        [-0.15922500991447772, 0.5408455846858077],
+        [0.2146591225063409, 0.3553727090399214],
+        [-0.6538286094183394, -0.12961363369276946],
+        [0.7839754700613295, 1.4934311452207607],
+        [-1.2590655321041202, 1.5139237747390626],
+        [1.3458754237823045, 0.7813114007004275],
+        [0.2644556303293035, -0.3139228145364278],
+        [1.4580206835369587, 1.9602583164499647],
+        [1.801634869866125, 1.31510376473437],
+        [0.357380410658956, -1.2083186322821715],
+        [-0.004454133120083229, 0.6564749350763358],
+        [-1.2883614637495544, 0.39512206018200824],
+        [0.42986369482223, 0.6960427239628685],
+        [-1.184117966757189, -0.6617025720390349],
+    ]
+)
+
+
 def _fixtures():
     """(name, anchor points, batch points, n_dims), anchors first."""
-    gauss = np.random.default_rng(0).normal(size=(30, 2))
     return [
         # Two anchors and a batch sample far off their line: the block's one axis is
         # almost entirely the batch sample's, so it squeezes the anchors together.
         ("near_collapse", [[-1.0, 0.0], [1.0, 0.0]], [[1e-5, 4.0]], 1),
-        # Both overlap residuals vanish, yet the block does not reproduce the anchors.
-        ("example", [[1.0, 0.0], [-1.0, 0.0]], [[1.0, 1.0], [-1.0, -1.0]], 1),
+        # Both overlap residuals vanish, yet the block reproduces the anchors only up to a
+        # scale.
+        ("rescaled", [[1.0, 0.0], [-1.0, 0.0]], [[1.0, 1.0], [-1.0, -1.0]], 1),
         # Collinear anchors, a batch sample off their line: its placement is not
         # determined by the anchors.
         ("collinear", [[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]], [[0.0, 1.0]], 2),
         # The same anchors, a batch sample on their line: exactly lower-dimensional data.
         ("lower_dimensional", [[-1.0, 0.0], [0.0, 0.0], [1.0, 0.0]], [[2.5, 0.0]], 2),
-        # A small anchor residual hides a large leverage.
+        # The block squeezes the anchors: a small anchor residual hides a large scale and
+        # leverage.
         (
-            "counterexample",
+            "squeezed",
             [[1.0, 0.0], [-1.0, 0.0]],
             [[0.01, np.sqrt(1.5)], [-0.01, -np.sqrt(1.5)]],
             1,
         ),
+        # The anchors span a second direction that is small but real (about 3% of the
+        # first): it stays above the fp32 floor, so the rank is 2 and the leverage finite.
+        ("weak_axis", [[-1.0, 0.0], [1.0, 0.0], [0.0, 0.05]], [[0.2, 0.01]], 2),
         # Euclidean, full rank, anchors spanning the data: the block reproduces them.
-        ("exact_euclidean", gauss[:10], gauss[10:], 2),
+        ("exact_euclidean", GAUSS[:10], GAUSS[10:], 2),
     ]
 
 

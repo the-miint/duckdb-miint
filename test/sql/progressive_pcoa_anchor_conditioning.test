@@ -11,7 +11,8 @@ require-env UNIFRAC_AVAILABLE
 #    its block can squeeze the anchors (batch_scale far above 1), place its samples
 #    far outside them (batch_leverage far above 1), or leave a placement undetermined
 #    (batch_leverage +inf). Each fixture below isolates one case, and batch_anchor_m2
-#    is ~0 in all of them, so only the new columns tell them apart.
+#    is ~0 in all of them, so only batch_scale, batch_leverage and batch_anchor_rank
+#    tell them apart.
 #
 #    Expected values are exact up to float64, from
 #    test/scripts/gen_anchor_conditioning_oracle.py (dense eigh PCoA), to 12
@@ -27,14 +28,18 @@ CREATE TABLE pts(fixture VARCHAR, id VARCHAR, x DOUBLE, y DOUBLE);
 statement ok
 INSERT INTO pts VALUES
   ('near_collapse', 'a00', -1, 0), ('near_collapse', 'a01', 1, 0), ('near_collapse', 'b00', 1e-5, 4),
-  ('example', 'a00', 1, 0), ('example', 'a01', -1, 0), ('example', 'b00', 1, 1), ('example', 'b01', -1, -1),
+  ('rescaled', 'a00', 1, 0), ('rescaled', 'a01', -1, 0), ('rescaled', 'b00', 1, 1), ('rescaled', 'b01', -1, -1),
   ('collinear', 'a00', -1, 0), ('collinear', 'a01', 0, 0), ('collinear', 'a02', 1, 0), ('collinear', 'b00', 0, 1),
   ('lower_dimensional', 'a00', -1, 0), ('lower_dimensional', 'a01', 0, 0), ('lower_dimensional', 'a02', 1, 0),
   ('lower_dimensional', 'b00', 2.5, 0),
-  ('counterexample', 'a00', 1, 0), ('counterexample', 'a01', -1, 0),
-  ('counterexample', 'b00', 0.01, sqrt(1.5)), ('counterexample', 'b01', -0.01, -sqrt(1.5)),
+  ('squeezed', 'a00', 1, 0), ('squeezed', 'a01', -1, 0),
+  ('squeezed', 'b00', 0.01, sqrt(1.5)), ('squeezed', 'b01', -0.01, -sqrt(1.5)),
+  ('weak_axis', 'a00', -1, 0), ('weak_axis', 'a01', 1, 0), ('weak_axis', 'a02', 0, 0.05),
+  ('weak_axis', 'b00', 0.2, 0.01),
   ('two_batches', 'a00', -1, 0), ('two_batches', 'a01', 0, 0), ('two_batches', 'a02', 1, 0),
-  ('two_batches', 'b00', 2.5, 0), ('two_batches', 'b01', 0, 1);
+  ('two_batches', 'b00', 2.5, 0), ('two_batches', 'b01', 0, 1),
+  ('three_batches', 'a00', -1, 0), ('three_batches', 'a01', 0, 0), ('three_batches', 'a02', 1, 0),
+  ('three_batches', 'b00', 2.5, 0), ('three_batches', 'b01', 0, 1), ('three_batches', 'b02', 0, -1);
 
 # 30 Gaussian points, numpy default_rng(0), as the oracle prints them.
 statement ok
@@ -65,7 +70,7 @@ statement ok
 CREATE TABLE d_near_collapse AS SELECT * FROM fixture_distances('near_collapse');
 
 statement ok
-CREATE TABLE d_example AS SELECT * FROM fixture_distances('example');
+CREATE TABLE d_rescaled AS SELECT * FROM fixture_distances('rescaled');
 
 statement ok
 CREATE TABLE d_collinear AS SELECT * FROM fixture_distances('collinear');
@@ -74,13 +79,19 @@ statement ok
 CREATE TABLE d_lower_dimensional AS SELECT * FROM fixture_distances('lower_dimensional');
 
 statement ok
-CREATE TABLE d_counterexample AS SELECT * FROM fixture_distances('counterexample');
+CREATE TABLE d_squeezed AS SELECT * FROM fixture_distances('squeezed');
+
+statement ok
+CREATE TABLE d_weak_axis AS SELECT * FROM fixture_distances('weak_axis');
 
 statement ok
 CREATE TABLE d_exact_euclidean AS SELECT * FROM fixture_distances('exact_euclidean');
 
 statement ok
 CREATE TABLE d_two_batches AS SELECT * FROM fixture_distances('two_batches');
+
+statement ok
+CREATE TABLE d_three_batches AS SELECT * FROM fixture_distances('three_batches');
 
 # ── each fixture's diagnostics ──
 
@@ -96,12 +107,12 @@ WHERE batch IS NOT NULL;
 ----
 1	true	true	true	true
 
-# Both overlap residuals vanish, yet the block does not reproduce the anchors.
+# Both overlap residuals vanish, yet the block reproduces the anchors only up to a scale.
 query IIIII
 SELECT count(DISTINCT batch), bool_and(abs(batch_scale / 1.17557050458 - 1) < 1e-3),
        bool_and(abs(batch_leverage / 1.61803398875 - 1) < 1e-3), bool_and(batch_anchor_rank = 1),
        bool_and(batch_anchor_m2 < 1e-6)
-FROM progressive_pcoa_from_distances('d_example', anchors := ['a00', 'a01'], n_dims := 1, batch_size := 100,
+FROM progressive_pcoa_from_distances('d_rescaled', anchors := ['a00', 'a01'], n_dims := 1, batch_size := 100,
     seed := 42, threads := 1)
 WHERE batch IS NOT NULL;
 ----
@@ -132,13 +143,25 @@ WHERE batch IS NOT NULL;
 ----
 1	true	true	true	true
 
-# A small anchor residual hiding a large leverage.
+# The block squeezes the anchors: a small anchor residual hides a large scale and leverage.
 query IIIII
 SELECT count(DISTINCT batch), bool_and(abs(batch_scale / 40.8533899101 - 1) < 1e-3),
        bool_and(abs(batch_leverage / 50.029988012 - 1) < 1e-3), bool_and(batch_anchor_rank = 1),
        bool_and(batch_anchor_m2 < 1e-6)
-FROM progressive_pcoa_from_distances('d_counterexample', anchors := ['a00', 'a01'], n_dims := 1, batch_size := 100,
+FROM progressive_pcoa_from_distances('d_squeezed', anchors := ['a00', 'a01'], n_dims := 1, batch_size := 100,
     seed := 42, threads := 1)
+WHERE batch IS NOT NULL;
+----
+1	true	true	true	true
+
+# A second direction that is small but real (about 3% of the first) stays above the
+# fp32 floor: rank 2 and a finite leverage. A floor set too high would drop it.
+query IIIII
+SELECT count(DISTINCT batch), bool_and(abs(batch_scale / 1.0 - 1) < 1e-3),
+       bool_and(abs(batch_leverage / 0.616441400297 - 1) < 1e-3), bool_and(batch_anchor_rank = 2),
+       bool_and(batch_anchor_m2 < 1e-6)
+FROM progressive_pcoa_from_distances('d_weak_axis', anchors := ['a00', 'a01', 'a02'], n_dims := 2,
+    batch_size := 100, seed := 42, threads := 1)
 WHERE batch IS NOT NULL;
 ----
 1	true	true	true	true
@@ -157,9 +180,9 @@ WHERE batch IS NOT NULL;
 
 # ── the warning: a +inf batch_leverage means the anchors do not determine where some
 #    of a batch's samples go, so the run says so once, at its end, with how many
-#    batches and the first of them. A finite leverage, however large, does not warn:
-#    a threshold for it needs data. Each check counts the log before and after its
-#    run, because the log accumulates across the session. ──
+#    batches and the first of them. A finite leverage, however large, does not warn.
+#    Each check counts the log before and after its run, because the log accumulates
+#    across the session. ──
 
 statement ok
 CREATE MACRO inf_warnings() AS (SELECT count(*) FROM miint_warnings() WHERE message LIKE '%batch_leverage is +inf%');
@@ -207,9 +230,52 @@ query II
 SELECT inf_warnings() - (SELECT any_inf FROM warn_before),
        (SELECT count(*) FROM miint_warnings()
         WHERE message LIKE 'progressive_pcoa_from_distances: batch_leverage is +inf in 1 of 2 batches, the first being batch 1.%'
-          AND message LIKE '%outside the span of their anchors%' AND message LIKE '%pick_anchors%');
+          AND message LIKE '%outside the affine span of their anchors%' AND message LIKE '%pick_anchors%');
 ----
 1	1
+
+# Three batches: b00 on the anchors' line (batch 0), b01 and b02 off it (batches 1 and
+# 2). One warning for the run, counting both +inf batches and naming the first.
+statement ok
+CREATE OR REPLACE TABLE warn_before AS SELECT inf_warnings() AS any_inf;
+
+statement ok
+SELECT count(*) FROM progressive_pcoa_from_distances('d_three_batches', anchors := ['a00', 'a01', 'a02'], n_dims := 2,
+    batch_size := 1, seed := 42, threads := 1);
+
+query II
+SELECT inf_warnings() - (SELECT any_inf FROM warn_before),
+       (SELECT count(*) FROM miint_warnings()
+        WHERE message LIKE 'progressive_pcoa_from_distances: batch_leverage is +inf in 2 of 3 batches, the first being batch 1.%');
+----
+1	1
+
+# A query that receives the last batch is warned, even when it stops there: here with
+# global_rotation := false and a LIMIT of exactly the run's 8 rows. Under the default
+# rotation the whole run is placed before the first row, so LIMIT 1 is warned too.
+statement ok
+CREATE OR REPLACE TABLE warn_before AS SELECT inf_warnings() AS any_inf;
+
+statement ok
+SELECT count(*) FROM (FROM progressive_pcoa_from_distances('d_collinear', anchors := ['a00', 'a01', 'a02'], n_dims := 2,
+    batch_size := 100, seed := 42, threads := 1, global_rotation := false) LIMIT 8);
+
+query I
+SELECT inf_warnings() - (SELECT any_inf FROM warn_before);
+----
+1
+
+statement ok
+CREATE OR REPLACE TABLE warn_before AS SELECT inf_warnings() AS any_inf;
+
+statement ok
+SELECT count(*) FROM (FROM progressive_pcoa_from_distances('d_collinear', anchors := ['a00', 'a01', 'a02'], n_dims := 2,
+    batch_size := 100, seed := 42, threads := 1) LIMIT 1);
+
+query I
+SELECT inf_warnings() - (SELECT any_inf FROM warn_before);
+----
+1
 
 # No warning for finite leverage: exactly lower-dimensional data, and the near
 # collapse, whose leverage is huge but finite.

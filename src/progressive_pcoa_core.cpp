@@ -27,6 +27,7 @@ namespace miint::progressive {
 
 namespace {
 
+using RowMajorMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 using ::miint::procrustes::AnchorLeverage;
 using ::miint::procrustes::AnchorSpan;
 using ::miint::procrustes::ApplyToOther;
@@ -127,9 +128,13 @@ size_t ResolveWorkers(uint32_t batch_workers) {
 // whose singular values have S_k² ≤ max(m, d)·eps·S_0² are dropped first, by
 // projecting every row onto the rest, and the anchors' rank and span are then judged
 // with tol = max(a, d)·eps·S_0. O(m·d²), against the block PCoA's O(m²·d).
+//
+// It relies on its caller for S_0 > 0: RunOneBatch fits the block's anchors before
+// calling it, and FitProcrustes rejects anchors with no spread. Then any block of fewer
+// than 1/eps (about 8.4 million) rows keeps its first direction. Were none kept,
+// AnchorLeverage would throw on d == 0.
 AnchorSpan BlockAnchorSpan(const std::vector<double> &block, uint32_t m, uint32_t d, const std::vector<double> &anchors,
                            uint32_t a, const std::vector<double> &others, uint32_t b) {
-	using RowMajorMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 	const double eps = std::numeric_limits<float>::epsilon();
 	const Eigen::Map<const RowMajorMatrix> coords(block.data(), m, d);
 	const Eigen::MatrixXd centered = coords.rowwise() - coords.colwise().mean();
@@ -395,8 +400,7 @@ std::vector<double> PrincipalAxisAccumulator::Rotation() const {
 	}
 	// Make it a proper rotation (see above). Deterministic: the parity is a property of
 	// the data, not of evaluation order.
-	if (Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(R.data(), d_, d_)
-	        .determinant() < 0.0) {
+	if (Eigen::Map<const RowMajorMatrix>(R.data(), d_, d_).determinant() < 0.0) {
 		const size_t last = static_cast<size_t>(d_ - 1) * d_;
 		for (uint32_t k = 0; k < d_; ++k) {
 			R[last + k] = -R[last + k];

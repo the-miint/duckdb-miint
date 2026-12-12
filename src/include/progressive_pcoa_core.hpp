@@ -174,13 +174,14 @@ NegativeAxis FindNegativeAxis(const float *mat, bool is_distances, uint32_t n, c
 //     samples are poorly determined by the anchor set (typically too few anchors,
 //     or anchors that don't span the region this batch lives in). ~0 is not enough
 //     on its own: the batch's block can agree with the anchors and still place its
-//     samples badly, which the next three show.
+//     samples badly, which scale, leverage and anchor_rank show.
 //   - `scale` is the fit's stretch in original units: 1 when the block reproduces
 //     the anchors' geometry, far above 1 when it squeezed them.
-//   - `leverage` is the size of the affine weights that place the batch's samples
-//     from its anchors in the block, so how far the anchors' errors can move them;
-//     +inf when a sample lies off the anchors' span there and its placement is not
-//     determined. `anchor_rank` is how many directions the anchors span there.
+//   - `leverage` is the operator norm of the affine weights that place the batch's
+//     samples from its anchors in the block, so how far the anchors' errors can move
+//     them; +inf when a sample lies off the anchors' affine span there and its
+//     placement is not determined. `anchor_rank` is how many directions the anchors
+//     span there.
 // `negative_axis` is a pass/fail signal: the batch's own ordination returned an
 // axis that is not a PCoA axis, which distorts its placement whatever the others
 // say.

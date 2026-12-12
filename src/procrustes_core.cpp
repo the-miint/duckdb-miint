@@ -21,6 +21,15 @@ namespace miint::procrustes {
 namespace {
 using RowMajorMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 using Eigen::Map;
+
+bool AllFinite(const double *values, std::size_t n) {
+	for (std::size_t i = 0; i < n; ++i) {
+		if (!std::isfinite(values[i])) {
+			return false;
+		}
+	}
+	return true;
+}
 } // namespace
 
 ProcrustesFit FitProcrustes(const double *ref_paired, const double *other_paired, uint32_t n_paired, uint32_t d) {
@@ -36,10 +45,8 @@ ProcrustesFit FitProcrustes(const double *ref_paired, const double *other_paired
 	// silently-garbage transform rather than a clear error — important on the SQL
 	// path where coordinates come from user tables.
 	const std::size_t count = static_cast<std::size_t>(n_paired) * d;
-	for (std::size_t i = 0; i < count; ++i) {
-		if (!std::isfinite(ref_paired[i]) || !std::isfinite(other_paired[i])) {
-			throw std::invalid_argument("procrustes: input contains non-finite values (NaN or Inf)");
-		}
+	if (!AllFinite(ref_paired, count) || !AllFinite(other_paired, count)) {
+		throw std::invalid_argument("procrustes: input contains non-finite values (NaN or Inf)");
 	}
 
 	Map<const RowMajorMatrix> ref(ref_paired, n_paired, d);
@@ -120,15 +127,14 @@ double FullDisparity(const double *ref, const double *other, uint32_t n, uint32_
 }
 
 AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *others, uint32_t b, uint32_t d, double tol) {
-	for (std::size_t i = 0; i < static_cast<std::size_t>(a) * d; ++i) {
-		if (!std::isfinite(anchors[i])) {
-			throw std::invalid_argument("procrustes: anchor leverage input contains non-finite values (NaN or Inf)");
-		}
+	if (a == 0 || d == 0) {
+		throw std::invalid_argument("procrustes: anchor leverage needs at least one anchor and one axis");
 	}
-	for (std::size_t i = 0; i < static_cast<std::size_t>(b) * d; ++i) {
-		if (!std::isfinite(others[i])) {
-			throw std::invalid_argument("procrustes: anchor leverage input contains non-finite values (NaN or Inf)");
-		}
+	if (!std::isfinite(tol) || tol < 0.0) {
+		throw std::invalid_argument("procrustes: anchor leverage tolerance must be finite and >= 0");
+	}
+	if (!AllFinite(anchors, static_cast<std::size_t>(a) * d) || !AllFinite(others, static_cast<std::size_t>(b) * d)) {
+		throw std::invalid_argument("procrustes: anchor leverage input contains non-finite values (NaN or Inf)");
 	}
 	AnchorSpan out;
 

@@ -379,7 +379,7 @@ TEST_CASE("progressive PCoA reports each batch's scale, leverage and anchor rank
 	// squeeze the anchors (scale far above 1), or place samples far outside them
 	// (leverage far above 1), or not determine a placement at all (leverage +inf).
 	// Each fixture isolates one of those, and anchor_m2 is ~0 in all of them, so only
-	// the new diagnostics tell them apart.
+	// scale, leverage and anchor_rank tell them apart.
 	const double inf = std::numeric_limits<double>::infinity();
 	// 30 Gaussian points, numpy default_rng(0); the oracle prints them.
 	const std::vector<double> gauss = {
@@ -400,15 +400,20 @@ TEST_CASE("progressive PCoA reports each batch's scale, leverage and anchor rank
 	    // The batch sample dominates the block's one axis and squeezes the two anchors
 	    // about 40 fp32 ulps apart, hence the wide tolerance; anchor_m2 stays at rounding.
 	    {"near_collapse", {-1, 0, 1, 0}, {1e-5, 4}, 1, 325000.000016, 919238.815591, 1, 0.25, 1e-12},
-	    // Both overlap residuals vanish, yet the block does not reproduce the anchors.
-	    {"example", {1, 0, -1, 0}, {1, 1, -1, -1}, 1, 1.17557050458, 1.61803398875, 1, 1e-3, 1e-6},
+	    // Both overlap residuals vanish, yet the block reproduces the anchors only up to a
+	    // scale.
+	    {"rescaled", {1, 0, -1, 0}, {1, 1, -1, -1}, 1, 1.17557050458, 1.61803398875, 1, 1e-3, 1e-6},
 	    // A batch sample off the anchors' line: its placement is not determined.
 	    {"collinear", {-1, 0, 0, 0, 1, 0}, {0, 1}, 2, 1.0, inf, 1, 1e-3, 1e-6},
 	    // On the line: exactly lower-dimensional data. The block's second axis is fp32
 	    // noise, and rank 1 with this leverage needs that floor dropped first.
 	    {"lower_dimensional", {-1, 0, 0, 0, 1, 0}, {2.5, 0}, 2, 1.0, 1.85965946704, 1, 1e-3, 1e-6},
-	    // A small anchor residual hiding a large leverage.
-	    {"counterexample", {1, 0, -1, 0}, {0.01, r15, -0.01, -r15}, 1, 40.8533899101, 50.029988012, 1, 1e-3, 1e-6},
+	    // The block squeezes the anchors: a small anchor residual hides a large scale and
+	    // leverage.
+	    {"squeezed", {1, 0, -1, 0}, {0.01, r15, -0.01, -r15}, 1, 40.8533899101, 50.029988012, 1, 1e-3, 1e-6},
+	    // A second direction that is small but real (about 3% of the first) stays above the
+	    // fp32 floor: rank 2 and a finite leverage. A floor set too high would drop it.
+	    {"weak_axis", {-1, 0, 1, 0, 0, 0.05}, {0.2, 0.01}, 2, 1.0, 0.616441400297, 2, 1e-3, 1e-6},
 	    // Euclidean, full rank, anchors spanning the data: the block reproduces them.
 	    {"exact_euclidean", std::vector<double>(gauss.begin(), gauss.begin() + 20),
 	     std::vector<double>(gauss.begin() + 20, gauss.end()), 2, 1.0, 2.26308916336, 2, 1e-3, 1e-6},
