@@ -61,6 +61,13 @@ SELECT * FROM read_jplace_newick('data/jplace/unterminated_tree.jplace');
 ----
 <REGEX>:IO Error: Jplace file '.*unterminated_tree\.jplace': 'tree' field is not terminated.*
 
+# JSON allows \u0000, but a NUL byte inside a node name would travel into every join and
+# export of it, so it is refused.
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/nul_escape.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*nul_escape\.jplace': 'tree' field has a \\u0000 escape.*
+
 # =============================================================================
 # Basic parsing: test.jplace
 # Tree: ((A:0.1,B:0.2):0.3{0},(C:0.4,D:0.5):0.6{1}):0.0{2};

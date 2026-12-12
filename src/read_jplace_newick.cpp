@@ -102,6 +102,9 @@ std::string ReadJplaceNewickTableFunction::ExtractTreeFromJplaceContent(const st
 			break;
 		case 'u': {
 			uint32_t code_point = read_hex4();
+			if (code_point == 0) {
+				refuse("has a \\u0000 escape (a NUL character cannot be part of a name)");
+			}
 			if (code_point >= 0xDC00 && code_point <= 0xDFFF) {
 				refuse("has an unpaired surrogate");
 			}
