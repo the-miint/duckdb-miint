@@ -208,7 +208,7 @@ TEST_CASE("SraPrefetchingSource drops blocks already read before blocks fetched 
 	// so the cache can fill. Making room must drop a block a reader is done with, even one used
 	// more recently, rather than a block fetched ahead that its reader has yet to arrive at: that
 	// block would be fetched a second time. A cache of 10, no per-read read-ahead: 8 blocks hinted
-	// and fetched, then blocks 0 and 1 read, then 2 more hinted.
+	// and fetched, then blocks 0 and 1 read, then 2 more read.
 	auto backend = std::make_shared<RecordingSource>(30'000);
 	auto o = SmallBlocks(10);
 	o.read_ahead = 0;
@@ -222,12 +222,55 @@ TEST_CASE("SraPrefetchingSource drops blocks already read before blocks fetched 
 	src.ReadAt(0, buf.data(), buf.size());
 	src.ReadAt(1000, buf.data(), buf.size());
 	REQUIRE(src.CachedBlocks() == 10);
-	src.Prefetch(20'000, 2000);
+	src.ReadAt(20'000, buf.data(), buf.size());
+	src.ReadAt(21'000, buf.data(), buf.size());
 	for (uint64_t pos = 10'000; pos < 18'000; pos += 1000) {
 		src.ReadAt(pos, buf.data(), buf.size());
 		REQUIRE(std::equal(buf.begin(), buf.end(), backend->Bytes().begin() + pos));
 	}
 	CHECK(backend->MostFetchesOfOneRange() == 1);
+}
+
+TEST_CASE("SraPrefetchingSource leaves part of its cache to blocks readers have read", "[sra]") {
+	// A block every unit reads (a run's small columns) must survive read-ahead filling the cache:
+	// dropped, it is fetched again for every unit, and a scan downloads its run many times over with
+	// no error. Here one block is read between walks of 20 blocks, each with 6 blocks of read-ahead,
+	// hinted 8 blocks further on, through a cache of 12.
+	auto backend = std::make_shared<RecordingSource>(200'000);
+	auto o = SmallBlocks(12);
+	o.read_ahead = 6;
+	SraPrefetchingSource src(backend, o);
+	std::vector<uint8_t> buf(100);
+	for (uint64_t walk = 1; walk + 30 < 200; walk += 20) {
+		src.ReadAt(0, buf.data(), buf.size());
+		src.Prefetch((walk + 20) * 1000, 8000);
+		for (uint64_t b = walk; b < walk + 20; b++) {
+			src.ReadAt(b * 1000, buf.data(), buf.size());
+			src.ReadAt(0, buf.data(), buf.size());
+		}
+	}
+	CHECK(backend->FetchesOf(0) == 1);
+	CHECK(src.CachedBlocks() <= 12);
+}
+
+TEST_CASE("SraFetchPool counts fetches of blocks it had fetched before", "[sra]") {
+	// A scan whose cache is too small re-fetches blocks with no error and no other sign than its
+	// time; read_sra warns from these counts.
+	auto backend = std::make_shared<RecordingSource>(20'000);
+	SraFetchPool::Options o = SmallBlocks(4);
+	o.read_ahead = 0;
+	auto pool = std::make_shared<SraFetchPool>(o);
+	SraPrefetchingSource src(pool, backend);
+	std::vector<uint8_t> buf(100);
+	for (uint64_t pos = 0; pos < 10'000; pos += 1000) {
+		src.ReadAt(pos, buf.data(), buf.size());
+	}
+	CHECK(pool->Fetches().fetches == 10);
+	CHECK(pool->Fetches().refetches == 0);
+	src.ReadAt(0, buf.data(), buf.size());    // dropped long since
+	src.ReadAt(9000, buf.data(), buf.size()); // still cached
+	CHECK(pool->Fetches().fetches == 11);
+	CHECK(pool->Fetches().refetches == 1);
 }
 
 TEST_CASE("SraPrefetchingSource keeps reading ahead when blocks are never read to the end", "[sra]") {
@@ -577,6 +620,22 @@ TEST_CASE("A scan's fetch pool on one or two threads fetches each block of a lar
 	for (size_t threads : {1, 2}) {
 		INFO("threads = " << threads);
 		auto options = SraFetchPool::Options::ForScan(threads, threads, 1000);
+		auto counts = ScanLargeRunShape(options, threads);
+		CHECK(counts.most_of_one_block <= 2);
+		CHECK(counts.fetches <= int(counts.blocks * 6 / 5));
+	}
+}
+
+TEST_CASE("A scan's fetch pool smaller than the scan's working set still fetches each block about once", "[sra]") {
+	// The cache size alone does not keep a scan from re-fetching: a run with more or larger
+	// streamed columns than DRR658782's needs more read-ahead, and once read-ahead filled the cache
+	// the blocks every unit reads were dropped first. Read-ahead may fill only part of the cache, so
+	// a scan through the cache sized before the floor (36 blocks at one thread, 72 at two), which
+	// fetched one block 75 times, now fetches each block about once.
+	for (size_t threads : {1, 2}) {
+		INFO("threads = " << threads);
+		auto options = SraFetchPool::Options::ForScan(threads, threads, 1000);
+		options.max_cached_blocks = 2 * threads * (options.read_ahead + 2);
 		auto counts = ScanLargeRunShape(options, threads);
 		CHECK(counts.most_of_one_block <= 2);
 		CHECK(counts.fetches <= int(counts.blocks * 6 / 5));

@@ -81,8 +81,10 @@ struct SraFetchPool::State {
 		std::shared_ptr<const SraByteSource> backend;
 		uint64_t size = 0;
 		uint64_t block_count = 0;
+		std::vector<bool> fetched; // per block: fetched successfully before (FetchCounts)
 	};
 	using Key = std::pair<uint32_t, uint64_t>; // (file, block)
+	static constexpr size_t READ_RESERVE_DIVISOR = 4;
 
 	Options options;
 	std::mutex lock;
@@ -94,16 +96,32 @@ struct SraFetchPool::State {
 	std::deque<Key> queue; // blocks to fetch, demanded ones first
 	bool stopping = false;
 	uint64_t clock = 0;
+	size_t unread = 0; // blocks held that no reader has taken bytes from
+	FetchCounts counts;
+
+	// Holds the lock. Drops a block from the cache.
+	void Erase(std::map<Key, std::shared_ptr<Block>>::iterator it) {
+		if (!it->second->read) {
+			unread--;
+		}
+		blocks.erase(it);
+	}
 
 	// Holds the lock. Returns the block, queueing it if it is not held: a demanded block jumps the
-	// queue and is always admitted; a block read ahead is admitted only if a block nobody holds can
-	// be dropped (EvictOne). Returns nullptr for read-ahead that did not fit.
+	// queue and is always admitted; a block read ahead is admitted only if it leaves a reserve of the
+	// cache (1 / READ_RESERVE_DIVISOR) to blocks readers have read, and a block nobody holds can be
+	// dropped (EvictOne).
+	// Returns nullptr for read-ahead that did not fit.
+	//
+	// The reserve keeps blocks still being read in the cache: without it, a cache full of blocks
+	// fetched ahead dropped the blocks every unit reads again (a run's small columns) and fetched
+	// them again for each unit (docs/internals/sra-reader.md, "Measurements").
 	std::shared_ptr<Block> Ensure(Key k, bool demand) {
 		auto it = blocks.find(k);
 		if (it != blocks.end() && demand && it->second->done && it->second->error && it->second.use_count() == 1) {
 			// A failed fetch nobody waited on (read ahead): the reader now asking for the block gets
 			// a fresh fetch, not an error that may have been transient.
-			blocks.erase(it);
+			Erase(it);
 			it = blocks.end();
 		}
 		if (it != blocks.end()) {
@@ -114,6 +132,9 @@ struct SraFetchPool::State {
 			}
 			return it->second;
 		}
+		if (!demand && unread + options.max_cached_blocks / READ_RESERVE_DIVISOR >= options.max_cached_blocks) {
+			return nullptr;
+		}
 		while (blocks.size() >= options.max_cached_blocks && EvictOne()) {
 		}
 		if (!demand && blocks.size() >= options.max_cached_blocks) {
@@ -121,6 +142,7 @@ struct SraFetchPool::State {
 		}
 		auto block = std::make_shared<Block>();
 		blocks.emplace(k, block);
+		unread++;
 		if (demand) {
 			queue.push_front(k);
 		} else {
@@ -163,7 +185,7 @@ struct SraFetchPool::State {
 			}
 			queue.erase(std::remove(queue.begin(), queue.end(), victim->first), queue.end());
 		}
-		blocks.erase(victim);
+		Erase(victim);
 		return true;
 	}
 
@@ -197,6 +219,17 @@ struct SraFetchPool::State {
 				error = std::current_exception();
 			}
 			guard.lock();
+			if (!error) {
+				counts.fetches++;
+				// The file may have been closed during the fetch.
+				auto closed = files.find(k.first);
+				if (closed != files.end()) {
+					if (closed->second.fetched[k.second]) {
+						counts.refetches++;
+					}
+					closed->second.fetched[k.second] = true;
+				}
+			}
 			block->data = std::move(data);
 			block->error = error;
 			block->done = true;
@@ -287,6 +320,11 @@ size_t SraFetchPool::CachedBlocks() const {
 	return state_->blocks.size();
 }
 
+SraFetchPool::FetchCounts SraFetchPool::Fetches() const {
+	std::lock_guard<std::mutex> guard(state_->lock);
+	return state_->counts;
+}
+
 SraPrefetchingSource::SraPrefetchingSource(std::shared_ptr<SraFetchPool> pool,
                                            std::shared_ptr<const SraByteSource> backend)
     : pool_(std::move(pool)) {
@@ -297,7 +335,8 @@ SraPrefetchingSource::SraPrefetchingSource(std::shared_ptr<SraFetchPool> pool,
 	auto &st = *pool_->state_;
 	std::lock_guard<std::mutex> guard(st.lock);
 	file_ = st.next_file++;
-	st.files[file_] = {std::move(backend), size_, (size_ + st.options.block_size - 1) / st.options.block_size};
+	uint64_t block_count = (size_ + st.options.block_size - 1) / st.options.block_size;
+	st.files[file_] = {std::move(backend), size_, block_count, std::vector<bool>(block_count)};
 }
 
 SraPrefetchingSource::SraPrefetchingSource(std::shared_ptr<const SraByteSource> backend, Options options)
@@ -311,7 +350,11 @@ SraPrefetchingSource::~SraPrefetchingSource() {
 	    std::remove_if(st.queue.begin(), st.queue.end(), [&](const State::Key &k) { return k.first == file_; }),
 	    st.queue.end());
 	for (auto it = st.blocks.begin(); it != st.blocks.end();) {
-		it = it->first.first == file_ ? st.blocks.erase(it) : std::next(it);
+		auto next = std::next(it);
+		if (it->first.first == file_) {
+			st.Erase(it);
+		}
+		it = next;
 	}
 	st.files.erase(file_);
 }
@@ -342,13 +385,16 @@ void SraPrefetchingSource::ReadAt(uint64_t pos, uint8_t *buf, size_t n) const {
 		auto &block = needed[i];
 		st.Wait(guard, block);
 		block->last_use = ++st.clock;
-		block->read = true;
+		if (!block->read) {
+			block->read = true;
+			st.unread--;
+		}
 		if (block->error) {
 			// The failure is the reader's to handle; drop the block so a later read retries it.
 			auto failed = block->error;
 			auto it = st.blocks.find({file_, first + i});
 			if (it != st.blocks.end() && it->second == block) {
-				st.blocks.erase(it);
+				st.Erase(it);
 			}
 			std::rethrow_exception(failed);
 		}

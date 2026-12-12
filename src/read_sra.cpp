@@ -40,6 +40,10 @@ constexpr uint64_t DEFAULT_SPOTS_PER_UNIT = 128 * 1024;
 constexpr idx_t MAX_SCAN_THREADS = 16;
 // The most range requests one scan keeps in flight (OpenTable).
 constexpr idx_t MAX_FETCH_THREADS = 32;
+// A scan warns once its fetch pool has fetched at least this many blocks it had fetched before,
+// and more of them than distinct blocks (GlobalState::WarnOfRefetches). A full scan of DRR658782
+// re-fetches 44 to 48 of its 1016 blocks.
+constexpr uint64_t MIN_REFETCHES_TO_WARN = 64;
 
 // Random access to a .sra through DuckDB's file system, so local paths and (with httpfs) remote
 // URLs are read the same way. FileHandle::Read at a position is safe from several threads when
@@ -191,6 +195,7 @@ struct GlobalState : public GlobalTableFunctionState {
 	// Shared by every remote run of the scan; created with the first (OpenTable).
 	std::shared_ptr<SraFetchPool> fetch_pool;
 	size_t fetch_block_size = SraFetchPool::Options().block_size;
+	bool warned_of_refetches = false;
 
 	idx_t MaxThreads() const override {
 		// A run is split into many units, so even one run uses several threads, up to DuckDB's
@@ -206,6 +211,7 @@ struct GlobalState : public GlobalTableFunctionState {
 	// no other work to take. Threads still decoding the previous run's units carry on meanwhile.
 	bool Claim(ClientContext &context, const SraScanData &bind, WorkUnit &unit) {
 		std::lock_guard<std::mutex> guard(lock);
+		WarnOfRefetches(context, bind);
 		while (!current || next_row >= end_row) {
 			current.reset();
 			if (next_run >= bind.runs.size()) {
@@ -272,6 +278,24 @@ struct GlobalState : public GlobalTableFunctionState {
 		next_index += int64_t(unit.rows);
 		next_row = unit.end_row;
 		return true;
+	}
+
+	// A fetch cache too small for the scan re-fetches the same blocks with no error, only a scan
+	// many times slower (docs/internals/sra-reader.md, "Measurements"): say so, once. Under the lock.
+	void WarnOfRefetches(ClientContext &context, const SraScanData &bind) {
+		if (!fetch_pool || warned_of_refetches) {
+			return;
+		}
+		auto counts = fetch_pool->Fetches();
+		if (counts.refetches < MIN_REFETCHES_TO_WARN || counts.refetches <= counts.fetches - counts.refetches) {
+			return;
+		}
+		warned_of_refetches = true;
+		miint::EmitWarning(context, bind.function + ": " + std::to_string(counts.refetches) + " of " +
+		                                std::to_string(counts.fetches) +
+		                                " block fetches were of blocks already fetched and dropped from the cache, "
+		                                "so the runs are being downloaded more than twice over; please report this "
+		                                "with the runs read and the threads setting");
 	}
 };
 

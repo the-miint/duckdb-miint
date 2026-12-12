@@ -75,7 +75,9 @@ private:
 // demand also queues the blocks after it, so each column a decoder walks through is fetched ahead
 // of it. Blocks stay cached up to a bound; past it, blocks already read are dropped first, least
 // recently used first, then blocks fetched ahead and not yet read. The bound must hold every
-// reader's current and previous block and its read-ahead, or blocks are fetched twice.
+// reader's current and previous block and its read-ahead, or blocks are fetched twice. Blocks
+// fetched ahead and not yet read may fill at most three quarters of it, so they cannot push out
+// the blocks readers read again and again (a run's small columns).
 //
 // One pool serves every file of a scan, so neither its threads nor its memory grow with the number
 // of runs read; each file is read through an SraPrefetchingSource.
@@ -106,6 +108,16 @@ public:
 
 	// Blocks held now, fetched or queued, across every file.
 	size_t CachedBlocks() const;
+
+	// Successful fetches across every file, and how many of them fetched a block of an open file
+	// that had been fetched before (dropped from the cache and needed again). Many refetches mean
+	// the cache is too small for the scan's working set, and the scan downloads its runs several
+	// times over without any error.
+	struct FetchCounts {
+		uint64_t fetches = 0;
+		uint64_t refetches = 0;
+	};
+	FetchCounts Fetches() const;
 
 	struct State;
 
