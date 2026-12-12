@@ -85,4 +85,8 @@ std::string FindGplBoundaryOrThrow(const char *caller) {
 	return path;
 }
 
+std::string GplBoundaryProtocol() {
+	return "protocol " + std::to_string(gb::kRequiredProtocolVersion);
+}
+
 } // namespace duckdb

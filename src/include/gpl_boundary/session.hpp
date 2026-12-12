@@ -14,6 +14,11 @@ namespace duckdb {
 namespace miint {
 namespace gpl_boundary {
 
+/// The `protocol_version` miint requires in gpl-boundary's init reply; a
+/// daemon that reports another is refused at session start. miint_versions()
+/// reports it as the gpl-boundary row.
+constexpr int kRequiredProtocolVersion = 3;
+
 /// Minimal RFC 8259 escape of a string for embedding inside a JSON string
 /// literal. Escapes `"`, `\`, control characters (0x00–0x1F) using the
 /// short forms (`\n` / `\r` / `\t`) where available and `\u00xx` otherwise.

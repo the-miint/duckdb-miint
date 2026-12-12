@@ -8,14 +8,17 @@ comments describe a fragment:
     <!-- manual:names a b -->     the names documented (default: the stem; required for copy)
     <!-- manual:also <group> -->  other groups the fragment belongs to
     <!-- manual:kind copy -->     function (the default), copy or concept
+    <!-- manual:requires a b -->  the libraries the names need, as miint_versions() names them; a
+                                  build without one of them does not register the names
     <!-- manual:summary -->       the line after it is the one-line summary
     <!-- manual:example -->       the line after it opens a ```sql fence, an example
     <!-- manual:parameters -->    the line after it is a heading, which starts a section; also
                                   columns, examples, notes and related
 
-The first three come before the fragment's first heading, its title; the section URL is the
-group's page and the title's slug. src/reference/_undocumented.txt lists the public names not yet
-documented. See docs/internals/architecture.md, "Documenting a new public function".
+The names, also, kind and requires markers come before the fragment's first heading, its title;
+the section URL is the group's page and the title's slug. src/reference/_undocumented.txt lists
+the public names not yet documented. See docs/internals/architecture.md, "Documenting a new
+public function".
 """
 
 import argparse
@@ -33,9 +36,12 @@ DOCUMENTATION_ROOT = "https://the-miint.github.io/duckdb-miint"
 SECTION_LIMIT = 8000
 GAP_LIST = "_undocumented.txt"
 PAGE_OUTLINE = "_page.md"
+# Characters. A summary is the one line .manual and duckdb_functions() show for a function, or the line that
+# introduces a group; the detail belongs in the section.
+SUMMARY_LIMIT = 200
 
 KINDS = ("function", "copy", "concept")
-DESCRIPTORS = ("names", "also", "kind")
+DESCRIPTORS = ("names", "also", "kind", "requires")
 SECTION_KINDS = ("parameters", "columns", "examples", "notes", "related")
 REPEATABLE_SECTIONS = ("examples", "notes")
 
@@ -93,6 +99,7 @@ class Fragment:
     names: list
     kind: str
     also: list
+    requires: list
     title: str
     summary: str
     url: str
@@ -168,6 +175,12 @@ def summary_problem(lines, index):
         return NO_SUMMARY_LINE
     if is_text(following[1]):
         return WRAPPED_SUMMARY
+    length = len(following[0].strip())
+    if length > SUMMARY_LIMIT:
+        return (
+            f"the summary is {length} characters, over {SUMMARY_LIMIT}; keep it to one short line and move the "
+            f"detail into the section"
+        )
     return None
 
 
@@ -191,7 +204,7 @@ def parse_fragment(text, group, stem):
     lines = text.split("\n")
     titles = {index: heading for index, _, heading in headings(text)}
     first_heading = min(titles, default=None)
-    names = None
+    names = requires = None
     kinds, also, summaries, starts = [], [], [], []
     example_markers = 0
 
@@ -210,6 +223,12 @@ def parse_fragment(text, group, stem):
                 names = value.split()
             elif marker == "kind":
                 kinds.append(value)
+            elif marker == "requires":
+                if requires is not None:
+                    problems.append("manual:requires appears more than once")
+                if not value:
+                    problems.append("manual:requires names no library")
+                requires = value.split()
             elif not value:
                 problems.append("manual:also names no group")
             else:
@@ -247,6 +266,10 @@ def parse_fragment(text, group, stem):
     problems.extend(invalid_name(name) for name in names if not NAME.fullmatch(name))
     if len(set(names)) != len(names):
         problems.append("manual:names repeats a name")
+    if requires and len(set(requires)) != len(requires):
+        problems.append("manual:requires repeats a library")
+    if requires is not None and kind == "concept":
+        problems.append("manual:requires on a concept, which documents no function or format for a build to lack")
 
     if first_heading is None:
         problems.append("has no heading: the first heading is the fragment's title")
@@ -273,6 +296,7 @@ def parse_fragment(text, group, stem):
         names=names,
         kind=kind,
         also=also,
+        requires=requires or [],
         title=title,
         summary=summaries[0],
         url=f"/{group}/#{slugify(title)}",
@@ -531,7 +555,8 @@ def constexpr_array(element, name, items):
 
 
 def render_header(fragments, gaps):
-    """The C++ data the extension compiles: function descriptions, COPY formats, the gap list."""
+    """The C++ data the extension compiles: function descriptions, COPY formats, the libraries each name
+    requires, the gap list."""
     documented = sorted(
         (name, fragment)
         for fragment in fragments.values()
@@ -558,6 +583,12 @@ def render_header(fragments, gaps):
         "\tstd::size_t example_count;",
         "};",
         "",
+        "// A library a documented function or COPY format requires: a build without it does not register the name.",
+        "struct Requirement {",
+        "\tconst char *name;",
+        "\tconst char *library;",
+        "};",
+        "",
         "// clang-format off",
     ]
     for fragment in sorted(fragments.values(), key=lambda fragment: fragment.stem):
@@ -574,6 +605,12 @@ def render_header(fragments, gaps):
         )
     lines += constexpr_array("Function", "functions", entries)
     lines += constexpr_array("const char *", "copy_formats", [literal(name) for name in copies])
+    requirements = sorted((name, fragment.requires) for fragment in fragments.values() for name in fragment.names)
+    lines += constexpr_array(
+        "Requirement",
+        "requirements",
+        [f"{{{literal(name)}, {literal(library)}}}" for name, libraries in requirements for library in libraries],
+    )
     lines += constexpr_array("const char *", "undocumented", [literal(name) for name in gaps])
     lines += ["// clang-format on", "} // namespace miint::reference::data", ""]
     return "\n".join(lines)

@@ -16,7 +16,6 @@
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
-#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -696,10 +695,7 @@ TableFunction SearchSequencesHmmsearchTableFunction::GetFunction() {
 }
 
 void SearchSequencesHmmsearchTableFunction::Register(ExtensionLoader &loader) {
-	CreateTableFunctionInfo info(GetFunction());
-	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	::miint::reference::Describe(info);
-	loader.RegisterFunction(std::move(info));
+	::miint::reference::Register(loader, GetFunction());
 }
 
 } // namespace duckdb

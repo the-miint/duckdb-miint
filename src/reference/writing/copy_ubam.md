@@ -3,7 +3,9 @@
 ### UBAM
 
 <!-- manual:summary -->
-Write query results to an **unaligned reads BAM** (uBAM): reads with SEQ/QUAL and no reference alignment. This is the BAM counterpart of `FORMAT FASTQ` — it takes the same `read_id`/`sequence1`/`qual1` columns — and exists for tools that require a BAM (rather than FASTQ) input for unaligned reads, e.g. PacBio's `lima`, which selects CCS-vs-CLR demultiplexing from the input **format**.
+Write query results to an **unaligned reads BAM** (uBAM): reads with SEQ/QUAL and no reference alignment.
+
+This is the BAM counterpart of `FORMAT FASTQ` — it takes the same `read_id`/`sequence1`/`qual1` columns — and exists for tools that require a BAM (rather than FASTQ) input for unaligned reads, e.g. PacBio's `lima`, which selects CCS-vs-CLR demultiplexing from the input **format**.
 
 Every record is written unmapped (`FLAG=4`), with no `@SQ` header and no reference table. `read_id` is the record name (QNAME), written unchanged: the writer makes no assumption about its contents, but refuses an empty one and one longer than 254 bytes, which a BAM record cannot hold. Output is always BAM (block-gzip).
 

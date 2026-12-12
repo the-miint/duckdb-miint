@@ -24,4 +24,8 @@ void RequireGplBoundaryAtLeast(const std::string &binary_path, const char *calle
 // The gpl-boundary binary FindGplBoundary finds, or an IOException (naming `caller`) that says how to install one.
 std::string FindGplBoundaryOrThrow(const char *caller);
 
+// The protocol this build requires of the gpl-boundary daemon, such as `protocol 3`: miint_versions()'s gpl-boundary
+// row.
+std::string GplBoundaryProtocol();
+
 } // namespace duckdb

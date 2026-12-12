@@ -111,6 +111,11 @@ COPY (SELECT 1 AS x) TO 'x.thing' (FORMAT THING);
 ```
 """
 
+# A fragment whose names a build registers only when it includes these libraries, as miint_versions() names them.
+READ_THING_REQUIRES = READ_THING.replace(
+    "<!-- manual:also writing -->\n", "<!-- manual:also writing -->\n<!-- manual:requires hmmer easel -->\n"
+)
+
 # Valid in every way but its file name, which a C++ identifier cannot be.
 BAD_STEM_FRAGMENT = """<!-- manual:names read_thing_two -->
 ### Read thing two
@@ -293,6 +298,15 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(fragment.kind, "copy")
         self.assertEqual(fragment.names, ["thing"])
 
+    def test_requires_lists_the_libraries_in_order(self):
+        fragment = GEN.parse_fragment(READ_THING_REQUIRES, "reading", "read_thing")
+        self.assertEqual(fragment.requires, ["hmmer", "easel"])
+
+    def test_a_fragment_requires_no_library_by_default(self):
+        # Most names are registered in every build, so the reverse coverage check must excuse none of them.
+        fragment = GEN.parse_fragment(minimal_fragment("### Something"), "reading", "do_thing")
+        self.assertEqual(fragment.requires, [])
+
     def test_the_lead_holds_the_summary_and_first_example_but_no_section(self):
         # The lead is what a reader gets before asking for a section, so it must not swallow the
         # sections, and no marker may reach a reader.
@@ -358,6 +372,24 @@ class CheckTest(TreeTestCase):
             ),
             "summary",
         )
+
+    # The summary limit; SUMMARY_LIMIT in the generator says why.
+
+    def test_a_summary_over_200_characters_is_refused(self):
+        self.check_fragment(READ_THING.replace("Read things into a table.", "x" * 201), "reading/read_thing.md", "200")
+
+    def test_an_outline_summary_over_200_characters_is_refused(self):
+        self.group_pages["reading/_page.md"] = READING_PAGE.replace("Read files into tables.", "x" * 201)
+        self.write()
+        self.assert_fails(self.run_generator("check"), "reading/_page.md", "200")
+
+    def test_a_summary_of_200_characters_passes(self):
+        # Counted in characters, as a reader sees them: the é is two bytes in UTF-8, so this summary is 201 bytes.
+        summary = "é" + "x" * 199
+        self.fragments["reading/read_thing.md"] = READ_THING.replace("Read things into a table.", summary)
+        self.group_pages["reading/_page.md"] = READING_PAGE.replace("Read files into tables.", summary)
+        self.write()
+        self.assert_passes(self.run_generator("check"))
 
     def test_manual_description_is_an_unknown_marker(self):
         self.check_fragment(READ_THING.replace("manual:summary", "manual:description"), "manual:description")
@@ -491,6 +523,52 @@ class CheckTest(TreeTestCase):
 
     def test_also_may_not_name_the_fragments_own_group(self):
         self.check_fragment(READ_THING.replace("manual:also writing", "manual:also reading"), "also", "reading")
+
+    # Requires.
+
+    def test_a_fragment_may_require_libraries(self):
+        self.fragments["reading/read_thing.md"] = READ_THING_REQUIRES
+        self.write()
+        self.assert_passes(self.run_generator("check"))
+
+    def test_requires_must_name_a_library(self):
+        # An empty list would mark the names optional while excusing them in no build.
+        self.check_fragment(
+            READ_THING_REQUIRES.replace("manual:requires hmmer easel", "manual:requires"),
+            "manual:requires names no library",
+        )
+
+    def test_requires_may_not_repeat(self):
+        # One line lists every library, as manual:names lists every name.
+        self.check_fragment(
+            READ_THING_REQUIRES.replace(
+                "<!-- manual:requires hmmer easel -->\n",
+                "<!-- manual:requires hmmer -->\n<!-- manual:requires easel -->\n",
+            ),
+            "manual:requires appears more than once",
+        )
+
+    def test_requires_may_not_repeat_a_library(self):
+        # As manual:names refuses a repeated name.
+        self.check_fragment(
+            READ_THING_REQUIRES.replace("manual:requires hmmer easel", "manual:requires hmmer hmmer"),
+            "manual:requires repeats a library",
+        )
+
+    def test_a_concept_may_not_require_a_library(self):
+        # A concept documents no function or format, so no build registers or lacks one: the marker would do nothing.
+        self.fragments["reading/about_things.md"] = "<!-- manual:requires hmmer -->\n" + CONCEPT_THING
+        self.placements["reading"].append("about_things")
+        self.write()
+        self.assert_fails(self.run_generator("check"), "about_things.md", "manual:requires", "concept")
+
+    def test_requires_comes_before_the_first_heading(self):
+        self.check_fragment(
+            READ_THING_REQUIRES.replace("<!-- manual:requires hmmer easel -->\n", "").replace(
+                "### Read a thing\n", "### Read a thing\n<!-- manual:requires hmmer easel -->\n"
+            ),
+            "manual:requires must come before the first heading",
+        )
 
     # Groups and _page.md.
 
@@ -653,6 +731,35 @@ class BuildTest(TreeTestCase):
         text = output.read_text(encoding="utf-8")
         self.assertIn(json.dumps("thing"), text)
         self.assertNotIn("Write query results to THING files.", text)
+
+    def requirement(self, name, library):
+        # The header's (name, library) entry, one for each library a documented name requires.
+        return f"{{{json.dumps(name)}, {json.dumps(library)}}}"
+
+    def test_build_holds_the_libraries_each_documented_name_requires(self):
+        # The reverse coverage check excuses a documented name the build lacks only when one of these libraries is
+        # absent from miint_versions(), so each of the fragment's names carries all of them, and a name from a
+        # fragment without manual:requires carries none.
+        self.fragments["reading/read_thing.md"] = READ_THING_REQUIRES
+        self.write()
+        result, output = self.build()
+        self.assert_passes(result)
+        text = output.read_text(encoding="utf-8")
+        for name in ("read_thing", "read_thing_alias"):
+            for library in ("hmmer", "easel"):
+                with self.subTest(name=name, library=library):
+                    self.assertIn(self.requirement(name, library), text)
+        self.assertIsNone(re.search(r'\{"thing", "[^"]*"\}', text))
+
+    def test_build_holds_the_libraries_a_copy_format_requires(self):
+        # A COPY format can be optional too: biom is written only by builds with HDF5.
+        self.fragments["writing/copy_thing.md"] = COPY_THING.replace(
+            "<!-- manual:names thing -->\n", "<!-- manual:names thing -->\n<!-- manual:requires HDF5 -->\n"
+        )
+        self.write()
+        result, output = self.build()
+        self.assert_passes(result)
+        self.assertIn(self.requirement("thing", "HDF5"), output.read_text(encoding="utf-8"))
 
     def test_build_holds_the_gap_list(self):
         self.write()

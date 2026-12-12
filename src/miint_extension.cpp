@@ -173,6 +173,7 @@
 #ifdef MIINT_HAS_GPL_BOUNDARY
 #include <align_bowtie2.hpp>
 #include <align_bowtie2_sharded.hpp>
+#include <gpl_boundary_version.hpp>
 #include <install_gpl_boundary.hpp>
 #include <install_skb_arrow.hpp>
 #include <phylogeny_fasttree.hpp>
@@ -302,6 +303,13 @@ static unique_ptr<FunctionData> MiintVersionsBind(ClientContext &context, TableF
 #ifdef MIINT_HAS_UNIFRAC
 	data->versions.emplace_back("unifrac", UNIFRAC_GIT_VERSION);
 	data->versions.emplace_back("scikit-bio-binaries", SKBB_GIT_VERSION);
+#endif
+#ifdef MIINT_HAS_GPL_BOUNDARY
+	// The daemon and the helper are installed at run time, so these rows report the protocol this build requires of
+	// each, not a release; asking them would spawn them. install_gpl_boundary() and install_skb_arrow() report
+	// releases.
+	data->versions.emplace_back("gpl-boundary", GplBoundaryProtocol());
+	data->versions.emplace_back("skb-arrow", SkbArrowProtocol());
 #endif
 	return data;
 }

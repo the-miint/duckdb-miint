@@ -8,7 +8,6 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
-#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include <read_sequences_sam.hpp>
 #include <cstring>
 #include <stdexcept>
@@ -235,9 +234,6 @@ TableFunction ReadSequencesSamTableFunction::GetFunction() {
 }
 
 void ReadSequencesSamTableFunction::Register(ExtensionLoader &loader) {
-	CreateTableFunctionInfo info(GetFunction());
-	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	::miint::reference::Describe(info);
-	loader.RegisterFunction(std::move(info));
+	::miint::reference::Register(loader, GetFunction());
 }
 } // namespace duckdb

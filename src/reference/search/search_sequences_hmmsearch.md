@@ -1,3 +1,4 @@
+<!-- manual:requires hmmer -->
 ### Profile HMM search
 
 <!-- manual:summary -->

@@ -6,7 +6,6 @@
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/function/scalar_function.hpp"
-#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 
 namespace duckdb {
 
@@ -33,9 +32,7 @@ static void ENAAccessionKindExecute(DataChunk &args, ExpressionState &, Vector &
 void INSDCAccessionKindFunction::Register(ExtensionLoader &loader) {
 	ScalarFunction fn("insdc_accession_kind", {FunctionParameter(Identifier("accession"), LogicalType::VARCHAR)},
 	                  LogicalType::VARCHAR, ENAAccessionKindExecute);
-	CreateScalarFunctionInfo info(fn);
-	::miint::reference::Describe(info);
-	loader.RegisterFunction(std::move(info));
+	::miint::reference::Register(loader, std::move(fn));
 }
 
 } // namespace duckdb
