@@ -264,6 +264,10 @@ def parse_fragment(text, group, stem):
     problems.extend(invalid_name(name) for name in names if not NAME.fullmatch(name))
     if len(set(names)) != len(names):
         problems.append("manual:names repeats a name")
+    if requires and len(set(requires)) != len(requires):
+        problems.append("manual:requires repeats a library")
+    if requires is not None and kind == "concept":
+        problems.append("manual:requires on a concept, which documents no function or format for a build to lack")
 
     if first_heading is None:
         problems.append("has no heading: the first heading is the fragment's title")

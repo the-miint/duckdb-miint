@@ -549,6 +549,20 @@ class CheckTest(TreeTestCase):
             "manual:requires appears more than once",
         )
 
+    def test_requires_may_not_repeat_a_library(self):
+        # As manual:names refuses a repeated name.
+        self.check_fragment(
+            READ_THING_REQUIRES.replace("manual:requires hmmer easel", "manual:requires hmmer hmmer"),
+            "manual:requires repeats a library",
+        )
+
+    def test_a_concept_may_not_require_a_library(self):
+        # A concept documents no function or format, so no build registers or lacks one: the marker would do nothing.
+        self.fragments["reading/about_things.md"] = "<!-- manual:requires hmmer -->\n" + CONCEPT_THING
+        self.placements["reading"].append("about_things")
+        self.write()
+        self.assert_fails(self.run_generator("check"), "about_things.md", "manual:requires", "concept")
+
     def test_requires_comes_before_the_first_heading(self):
         self.check_fragment(
             READ_THING_REQUIRES.replace("<!-- manual:requires hmmer easel -->\n", "").replace(
