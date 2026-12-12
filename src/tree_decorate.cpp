@@ -500,26 +500,17 @@ void AddPinDiagnostics(const miint::TaxonomyStore &store, const std::vector<miin
 			    {"pin_without_tip", std::nullopt, std::nullopt, std::nullopt, store.PinFeatureId(pin), std::nullopt});
 		}
 	}
-	// The name each part uniquing numbered had before it, by node and rank, which a pin is held to.
-	std::unordered_map<uint64_t, const std::string *> unnumbered;
-	for (const auto &numbering : corrected.numbered) {
-		unnumbered.emplace(uint64_t(numbering.node) * kRanks + numbering.rank, &numbering.name);
-	}
-	// A pinned tip's emitted names, as output, by rank (nullopt for none); and the name a pin is
-	// checked against, with uniquing's number taken off.
+	// A pinned tip's emitted names, as output, by rank (nullopt for none).
 	const auto emitted_names = [&](uint32_t tip) {
 		const auto found = std::lower_bound(emitted.tips.begin(), emitted.tips.end(), tip);
 		const auto &holders = emitted.holders[found - emitted.tips.begin()];
 		std::array<std::optional<std::string>, kRanks> names;
-		std::array<std::optional<std::string>, kRanks> checked;
 		for (size_t r = 0; r < kRanks; r++) {
 			if (holders[r] != miint::EmittedLineages::kNone) {
 				names[r] = miint::PartAt(corrected.labels[holders[r]], r)->name;
-				const auto before = unnumbered.find(uint64_t(holders[r]) * kRanks + r);
-				checked[r] = before == unnumbered.end() ? *names[r] : *before->second;
 			}
 		}
-		return std::pair {names, checked};
+		return names;
 	};
 	const auto lineage_text = [](const std::array<std::optional<std::string>, kRanks> &names) {
 		std::vector<miint::LabelPart> parts;
@@ -544,7 +535,7 @@ void AddPinDiagnostics(const miint::TaxonomyStore &store, const std::vector<miin
 				continue;
 			}
 			const auto pinned = pin_names(pin);
-			const auto [names, checked] = emitted_names(injections[pin].tip);
+			const auto names = emitted_names(injections[pin].tip);
 			const char *column = miint::kLineageRanks[check.rank].column;
 			if (outcome == miint::PinCheckOutcome::kNotHeld) {
 				const auto [reason, node] = PinLossReason(check, injections[pin], corrected, store, rows,
@@ -553,10 +544,10 @@ void AddPinDiagnostics(const miint::TaxonomyStore &store, const std::vector<miin
 				               reason + "; pin: " + lineage_text(pinned) + "; emitted: " + lineage_text(names)});
 				continue;
 			}
-			// The forms: the ranks whose name holds the pin's without being it.
+			// The forms, as output.
 			std::array<std::optional<std::string>, kRanks> forms;
-			for (size_t r = check.rank; r < kRanks && pinned[r]; r++) {
-				if (*checked[r] != *pinned[r]) {
+			for (size_t r = 0; r < kRanks; r++) {
+				if (check.forms[r]) {
 					forms[r] = names[r];
 				}
 			}
@@ -616,16 +607,9 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 	// Each tip's pin, found by its name's text as its row is; read only when there are pins.
 	std::vector<std::optional<size_t>> pin_of_node;
 	if (store.PinCount() > 0) {
-		std::unordered_map<std::string_view, size_t> pin_of_id;
-		for (size_t pin = 0; pin < store.PinCount(); pin++) {
-			pin_of_id.emplace(store.PinFeatureId(pin), pin);
-		}
 		pin_of_node.resize(n);
 		for (const uint32_t v : tips) {
-			const auto found = pin_of_id.find(*rows.names[v]);
-			if (found != pin_of_id.end()) {
-				pin_of_node[v] = found->second;
-			}
+			pin_of_node[v] = store.FindPin(*rows.names[v]);
 		}
 	}
 	if (kOutput == DecorateOutput::kDiagnostics) {

@@ -1385,6 +1385,7 @@ std::vector<PinCheck> CheckPins(const std::vector<PinInjection> &injections, con
 				if (check.outcome == PinCheckOutcome::kHeld) {
 					check = {PinCheckOutcome::kHeldAsForm, r, holder, PinLoss::kDiffers, 0};
 				}
+				check.forms.set(r);
 				continue;
 			}
 			const bool injected = injection.outcome == PinInjectionOutcome::kInjected ||

@@ -4,6 +4,7 @@
 #include "TreeIndex.hpp"
 
 #include <array>
+#include <bitset>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -682,6 +683,9 @@ struct PinCheck {
 	// kNotHeld only.
 	PinLoss loss;
 	size_t record;
+	// kHeldAsForm: the ranks whose name holds the pin's as a form rather than as written, `rank`
+	// the first. Empty otherwise.
+	std::bitset<kLineageRanks.size()> forms = {};
 
 	bool operator==(const PinCheck &) const = default;
 };

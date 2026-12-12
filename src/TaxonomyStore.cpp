@@ -388,6 +388,9 @@ TaxonomyStore::TaxonomyStore(const std::vector<TaxonomyRow> &rows, const std::ve
 	for (const auto &pin : pins) {
 		pin_feature_ids_.push_back(pin.feature_id);
 	}
+	for (size_t p = 0; p < pin_feature_ids_.size(); p++) {
+		pin_of_id_.emplace(pin_feature_ids_[p], p);
+	}
 
 	// Cleans each lineage of `in` and interns its names into `names`, kRanks per lineage, linking
 	// each name to its parent. A name keeps the first parent it is seen with; the checks below find
@@ -560,6 +563,14 @@ size_t TaxonomyStore::PinCount() const {
 
 const std::string &TaxonomyStore::PinFeatureId(size_t pin) const {
 	return pin_feature_ids_[pin];
+}
+
+std::optional<size_t> TaxonomyStore::FindPin(std::string_view feature_id) const {
+	auto it = pin_of_id_.find(feature_id);
+	if (it == pin_of_id_.end()) {
+		return std::nullopt;
+	}
+	return it->second;
 }
 
 NameId TaxonomyStore::PinName(size_t pin, size_t rank) const {
