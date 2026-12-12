@@ -15,6 +15,8 @@
 #              to stdout and exit 0, as a transfer that works does.
 #   truncated  write the first half of that gzip and exit 1, as a transfer that
 #              breaks partway does.
+#   raw        write that file as it is, not gzipped, and exit 0, as a server
+#              sending something other than the .fastq.gz asked for does.
 import gzip
 import os
 import sys
@@ -22,11 +24,11 @@ import sys
 mode = os.environ.get("MIINT_ASCP_STUB_MODE", "")
 if mode == "empty":
     sys.exit(0)
-if mode in ("data", "truncated"):
+if mode in ("data", "truncated", "raw"):
     remote_path = sys.argv[-2]
     mate = "R2" if remote_path.endswith("_2.fastq.gz") else "R1"
     with open(os.environ["MIINT_ASCP_STUB_DATA_" + mate], "rb") as f:
-        payload = gzip.compress(f.read())
+        payload = f.read() if mode == "raw" else gzip.compress(f.read())
     if mode == "truncated":
         sys.stdout.buffer.write(payload[: len(payload) // 2])
         sys.exit(1)

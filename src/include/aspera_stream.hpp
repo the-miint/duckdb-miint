@@ -100,7 +100,8 @@ struct AsperaSeqStream {
 	int compressed_avail;
 	char *compressed_next;
 	bool input_eof;
-	bool stream_end; // Z_STREAM_END observed → subsequent reads are legitimately EOF
+	bool stream_end;     // Z_STREAM_END observed → subsequent reads are legitimately EOF
+	bool gzip_confirmed; // gzip magic confirmed (CheckStreamIsGzip)
 
 	AsperaSeqStream();
 	~AsperaSeqStream();

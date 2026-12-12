@@ -83,7 +83,7 @@ Supports stdin input using `-` or `/dev/stdin` (single file only, no paired-end)
 
 Each FASTQ record takes four lines: header, sequence, `+`, and quality. The quality and sequence must have the same length. Blank or whitespace-only lines before the first record and between records are ignored. FASTA sequences may span multiple lines, and text before the first FASTA header is skipped. Wrapped FASTQ records fail.
 
-A malformed record, a file that ends inside a FASTQ record, a truncated or corrupt gzip file, or NUL bytes where a record should start (such as the zero-filled block a crash can leave) fail the query rather than returning the records before it. The error names the file, and either the malformed record or how many records were read before the read failed; for damaged gzip data that count can stop short of the damage, since the data is inflated in blocks.
+A malformed record, a file that ends inside a FASTQ record, a truncated or corrupt gzip file, or NUL bytes where a record should start (such as the zero-filled block a crash can leave) fail the query rather than returning the records before it. The error names the file, and either the malformed record or how many records were read before the read failed; for damaged gzip data that count can stop short of the damage, since the data is inflated in blocks. A remote `.gz` file whose bytes are not gzip at all, such as an HTML error page or an empty response, fails with `'<url>' is not gzip data` instead of as truncated gzip ([Read ENA Sequences](insdc_ena.md#read-ena-sequences)).
 
 <!-- manual:notes -->
 #### Memory and parallel reads
