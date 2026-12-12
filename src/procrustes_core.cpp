@@ -21,15 +21,6 @@ namespace miint::procrustes {
 namespace {
 using RowMajorMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 using Eigen::Map;
-
-bool AllFinite(const double *values, std::size_t n) {
-	for (std::size_t i = 0; i < n; ++i) {
-		if (!std::isfinite(values[i])) {
-			return false;
-		}
-	}
-	return true;
-}
 } // namespace
 
 ProcrustesFit FitProcrustes(const double *ref_paired, const double *other_paired, uint32_t n_paired, uint32_t d) {
@@ -44,13 +35,11 @@ ProcrustesFit FitProcrustes(const double *ref_paired, const double *other_paired
 	// asarray_chkfinite). NaN/Inf would otherwise flow into the SVD and produce a
 	// silently-garbage transform rather than a clear error — important on the SQL
 	// path where coordinates come from user tables.
-	const std::size_t count = static_cast<std::size_t>(n_paired) * d;
-	if (!AllFinite(ref_paired, count) || !AllFinite(other_paired, count)) {
-		throw std::invalid_argument("procrustes: input contains non-finite values (NaN or Inf)");
-	}
-
 	Map<const RowMajorMatrix> ref(ref_paired, n_paired, d);
 	Map<const RowMajorMatrix> other(other_paired, n_paired, d);
+	if (!ref.allFinite() || !other.allFinite()) {
+		throw std::invalid_argument("procrustes: input contains non-finite values (NaN or Inf)");
+	}
 
 	// Center each block on its column means (SciPy: mtx -= mtx.mean(0)).
 	Eigen::RowVectorXd ref_mean = ref.colwise().mean();
@@ -133,7 +122,9 @@ AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *other
 	if (!std::isfinite(tol) || tol < 0.0) {
 		throw std::invalid_argument("procrustes: anchor leverage tolerance must be finite and >= 0");
 	}
-	if (!AllFinite(anchors, static_cast<std::size_t>(a) * d) || !AllFinite(others, static_cast<std::size_t>(b) * d)) {
+	Map<const RowMajorMatrix> A(anchors, a, d);
+	Map<const RowMajorMatrix> B(others, b, d);
+	if (!A.allFinite() || !B.allFinite()) {
 		throw std::invalid_argument("procrustes: anchor leverage input contains non-finite values (NaN or Inf)");
 	}
 	AnchorSpan out;
@@ -144,8 +135,6 @@ AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *other
 	// with D the rows less the anchor centroid. The right factor has orthonormal
 	// columns, so the left factor's largest singular value is the leverage, and the
 	// b x a weight matrix is never formed.
-	Map<const RowMajorMatrix> A(anchors, a, d);
-	Map<const RowMajorMatrix> B(others, b, d);
 	const Eigen::RowVectorXd centroid = A.colwise().mean();
 	const Eigen::MatrixXd anchors_c = A.rowwise() - centroid;
 	Eigen::JacobiSVD<Eigen::MatrixXd> svd(anchors_c, Eigen::ComputeThinV);
@@ -162,7 +151,7 @@ AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *other
 	const Eigen::MatrixXd dev = B.rowwise() - centroid;
 	const Eigen::MatrixXd coeff = dev * v_r; // b x r
 
-	// A row with more than tol outside the anchors' span is reproduced by no affine
+	// A row with more than tol outside the anchors' affine span is reproduced by no affine
 	// weights on them, so its placement is not determined.
 	if (r < d) {
 		const Eigen::MatrixXd off_span = dev - coeff * v_r.transpose();

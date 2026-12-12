@@ -250,9 +250,10 @@ SELECT inf_warnings() - (SELECT any_inf FROM warn_before),
 ----
 1	1
 
-# A query that receives the last batch is warned, even when it stops there: here with
-# global_rotation := false and a LIMIT of exactly the run's 8 rows. Under the default
-# rotation the whole run is placed before the first row, so LIMIT 1 is warned too.
+# A query that reads into the last batches is warned, even when it stops there: here
+# with global_rotation := false and a LIMIT of exactly the run's 8 rows. One that stops
+# within the anchor rows, before any batch is placed, is not. Under the default rotation
+# the whole run is placed before the first row, so LIMIT 1 is warned.
 statement ok
 CREATE OR REPLACE TABLE warn_before AS SELECT inf_warnings() AS any_inf;
 
@@ -264,6 +265,18 @@ query I
 SELECT inf_warnings() - (SELECT any_inf FROM warn_before);
 ----
 1
+
+statement ok
+CREATE OR REPLACE TABLE warn_before AS SELECT inf_warnings() AS any_inf;
+
+statement ok
+SELECT count(*) FROM (FROM progressive_pcoa_from_distances('d_collinear', anchors := ['a00', 'a01', 'a02'], n_dims := 2,
+    batch_size := 100, seed := 42, threads := 1, global_rotation := false) LIMIT 6);
+
+query I
+SELECT inf_warnings() - (SELECT any_inf FROM warn_before);
+----
+0
 
 statement ok
 CREATE OR REPLACE TABLE warn_before AS SELECT inf_warnings() AS any_inf;

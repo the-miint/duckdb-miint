@@ -12,12 +12,12 @@ diagnostics of that one batch:
             1 when the block reproduces the anchors' geometry
   leverage  || H_B H_A^+ ||_op, with H = [1, Y] on the block's own coordinates for the
             anchor rows (A) and the batch rows (B): the size of the affine weights that
-            place the batch from its anchors; +inf when a batch row leaves the span of
-            the anchors
+            place the batch from its anchors; +inf when a batch row leaves the affine
+            span of the anchors
   rank      the numerical rank of the block's centered anchor rows
   m2        the procrustes disparity of the anchor fit (batch_anchor_m2)
 
-Rank and span follow the extension's rule, here applied to float64 coordinates:
+Rank and affine span follow the extension's rule, here applied to float64 coordinates:
   1. Center the block (m rows, d axes) and take its singular values S and right
      singular vectors. Directions with S_k^2 <= max(m, d) * eps_fp32 * S_0^2 are at the
      floor of the fp32 ordination the extension uses, and are dropped by projecting
@@ -26,10 +26,11 @@ Rank and span follow the extension's rule, here applied to float64 coordinates:
      above tau = max(a, d) * eps_fp32 * S_0.
   3. The leverage is the largest singular value of [1_b / sqrt(a) | D V_r Sigma_r^-1],
      where D is the batch rows minus the anchor centroid and V_r, Sigma_r come from the
-     thin SVD of the centered anchors. When every batch row is in the anchors' span this
-     equals || H_B H_A^+ ||_op, which the script checks with an explicit pseudo-inverse.
+     thin SVD of the centered anchors. When every batch row is in the anchors' affine
+     span this equals || H_B H_A^+ ||_op, which the script checks with an explicit
+     pseudo-inverse.
   4. The leverage is +inf when the rank is below the kept dimension and some batch row's
-     component outside the anchors' span has Euclidean norm above tau.
+     component outside the anchors' affine span has Euclidean norm above tau.
 
 The extension computes the same quantities from fp32 coordinates; its tests set the
 tolerances.

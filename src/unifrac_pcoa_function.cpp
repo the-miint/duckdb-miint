@@ -2714,8 +2714,9 @@ void WarnIfNegativeAxisOnce(ClientContext &context, const ProgressivePcoaData &d
 // of its anchors in the batch's own ordination, so no affine weights on the anchors
 // place them, and where they land along that direction is not determined by the data.
 // Unlike a large finite leverage this needs no threshold. Called once, as the last wave
-// is placed: a query that receives the last batch is warned even if it stops there,
-// and one that stops before it is not.
+// is placed and before its rows are emitted: a query that reads into the last wave is
+// warned, even about batches in it whose rows it never reads, and one that stops
+// before the last wave is not.
 void WarnIfInfiniteLeverage(ClientContext &context, const ProgressivePcoaData &data,
                             ProgressivePcoaGlobalState &gstate) {
 	if (gstate.n_infinite_leverage == 0) {
@@ -2789,9 +2790,9 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 // long — one row per sample instead of d — because rotating needs a sample's d
 // coordinates together, and a wide row cannot be split across a chunk boundary.
 //
-// The coordinates start at STAGED_COORD_OFFSET, after the sample id, batch and the
-// PcoaBatchValues.
-constexpr idx_t STAGED_COORD_OFFSET = 6;
+// The coordinates start at STAGED_COORD_OFFSET, after the sample id and the same batch
+// columns the output appends (batch and the PcoaBatchValues).
+constexpr idx_t STAGED_COORD_OFFSET = 1 + PCOA_BATCH_COLUMNS;
 
 vector<LogicalType> StagedRowTypes(uint32_t d) {
 	vector<LogicalType> types {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::DOUBLE,
