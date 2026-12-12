@@ -14,10 +14,9 @@ namespace duckdb {
 namespace miint {
 namespace gpl_boundary {
 
-/// gpl-boundary's protocol version at v0.2.0 (commit 6b11337).
-/// Bumped 2→3 in that commit when the init reply began advertising the
-/// registered `tools` array. If the daemon reports a different value, fail
-/// fast at session boot. miint_versions() reports it as the gpl-boundary row.
+/// The `protocol_version` miint requires in gpl-boundary's init reply; a
+/// daemon that reports another is refused at session start. miint_versions()
+/// reports it as the gpl-boundary row.
 constexpr int kRequiredProtocolVersion = 3;
 
 /// Minimal RFC 8259 escape of a string for embedding inside a JSON string

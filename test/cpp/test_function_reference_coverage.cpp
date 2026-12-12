@@ -10,7 +10,9 @@
 //   FunctionDescription, because nothing would show one; a DuckDB that starts listing COPY formats must be noticed;
 // - in reverse, each documented name is registered, unless its fragment requires a library the build lacks
 //   (<!-- manual:requires ... -->). The scans above start from the catalog, so they cannot see a fragment whose name
-//   is never registered.
+//   is never registered;
+// - and no documented name is registered while a library its fragment requires is absent, so a misspelled library
+//   cannot excuse the name in every build.
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -257,6 +259,7 @@ TEST_CASE("Every documented name is registered, unless a library it requires is 
 	// And the names carry their libraries, for a function and for a COPY format. Without them, a build lacking
 	// vsearch or HDF5 would fail the check below on a name it cannot register.
 	CHECK(requires_by_name["mask_dust"] == std::vector<std::string> {"vsearch"});
+	CHECK(requires_by_name["search_sequences_hmmsearch"] == std::vector<std::string> {"hmmer"});
 	CHECK(requires_by_name["biom"] == std::vector<std::string> {"HDF5"});
 
 	auto missing = miint::reference::MissingDocumented(documented, registered, libraries);

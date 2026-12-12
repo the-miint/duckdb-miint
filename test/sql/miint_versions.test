@@ -77,6 +77,17 @@ SELECT (SELECT COUNT(*) FROM miint_versions() WHERE library = 'skb-arrow')
 ----
 true
 
+# Each of the two reports the interface version this build requires of the
+# installed daemon or helper, not a release: install_gpl_boundary() and
+# install_skb_arrow() report releases. With the queries above, these pin the
+# value wherever the row exists.
+query I
+SELECT COUNT(*) FROM miint_versions()
+WHERE (library = 'gpl-boundary' AND version <> 'protocol 3')
+   OR (library = 'skb-arrow' AND version <> 'protocol 1');
+----
+0
+
 # Every row matches either a core or optional library name
 query I
 SELECT COUNT(*) FROM miint_versions()

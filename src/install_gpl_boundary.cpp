@@ -1,7 +1,6 @@
 #include "install_gpl_boundary.hpp"
 
 #include "gpl_boundary/process.hpp"
-#include "gpl_boundary/session.hpp"
 #include "install_report.hpp"
 #include "yyjson.hpp"
 
@@ -262,10 +261,6 @@ void InstallGplBoundaryExecute(DataChunk &args, ExpressionState &state, Vector &
 }
 
 } // namespace
-
-std::string GplBoundaryProtocol() {
-	return "protocol " + std::to_string(gb::kRequiredProtocolVersion);
-}
 
 ScalarFunction InstallGplBoundaryScalar::GetFunction() {
 	return ScalarFunction("install_gpl_boundary", {}, InstallReportType(), InstallGplBoundaryExecute);

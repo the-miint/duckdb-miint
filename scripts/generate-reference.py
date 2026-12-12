@@ -15,7 +15,7 @@ comments describe a fragment:
     <!-- manual:parameters -->    the line after it is a heading, which starts a section; also
                                   columns, examples, notes and related
 
-The first four come before the fragment's first heading, its title; the section URL is the
+The names, also, kind and requires markers come before the fragment's first heading, its title; the section URL is the
 group's page and the title's slug. src/reference/_undocumented.txt lists the public names not yet
 documented. See docs/internals/architecture.md, "Documenting a new public function".
 """
@@ -35,7 +35,8 @@ DOCUMENTATION_ROOT = "https://the-miint.github.io/duckdb-miint"
 SECTION_LIMIT = 8000
 GAP_LIST = "_undocumented.txt"
 PAGE_OUTLINE = "_page.md"
-# Characters. A listing shows one summary line per function, so a longer one costs every reader of it.
+# Characters. A summary is the one line .manual and duckdb_functions() show for a function, or the line that
+# introduces a group; the detail belongs in the section.
 SUMMARY_LIMIT = 200
 
 KINDS = ("function", "copy", "concept")
@@ -603,12 +604,7 @@ def render_header(fragments, gaps):
         )
     lines += constexpr_array("Function", "functions", entries)
     lines += constexpr_array("const char *", "copy_formats", [literal(name) for name in copies])
-    requirements = sorted(
-        (name, fragment.requires)
-        for fragment in fragments.values()
-        if fragment.kind != "concept"
-        for name in fragment.names
-    )
+    requirements = sorted((name, fragment.requires) for fragment in fragments.values() for name in fragment.names)
     lines += constexpr_array(
         "Requirement",
         "requirements",
