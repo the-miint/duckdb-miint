@@ -97,8 +97,8 @@ unique_ptr<FunctionData> UchimeRefTableFunction::Bind(ClientContext &context, Ta
 	if (data->has_sample_id) {
 		auto conn = MakeReadOnlyHelperConnection(context);
 		// Reserved = 18 uchime output column names (case-insensitive).
-		DiscoverSamples(conn, data->query_table, data->sample_info.sample_id_col, data->names, "detect_chimera_uchime",
-		                data->sample_info);
+		BindSampleColumn(conn, data->query_table, data->sample_info.sample_id_col, data->names, "detect_chimera_uchime",
+		                 data->sample_info);
 
 		names.emplace_back(data->sample_info.sample_id_col);
 		return_types.push_back(data->sample_info.sample_id_type);
@@ -119,6 +119,13 @@ unique_ptr<GlobalTableFunctionState> UchimeRefTableFunction::InitGlobal(ClientCo
 	auto &data = input.bind_data->Cast<Data>();
 	auto gstate = make_uniq<GlobalState>();
 
+	// Samples first: before the reference load, and before set_reference takes vsearch's session lock.
+	if (data.has_sample_id) {
+		// detect_batch is documented as not thread-safe on the same wrapper instance.
+		auto conn = MakeReadOnlyHelperConnection(context);
+		InitPerSampleGlobal(context, conn, data.sample_info, *gstate, /*max_threads_hint=*/1);
+	}
+
 	gstate->wrapper = miint::VsearchChimeraWrapper(data.params);
 
 	// Reference load is always global — shared read-only by every sample's detect_batch.
@@ -126,8 +133,6 @@ unique_ptr<GlobalTableFunctionState> UchimeRefTableFunction::InitGlobal(ClientCo
 	gstate->wrapper.set_reference(ref.labels, ref.sequences);
 
 	if (data.has_sample_id) {
-		// detect_batch is documented as not thread-safe on the same wrapper instance.
-		InitPerSampleGlobal(context, *gstate, data.sample_info.sample_values.size(), /*max_threads_hint=*/1);
 		return gstate;
 	}
 
@@ -192,11 +197,11 @@ void UchimeRefTableFunction::Execute(ClientContext & /*context*/, TableFunctionI
 
 		// Current sample exhausted; claim the next.
 		idx_t sample_idx;
-		if (!ClaimNextSample(gstate, data.sample_info.sample_values.size(), sample_idx)) {
+		if (!ClaimNextSample(gstate, sample_idx)) {
 			output.SetChildCardinality(0);
 			return;
 		}
-		lstate.sample_value = data.sample_info.sample_values[sample_idx];
+		lstate.sample_value = gstate.sample_values[sample_idx];
 		auto sample_literal = lstate.sample_value.ToSQLString();
 		auto q_col = SQLIdentifier::ToString(data.sample_info.sample_id_col);
 		auto q_src = SQLIdentifier::ToString(data.query_table);

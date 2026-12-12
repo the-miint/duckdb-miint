@@ -75,3 +75,49 @@ SELECT count(*)
   FROM sylph_profile('multi_sample_reads', 'data/sylph/tiny.syldb', sample_id := '');
 ----
 1
+
+# Errors about the samples come before the database load: a NULL sample is
+# reported even when the .syldb path does not exist.
+statement ok
+CREATE TABLE null_sample_reads AS
+  SELECT NULL::VARCHAR AS sample_id, * EXCLUDE (sample_id) FROM multi_sample_reads WHERE sample_id = 'sample_a';
+
+statement error
+SELECT * FROM sylph_profile('null_sample_reads', 'data/sylph/does_not_exist.syldb', sample_id := 'sample_id');
+----
+NULL values in sample_id column
+
+# A prepared statement finds its samples when it runs, not when it is prepared:
+# sample C, inserted after PREPARE, must appear, and running the statement
+# again must not lose A or B. The samples differ, so a sample answered with
+# another's rows changes the result.
+statement ok
+CREATE TABLE prep_sylph AS
+  SELECT 'A' AS sample_id, * EXCLUDE (sample_id) FROM multi_sample_reads WHERE sample_id = 'sample_a'
+  UNION ALL
+  SELECT 'B' AS sample_id, * EXCLUDE (sample_id) FROM multi_sample_reads
+    WHERE sample_id = 'sample_a' AND split_part(read_id, '_', 3)::INTEGER >= 500000;
+
+statement ok
+PREPARE prep_sylph_run AS
+  SELECT sample_id, COUNT(*), round(SUM(eff_cov), 4)
+  FROM sylph_profile('prep_sylph', 'data/sylph/tiny.syldb', sample_id := 'sample_id')
+  GROUP BY sample_id ORDER BY sample_id;
+
+query TIR
+EXECUTE prep_sylph_run;
+----
+A	1	0.0324
+B	1	0.031
+
+statement ok
+INSERT INTO prep_sylph
+  SELECT 'C' AS sample_id, * EXCLUDE (sample_id) FROM multi_sample_reads
+    WHERE sample_id = 'sample_a' AND split_part(read_id, '_', 3)::INTEGER < 4000000;
+
+query TIR
+EXECUTE prep_sylph_run;
+----
+A	1	0.0324
+B	1	0.031
+C	1	0.0375

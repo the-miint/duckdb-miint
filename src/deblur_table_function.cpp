@@ -175,8 +175,8 @@ static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunction
 	if (data->has_sample_id) {
 		auto conn = MakeReadOnlyHelperConnection(context);
 		// Reserved output-column names the sample_id column must not collide with.
-		DiscoverSamples(conn, data->input_table, data->sample_info.sample_id_col, {"read_id", "sequence", "abundance"},
-		                "deblur", data->sample_info);
+		BindSampleColumn(conn, data->input_table, data->sample_info.sample_id_col, {"read_id", "sequence", "abundance"},
+		                 "deblur", data->sample_info);
 
 		names.emplace_back(data->sample_info.sample_id_col);
 		return_types.push_back(data->sample_info.sample_id_type);
@@ -198,7 +198,8 @@ static unique_ptr<GlobalTableFunctionState> DeblurInitGlobal(ClientContext &cont
 
 	if (data.has_sample_id) {
 		// Re-entrant algorithm: default hint lets DuckDB threads work on distinct samples.
-		InitPerSampleGlobal(context, *gstate, data.sample_info.sample_values.size());
+		auto conn = MakeReadOnlyHelperConnection(context);
+		InitPerSampleGlobal(context, conn, data.sample_info, *gstate);
 		return gstate;
 	}
 
@@ -359,11 +360,11 @@ static void DeblurExecute(ClientContext & /*context*/, TableFunctionInput &data_
 		// Buffer drained; claim the next sample. Samples that reduce to zero rows
 		// fall through to claim again.
 		idx_t sample_idx;
-		if (!ClaimNextSample(gstate, data.sample_info.sample_values.size(), sample_idx)) {
+		if (!ClaimNextSample(gstate, sample_idx)) {
 			output.SetChildCardinality(0);
 			return;
 		}
-		lstate.sample_value = data.sample_info.sample_values[sample_idx];
+		lstate.sample_value = gstate.sample_values[sample_idx];
 		lstate.sample_results = RunDeblurForSample(*lstate.conn, data, lstate.sample_value);
 		lstate.current_row = 0;
 	}
