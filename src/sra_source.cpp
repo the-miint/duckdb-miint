@@ -117,9 +117,9 @@ struct SraFetchPool::State {
 	//
 	// The reserve keeps blocks still being read in the cache: without it, a cache full of blocks
 	// fetched ahead dropped the blocks every unit reads again (a run's small columns) and fetched
-	// them again for each unit (docs/internals/sra-reader.md, "Measurements"). A block fetched ahead
-	// and never read (past the end of a region a decoder reads) still ages out under the reserve
-	// (EvictStale), or such blocks fill it and read-ahead stops for good.
+	// them again for each unit (docs/internals/sra-reader.md, "Things that are easy to get wrong"). A block fetched
+	// ahead and never read (past the end of a region a decoder reads) still ages out under the reserve (EvictStale), or
+	// such blocks fill it and read-ahead stops for good.
 	std::shared_ptr<Block> Ensure(Key k, bool demand) {
 		auto it = blocks.find(k);
 		if (it != blocks.end() && demand && it->second->done && it->second->error && it->second.use_count() == 1) {
@@ -302,7 +302,7 @@ SraFetchPool::Options SraFetchPool::Options::ForScan(size_t fetch_threads, size_
 	// set that does not shrink with its threads (the small columns' blocks, read again for every
 	// unit they hold, the large columns' read-ahead and the claimed units' hints): below about 72
 	// blocks at one thread and 76 at two, a scan of DRR658782 fetched the same blocks again and
-	// again (docs/internals/sra-reader.md, "Measurements"). So the cache is never smaller than
+	// again (docs/internals/sra-reader.md, "Things that are easy to get wrong"). So the cache is never smaller than
 	// four readers' worth, about twice that.
 	constexpr size_t MIN_CACHE_READERS = 4;
 	size_t wanted = 2 * std::max(readers, MIN_CACHE_READERS) * (options.read_ahead + 2);

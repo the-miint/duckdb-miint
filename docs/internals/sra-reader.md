@@ -58,6 +58,17 @@ run-failure policy shared with `read_ena_sequences`, and filling the output vect
   what stops a `LIMIT`. A WASM build without threads reads ranges directly instead.
   `read_sra` on a URL goes through the same pool. `miint_sra_fetch_block_size` lowers the block
   size for tests (the committed fixtures each fit in one 2 MiB block).
+- **The cache must hold a scan's working set, whatever its threads.** A run's small columns
+  (`READ_LEN`, `READ_START`) pack the blobs of many units into each block and are read again for
+  every unit, while each large column keeps its read-ahead and every claim hints its units' blocks.
+  A cache sized from the reader count alone is smaller than that at one or two threads: blocks
+  already read are dropped and fetched again for every unit, at many times the run's bytes and with
+  no error. So the cache is never smaller than four readers' worth (`SraFetchPool::Options::ForScan`);
+  blocks fetched ahead and not yet read may fill at most three quarters of it; a block fetched ahead
+  that nothing has asked for while readers read a cache's worth of other blocks gives way to new
+  read-ahead, so regions a decoder skips cannot fill that share and stop read-ahead; and a scan whose
+  pool still re-fetches warns once in `miint_warnings()` (`MIN_REFETCHES_TO_WARN`). The tests hold
+  these rules to a model of a large run's access pattern (`ScanLargeRunShape`).
 - **Finding a run.** `read_ncbi_sra_sequences` builds the object's URL from the accession
   (`miint_sra_run_url`, default `https://sra-pub-run-odp.s3.amazonaws.com/sra/{acc}/{acc}`) rather
   than asking NCBI's SRA Data Locator (`locate.ncbi.nlm.nih.gov/sdl/2/retrieve`). For a public run
@@ -105,67 +116,6 @@ show in the wall time. Both builds gave the same 20,250,661 rows, with the same 
 column. Peak RSS was 9.0-9.5 GiB with the table held in memory; for `count(*)` over the scan,
 which holds no table, it was 1.3 GiB at 32 threads (where the cache reaches its 1 GiB bound) and
 0.74 GiB at 8.
-
-On 2026-12-10/11 a scan at `threads = 2` (as Qiita reads each run) fetched the same blocks again and
-again. From an HPC compute node, with `preserve_insertion_order = false` and a COPY to Parquet,
-DRR658782 (2.13 GB, 20,706,680 spots) pulled 34.3 GB in 1392 s and had reached only 1017 MB into the
-object, with no HTTP errors and the process at about 6% CPU; in a 180 s run one 2 MiB block was
-fetched 331 times. At `threads = 1` it made 828 requests for 57 distinct blocks in 120 s. At 4 and 8
-threads it made 1067 requests and finished in 73 s and 51 s; a plain `curl` of the object ran at 16
-MB/s. Cause: the cache was sized at 2 x readers x (read-ahead + 2) blocks, 36 at one thread and 72
-at two, but a scan has a working set that does not shrink with its threads. DRR658782's small
-columns `READ_LEN` and `READ_START` (2.3 and 2.0 MB for the run's 158 units) hold the blobs of over
-100 units in each block, read again for every unit, while the three large columns
-(`ORIGINAL_QUALITY`, `RAW_NAME`, `READ`) each keep 16 blocks of read-ahead and every claim hints two
-units. Blocks fetched ahead are dropped last, so with the cache full of them the small columns'
-blocks were dropped and fetched again for each unit.
-
-Reproduced with the decoder over the downloaded object through `SraPrefetchingSource` (a harness
-outside the repository that claims units and reads spots as `read_sra` does, with each request
-taking 150 ms): at 2 threads, 1522 requests for 220 distinct blocks in 120 s, the most-fetched
-blocks at 2.1, 4.2, 37.7 and 297.8 MB as on the compute node, and 1260 of the 1302 repeated requests
-for blocks dropped after being read; at 1 thread, 792 requests for 57 blocks. Varying the cache
-found the edge at between 64 and 72 blocks at 1 thread, 72 and 76 at 2 and 88 and 104 at 4. The
-cache is now never smaller than four readers' worth (144 blocks, 288 MB at 2 MiB). With it, the
-harness read the whole run with 1060 requests for its 1016 blocks at 1, 2 and 4 threads (160, 80 and
-40 s, bound by the requests in flight) and 1064 at 8 (unchanged, 288 blocks), every block fetched at
-most twice; its peak RSS was 352 MB at 2 threads and 395 MB at 4.
-
-A larger cache only moves the edge: a run with more or larger streamed columns needs more read-ahead
-and would cross it again, as silently. So blocks fetched ahead and not yet read may now fill at most
-three quarters of the cache, and the rest is left to blocks readers have read. Through the cache
-sized as before the floor (36 blocks at 1 thread, 72 at 2), the harness then fetched each block at
-most twice: in 60 s, 335 requests for 318 blocks at 1 thread (6.3 million spots; 396 requests for 55
-blocks and 17,635 spots without the reserve) and 794 for 777 at 2 (15.2 million spots; 789 for 218
-and 3.3 million without). With the floor as well, the whole run took 1060 requests at 1, 2 and 4
-threads and 1064 at 8 in the same 160, 80, 40 and 20 s as without the reserve. And a scan warns, once,
-in `miint_warnings()` when its pool has fetched at least 64 blocks it had fetched before, and more of
-them than distinct blocks (`MIN_REFETCHES_TO_WARN`, `SraFetchPool::Fetches`): a recurrence shows as
-a warning rather than as a scan many times slower.
-
-Read-ahead also runs past the end of every region a decoder reads (a skipped column, a trailer), and
-those blocks are never read. Counted against the reserve, they would fill it after a few such regions
-and stop read-ahead for good, leaving each reader to wait for every block in turn. So a block not yet
-read that nothing has asked for while readers read a cache's worth of other blocks gives way to new
-read-ahead: a reader still on its way to a block asks for it again with each read short of it. In a
-model of one reader taking 10 blocks of every 20 through a cache of 16 (20 ms per fetch), 200 blocks
-took 3.65 s with the reserve alone, about the 4 s of fetching one block at a time, and 1.2 s with this
-(1.0 s before the reserve). Whether a real run reaches that state (one with large columns no decoder
-reads, or a FASTA scan skipping QUALITY) has not been measured.
-
-On 2026-12-11 the same harness read the objects from the bucket instead (one libcurl connection per
-fetch thread, from a workstation, not the compute node), with the floor and the reserve. At
-`threads = 2`, DRR658782 took 1060 requests for its 1016 blocks in 417 s (peak RSS 327 MB), and
-SRR8387662 (3.66 GB, 51,493,345 spots, HiSeq 1500, a run of PRJNA494824, the study whose import
-stalled) 1790 requests for its 1746 blocks in 712 s (361 MB), every block fetched at most twice; at
-`threads = 8`, DRR658782 took 1058 requests in 177 s (684 MB). Through the cache sized before the
-floor (72 blocks) and without the reserve, SRR8387662 re-fetched nothing for its first 120 s, then
-did: stopped at 1400 s, it had read 35.1 million of its spots with 3271 requests for 1231 blocks
-(6.9 GB on the wire for 2.9 GB of the object), one block fetched 281 times.
-
-Not yet measured: a build of the extension (httpfs's requests, DuckDB's own scan) against the bucket
-from an HPC compute node, in the production shape (`threads = 2`, `preserve_insertion_order =
-false`, a COPY to Parquet).
 
 ## Tests
 

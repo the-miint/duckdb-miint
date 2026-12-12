@@ -282,7 +282,8 @@ struct GlobalState : public GlobalTableFunctionState {
 	}
 
 	// A fetch cache too small for the scan re-fetches the same blocks with no error, only a scan
-	// many times slower (docs/internals/sra-reader.md, "Measurements"): say so, once. Under the lock.
+	// many times slower (docs/internals/sra-reader.md, "Things that are easy to get wrong"): say so, once. Under the
+	// lock.
 	void WarnOfRefetches(ClientContext &context, const SraScanData &bind) {
 		if (!fetch_pool || warned_of_refetches) {
 			return;

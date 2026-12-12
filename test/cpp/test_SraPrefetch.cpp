@@ -633,10 +633,10 @@ ScanCounts ScanLargeRunShape(const SraFetchPool::Options &options, size_t reader
 } // namespace
 
 TEST_CASE("A scan's fetch pool on one or two threads fetches each block of a large run about once", "[sra]") {
-	// Qiita reads each run at threads = 2. With the cache sized for two readers, a scan of
-	// DRR658782 from S3 fetched a small column's block again for every unit (one 2 MiB block 331
-	// times, about 16 times the run's bytes in all), and a read that takes 73 s at threads = 4 had
-	// not finished after 45 minutes (docs/internals/sra-reader.md, "Measurements"). A scan's working
+	// With the cache sized for two readers, a scan of DRR658782 from S3 at threads = 2 fetched a
+	// small column's block again for every unit (one 2 MiB block 331 times, about 16 times the run's
+	// bytes in all), and a read that takes 73 s at threads = 4 had not finished after 45 minutes
+	// (docs/internals/sra-reader.md, "Things that are easy to get wrong"). A scan's working
 	// set does not shrink with its threads: whatever the threads, the small columns' blocks, the
 	// large columns' read-ahead and the claimed units' hints must fit.
 	for (size_t threads : {1, 2}) {
