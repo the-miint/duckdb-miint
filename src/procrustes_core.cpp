@@ -131,9 +131,6 @@ AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *other
 		}
 	}
 	AnchorSpan out;
-	if (b == 0) {
-		return out; // no rows to place
-	}
 
 	// With the anchors centered, H_A = [1, A_c] times an invertible map, and 1 is
 	// orthogonal to A_c's columns. So, from A_c = U S V^T over the r singular values
@@ -152,6 +149,9 @@ AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *other
 		++r;
 	}
 	out.rank = r;
+	if (b == 0) {
+		return out; // no rows to place, so no weights: leverage 0
+	}
 	const Eigen::MatrixXd v_r = svd.matrixV().leftCols(r);
 	const Eigen::MatrixXd dev = B.rowwise() - centroid;
 	const Eigen::MatrixXd coeff = dev * v_r; // b x r

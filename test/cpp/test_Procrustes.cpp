@@ -357,6 +357,34 @@ TEST_CASE("anchor leverage is infinite for a row off the anchors' span", "[procr
 	REQUIRE(std::isinf(AnchorLeverage(anchors.data(), 3, beyond.data(), 1, 2, tol).leverage));
 }
 
+TEST_CASE("anchor leverage grows with the number of rows placed", "[procrustes]") {
+	// WHY: the leverage is the operator norm over the whole batch, so a bigger batch
+	// reads higher even when every row is placed well, and batches of different sizes
+	// are not comparable (docs/diversity.md says so). Every weight row includes 1/a on
+	// each anchor, so the leverage is at least sqrt(b/a), with equality for rows at the
+	// anchors' centroid.
+	const std::vector<double> triangle = {0.0, 0.0, 2.0, 0.0, 0.0, 3.0}; // centroid (2/3, 1)
+	for (uint32_t b : {1u, 4u, 12u}) {
+		std::vector<double> rows;
+		for (uint32_t i = 0; i < b; ++i) {
+			rows.push_back(2.0 / 3.0);
+			rows.push_back(1.0);
+		}
+		const AnchorSpan span = AnchorLeverage(triangle.data(), 3, rows.data(), b, 2, 1e-12);
+		REQUIRE(span.leverage == Approx(std::sqrt(b / 3.0)).epsilon(1e-12));
+	}
+}
+
+TEST_CASE("anchor rank does not depend on the rows placed", "[procrustes]") {
+	// WHY: the rank describes the anchors alone, so a caller with no rows to place still
+	// gets the anchors' rank, not 0. With no rows there are no weights, and the leverage
+	// is 0.
+	const std::vector<double> triangle = {0.0, 0.0, 2.0, 0.0, 0.0, 3.0};
+	const AnchorSpan none = AnchorLeverage(triangle.data(), 3, nullptr, 0, 2, 1e-12);
+	REQUIRE(none.rank == 2);
+	REQUIRE(none.leverage == 0.0);
+}
+
 TEST_CASE("anchor rank counts singular values above the tolerance", "[procrustes]") {
 	// WHY: the rank decides whether a row off the anchors' span reads +inf, so its
 	// threshold is pinned from both sides. Anchors (-1,0), (1,0), (0,h), (0,-h) have

@@ -64,7 +64,10 @@ double FullDisparity(const double *ref, const double *other, uint32_t n, uint32_
 // them. The leverage is ||H_B H_A^+||_op with H = [1, X] over the anchors (A) and the
 // other points (B): the largest singular value of the minimum-norm affine weights W
 // with W H_A = H_B, i.e. how far the anchors' errors can move the other points. It
-// is unchanged by any invertible affine map of all the points.
+// is over all the other points at once, so it grows with their number: every row of W
+// includes 1/a on each anchor, so it is at least sqrt(b/a). With tol = 0 it is
+// unchanged by any invertible affine map of all the points; tol is absolute, so a map
+// that rescales the points can change the rank, and whether the leverage is finite.
 struct AnchorSpan {
 	uint32_t rank = 0;     // numerical rank of the centered anchors (singular values above tol)
 	double leverage = 0.0; // ||H_B H_A^+||_op; +inf when a row leaves the anchors' span by more than tol
