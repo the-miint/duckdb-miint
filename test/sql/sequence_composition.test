@@ -147,6 +147,12 @@ ORDER BY id;
 4	NULL
 5	NULL
 
+# The mode is checked before the sequence, as Biopython raises for an unknown mode first.
+statement error
+SELECT sequence_dna_gc(s, m) FROM (VALUES ('ACGT', 'remove'), (NULL::VARCHAR, 'bogus')) t(s, m);
+----
+ambiguous must be 'remove', 'ignore' or 'weighted', got 'bogus'
+
 statement error
 SELECT sequence_dna_gc('ACGT', 'Remove');
 ----
@@ -165,6 +171,14 @@ FROM (SELECT s, sequence_dna_composition(s) AS c
       FROM (VALUES ('ACGTTTGCA'), ('gggcccAAAT'), ('ACNNRYSWGT'), ('C')) t(s));
 ----
 true
+
+# The per-genome recipe over a genome with nothing to count is 0 / 0, which DuckDB gives as NaN
+# (as the docs say), where sequence_dna_gc gives 0.
+query II
+SELECT isnan(sum(c.G + c.C + c.S) / sum(c.A + c.C + c.G + c.T + c.S + c.W)), max(sequence_dna_gc(s))
+FROM (SELECT s, sequence_dna_composition(s) AS c FROM (VALUES ('NNNN'), ('--')) t(s));
+----
+true	0.0
 
 # An independent oracle: Biopython's three formulas written with regexp_replace, so the counting
 # is checked against code that does not use the composition table. Each weight is the share of

@@ -485,7 +485,8 @@ static double GcFraction(const Composition &counts, GcMode mode) {
 	return gc / static_cast<double>(length);
 }
 
-// One or two arguments: the sequence, and the mode (default 'remove'). A NULL in either gives NULL.
+// One or two arguments: the sequence, and the mode (default 'remove'). A NULL in either gives NULL, but an
+// invalid mode is an error even beside a NULL sequence, as Biopython checks the mode before the sequence.
 template <const std::array<int8_t, 256> &TABLE, const char *MOLECULE_TYPE, const char *FUNCTION_NAME>
 static void SequenceGcFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	const idx_t count = args.size();
