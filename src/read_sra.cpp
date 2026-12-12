@@ -150,21 +150,14 @@ std::shared_ptr<const SraTable> OpenTable(ClientContext &context, const std::str
 		source = std::make_shared<DuckDBSraSource>(fs, location, true);
 #else
 		if (!pool) {
-			// As many fetches in flight as DuckDB may use threads. Each decoding thread walks two
-			// columns (bases and qualities); the cache holds each walk's current and previous
-			// block and its read-ahead: 72 MB per thread, at most 1 GiB in all.
-			SraFetchPool::Options options;
-			options.block_size = block_size;
+			// As many fetches in flight as DuckDB may use threads, and cache for the threads that
+			// decode (SraFetchPool::Options::ForScan).
 			idx_t threads = std::max<idx_t>(1, TaskScheduler::GetScheduler(context).NumberOfThreads());
 			// 32 requests in flight matched a 32-way plain download of the object; more were not
 			// measured (docs/internals/sra-reader.md, "Measurements"), so more threads open no more
-			// connections.
-			options.fetch_threads = std::min<idx_t>(threads, MAX_FETCH_THREADS);
-			// Only the threads that decode need cache, at most MAX_SCAN_THREADS of them.
-			size_t readers = std::min<size_t>(threads, MAX_SCAN_THREADS);
-			size_t wanted = 2 * readers * (options.read_ahead + 2);
-			options.max_cached_blocks =
-			    std::min<size_t>(std::max<size_t>(wanted, 32), (size_t(1) << 30) / options.block_size);
+			// connections. Only the threads that decode need cache, at most MAX_SCAN_THREADS of them.
+			auto options = SraFetchPool::Options::ForScan(std::min<idx_t>(threads, MAX_FETCH_THREADS),
+			                                              std::min<idx_t>(threads, MAX_SCAN_THREADS), block_size);
 			// A stalled transfer must not hold a reader past Ctrl-C or max_execution_time.
 			options.interrupt_check = [&context] {
 				context.BlockingInterruptCheck();

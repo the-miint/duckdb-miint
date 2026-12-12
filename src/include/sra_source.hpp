@@ -92,6 +92,10 @@ public:
 		// Called at least every INTERRUPT_POLL_INTERVAL while a reader waits for a block; it ends
 		// the wait by throwing (DuckDB's BlockingInterruptCheck). Empty: wait without checking.
 		std::function<void()> interrupt_check;
+
+		// The options of a scan's pool (read_sra.cpp, OpenTable): `fetch_threads` requests in
+		// flight, and cache for `readers` decoding threads, at most 1 GiB.
+		static Options ForScan(size_t fetch_threads, size_t readers, size_t block_size);
 	};
 
 	explicit SraFetchPool(Options options);

@@ -106,10 +106,38 @@ column. Peak RSS was 9.0-9.5 GiB with the table held in memory; for `count(*)` o
 which holds no table, it was 1.3 GiB at 32 threads (where the cache reaches its 1 GiB bound) and
 0.74 GiB at 8.
 
+On 2026-12-10/11 a scan at `threads = 2` (as Qiita reads each run) fetched the same blocks again and
+again. From an HPC compute node, with `preserve_insertion_order = false` and a COPY to Parquet,
+DRR658782 (2.13 GB, 20,706,680 spots) pulled 34.3 GB in 1392 s and had reached only 1017 MB into the
+object, with no HTTP errors and the process at about 6% CPU; in a 180 s run one 2 MiB block was
+fetched 331 times. At `threads = 1` it made 828 requests for 57 distinct blocks in 120 s. At 4 and 8
+threads it made 1067 requests and finished in 73 s and 51 s; a plain `curl` of the object ran at 16
+MB/s. Cause: the cache was sized at 2 x readers x (read-ahead + 2) blocks, 36 at one thread and 72
+at two, but a scan has a working set that does not shrink with its threads. DRR658782's small
+columns `READ_LEN` and `READ_START` (2.3 and 2.0 MB for the run's 158 units) hold the blobs of over
+100 units in each block, read again for every unit, while the three large columns
+(`ORIGINAL_QUALITY`, `RAW_NAME`, `READ`) each keep 16 blocks of read-ahead and every claim hints two
+units. Blocks fetched ahead are dropped last, so with the cache full of them the small columns'
+blocks were dropped and fetched again for each unit.
+
+Reproduced with the decoder over the downloaded object through `SraPrefetchingSource` (a harness
+outside the repository that claims units and reads spots as `read_sra` does, with each request
+taking 150 ms): at 2 threads, 1522 requests for 220 distinct blocks in 120 s, the most-fetched
+blocks at 2.1, 4.2, 37.7 and 297.8 MB as on the compute node, and 1260 of the 1302 repeated requests
+for blocks dropped after being read; at 1 thread, 792 requests for 57 blocks. Varying the cache
+found the edge at between 64 and 72 blocks at 1 thread, 72 and 76 at 2 and 88 and 104 at 4. The
+cache is now never smaller than four readers' worth (144 blocks, 288 MB at 2 MiB). With it, the
+harness read the whole run with 1060 requests for its 1016 blocks at 1, 2 and 4 threads (160, 80 and
+40 s, bound by the requests in flight) and 1064 at 8 (unchanged, 288 blocks), every block fetched at
+most twice; its peak RSS was 352 MB at 2 threads and 395 MB at 4. Not yet measured: a build with the
+change against the bucket.
+
 ## Tests
 
 - C++ (`[sra]`): each layer against the fixtures, with expected values read independently, and
-  every fixture's spots, routing and names against the `fasterq-dump` oracles.
+  every fixture's spots, routing and names against the `fasterq-dump` oracles. The fixtures fit in
+  one 2 MiB block, so the scan's cache size is held to a model of DRR658782's access pattern
+  (`ScanLargeRunShape` in `test_SraPrefetch.cpp`) at 1 to 8 threads.
 - `read_sra.test`: `read_fastx` over the oracles equals `read_sra`, in both modes.
 - `read_sra_fastq_render.test`: the rows rendered as FASTQ match the md5 of every oracle file.
 - `read_sra_real_data.test` (`SRA_REAL_DATA`): two whole real runs against `fasterq-dump`'s md5s.

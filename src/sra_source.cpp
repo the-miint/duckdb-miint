@@ -228,6 +228,23 @@ struct SraFetchPool::State {
 	}
 };
 
+SraFetchPool::Options SraFetchPool::Options::ForScan(size_t fetch_threads, size_t readers, size_t block_size) {
+	Options options;
+	options.block_size = block_size;
+	options.fetch_threads = fetch_threads;
+	// Each decoding thread walks two columns (bases and qualities); the cache holds each walk's
+	// current and previous block and its read-ahead: 72 MB per thread. A scan also has a working
+	// set that does not shrink with its threads (the small columns' blocks, read again for every
+	// unit they hold, the large columns' read-ahead and the claimed units' hints): below about 72
+	// blocks at one thread and 76 at two, a scan of DRR658782 fetched the same blocks again and
+	// again (docs/internals/sra-reader.md, "Measurements"). So the cache is never smaller than
+	// four readers' worth, about twice that.
+	constexpr size_t MIN_CACHE_READERS = 4;
+	size_t wanted = 2 * std::max(readers, MIN_CACHE_READERS) * (options.read_ahead + 2);
+	options.max_cached_blocks = std::min<size_t>(wanted, (size_t(1) << 30) / block_size);
+	return options;
+}
+
 SraFetchPool::SraFetchPool(Options options) : state_(std::make_shared<State>()) {
 	if (options.block_size == 0 || options.fetch_threads == 0 || options.max_cached_blocks == 0) {
 		throw std::invalid_argument("SraFetchPool: block size, threads and cache must be positive");

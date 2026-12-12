@@ -68,6 +68,14 @@ public:
 		auto it = fetches_.find(pos);
 		return it == fetches_.end() ? 0 : it->second;
 	}
+	int TotalFetches() const {
+		std::lock_guard<std::mutex> g(lock_);
+		int total = 0;
+		for (auto &kv : fetches_) {
+			total += kv.second;
+		}
+		return total;
+	}
 	int MostFetchesOfOneRange() const {
 		std::lock_guard<std::mutex> g(lock_);
 		int most = 0;
@@ -468,4 +476,126 @@ TEST_CASE("SraFetchPool drops a file's blocks when the file is closed", "[sra]")
 	CHECK(after <= 5); // only b's block and its read-ahead remain
 	fb.ReadAt(500, &x, 1);
 	CHECK(x == b->Bytes()[500]);
+}
+
+namespace {
+// A scan of a large run, shaped after DRR658782 (2.1 GB, 20.7 million spots) in blocks: two small
+// columns (READ_LEN, READ_START) whose many small blobs share the first few blocks, then three large
+// columns (qualities, names, bases) read in step. As read_sra does, units are claimed in order; each
+// claim hints its blobs and the next unit's (Prefetch) and reads the unit's small blobs to count its
+// rows; each reader then reads its unit's blobs, a few at a time, from every column. A small
+// column's block is read again for every unit it holds, so it must stay cached between units while
+// the large columns stream past it.
+struct ScanCounts {
+	int fetches = 0;
+	size_t blocks = 0;
+	int most_of_one_block = 0;
+	size_t most_cached = 0;
+};
+
+ScanCounts ScanLargeRunShape(const SraFetchPool::Options &options, size_t readers) {
+	const uint64_t block = options.block_size;
+	const int units = 40;
+	const int steps = 8;            // blobs per unit in each column
+	const uint64_t small_blob = 25; // bytes: 40 of a small column's blobs per 1000-byte block
+	const uint64_t small_column = uint64_t(units) * steps * small_blob;
+	struct Column {
+		uint64_t at, per_unit;
+	};
+	std::vector<Column> large;
+	uint64_t end = (2 * small_column + block - 1) / block * block;
+	for (uint64_t per_unit : {1500, 2500, 5000}) {
+		large.push_back({end, per_unit});
+		end += per_unit * units;
+	}
+	auto backend = std::make_shared<RecordingSource>(end, std::chrono::milliseconds(1));
+	SraPrefetchingSource src(backend, options);
+	std::mutex claim_lock;
+	int next_unit = 0;
+	std::atomic<size_t> most_cached {0};
+	auto note_cache = [&] {
+		size_t now = src.CachedBlocks();
+		size_t seen = most_cached.load();
+		while (now > seen && !most_cached.compare_exchange_weak(seen, now)) {
+		}
+	};
+	auto hint = [&](int u) {
+		if (u < units) {
+			src.Prefetch(uint64_t(u) * steps * small_blob, steps * small_blob);
+			src.Prefetch(small_column + uint64_t(u) * steps * small_blob, steps * small_blob);
+			for (auto &c : large) {
+				src.Prefetch(c.at + uint64_t(u) * c.per_unit, c.per_unit);
+			}
+		}
+	};
+	auto claim = [&](int &u) {
+		std::lock_guard<std::mutex> g(claim_lock);
+		if (next_unit >= units) {
+			return false;
+		}
+		u = next_unit++;
+		hint(u);
+		hint(u + 1);
+		std::vector<uint8_t> buf(small_blob);
+		for (int s = 0; s < steps; s++) {
+			src.ReadAt(uint64_t(u * steps + s) * small_blob, buf.data(), buf.size());
+		}
+		return true;
+	};
+	std::vector<std::thread> threads;
+	for (size_t t = 0; t < readers; t++) {
+		threads.emplace_back([&] {
+			std::vector<uint8_t> buf(5000);
+			int u;
+			while (claim(u)) {
+				for (int s = 0; s < steps; s++) {
+					src.ReadAt(uint64_t(u * steps + s) * small_blob, buf.data(), small_blob);
+					src.ReadAt(small_column + uint64_t(u * steps + s) * small_blob, buf.data(), small_blob);
+					for (auto &c : large) {
+						uint64_t n = c.per_unit / steps;
+						src.ReadAt(c.at + uint64_t(u) * c.per_unit + uint64_t(s) * n, buf.data(), n);
+					}
+					note_cache();
+				}
+			}
+		});
+	}
+	for (auto &t : threads) {
+		t.join();
+	}
+	return {backend->TotalFetches(), backend->Offsets().size(), backend->MostFetchesOfOneRange(), most_cached};
+}
+} // namespace
+
+TEST_CASE("A scan's fetch pool on one or two threads fetches each block of a large run about once", "[sra]") {
+	// Qiita reads each run at threads = 2. With the cache sized for two readers, a scan of
+	// DRR658782 from S3 fetched a small column's block again for every unit (one 2 MiB block 331
+	// times, about 16 times the run's bytes in all), and a read that takes 73 s at threads = 4 had
+	// not finished after 45 minutes (docs/internals/sra-reader.md, "Measurements"). A scan's working
+	// set does not shrink with its threads: whatever the threads, the small columns' blocks, the
+	// large columns' read-ahead and the claimed units' hints must fit.
+	for (size_t threads : {1, 2}) {
+		INFO("threads = " << threads);
+		auto options = SraFetchPool::Options::ForScan(threads, threads, 1000);
+		auto counts = ScanLargeRunShape(options, threads);
+		CHECK(counts.most_of_one_block <= 2);
+		CHECK(counts.fetches <= int(counts.blocks * 6 / 5));
+	}
+}
+
+TEST_CASE("A scan's fetch pool on four or more threads still fetches each block about once, within its bound",
+          "[sra]") {
+	// More threads read in more places at once: their cache must still hold what they read, and stay
+	// within its bound, which is what keeps a scan of a multi-gigabyte run out of memory.
+	for (size_t threads : {4, 8}) {
+		INFO("threads = " << threads);
+		auto options = SraFetchPool::Options::ForScan(threads, threads, 1000);
+		auto counts = ScanLargeRunShape(options, threads);
+		CHECK(counts.most_of_one_block <= 2);
+		CHECK(counts.fetches <= int(counts.blocks * 6 / 5));
+		CHECK(counts.most_cached <= options.max_cached_blocks);
+	}
+	// At the scan's most threads and 2 MiB blocks, the cache stays at 1 GiB.
+	auto most = SraFetchPool::Options::ForScan(32, 16, 2 << 20);
+	CHECK(most.max_cached_blocks * most.block_size <= (size_t(1) << 30));
 }
