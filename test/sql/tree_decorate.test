@@ -2065,6 +2065,40 @@ FROM tree_decorate_diagnostics('forms', 'forms_tax', pins := 'forms_pins_strain'
 ----
 pin_held_as_form	genus	Bacillus	3	a1	g__Bacillus_A; s__Bacillus_A cereus
 
+# The forms are as the output names them: a form uniquing numbered keeps its number, though the
+# check compares the name the number was added to. Bacillus_A's two species sit in two clades, so
+# its genus is on both, numbered on each, and a1 holds its pin as g__Bacillus_A_1.
+statement ok
+COPY (SELECT '((a1,a2),(c1,c2),(b1,b2));') TO '{TEST_DIR}/dec_forms_split.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE forms_split AS SELECT * FROM read_newick('{TEST_DIR}/dec_forms_split.nwk');
+
+# Nodes: a1 0, a2 1, (a1,a2) 2, c1 3, c2 4, (c1,c2) 5, b1 6, b2 7, (b1,b2) 8, root 9.
+statement ok
+CREATE TABLE forms_split_tax AS SELECT * FROM forms_tax UNION ALL SELECT * FROM (VALUES
+    ('c1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus_A', 'Bacillus_A mycoides', NULL::VARCHAR),
+    ('c2', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus_A', 'Bacillus_A mycoides', NULL)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+statement ok
+CREATE TABLE forms_split_pins AS SELECT * FROM forms_pins WHERE feature_id = 'a1';
+
+query IT
+SELECT node_index, label FROM tree_decorate('forms_split', 'forms_split_tax', pins := 'forms_split_pins')
+WHERE label IS NOT NULL ORDER BY node_index;
+----
+2	g__Bacillus_A_1; s__Bacillus_A cereus
+5	g__Bacillus_A_2; s__Bacillus_A mycoides
+8	g__Bacillus_B; s__Bacillus_B flexus
+9	d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae
+
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('forms_split', 'forms_split_tax', pins := 'forms_split_pins') WHERE kind LIKE 'pin_%';
+----
+pin_held_as_form	genus	Bacillus	2	a1	g__Bacillus_A_1; s__Bacillus_A cereus
+
 # A pinned tip that is the root has no node above it to take a name, and its lineage is empty.
 statement ok
 CREATE TABLE one_tip AS SELECT 0::BIGINT AS node_index, 'T1' AS name, NULL::BIGINT AS parent_index;

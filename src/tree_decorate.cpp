@@ -640,8 +640,14 @@ unique_ptr<GlobalTableFunctionState> DecorateInit(ClientContext &context, TableF
 	miint::EmittedLineages emitted;
 	std::vector<miint::PinCheck> checks;
 	if (store.PinCount() > 0) {
-		emitted = miint::EmitLineages(indexed, corrected.labels);
-		checks = miint::CheckPins(result->pins, corrected, emitted, store, indexed);
+		// The labels and records are the stages' own, so a throw here is a broken invariant, not
+		// an input error.
+		try {
+			emitted = miint::EmitLineages(indexed, corrected.labels);
+			checks = miint::CheckPins(result->pins, corrected, emitted, store, indexed);
+		} catch (const std::invalid_argument &e) {
+			throw InternalException("%s: the pin check failed: %s", kFn, e.what());
+		}
 	}
 	const auto not_held = std::count_if(checks.begin(), checks.end(), [](const miint::PinCheck &check) {
 		return check.outcome == miint::PinCheckOutcome::kNotHeld;
