@@ -1370,12 +1370,13 @@ TEST_CASE("FindNegativeAxis reports a negative axis only past 1% of the largest 
 // documented contract, so it is pinned here: a submodule bump that changes it
 // fails this test rather than silently feeding the check the wrong matrix.
 TEST_CASE("skbb's in-place PCoA leaves the centered matrix in its buffer", "[progressive][negative_axis]") {
-	// Both sides are centered by skbb's E_matrix_means, which sums the matrix with an
-	// OpenMP reduction whose partial sums combine in whatever order the threads finish,
-	// so on several threads two centerings of one matrix can differ by an ULP or two of
-	// the largest element. One thread compares exactly. Four, as production runs,
-	// compare to within 1e-5 times the largest element: far above that drift, far below
-	// how much any other matrix left in the buffer (the uncentered one, say) differs.
+	// skbb's centering sums the matrix's grand total across OpenMP threads, in an order
+	// OpenMP leaves unspecified (docs/diversity.md#progressive-repro), so on several
+	// threads two centerings of one matrix can differ by a shift of the grand mean: an
+	// ULP or two of the largest element. One thread compares exactly. Four stand in for
+	// the several threads production can give one ordination, and compare to within
+	// 1e-5 times the largest element: far above that drift, far below the distance to
+	// the uncentered matrix.
 	const Oracle o = MakeEuclideanOracle(/*n=*/16, /*d_true=*/4, /*seed=*/11);
 	const auto expected_and_buffer = [&o](int n_threads) {
 		miint::unifrac::OmpThreadPin pin(n_threads);
