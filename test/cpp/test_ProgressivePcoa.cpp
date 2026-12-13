@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // POSIX-only calls used by a test below (a resource limit in a forked child); that test is
@@ -1370,21 +1371,36 @@ TEST_CASE("FindNegativeAxis reports a negative axis only past 1% of the largest 
 // fails this test rather than silently feeding the check the wrong matrix.
 TEST_CASE("skbb's in-place PCoA leaves the centered matrix in its buffer", "[progressive][negative_axis]") {
 	// Both sides are centered by skbb's E_matrix_means, which sums the matrix with an
-	// OpenMP reduction whose partial sums combine in whatever order the threads finish.
-	// With more than two threads two centerings of one matrix can differ in the last
-	// bits of every element, so one thread makes the exact comparison meaningful;
-	// what is pinned here, which buffer holds the result, does not depend on it.
-	miint::unifrac::OmpThreadPin pin(1);
+	// OpenMP reduction whose partial sums combine in whatever order the threads finish,
+	// so on several threads two centerings of one matrix can differ by an ULP or two of
+	// the largest element. One thread compares exactly. Four, as production runs,
+	// compare to within 1e-5 times the largest element: far above that drift, far below
+	// how much any other matrix left in the buffer (the uncentered one, say) differs.
 	const Oracle o = MakeEuclideanOracle(/*n=*/16, /*d_true=*/4, /*seed=*/11);
-	std::vector<float> expected(o.dm.size());
-	skbb_center_distance_matrix_fp32(o.n, o.dm.data(), expected.data());
+	const auto expected_and_buffer = [&o](int n_threads) {
+		miint::unifrac::OmpThreadPin pin(n_threads);
+		std::vector<float> expected(o.dm.size());
+		skbb_center_distance_matrix_fp32(o.n, o.dm.data(), expected.data());
 
-	std::vector<float> buf = o.dm;
-	const uint32_t d = 3;
-	std::vector<float> eig(d), coords(static_cast<size_t>(o.n) * d), prop(d);
-	skbb_pcoa_fsvd_inplace_fp32(o.n, buf.data(), d, /*seed=*/42, eig.data(), coords.data(), prop.data());
-	for (size_t i = 0; i < buf.size(); ++i) {
-		REQUIRE(buf[i] == expected[i]);
+		std::vector<float> buf = o.dm;
+		const uint32_t d = 3;
+		std::vector<float> eig(d), coords(static_cast<size_t>(o.n) * d), prop(d);
+		skbb_pcoa_fsvd_inplace_fp32(o.n, buf.data(), d, /*seed=*/42, eig.data(), coords.data(), prop.data());
+		return std::make_pair(std::move(expected), std::move(buf));
+	};
+
+	const auto one = expected_and_buffer(1);
+	for (size_t i = 0; i < one.second.size(); ++i) {
+		REQUIRE(one.second[i] == one.first[i]);
+	}
+
+	const auto four = expected_and_buffer(4);
+	float largest = 0.0f;
+	for (const float v : four.first) {
+		largest = std::max(largest, std::abs(v));
+	}
+	for (size_t i = 0; i < four.second.size(); ++i) {
+		REQUIRE(std::abs(four.second[i] - four.first[i]) <= 1e-5f * largest);
 	}
 }
 
