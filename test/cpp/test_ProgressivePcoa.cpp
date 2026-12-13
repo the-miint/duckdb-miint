@@ -29,6 +29,7 @@
 
 #include "procrustes_core.hpp" // FullDisparity — frame-invariant M^2 for the oracle comparison
 #include "progressive_pcoa_core.hpp"
+#include "unifrac_omp_scope.hpp" // OmpThreadPin
 
 using Catch::Approx;
 using miint::procrustes::FullDisparity;
@@ -1368,6 +1369,12 @@ TEST_CASE("FindNegativeAxis reports a negative axis only past 1% of the largest 
 // documented contract, so it is pinned here: a submodule bump that changes it
 // fails this test rather than silently feeding the check the wrong matrix.
 TEST_CASE("skbb's in-place PCoA leaves the centered matrix in its buffer", "[progressive][negative_axis]") {
+	// Both sides are centered by skbb's E_matrix_means, which sums the matrix with an
+	// OpenMP reduction whose partial sums combine in whatever order the threads finish.
+	// With more than two threads two centerings of one matrix can differ in the last
+	// bits of every element, so one thread makes the exact comparison meaningful;
+	// what is pinned here, which buffer holds the result, does not depend on it.
+	miint::unifrac::OmpThreadPin pin(1);
 	const Oracle o = MakeEuclideanOracle(/*n=*/16, /*d_true=*/4, /*seed=*/11);
 	std::vector<float> expected(o.dm.size());
 	skbb_center_distance_matrix_fp32(o.n, o.dm.data(), expected.data());
