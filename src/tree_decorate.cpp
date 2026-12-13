@@ -168,6 +168,12 @@ unique_ptr<FunctionData> DecorateBind(ClientContext &context, TableFunctionBindI
 		const auto &name = data->pins.emplace(StringValue::Get(pins->second));
 		RejectCTERelationName(input, name);
 		RejectTreeAs(kFn, data->tree, name, "pass the pins as a relation of their own");
+		// Nor the taxonomy, which ReadStore would read twice, and a volatile view could give the
+		// two reads different rows (identifiers are case-insensitive).
+		if (StringUtil::CIEquals(name, data->taxonomy)) {
+			throw BinderException("%s: pins '%s' is the taxonomy table; pass the pins as a relation of their own", kFn,
+			                      name);
+		}
 		data->pins_columns = BindTaxonomyColumns(
 		    kFn, name, GetTableOrViewColumns(context, name, std::string(kFn) + ": pins table"), "pins");
 		require_tree_type("the pins'", data->pins_columns.id_type);
@@ -500,7 +506,9 @@ void AddPinDiagnostics(const miint::TaxonomyStore &store, const std::vector<miin
 			    {"pin_without_tip", std::nullopt, std::nullopt, std::nullopt, store.PinFeatureId(pin), std::nullopt});
 		}
 	}
-	// A pinned tip's emitted names, as output, by rank (nullopt for none).
+	// A pinned tip's emitted names, as output, by rank (nullopt for none). Read only for a pin
+	// CheckPins found held as a form or not held, so `emitted` has the tip: CheckPins throws when
+	// a pinned tip has no emitted lineage.
 	const auto emitted_names = [&](uint32_t tip) {
 		const auto found = std::lower_bound(emitted.tips.begin(), emitted.tips.end(), tip);
 		const auto &holders = emitted.holders[found - emitted.tips.begin()];
@@ -534,6 +542,7 @@ void AddPinDiagnostics(const miint::TaxonomyStore &store, const std::vector<miin
 			if (check.outcome != outcome) {
 				continue;
 			}
+			// check.rank is one the pin names, since CheckPins reads no rank past the pin's deepest.
 			const auto pinned = pin_names(pin);
 			const auto names = emitted_names(injections[pin].tip);
 			const char *column = miint::kLineageRanks[check.rank].column;

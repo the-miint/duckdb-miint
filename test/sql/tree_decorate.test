@@ -1920,8 +1920,8 @@ SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*)
 ----
 0
 
-# A consistent pin persists through uniquing: FOO's case. P1 is split over nodes 6 and 13, so it is
-# numbered on each, and y1, pinned to P1, holds its pin as P1_2, a number decoration added.
+# A consistent pin persists through uniquing. P1 is split over nodes 6 and 13, so it is numbered on
+# each, and y1, pinned to P1, holds its pin as P1_2, a number decoration added.
 statement ok
 CREATE TABLE inv_pins AS SELECT * FROM inv_tax WHERE feature_id = 'y1';
 
@@ -2224,6 +2224,25 @@ SELECT * FROM tree_decorate('forms', 'forms_tax', pins := 'forms_pins''s');
 ----
 <REGEX>:.*tree_decorate: 1 of 2 pins not held \(tree_decorate_diagnostics\('forms', 'forms_tax', pins := 'forms_pins''s'\) lists each, kind 'pin_not_held'\).*
 
+# The tree's and the taxonomy's names are quoted too, and recover_polyphyletic, the one parameter
+# the case above leaves at its default, is given when it is not.
+statement ok
+CREATE TABLE "forms's" AS SELECT * FROM forms;
+
+statement ok
+CREATE TABLE "forms_tax's" AS SELECT * FROM forms_tax;
+
+statement error
+SELECT * FROM tree_decorate('forms''s', 'forms_tax''s', pins := 'forms_pins', recover_polyphyletic := true);
+----
+<REGEX>:.*tree_decorate: 1 of 2 pins not held \(tree_decorate_diagnostics\('forms''s', 'forms_tax''s', pins := 'forms_pins', recover_polyphyletic := true\) lists each, kind 'pin_not_held'\).*
+
+query I
+SELECT count(*) FROM tree_decorate_diagnostics('forms''s', 'forms_tax''s', pins := 'forms_pins', recover_polyphyletic := true)
+WHERE kind = 'pin_not_held';
+----
+1
+
 # -----------------------------------------------------------------------------
 # Every node is named by its node_index, and every id in the tree's type. The trees renumbered
 # 3v + 10 (an order-keeping renumbering) name ex's nodes 11 and 12 as 43 and 46, forms' node 3 as
@@ -2343,6 +2362,23 @@ SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex');
 ----
 <REGEX>:.*tree_decorate: 'ex' is the tree table; pass the pins as a relation of their own.*
 
+# Nor the taxonomy, which would be read twice, and a volatile view could give the two reads
+# different rows. Names are identifiers, so case does not tell them apart.
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'EX_TAX');
+----
+<REGEX>:.*tree_decorate: pins 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
+
+statement error
+SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'EX_TAX');
+----
+<REGEX>:.*tree_decorate_diagnostics: pins 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
+
+statement error
+SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'EX_TAX');
+----
+<REGEX>:.*tree_decorate_scores: pins 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
+
 # The schema.
 statement ok
 CREATE TABLE pins_no_genus AS SELECT * EXCLUDE (genus) FROM ex_pins_held;
@@ -2436,8 +2472,8 @@ SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'pins_dup');
 ----
 <REGEX>:.*tree_decorate: pins 'pins_dup': 1 problem \(taxonomy_violations\('pins_dup'\) lists every one\):\s+feature_id 'T1' appears 2 times.*
 
-# A name only the pins have takes one parent across them (rule 2 of compatibility), which is a
-# problem within the pins.
+# A name only the pins have takes one parent across them, so two pins giving it different parents
+# are a problem within the pins.
 statement ok
 CREATE TABLE pins_two_parents AS SELECT * FROM (VALUES
     ('X8', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Fooella', NULL::VARCHAR, NULL::VARCHAR),
@@ -2456,9 +2492,9 @@ multiple_parents	X8	Bacillaceae
 multiple_parents	X9	Lachnospiraceae
 
 # Pins must agree with the taxonomy: the two form one hierarchy. A name the taxonomy has sits under
-# its taxonomy parent in the pins (rule 1), and a pinned id's taxonomy row names, at each rank both
-# name, a name that holds the pin's (rule 3), so g__Bacillus holds no pin of g__Bacillus_A. Each
-# such problem names both relations and the lineages each gives; no one relation lists them.
+# its taxonomy parent in the pins, and a pinned id's taxonomy row names, at each rank both name, a
+# name that holds the pin's, so g__Bacillus holds no pin of g__Bacillus_A. Each such problem names
+# both relations and the lineages each gives; no one relation lists them.
 statement ok
 CREATE TABLE pins_rule1 AS SELECT * FROM (VALUES
     ('X9', 'Bacteria', 'Bacillota', 'Clostridia', 'Bacillales', NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR)
@@ -2495,6 +2531,71 @@ SELECT * FROM tree_decorate('ex', 'tax12', pins := 'pins12');
 ----
 <REGEX>:.*tree_decorate: taxonomy 'tax12' and pins 'pins12': 12 problems; the first 10:\s+feature_id 'x1' is pinned to 'H1' \(genus\), but its taxonomy row names 'G1'.*
 
+# The two queries the reference gives to list every such problem ("Compatibility" under "Pins" in
+# src/reference/taxonomy/tree_decorate.md), copied as they are there, over relations named as they
+# name them: each lists what the errors above list. The second matches ids by text, as decoration
+# does, so it runs on a BIGINT taxonomy with VARCHAR pins, which a VARCHAR tree takes.
+statement ok
+CREATE MACRO holds_pin(name, pinned) AS name = pinned OR regexp_replace(name, '_[A-Z]+$', '') = pinned;
+
+statement ok
+CREATE VIEW taxonomy AS FROM ex_tax;
+
+statement ok
+CREATE VIEW pins AS FROM pins_rule1;
+
+statement ok
+CREATE VIEW taxonomy_and_pins AS
+SELECT 'taxonomy ' || feature_id AS feature_id, * EXCLUDE (feature_id) FROM taxonomy
+UNION ALL BY NAME
+SELECT 'pins ' || feature_id AS feature_id, * EXCLUDE (feature_id) FROM pins;
+
+query TTTTTT rowsort
+SELECT * FROM taxonomy_violations('taxonomy_and_pins');
+----
+multiple_parents	pins X9	order	Bacillales	Clostridia	NULL
+multiple_parents	taxonomy T1	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy T2	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy T3	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy T4	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy X1	order	Bacillales	Bacilli	NULL
+
+statement ok
+CREATE OR REPLACE VIEW pins AS FROM pins_rule3;
+
+query TTTT rowsort
+WITH t AS (UNPIVOT taxonomy ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE name),
+     p AS (UNPIVOT pins ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE pinned)
+SELECT p.feature_id, p.rank, pinned, name
+FROM p JOIN t ON p.feature_id::VARCHAR = t.feature_id::VARCHAR AND p.rank = t.rank
+WHERE NOT CASE WHEN p.rank = 'species'
+               THEN holds_pin(split_part(name, ' ', 1), split_part(pinned, ' ', 1))
+                    AND regexp_extract(name, ' .*') = regexp_extract(pinned, ' .*')
+               ELSE holds_pin(name, pinned) END;
+----
+T1	genus	Bacillus_A	Bacillus
+T3	genus	Bacillus	Priestia
+
+statement ok
+CREATE OR REPLACE VIEW taxonomy AS FROM ex_tax_big;
+
+statement ok
+CREATE OR REPLACE VIEW pins AS
+SELECT CASE feature_id WHEN 'T1' THEN '1001' ELSE '1003' END AS feature_id, * EXCLUDE (feature_id) FROM pins_rule3;
+
+query TTTT rowsort
+WITH t AS (UNPIVOT taxonomy ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE name),
+     p AS (UNPIVOT pins ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE pinned)
+SELECT p.feature_id, p.rank, pinned, name
+FROM p JOIN t ON p.feature_id::VARCHAR = t.feature_id::VARCHAR AND p.rank = t.rank
+WHERE NOT CASE WHEN p.rank = 'species'
+               THEN holds_pin(split_part(name, ' ', 1), split_part(pinned, ' ', 1))
+                    AND regexp_extract(name, ' .*') = regexp_extract(pinned, ' .*')
+               ELSE holds_pin(name, pinned) END;
+----
+1001	genus	Bacillus_A	Bacillus
+1003	genus	Bacillus	Priestia
+
 # -----------------------------------------------------------------------------
 # The pins are read exactly once, at execution, by each of the three functions; planning reads
 # none of their rows; and a read checks their types against the bound ones.
@@ -2508,19 +2609,47 @@ CREATE VIEW ex_pins_volatile AS
 SELECT concat(feature_id, repeat('x', 0 * nextval('dec_pins_seq'))) AS feature_id, * EXCLUDE (feature_id)
 FROM ex_pins_held;
 
-foreach fn tree_decorate tree_decorate_diagnostics tree_decorate_scores
-
+# Each function's two pin rows move the sequence by 2, checked after each, so one function
+# reading the pins twice cannot hide behind another that reads them not at all.
 statement ok
-EXPLAIN SELECT * FROM {fn}('ex', 'ex_tax', pins := 'ex_pins_volatile');
+EXPLAIN SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_volatile');
 
 query I
-WITH got AS MATERIALIZED (SELECT * FROM {fn}('ex', 'ex_tax', pins := 'ex_pins_volatile')),
-     want AS MATERIALIZED (SELECT * FROM {fn}('ex', 'ex_tax', pins := 'ex_pins_held'))
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_held'))
 SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
 ----
 0
 
-endloop
+query I
+SELECT currval('dec_pins_seq');
+----
+2
+
+statement ok
+EXPLAIN SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'ex_pins_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'ex_pins_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'ex_pins_held'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+query I
+SELECT currval('dec_pins_seq');
+----
+4
+
+statement ok
+EXPLAIN SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'ex_pins_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'ex_pins_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'ex_pins_held'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
 
 query I
 SELECT currval('dec_pins_seq');

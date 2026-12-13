@@ -37,7 +37,7 @@ SELECT kind, count(*) FROM tree_decorate_diagnostics('backbone', 'taxonomy') GRO
 | `pin_not_held` | pin its tip's lineage does not hold | `feature_id`, `rank` (the first rank the pin and the lineage differ at), `name` (the pin's name there), `node_index` (as the reason says, or NULL) | the reason, then the pin and the lineage emitted: `not injected: the path names p__Bacillota at node 12; pin: d__Bacteria; p__Pseudomonadota; emitted: d__Bacteria; p__Bacillota; c__Clostridia; …` |
 | `pin_held_as_form` | pin its tip's lineage holds, with a polyphyletic form of its name at one rank or more | `feature_id`, `rank` and `name` (the first form's rank, and the pin's name there), `node_index` (the node giving the form) | the forms, as the output names them (a number uniquing added included): `g__Bacillus_A; s__Bacillus_A cereus` |
 
-Every node is named by its `node_index`, in `node_index` and in `detail`. A pin held as written has no row. In `pin_not_held`'s `detail`, the pin is as cleaning left it, the lineage as `tree_decorate` emits it (numbers included, `none` for no name), and the reason is one of:
+Every node is named by its `node_index`, in `node_index` and in `detail`, and a tip in `detail` by its name. A pin held as written has no row. In `pin_not_held`'s `detail`, the pin is as cleaning left it, the lineage as `tree_decorate` emits it (numbers included, `none` for no name), and the reason is one of:
 
 - `not injected: the path names g__Bar at node 6`: the path disagrees with the pin at or above its anchor; `node_index` is that node.
 - `not injected: the parent holds tips of other names, first T5 at species; insert name-holders`: another tip below the parent names otherwise; `node_index` is the parent.
@@ -47,7 +47,7 @@ Every node is named by its `node_index`, in `node_index` and in `detail`. A pin 
 - `recovery renamed s__G1 bar to s__G1 bar_A at node 2`; `node_index` is that node.
 - `the output names s__G1 bar_A where the pin names s__G1 bar`: no stage records the change, as when promotion merges a pinned species with a form of its epithet; `node_index` is the node the lineage takes the name from.
 
-The first and third describe the labels when injection ran, after backfill and before promotion, which can move the name they give, so the output may not show it at that node.
+The reasons `the path names …` and `… below the parent would lose …` describe the labels when injection ran, after backfill and before promotion, which can move the name they give, so the output may not show it at that node.
 
 **Examples:**
 ```sql

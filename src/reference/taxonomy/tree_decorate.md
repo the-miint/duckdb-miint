@@ -23,7 +23,7 @@ SELECT node_index, label FROM tree_decorate('backbone', 'taxonomy') WHERE label 
 
 - `tree_table` (VARCHAR): Name of a table or view containing tree data in [`read_newick`](reading.md#newick) schema (requires `node_index`, `parent_index` and `name`; `branch_length`, `edge_id` optional), with `name` VARCHAR, BIGINT or UUID and an optional `label` (VARCHAR) column (see "Tree tables" under [Newick](reading.md#newick)). A tip's name is its id, matched against the taxonomy's `feature_id`. Internal nodes' names and labels are discarded, and reported.
 - `taxonomy_table` (VARCHAR): Name of a table or view with `feature_id` and the [shared lineage schema](#look-up-lineages-online-read_ncbi_lineage)'s eight rank columns (`domain`, `phylum`, `class`, `"order"`, `family`, `genus`, `species`, `strain`), in any order and any case; other columns are ignored. The rank columns are VARCHAR, bare names (`Bacillus`, not `g__Bacillus`), NULL where the lineage stops. [`parse_lineage`](#parse-lineage-strings-parse_lineage) turns lineage strings into these columns, as the example does. A VARCHAR tree takes a `feature_id` of VARCHAR, BIGINT or UUID, matched by its text; a BIGINT or UUID tree takes only its own type. A CTE cannot be named: use a view or a TEMP table (see [passing relations by name](table_of_contents.md#passing-relations-by-name)).
-- `pins` (VARCHAR, default NULL): Name of a table or view of known lineages for listed tips, in the taxonomy's schema and under its rules on `feature_id`: each row pins the tip whose name is its `feature_id` to its lineage, which the decorated tree must give that tip; see [Pins](#pins). It cannot be the tree, nor a CTE. NULL gives no pins.
+- `pins` (VARCHAR, default NULL): Name of a table or view of known lineages for listed tips, in the taxonomy's schema and under its rules on `feature_id`: each row pins the tip whose name is its `feature_id` to its lineage, which the decorated tree must give that tip; see [Pins](#pins). It cannot be the tree or the taxonomy, nor a CTE. NULL gives no pins.
 - `min_count` (INTEGER, default `2`, at least `1`): The fewest of a name's tips a node must hold to be named with it, as tax2tree's `--min-count`. The strain rank always uses 1, so a strain can be named on its tip's [name-holder](phylogeny.md#name-holders).
 - `bad_name_tokens` (VARCHAR[], default NULL): A name containing one of these, ignoring ASCII case, is no name: it and every rank below it are dropped from its lineage. NULL gives the default list, tax2tree's eight (`environmental sample`, `uncultured`, `UNNAMEABLE`, `unclassified`, `unidentified`, `cluster`, `isolate`, `environmental samples`), then `incertae sedis` and `incertae_sedis`. A list replaces the defaults, and `[]` turns the rule off. The list is yours to choose: `cluster` and `isolate` also match real names, such as RDP's `Clostridium cluster XIVa`, and drop every rank below them.
 - `recover_polyphyletic` (BOOLEAN, default `false`): Let a name take a polyphyletic form of itself (its `_A`, `_B` forms) that a nearby label holds, before correction; see "Recovery". tax2tree's `--recover-polyphyletic`, off there too. It measures paths by `branch_length` only when a name has two or more forms to choose between.
@@ -60,7 +60,7 @@ A pin holds a listed tip to a known lineage, such as a type strain's: the decora
 
 **The form rule.** A name holds a pinned one when it is the pinned name, or that name with a polyphyletic suffix of capital letters: `g__Bacillus_A` holds a pin of `g__Bacillus`. It runs one way: neither `g__Bacillus` nor `g__Bacillus_B` holds a pin of `g__Bacillus_A`. A species compares its genus part so and the rest of its name exactly: `s__Bacillus_A cereus` holds `s__Bacillus cereus`, and `s__Bacillus cereus_A` does not. A number uniquing added is taken off first, so `p__Bacillota_2` holds `p__Bacillota`.
 
-**Compatibility.** The taxonomy and the pins form one hierarchy, which correction judges labels against. A name the taxonomy has sits under the same parent in the pins, and a pinned tip's taxonomy row holds, by the form rule, the pin's name at each rank both name; otherwise it is an error before decorating, which lists the first 10 conflicts. These queries list every one, reading names as given rather than cleaned, so a lineage a bad-name token cuts short can add rows. The first gives each row of a name under two parents; the second, each rank at which a pinned tip's row does not hold its pin (the error names only the first).
+**Compatibility.** The taxonomy and the pins form one hierarchy, which correction judges labels against. A name the taxonomy has sits under the same parent in the pins, and a pinned tip's taxonomy row holds, by the form rule, the pin's name at each rank both name; otherwise it is an error before decorating, which lists the first 10 conflicts. These queries list every one, reading names as given rather than cleaned, so a lineage a bad-name token cuts short can add rows. The first gives each row of a name under two parents; the second, each rank at which a pinned tip's row does not hold its pin (the error names only the first), matching ids by their text, as decoration does.
 
 ```sql
 CREATE VIEW taxonomy_and_pins AS
@@ -72,9 +72,9 @@ SELECT * FROM taxonomy_violations('taxonomy_and_pins');
 CREATE MACRO holds_pin(name, pinned) AS name = pinned OR regexp_replace(name, '_[A-Z]+$', '') = pinned;
 WITH t AS (UNPIVOT taxonomy ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE name),
      p AS (UNPIVOT pins ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE pinned)
-SELECT feature_id, rank, pinned, name
-FROM p JOIN t USING (feature_id, rank)
-WHERE NOT CASE WHEN rank = 'species'
+SELECT p.feature_id, p.rank, pinned, name
+FROM p JOIN t ON p.feature_id::VARCHAR = t.feature_id::VARCHAR AND p.rank = t.rank
+WHERE NOT CASE WHEN p.rank = 'species'
                THEN holds_pin(split_part(name, ' ', 1), split_part(pinned, ' ', 1))
                     AND regexp_extract(name, ' .*') = regexp_extract(pinned, ' .*')
                ELSE holds_pin(name, pinned) END;
@@ -151,7 +151,7 @@ COPY (SELECT * FROM tree_decorate('backbone', 'taxonomy')) TO 'decorated.nwk' (F
 <!-- manual:notes -->
 #### Decoration errors
 
-- `tree_table` or `taxonomy_table` is NULL; any of the three relations does not exist or names a common table expression; `taxonomy_table` or `pins` is the tree.
+- `tree_table` or `taxonomy_table` is NULL; any of the three relations does not exist or names a common table expression; `taxonomy_table` or `pins` is the tree, or `pins` is the taxonomy.
 - `tree_table` is missing the required `node_index`, `parent_index` or `name` column; its `name` is not VARCHAR, BIGINT or UUID, or its `label` is not VARCHAR.
 - `taxonomy_table` or `pins` is missing `feature_id` or a rank column; `feature_id` is not VARCHAR, BIGINT or UUID, or a rank column is not VARCHAR; a BIGINT or UUID tree's `feature_id` is of another type.
 - A column of any of them has changed type since the query was planned (a view under a prepared statement), when it is read.
