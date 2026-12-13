@@ -1189,8 +1189,8 @@ For `read_jplace_newick`, the output schema is consistent with `read_newick`:
 
 `read_jplace_newick` specific items:
 
-- Reads the `"tree"` field from each jplace JSON file and parses it as Newick. The tree string's JSON escapes are decoded, `\uXXXX` included, so a name a writer escaped (Python's `json.dump` escapes every non-ASCII character) reads as written; an invalid escape, an unpaired surrogate or an unterminated string is an error
-- The field is found by searching the file's text for the first `"tree"` key, not by parsing the JSON document: a `"tree"` key earlier in the file, such as one inside `metadata`, is taken in its place, and a placement named `tree` written before the key makes the read fail. The whole file is held in memory while the tree is read
+- Reads the `"tree"` field from each jplace JSON file and parses it as Newick. The tree string's JSON escapes are decoded, `\uXXXX` included, so a name a writer escaped (Python's `json.dump` escapes every non-ASCII character) reads as written; an invalid escape, an unpaired surrogate, a `\u0000` escape, an unescaped control character or an unterminated string is an error
+- The field is found by searching the file's text for the first `"tree"` key, not by parsing the JSON document: a `"tree"` key earlier in the file, such as one inside `metadata`, is taken in its place when its value is a string and makes the read fail when it is not, and a placement named `tree` written before the key makes the read fail. The whole file is held in memory while the tree is read
 - Schema is UNION ALL-compatible with `read_newick`
 
 General items:

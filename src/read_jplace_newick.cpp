@@ -13,7 +13,8 @@ namespace duckdb {
 
 // Extract the "tree" string value from jplace JSON content.
 // The jplace format (Matsen et al., 2012) has a top-level "tree" key whose value
-// is always a Newick string. We find this key and extract the JSON string value.
+// is always a Newick string. The key is found by a text search for the first "tree",
+// not by parsing the JSON document; its string value is then decoded as JSON.
 std::string ReadJplaceNewickTableFunction::ExtractTreeFromJplaceContent(const std::string &content,
                                                                         const std::string &path) {
 	auto pos = content.find("\"tree\"");
@@ -69,6 +70,10 @@ std::string ReadJplaceNewickTableFunction::ExtractTreeFromJplaceContent(const st
 		if (c == '"') {
 			break;
 		}
+		if (static_cast<unsigned char>(c) < 0x20) {
+			// RFC 8259 section 7: a control character must be escaped inside a JSON string.
+			refuse("has an unescaped control character");
+		}
 		if (c != '\\') {
 			result += c;
 			pos++;
@@ -119,11 +124,12 @@ std::string ReadJplaceNewickTableFunction::ExtractTreeFromJplaceContent(const st
 				}
 				code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00);
 			}
+			// Surrogates are refused or combined above, so code_point is a scalar value up to U+10FFFF.
 			char utf8[4];
 			int length = 0;
-			if (!Utf8Proc::CodepointToUtf8(static_cast<int>(code_point), length, utf8)) {
-				refuse("has an invalid escape (no such code point)");
-			}
+			const bool encoded = Utf8Proc::CodepointToUtf8(static_cast<int>(code_point), length, utf8);
+			D_ASSERT(encoded);
+			(void)encoded;
 			result.append(utf8, static_cast<size_t>(length));
 			break;
 		}
