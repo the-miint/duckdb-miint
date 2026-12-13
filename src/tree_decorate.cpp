@@ -167,13 +167,9 @@ unique_ptr<FunctionData> DecorateBind(ClientContext &context, TableFunctionBindI
 	if (pins != input.named_parameters.end() && !pins->second.IsNull()) {
 		const auto &name = data->pins.emplace(StringValue::Get(pins->second));
 		RejectCTERelationName(input, name);
-		RejectTreeAs(kFn, data->tree, name, "pass the pins as a relation of their own");
-		// Nor the taxonomy, which ReadStore would read twice, and a volatile view could give the
-		// two reads different rows (identifiers are case-insensitive).
-		if (StringUtil::CIEquals(name, data->taxonomy)) {
-			throw BinderException("%s: pins '%s' is the taxonomy table; pass the pins as a relation of their own", kFn,
-			                      name);
-		}
+		const char *own = "pass the pins as a relation of their own";
+		RejectTreeAs(kFn, data->tree, name, own);
+		RejectRelationAs(kFn, "taxonomy", data->taxonomy, name, own);
 		data->pins_columns = BindTaxonomyColumns(
 		    kFn, name, GetTableOrViewColumns(context, name, std::string(kFn) + ": pins table"), "pins");
 		require_tree_type("the pins'", data->pins_columns.id_type);

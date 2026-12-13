@@ -41,10 +41,15 @@ LogicalType TipNameType(const char *fn, const std::string &tree_table, const Tab
 	return type;
 }
 
-void RejectTreeAs(const char *fn, const std::string &tree_table, const std::string &relation, const char *remedy) {
-	if (StringUtil::CIEquals(relation, tree_table)) {
-		throw BinderException("%s: '%s' is the tree table; %s", fn, relation, remedy);
+void RejectRelationAs(const char *fn, const char *role, const std::string &role_relation, const std::string &relation,
+                      const char *remedy) {
+	if (StringUtil::CIEquals(relation, role_relation)) {
+		throw BinderException("%s: '%s' is the %s table; %s", fn, relation, role, remedy);
 	}
+}
+
+void RejectTreeAs(const char *fn, const std::string &tree_table, const std::string &relation, const char *remedy) {
+	RejectRelationAs(fn, "tree", tree_table, relation, remedy);
 }
 
 void ReadRelation(ClientContext &context, const char *fn, const std::string &relation,

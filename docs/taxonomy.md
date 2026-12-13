@@ -712,7 +712,7 @@ A pin holds a listed tip to a known lineage, such as a type strain's: the decora
 
 **The form rule.** A name holds a pinned one when it is the pinned name, or that name with a polyphyletic suffix of capital letters: `g__Bacillus_A` holds a pin of `g__Bacillus`. It runs one way: neither `g__Bacillus` nor `g__Bacillus_B` holds a pin of `g__Bacillus_A`. A species compares its genus part so and the rest of its name exactly: `s__Bacillus_A cereus` holds `s__Bacillus cereus`, and `s__Bacillus cereus_A` does not. A number uniquing added is taken off first, so `p__Bacillota_2` holds `p__Bacillota`.
 
-**Compatibility.** The taxonomy and the pins form one hierarchy, which correction judges labels against. A name the taxonomy has sits under the same parent in the pins, and a pinned tip's taxonomy row holds, by the form rule, the pin's name at each rank both name; otherwise it is an error before decorating, which lists the first 10 conflicts. These queries list every one, reading names as given rather than cleaned, so a lineage a bad-name token cuts short can add rows. The first gives each row of a name under two parents; the second, each rank at which a pinned tip's row does not hold its pin (the error names only the first), matching ids by their text, as decoration does.
+**Compatibility.** The taxonomy and the pins form one hierarchy, which correction judges labels against. A name the taxonomy has sits under the same parent in the pins, and a pinned id's taxonomy row holds, by the form rule, the pin's name at each rank both name, whether or not the id is a tip of this tree; otherwise it is an error before decorating, which lists the first 10 conflicts. These queries list every one, reading names as given rather than cleaned, so a lineage a bad-name token cuts short can add rows. The first gives each row of a name under two parents; the second, each rank at which a pinned id's row does not hold its pin (the error names only the first), matching ids by their text, as decoration does.
 
 ```sql
 CREATE VIEW taxonomy_and_pins AS
@@ -770,7 +770,7 @@ A tip with no name on its path gets its whole pin. The parent's other tips take 
 - Uniquing numbers 1, 2, ... in preorder and skips a number that would make a name already used; tax2tree appends each node's id, which depends on how the tree is numbered.
 - Each tip's lineage has NULL where no label names a rank; tax2tree writes `x__`. See [`tree_lineages`](#lineages-from-a-labeled-tree).
 - A pin binds every rank from the domain to its deepest, so one that disagrees with the path at or above its anchor is not injected, and is not held; tax2tree injects the ranks below the anchor without comparing those above.
-- Pins must be compatible with the taxonomy, and each pinned tip's taxonomy row with its pin; tax2tree accepts any secondary taxonomy.
+- Pins must be compatible with the taxonomy, and each pinned id's taxonomy row with its pin; tax2tree accepts any secondary taxonomy.
 - Correction judges a label whose deepest name only a pin gives against the hierarchy the taxonomy and the pins form; tax2tree's correction skips such a label.
 - Injection fills the ranks below the anchor down to the pin's deepest, whatever the anchor's rank, so a strain pin under a species adds the strain; tax2tree starts at the species, and skips a tip whose path already ends in a species.
 - A tip with no name on its path gets its whole pin; tax2tree skips it.

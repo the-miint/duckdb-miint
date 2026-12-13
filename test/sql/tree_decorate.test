@@ -2225,7 +2225,7 @@ SELECT * FROM tree_decorate('forms', 'forms_tax', pins := 'forms_pins''s');
 <REGEX>:.*tree_decorate: 1 of 2 pins not held \(tree_decorate_diagnostics\('forms', 'forms_tax', pins := 'forms_pins''s'\) lists each, kind 'pin_not_held'\).*
 
 # The tree's and the taxonomy's names are quoted too, and recover_polyphyletic, the one parameter
-# the case above leaves at its default, is given when it is not.
+# the section's first case leaves at its default, is given when it is not.
 statement ok
 CREATE TABLE "forms's" AS SELECT * FROM forms;
 
@@ -2367,17 +2367,17 @@ SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex');
 statement error
 SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'EX_TAX');
 ----
-<REGEX>:.*tree_decorate: pins 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
+<REGEX>:.*tree_decorate: 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
 
 statement error
 SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'EX_TAX');
 ----
-<REGEX>:.*tree_decorate_diagnostics: pins 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
+<REGEX>:.*tree_decorate_diagnostics: 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
 
 statement error
 SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'EX_TAX');
 ----
-<REGEX>:.*tree_decorate_scores: pins 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
+<REGEX>:.*tree_decorate_scores: 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
 
 # The schema.
 statement ok
@@ -2595,6 +2595,94 @@ WHERE NOT CASE WHEN p.rank = 'species'
 ----
 1001	genus	Bacillus_A	Bacillus
 1003	genus	Bacillus	Priestia
+
+# The first lists, with the relation, ids of any type, here BIGINT taxonomy ids.
+statement ok
+CREATE OR REPLACE VIEW pins AS FROM pins_rule1;
+
+query TTTTTT rowsort
+SELECT * FROM taxonomy_violations('taxonomy_and_pins');
+----
+multiple_parents	pins X9	order	Bacillales	Clostridia	NULL
+multiple_parents	taxonomy 1001	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy 1002	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy 1003	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy 1004	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy 1099	order	Bacillales	Bacilli	NULL
+
+# The second lists every one, where the error lists 10 of 12.
+statement ok
+CREATE OR REPLACE VIEW taxonomy AS FROM tax12;
+
+statement ok
+CREATE OR REPLACE VIEW pins AS FROM pins12;
+
+query TTTT rowsort
+WITH t AS (UNPIVOT taxonomy ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE name),
+     p AS (UNPIVOT pins ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE pinned)
+SELECT p.feature_id, p.rank, pinned, name
+FROM p JOIN t ON p.feature_id::VARCHAR = t.feature_id::VARCHAR AND p.rank = t.rank
+WHERE NOT CASE WHEN p.rank = 'species'
+               THEN holds_pin(split_part(name, ' ', 1), split_part(pinned, ' ', 1))
+                    AND regexp_extract(name, ' .*') = regexp_extract(pinned, ' .*')
+               ELSE holds_pin(name, pinned) END;
+----
+x1	genus	H1	G1
+x10	genus	H10	G10
+x11	genus	H11	G11
+x12	genus	H12	G12
+x2	genus	H2	G2
+x3	genus	H3	G3
+x4	genus	H4	G4
+x5	genus	H5	G5
+x6	genus	H6	G6
+x7	genus	H7	G7
+x8	genus	H8	G8
+x9	genus	H9	G9
+
+# And each rank a pinned id's row does not hold, where the error names the first: T3's pin names
+# another family and genus, both only the pins give.
+statement ok
+CREATE TABLE pins_two_ranks AS SELECT * FROM (VALUES
+    ('T3', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Fooaceae', 'Fooella', NULL::VARCHAR, NULL::VARCHAR)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'pins_two_ranks');
+----
+<REGEX>:.*tree_decorate: taxonomy 'ex_tax' and pins 'pins_two_ranks': 1 problem:\s+feature_id 'T3' is pinned to 'Fooaceae' \(family\), but its taxonomy row names 'Bacillaceae'.*
+
+statement ok
+CREATE OR REPLACE VIEW taxonomy AS FROM ex_tax;
+
+statement ok
+CREATE OR REPLACE VIEW pins AS FROM pins_two_ranks;
+
+query TTTT rowsort
+WITH t AS (UNPIVOT taxonomy ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE name),
+     p AS (UNPIVOT pins ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE pinned)
+SELECT p.feature_id, p.rank, pinned, name
+FROM p JOIN t ON p.feature_id::VARCHAR = t.feature_id::VARCHAR AND p.rank = t.rank
+WHERE NOT CASE WHEN p.rank = 'species'
+               THEN holds_pin(split_part(name, ' ', 1), split_part(pinned, ' ', 1))
+                    AND regexp_extract(name, ' .*') = regexp_extract(pinned, ' .*')
+               ELSE holds_pin(name, pinned) END;
+----
+T3	family	Fooaceae	Bacillaceae
+T3	genus	Fooella	Priestia
+
+# Nothing after this reads the names the docs gave.
+statement ok
+DROP VIEW taxonomy_and_pins;
+
+statement ok
+DROP VIEW pins;
+
+statement ok
+DROP VIEW taxonomy;
+
+statement ok
+DROP MACRO holds_pin;
 
 # -----------------------------------------------------------------------------
 # The pins are read exactly once, at execution, by each of the three functions; planning reads
