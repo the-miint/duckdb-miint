@@ -27,7 +27,7 @@ SELECT * FROM read_jplace_newick('__TEST_DIR__/unclosed.jplace');
 # =============================================================================
 
 # Python's json.dump writes every non-ASCII character as \uXXXX (a surrogate pair above
-# U+FFFF), and a writer may escape '/'. Decoding only \\ and \" turned É into "u00c9".
+# U+FFFF), and a writer may escape '/'; each decodes to the character it names.
 # The fixture writes É with uppercase hex digits and the pair with lowercase ones.
 query T
 SELECT name FROM read_jplace_newick('data/jplace/escaped_names.jplace') WHERE is_tip ORDER BY name;
@@ -77,19 +77,23 @@ SELECT hex(name) FROM read_jplace_newick('data/jplace/control_escapes.jplace') W
 6109620A6308640C650D66
 67
 
-# JSON requires a control character inside a string to be escaped. A raw one is refused
-# here rather than passed on: a raw NUL went into the name, a raw tab failed later with a
-# Newick error that pointed away from the cause.
+# JSON requires a control character inside a string to be escaped. A raw one is refused,
+# so it never reaches a node name or the Newick parser.
 statement error
 SELECT * FROM read_jplace_newick('data/jplace/raw_control.jplace');
 ----
 <REGEX>:IO Error: Jplace file '.*raw_control\.jplace': 'tree' field has an unescaped control character.*
 
-# \u needs four hex digits.
+# \u needs four hex digits: a non-hex digit, or a file that ends before the fourth, is refused.
 statement error
-SELECT * FROM read_jplace_newick('data/jplace/short_hex.jplace');
+SELECT * FROM read_jplace_newick('data/jplace/nonhex_escape.jplace');
 ----
-<REGEX>:IO Error: Jplace file '.*short_hex\.jplace': 'tree' field has an invalid escape \(\\u needs four hex digits\).*
+<REGEX>:IO Error: Jplace file '.*nonhex_escape\.jplace': 'tree' field has an invalid escape \(\\u needs four hex digits\).*
+
+statement error
+SELECT * FROM read_jplace_newick('data/jplace/truncated_hex.jplace');
+----
+<REGEX>:IO Error: Jplace file '.*truncated_hex\.jplace': 'tree' field has an invalid escape \(\\u needs four hex digits\).*
 
 # A surrogate is only valid as a high one followed by a low one: a low one alone, a high one
 # followed by another escape, and a high one at the end of the string are each refused.
