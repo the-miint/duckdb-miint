@@ -7,6 +7,7 @@ Odds and ends that support the main workflows: transforming sequence strings, a 
 - [Reverse complement](#reverse-complement) - `sequence_dna_reverse_complement` / `sequence_rna_reverse_complement`
 - [IUPAC sequence to regex](#iupac-sequence-to-regex) - `sequence_dna_as_regexp` / `sequence_rna_as_regexp`
 - [Splitting long sequences](#splitting-long-sequences) - `sequence_split`
+- [Base composition](#base-composition) - `sequence_dna_composition` / `sequence_dna_gc` / `sequence_dna_kmer_counts` and their `sequence_rna_` pairs
 - [Low-complexity masking](#low-complexity-masking) - `mask_dust`
 - [Merging paired-end reads](#merging-paired-end-reads) - `merge_pairs_vsearch`
 - [Extracting linked amplicons](#extracting-linked-amplicons) - `extract_linked_amplicon`
@@ -184,6 +185,118 @@ FROM (SELECT UNNEST(sequence_split('ACGTACGTAC', 4)) AS c);
 ```
 
 **Note:** `chunk_data` is `VARCHAR`. Chunking is by byte width, which is byte-exact for ASCII sequence data; splitting arbitrary multi-byte UTF-8 text at a byte boundary can produce invalid-UTF-8 chunks.
+
+## Base composition
+
+Count a sequence's bases and k-mers, or take its GC content. Each function has a DNA and an RNA form, which accept what [`sequence_dna_reverse_complement`](#reverse-complement) and `sequence_rna_reverse_complement` accept: A, C, G, T (U for RNA), the IUPAC ambiguity codes and the gaps `-` and `.`, in either case. Any other character, including `U` in DNA and `T` in RNA, is an error naming it and its position.
+
+<!-- BEGIN REFERENCE: sequence_dna_composition -->
+### DNA base counts
+
+Count each symbol of a DNA sequence: A, C, G, T, each IUPAC ambiguity code, and gaps.
+
+```sql
+SELECT sequence_dna_composition('ACGTNN-');
+-- {'A': 1, 'C': 1, 'G': 1, 'T': 1, 'R': 0, 'Y': 0, 'S': 0, 'W': 0, 'K': 0, 'M': 0, 'B': 0, 'D': 0, 'H': 0, 'V': 0, 'N': 2, 'gap': 1}
+```
+
+**Parameters:**
+
+- `sequence` (VARCHAR): A DNA sequence.
+
+**Returns:** `STRUCT(A, C, G, T, R, Y, S, W, K, M, B, D, H, V, N, gap)`, each BIGINT. Lower case counts with upper case, and `gap` counts both `-` and `.`. An empty sequence counts zero of each; a NULL one returns NULL.
+
+The counts of several sequences add up to the counts of the sequences joined, so a genome's composition is the sum of its contigs'. Its GC, as [`sequence_dna_gc`](#dna-gc-content) takes it by default:
+
+```sql
+SELECT sum(c.G + c.C + c.S) / sum(c.A + c.C + c.G + c.T + c.S + c.W) AS gc
+FROM (SELECT sequence_dna_composition(sequence1) AS c FROM read_fastx('genome.fa'));
+```
+
+Where a genome has none of A, C, G, T, S or W, this division is 0 / 0, which DuckDB gives as NaN; `sequence_dna_gc` gives 0 for such a sequence, and `nullif(sum(...), 0)` in the divisor gives NULL.
+<!-- END REFERENCE: sequence_dna_composition -->
+
+<!-- BEGIN REFERENCE: sequence_rna_composition -->
+### RNA base counts
+
+Count each symbol of an RNA sequence: A, C, G, U, each IUPAC ambiguity code, and gaps.
+
+```sql
+SELECT (sequence_rna_composition('ACGUUN')).U;
+-- 2
+```
+
+As [`sequence_dna_composition`](#dna-base-counts), with `U` in place of `T`: `STRUCT(A, C, G, U, R, Y, S, W, K, M, B, D, H, V, N, gap)`.
+<!-- END REFERENCE: sequence_rna_composition -->
+
+<!-- BEGIN REFERENCE: sequence_dna_gc -->
+### DNA GC content
+
+The fraction of a DNA sequence that is G or C, with ambiguity codes treated as Biopython's gc_fraction treats them.
+
+```sql
+SELECT sequence_dna_gc('ACTGN'), sequence_dna_gc('ACTGN', 'ignore');
+-- 0.5    0.4
+```
+
+**Parameters:**
+
+- `sequence` (VARCHAR): A DNA sequence.
+- `ambiguous` (VARCHAR, optional, default `'remove'`): how ambiguity codes count, as the `ambiguous` argument of Biopython's [`gc_fraction`](https://biopython.org/docs/latest/api/Bio.SeqUtils.html#Bio.SeqUtils.gc_fraction) takes it:
+    - `'remove'`: G, C and S (G or C) are GC, over A, C, G, T, S and W (A or T). Every other code, and gaps, count in neither.
+    - `'ignore'`: G, C and S are GC, over the whole sequence, other codes and gaps included.
+    - `'weighted'`: as `'ignore'`, and each other code adds the share of its bases that are G or C: 0.5 for R, Y, K, M and N, 2/3 for B and V, 1/3 for D and H.
+
+**Returns:** `DOUBLE`, counting either case. 0 when there is nothing to count (no A, C, G, T, S or W under `'remove'`, an empty sequence under the others), as Biopython returns. NULL for a NULL sequence or mode. Any other mode is an error.
+
+The default is [`sequence_dna_composition`](#dna-base-counts)'s `(G + C + S) / (A + C + G + T + S + W)`. For the GC of several sequences together, sum the counts rather than averaging this fraction, which would weight a short sequence as much as a long one.
+<!-- END REFERENCE: sequence_dna_gc -->
+
+<!-- BEGIN REFERENCE: sequence_rna_gc -->
+### RNA GC content
+
+The fraction of an RNA sequence that is G or C, with ambiguity codes treated as Biopython's gc_fraction treats them.
+
+```sql
+SELECT sequence_rna_gc('GCAU');
+-- 0.5
+```
+
+As [`sequence_dna_gc`](#dna-gc-content), with `U` in place of `T`, and the same `ambiguous` modes.
+<!-- END REFERENCE: sequence_rna_gc -->
+
+<!-- BEGIN REFERENCE: sequence_dna_kmer_counts -->
+### DNA k-mer counts
+
+Count the di-, tri- or tetranucleotides of a DNA sequence, over overlapping windows on the strand given.
+
+```sql
+SELECT sequence_dna_kmer_counts('ACGTT', 2);
+-- {AC=1, CG=1, GT=1, TT=1}
+```
+
+**Parameters:**
+
+- `sequence` (VARCHAR): A DNA sequence.
+- `k` (INTEGER): The k-mer length: 2, 3 or 4.
+
+**Returns:** `MAP(VARCHAR, BIGINT)`: each k-mer that occurs, in upper case and in lexicographic order, with its count. A sequence of length L with only A, C, G and T has L - k + 1 windows. A window holding an ambiguity code or a gap names no single k-mer and is skipped. A sequence shorter than k gives an empty map, and a NULL sequence or `k` gives NULL.
+
+A k-mer and its reverse complement are counted apart. Counts rather than frequencies add up across sequences; a frequency is a count over `list_sum(map_values(...))`.
+<!-- END REFERENCE: sequence_dna_kmer_counts -->
+
+<!-- BEGIN REFERENCE: sequence_rna_kmer_counts -->
+### RNA k-mer counts
+
+Count the di-, tri- or tetranucleotides of an RNA sequence, over overlapping windows on the strand given.
+
+```sql
+SELECT sequence_rna_kmer_counts('ACGU', 2);
+-- {AC=1, CG=1, GU=1}
+```
+
+As [`sequence_dna_kmer_counts`](#dna-k-mer-counts), with `U` in place of `T`.
+<!-- END REFERENCE: sequence_rna_kmer_counts -->
 
 <!-- BEGIN REFERENCE: mask_dust -->
 ## Low-complexity masking
