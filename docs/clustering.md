@@ -69,7 +69,7 @@ GROUP BY centroid_id ORDER BY size DESC;
 - One output row per input sequence
 - Single-threaded (inherently sequential — each centroid must be indexed before the next sequence is processed)
 - RNA sequences (U) are automatically converted to DNA (T)
-- All results are materialized before returning (vsearch session mutex held for the duration)
+- All results are materialized before returning
 
 **Error conditions:**
 
@@ -78,7 +78,6 @@ GROUP BY centroid_id ORDER BY size DESC;
 - Error if `strand` is not `'plus'` or `'both'`
 - Error if table does not exist or lacks required columns
 - Error if table is empty or contains NULL read_ids, NULL sequences, or empty sequences
-- Error if any read_id exceeds 1023 characters
 
 ## See also
 

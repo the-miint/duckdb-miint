@@ -85,8 +85,6 @@ std::vector<SearchResult> VsearchSearchWrapper::SearchHandle::search(const std::
 		throw std::runtime_error("SearchHandle::search called on uninitialized handle");
 	}
 
-	validate_label_length(query_label, "search");
-
 	if (query_sequence.empty()) {
 		return {};
 	}
@@ -172,7 +170,6 @@ void VsearchSearchWrapper::set_database(const std::vector<std::string> &labels,
 	RunInVsearchSession(p, [&] {
 		state->db.init();
 		for (size_t i = 0; i < labels.size(); i++) {
-			validate_label_length(labels[i], "set_database");
 			auto seq = normalize_rna(sequences[i]);
 			state->db.add(false,
 			              SeqRecord {View<char>(labels[i].data(), labels[i].size()), View<char>(seq.data(), seq.size()),

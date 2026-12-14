@@ -95,7 +95,6 @@ void VsearchClusterWrapper::set_sequences(const std::vector<std::string> &labels
 		state->db.init();
 		state->labels.reserve(labels.size());
 		for (size_t i = 0; i < labels.size(); i++) {
-			validate_label_length(labels[i], "set_sequences");
 			auto seq = normalize_rna(sequences[i]);
 			state->db.add(false,
 			              SeqRecord {View<char>(labels[i].data(), labels[i].size()), View<char>(seq.data(), seq.size()),
@@ -144,7 +143,8 @@ std::vector<ClusterResult> VsearchClusterWrapper::cluster_all() {
 		cr.read_id = state_->labels[i];
 		cr.is_centroid = raw.is_centroid;
 		cr.cluster_id = raw.cluster_id;
-		cr.centroid_id = raw.centroid_label.data();
+		// By index: centroid_label is cut at 1023 characters.
+		cr.centroid_id = state_->labels[raw.centroid_seqno];
 		cr.identity = raw.identity;
 		cr.cigar = raw.cigar.data();
 		cr.cigar_truncated = raw.cigar_truncated;

@@ -21,9 +21,6 @@
 
 namespace duckdb {
 
-// Maximum merged length supported by vsearch's fixed-size buffer
-static constexpr int VSEARCH_MAX_MERGED_LEN = 9999;
-
 // Highest quality a merge accepts: what a FASTQ quality symbol can carry at
 // offset 33. In the overlap, merged qualities are capped at 41, as vsearch's
 // --fastq_mergepairs caps them.
@@ -253,15 +250,6 @@ static void MergePairsExecute(DataChunk &args, ExpressionState &state, Vector &r
 
 		fwd_seq_buf.assign(fwd_seq_ptr[fi].GetData(), fwd_seq_ptr[fi].GetSize());
 		rev_seq_buf.assign(rev_seq_ptr[rsi].GetData(), rev_seq_ptr[rsi].GetSize());
-
-		// Guard against buffer overflow in vsearch's fixed-size merge_result_s
-		if (static_cast<int>(fwd_seq_buf.size() + rev_seq_buf.size()) > VSEARCH_MAX_MERGED_LEN) {
-			throw InvalidInputException(
-			    "merge_pairs_vsearch: combined input length (%llu + %llu = %llu) exceeds maximum merged length (%d). "
-			    "This function is designed for short-read paired-end data.",
-			    fwd_seq_buf.size(), rev_seq_buf.size(), fwd_seq_buf.size() + rev_seq_buf.size(),
-			    VSEARCH_MAX_MERGED_LEN);
-		}
 
 		// Convert LIST(UTINYINT) Phred scores to ASCII quality strings
 		const uint8_t *fwd_qual_ptr;
