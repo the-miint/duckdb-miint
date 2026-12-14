@@ -14,7 +14,7 @@ the format can be tested against fixtures without a database.
 
 | File | What it does |
 |---|---|
-| `sra_source` | `SraByteSource`: positional reads from a file, memory, or (in `read_sra.cpp`) a DuckDB `FileHandle`. `SraFetchPool` fetches remote files in fixed blocks with a pool of threads, read-ahead and one cache (blocks already read are dropped first, then the least recently used), shared by every file of a scan; each file is read through an `SraPrefetchingSource` view. |
+| `sra_source` | `SraByteSource`: positional reads from a file, memory, or (in `read_sra.cpp`) a DuckDB `FileHandle`. `SraFetchPool` fetches remote files in fixed blocks with a pool of threads, read-ahead and one cache (blocks already read are dropped first, then the least recently used; read-ahead may fill at most three quarters of it), shared by every file of a scan; each file is read through an `SraPrefetchingSource` view. |
 | `sra_archive` | The KAR container (header and table of contents), a KDB database or bare table inside it, the `md/cur` metadata tree, and static columns, whose single value is kept in metadata. |
 | `sra_column` | A physical column: its index (`idx`, the `idx0` journal, `idx1`/`idx2` block types), blob location, CRC32 blob checksums (always verified; MD5 blob checksums, which no public run in the survey used, are refused), and the VDB blob framing: headers and page maps that give each row's length. |
 | `sra_codecs` | Column encodings: `zip` (deflate) and `izip`/`irzip` (integer planes with delta and two-series modes). |
@@ -58,6 +58,17 @@ run-failure policy shared with `read_ena_sequences`, and filling the output vect
   what stops a `LIMIT`. A WASM build without threads reads ranges directly instead.
   `read_sra` on a URL goes through the same pool. `miint_sra_fetch_block_size` lowers the block
   size for tests (the committed fixtures each fit in one 2 MiB block).
+- **The cache must hold a scan's working set, whatever its threads.** A run's small columns
+  (`READ_LEN`, `READ_START`) pack the blobs of many units into each block and are read again for
+  every unit, while each large column keeps its read-ahead and every claim hints its units' blocks.
+  A cache sized from the reader count alone is smaller than that at one or two threads: blocks
+  already read are dropped and fetched again for every unit, at many times the run's bytes and with
+  no error. So the cache is never smaller than four readers' worth (`SraFetchPool::Options::ForScan`);
+  blocks fetched ahead and not yet read may fill at most three quarters of it; a block fetched ahead
+  that nothing has asked for while readers read a cache's worth of other blocks gives way to new
+  read-ahead, so regions a decoder skips cannot fill that share and stop read-ahead; and a scan whose
+  pool still re-fetches warns once in `miint_warnings()` (`MIN_REFETCHES_TO_WARN`). The tests hold
+  these rules to a model of a large run's access pattern (`ScanLargeRunShape`).
 - **Finding a run.** `read_ncbi_sra_sequences` builds the object's URL from the accession
   (`miint_sra_run_url`, default `https://sra-pub-run-odp.s3.amazonaws.com/sra/{acc}/{acc}`) rather
   than asking NCBI's SRA Data Locator (`locate.ncbi.nlm.nih.gov/sdl/2/retrieve`). For a public run
@@ -109,7 +120,11 @@ which holds no table, it was 1.3 GiB at 32 threads (where the cache reaches its 
 ## Tests
 
 - C++ (`[sra]`): each layer against the fixtures, with expected values read independently, and
-  every fixture's spots, routing and names against the `fasterq-dump` oracles.
+  every fixture's spots, routing and names against the `fasterq-dump` oracles. The fixtures fit in
+  one 2 MiB block, so the scan's cache size is held to a model of DRR658782's access pattern
+  (`ScanLargeRunShape` in `test_SraPrefetch.cpp`) at 1 to 8 threads, and the read-ahead reserve to
+  the same model through the cache sized before the floor; blocks fetched ahead and never read must
+  not stop read-ahead (regions read and skipped in turn, slow backend, a time bound).
 - `read_sra.test`: `read_fastx` over the oracles equals `read_sra`, in both modes.
 - `read_sra_fastq_render.test`: the rows rendered as FASTQ match the md5 of every oracle file.
 - `read_sra_real_data.test` (`SRA_REAL_DATA`): two whole real runs against `fasterq-dump`'s md5s.
