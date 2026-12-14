@@ -44,11 +44,6 @@ constexpr const char *SEQUENCE_DEFAULT_BATCH_BYTES = "8MB";
 // sit outside DuckDB's memory_limit. A record larger than DEFAULT_COPY_FLUSH_SIZE is still held whole. FASTA/FASTQ
 // defer the whole batch; the writers on RecordPrepareBatch keep the records that fit and defer the rest.
 constexpr idx_t SEQUENCE_DEFER_FORMAT_BYTES = 64ULL * 1024 * 1024;
-// FASTQ/FASTA gzip level when COMPRESSION_LEVEL is not given. COPY usually writes whole read sets,
-// such as every read that survives a host filter; there, level 1 compressed about three times as fast
-// as level 6 (wall time of a COPY from read_fastx; 10 M pairs of 150 bp reads, split R1/R2 output,
-// 8 threads, libdeflate) and wrote files about 9% larger.
-constexpr int SEQUENCE_DEFAULT_GZIP_LEVEL = 1;
 
 //===--------------------------------------------------------------------===//
 // File Handle Wrapper (handles both compressed and uncompressed)
@@ -112,7 +107,7 @@ int GzipCompressionLevel(const vector<Value> &values, FileCompressionType compre
 // captured at bind (VARCHAR / BIGINT / UUID). VARCHAR is zero-copy into the DuckDB
 // string heap; BIGINT/UUID are stringified into `buf` (a caller-owned buffer reused
 // across rows). The caller is responsible for NULL handling before calling. Shared
-// by the FASTA and FASTQ writers so id-type support lives in one place. Inline: this
+// by every writer that takes a read_id, so id-type support lives in one place. Inline: this
 // is on the per-record write path, so the VARCHAR fast path stays call-free.
 inline void ResolveSequenceRecordId(const UnifiedVectorFormat &read_id_data, idx_t row, const LogicalType &read_id_type,
                                     string &buf, const char *&out_ptr, idx_t &out_size) {

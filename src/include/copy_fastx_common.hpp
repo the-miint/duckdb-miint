@@ -12,6 +12,12 @@ namespace duckdb {
 // What the two writers share. Each format's own bind and records are in copy_fasta.cpp and copy_fastq.cpp; what they
 // share with the other writers (SequenceCopyPlan, QualColumn, CopyFileHandle) is in copy_format_common.hpp.
 
+// FASTQ/FASTA gzip level when COMPRESSION_LEVEL is not given. COPY usually writes whole read sets,
+// such as every read that survives a host filter; there, level 1 compressed about three times as fast
+// as level 6 (wall time of a COPY from read_fastx; 10 M pairs of 150 bp reads, split R1/R2 output,
+// 8 threads, libdeflate) and wrote files about 9% larger.
+constexpr int SEQUENCE_DEFAULT_GZIP_LEVEL = 1;
+
 string SubstituteOrientation(const string &path, const string &orientation);
 bool HasOrientationPlaceholder(const string &path);
 
@@ -369,14 +375,15 @@ void SequenceFlushBatch(ClientContext &context, SequenceCopyGlobalState &gstate,
 //===--------------------------------------------------------------------===//
 // Each format is two registrations, which differ between FASTA and FASTQ only in what these take.
 
-// FORMAT `extension` ("fasta"): the options, the extension and `plan`, which calls SequenceCopyPlan to rebind the
-// statement as the writer.
-CopyFunction SequenceCopyFormatFunction(const char *extension, copy_options_t options, copy_to_plan_t plan);
+// FORMAT `name` ("fasta"), which is also its file extension: the options and `plan`, which calls SequenceCopyPlan to
+// rebind the statement as the writer.
+CopyFunction SequenceCopyFormatFunction(const char *name, copy_options_t options, copy_to_plan_t plan);
 
-// FORMAT `writer_format` ("_miint_fasta"): the writer. FORMAT is the one SequencePrepareBatch takes, and
-// FORMAT::BindData what `bind` returns. Named directly, the writer writes without the default batch cap.
+// FORMAT `writer_format` ("_miint_fasta"): the writer of FORMAT `name`, with its extension. FORMAT is the one
+// SequencePrepareBatch takes, and FORMAT::BindData what `bind` returns. Named directly, the writer writes without the
+// default batch cap.
 template <class FORMAT>
-CopyFunction SequenceCopyWriterFunction(const char *extension, const char *writer_format, copy_options_t options,
+CopyFunction SequenceCopyWriterFunction(const char *name, const char *writer_format, copy_options_t options,
                                         copy_to_bind_t bind) {
 	// The writer's callbacks read the bind data as both FORMAT::BindData and SequenceCopyBindData.
 	static_assert(std::is_base_of<SequenceCopyBindData, typename FORMAT::BindData>::value,
@@ -398,7 +405,7 @@ CopyFunction SequenceCopyWriterFunction(const char *extension, const char *write
 		FORMAT format(bind_data.Cast<typename FORMAT::BindData>());
 		SequenceFlushBatch(context, gstate.Cast<SequenceCopyGlobalState>(), batch.Cast<SequenceBatchData>(), format);
 	};
-	func.extension = extension;
+	func.extension = name;
 	return func;
 }
 
