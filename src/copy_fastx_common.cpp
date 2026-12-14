@@ -45,13 +45,7 @@ void WriteSequenceStream(SequenceCopyGlobalState &gstate, SequenceStream stream,
 }
 
 string SubstituteOrientation(const string &path, const string &orientation) {
-	size_t pos = path.find("{ORIENTATION}");
-	if (pos == string::npos) {
-		return path;
-	}
-	string result = path;
-	result.replace(pos, 13, orientation);
-	return result;
+	return StringUtil::Replace(path, "{ORIENTATION}", orientation);
 }
 
 bool HasOrientationPlaceholder(const string &path) {

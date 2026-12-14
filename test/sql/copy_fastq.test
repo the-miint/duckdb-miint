@@ -227,6 +227,17 @@ COPY (
 ----
 must both be set
 
+# Test 24: {ORIENTATION} twice in the path. Every occurrence names the orientation: replacing only
+# the first wrote 'twice.R1.{ORIENTATION}.fq' and 'twice.R2.{ORIENTATION}.fq', file names that
+# still carry the placeholder, so a reader of the substituted names found nothing.
+statement ok
+COPY (SELECT read_id, comment, sequence1, sequence2, qual1, qual2 FROM test_paired ORDER BY sequence_index) TO '{TEST_DIR}/twice.{ORIENTATION}.{ORIENTATION}.fq' (FORMAT FASTQ);
+
+query IIIIII
+SELECT sequence_index, read_id, sequence1, sequence2, qual1, qual2 FROM read_fastx('{TEST_DIR}/twice.R1.R1.fq', sequence2='{TEST_DIR}/twice.R2.R2.fq') ORDER BY sequence_index;
+----
+1	pair_a1	AAAA	TTTT	[40, 40, 40, 40]	[39, 39, 39, 39]
+
 # --- Quality-column type validation (issue #191) ---
 #
 # WHY THIS MATTERS: the write path reads the qual list child buffer as raw uint8_t

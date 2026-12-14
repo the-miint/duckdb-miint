@@ -75,7 +75,7 @@ Local gzip output uses BGZF (block gzip via HTSlib), which standard gzip tools c
 
 You do not need to project away `sequence2`/`qual2` or pre-declare whether the data is paired. `read_fastx` always emits `sequence2`/`qual2` (NULL for single-end), and the writer decides per record from whether those values are NULL:
 
-- **`{ORIENTATION}` in the path** selects **split** output: R1 → the `R1` file, R2 → the `R2` file. If the data turns out to be entirely single-end, only the R1 file is written (no empty R2 file is created).
+- **`{ORIENTATION}` in the path** selects **split** output: R1 → the `R1` file, R2 → the `R2` file. Every `{ORIENTATION}` in the path is replaced, not only the first. If the data turns out to be entirely single-end, only the R1 file is written (no empty R2 file is created).
 - **No `{ORIENTATION}`** selects a **single file**. Single-end data is written as-is. Paired-end data is interleaved only if `INTERLEAVE=true`.
 - A record is **paired** when both `sequence2` and `qual2` are non-NULL, and **single-end** when both are NULL. A single COPY must be all one or all the other.
 
