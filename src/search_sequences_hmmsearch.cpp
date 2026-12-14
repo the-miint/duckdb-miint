@@ -2,25 +2,17 @@
 
 #include "HmmerModel.hpp"
 #include "HmmerSearch.hpp"
-#include "catalog_utils.hpp"
 #include "function_reference.hpp"
+#include "hmmer_table_common.hpp"
 #include "id_column_utils.hpp"
 #include "miint_named_parameter.hpp"
-#include "read_hmm.hpp"
 #include "sequence_table_reader.hpp"
 #include "table_function_common.hpp"
-#include "tree_function_utils.hpp"
-#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
-#include "duckdb/parallel/async_result.hpp"
-#include "duckdb/parallel/task_executor.hpp"
-#include "duckdb/parallel/task_scheduler.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <functional>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -31,73 +23,12 @@ namespace duckdb {
 
 namespace {
 
+using hmmer_table::Parameter;
 using miint::hmmer::DomainHit;
-using miint::hmmer::FloatList;
-using miint::hmmer::FloatLists;
 using miint::hmmer::Model;
-using miint::hmmer::ModelRow;
 using miint::hmmer::RangeWork;
-using miint::hmmer::TRANSITION_FIELDS;
-using miint::hmmer::TransitionsRow;
 
 constexpr const char *FN = "search_sequences_hmmsearch";
-
-// The columns of the models table a search reads (the ones BuildModel reads),
-// in read_hmm's order. Each must have read_hmm's type.
-enum ModelColumn : idx_t {
-	NAME,
-	ACCESSION,
-	LENGTH,
-	ALPHABET,
-	GATHERING_THRESHOLD_SEQUENCE,
-	GATHERING_THRESHOLD_DOMAIN,
-	TRUSTED_CUTOFF_SEQUENCE,
-	TRUSTED_CUTOFF_DOMAIN,
-	NOISE_CUTOFF_SEQUENCE,
-	NOISE_CUTOFF_DOMAIN,
-	CONSENSUS,
-	MSV_MU,
-	MSV_LAMBDA,
-	VITERBI_MU,
-	VITERBI_LAMBDA,
-	FORWARD_TAU,
-	FORWARD_LAMBDA,
-	MATCH_EMISSIONS,
-	INSERT_EMISSIONS,
-	TRANSITIONS,
-	NODE0_INSERT_EMISSIONS,
-	NODE0_TRANSITIONS,
-	COMPOSITION,
-	MODEL_MASK,
-	MODEL_COLUMN_COUNT
-};
-constexpr const char *MODEL_COLUMNS[] = {
-    "hmm_name",
-    "hmm_accession",
-    "hmm_length",
-    "alphabet",
-    "gathering_threshold_sequence",
-    "gathering_threshold_domain",
-    "trusted_cutoff_sequence",
-    "trusted_cutoff_domain",
-    "noise_cutoff_sequence",
-    "noise_cutoff_domain",
-    "consensus",
-    "msv_mu",
-    "msv_lambda",
-    "viterbi_mu",
-    "viterbi_lambda",
-    "forward_tau",
-    "forward_lambda",
-    "match_emissions",
-    "insert_emissions",
-    "transitions",
-    "node0_insert_emissions",
-    "node0_transitions",
-    "composition",
-    "model_mask",
-};
-static_assert(sizeof(MODEL_COLUMNS) / sizeof(MODEL_COLUMNS[0]) == MODEL_COLUMN_COUNT, "a name per ModelColumn");
 
 // The output's columns; read_id's type is the sequences table's.
 struct OutputColumn {
@@ -149,77 +80,40 @@ struct GlobalState : public GlobalTableFunctionState {
 	std::unique_ptr<QuerySequenceStream> stream;
 
 	// As hmmsearch, the search knows Z and domZ only once every sequence is
-	// searched. It runs as tasks on DuckDB's scheduler, one per thread, whatever
-	// the sink (docs/internals/duckdb-engine-notes.md, "A table function's async
-	// tasks"). Each task hands its rows here when the sequences run out; once all
-	// have, the scan thresholds them and outputs them all.
-	std::mutex lock;
-	idx_t running = 0; // tasks not finished
-	ErrorData error;   // the first task's failure
-	std::atomic<bool> failed {false};
+	// searched. Each task hands its rows here when the sequences run out; once
+	// all have, the scan thresholds them and outputs them all.
+	hmmer_table::SearchTasks tasks;
 	std::vector<DomainHit> hits;
 	std::vector<std::string> read_ids; // by DomainHit::sequence
 
 	// The scan's own; it runs on one thread.
-	bool scheduled = false;
 	bool thresholded = false;
 	idx_t emitted = 0;
 };
 
-// The relation name a positional argument gives.
-std::string RelationName(TableFunctionBindInput &input, idx_t i, const char *what) {
-	if (input.inputs[i].IsNull()) {
-		throw BinderException("%s: the %s table name must not be NULL", FN, what);
-	}
-	std::string name = StringValue::Get(input.inputs[i]);
-	RejectCTERelationName(input, name);
-	return name;
-}
-
-// A named parameter's value, or null when it isn't given. A NULL is refused.
-const Value *Parameter(TableFunctionBindInput &input, const char *name) {
-	auto it = input.named_parameters.find(Identifier(name));
-	if (it == input.named_parameters.end()) {
-		return nullptr;
-	}
-	if (it->second.IsNull()) {
-		throw BinderException("%s: %s must not be NULL", FN, name);
-	}
-	return &it->second;
-}
-
 miint::hmmer::SearchOptions ParseOptions(TableFunctionBindInput &input) {
 	miint::hmmer::SearchOptions options;
 	const auto real = [&input](const char *name, std::optional<double> &out) {
-		if (const Value *value = Parameter(input, name)) {
+		if (const Value *value = Parameter(FN, input, name)) {
 			out = value->GetValue<double>();
 		}
 	};
 	const auto boolean = [&input](const char *name, std::optional<bool> &out) {
-		if (const Value *value = Parameter(input, name)) {
+		if (const Value *value = Parameter(FN, input, name)) {
 			out = value->GetValue<bool>();
 		}
 	};
 	real("z", options.z);
 	real("domain_z", options.domain_z);
-	if (const Value *value = Parameter(input, "seed")) {
+	if (const Value *value = Parameter(FN, input, "seed")) {
 		options.seed = value->GetValue<int32_t>();
 	}
 	real("max_evalue", options.max_evalue);
 	real("min_bit_score", options.min_bit_score);
 	real("include_max_evalue", options.include_max_evalue);
 	real("include_min_bit_score", options.include_min_bit_score);
-	if (const Value *value = Parameter(input, "cutoff")) {
-		const std::string cutoff = StringValue::Get(*value);
-		if (cutoff == "gathering") {
-			options.cutoff = miint::hmmer::Cutoff::GATHERING;
-		} else if (cutoff == "trusted") {
-			options.cutoff = miint::hmmer::Cutoff::TRUSTED;
-		} else if (cutoff == "noise") {
-			options.cutoff = miint::hmmer::Cutoff::NOISE;
-		} else {
-			throw BinderException("%s: cutoff must be 'gathering', 'trusted' or 'noise' (got '%s')", FN, cutoff);
-		}
+	if (const Value *value = Parameter(FN, input, "cutoff")) {
+		options.cutoff = hmmer_table::ParseCutoff(FN, *value);
 	}
 	boolean("max_sensitivity", options.max_sensitivity);
 	real("msv_threshold", options.msv_threshold);
@@ -233,197 +127,6 @@ miint::hmmer::SearchOptions ParseOptions(TableFunctionBindInput &input) {
 		throw BinderException("%s: %s", FN, e.what());
 	}
 	return options;
-}
-
-// --- A model row, from a chunk of the models table ---
-
-template <class T>
-std::optional<T> ValueAt(const UnifiedVectorFormat &format, idx_t i) {
-	const idx_t at = format.sel->get_index(i);
-	if (!format.validity.RowIsValid(at)) {
-		return std::nullopt;
-	}
-	return UnifiedVectorFormat::GetData<T>(format)[at];
-}
-
-std::optional<std::string> TextAt(const UnifiedVectorFormat &format, idx_t i) {
-	const auto text = ValueAt<string_t>(format, i);
-	if (!text) {
-		return std::nullopt;
-	}
-	return text->GetString();
-}
-
-// The list entry of row <i> of a LIST column, or none for a NULL list.
-std::optional<list_entry_t> ListAt(const RecursiveUnifiedVectorFormat &format, idx_t i) {
-	return ValueAt<list_entry_t>(format.unified, i);
-}
-
-std::optional<FloatList> FloatListAt(const RecursiveUnifiedVectorFormat &format, idx_t i) {
-	const auto list = ListAt(format, i);
-	if (!list) {
-		return std::nullopt;
-	}
-	FloatList values;
-	values.reserve(list->length);
-	for (idx_t k = 0; k < list->length; k++) {
-		values.push_back(ValueAt<float>(format.children[0].unified, list->offset + k));
-	}
-	return values;
-}
-
-std::optional<FloatLists> FloatListsAt(const RecursiveUnifiedVectorFormat &format, idx_t i) {
-	const auto list = ListAt(format, i);
-	if (!list) {
-		return std::nullopt;
-	}
-	FloatLists nodes;
-	nodes.reserve(list->length);
-	for (idx_t k = 0; k < list->length; k++) {
-		nodes.push_back(FloatListAt(format.children[0], list->offset + k));
-	}
-	return nodes;
-}
-
-// Row <i> of a STRUCT of read_hmm's transitions type, whose fields come in
-// TRANSITION_FIELDS' order (Bind checks the type is read_hmm's).
-std::optional<TransitionsRow> TransitionsAt(const RecursiveUnifiedVectorFormat &format, idx_t i) {
-	const idx_t at = format.unified.sel->get_index(i);
-	if (!format.unified.validity.RowIsValid(at)) {
-		return std::nullopt;
-	}
-	D_ASSERT(format.children.size() == std::size(TRANSITION_FIELDS));
-	TransitionsRow row;
-	for (idx_t f = 0; f < std::size(TRANSITION_FIELDS); f++) {
-		row.*TRANSITION_FIELDS[f].value = ValueAt<float>(format.children[f].unified, at);
-	}
-	return row;
-}
-
-std::optional<std::vector<std::optional<TransitionsRow>>> TransitionsListAt(const RecursiveUnifiedVectorFormat &format,
-                                                                            idx_t i) {
-	const auto list = ListAt(format, i);
-	if (!list) {
-		return std::nullopt;
-	}
-	std::vector<std::optional<TransitionsRow>> nodes;
-	nodes.reserve(list->length);
-	for (idx_t k = 0; k < list->length; k++) {
-		nodes.push_back(TransitionsAt(format.children[0], list->offset + k));
-	}
-	return nodes;
-}
-
-ModelRow RowAt(const std::vector<RecursiveUnifiedVectorFormat> &columns, idx_t i) {
-	ModelRow row;
-	row.hmm_name = TextAt(columns[NAME].unified, i);
-	row.hmm_accession = TextAt(columns[ACCESSION].unified, i);
-	row.hmm_length = ValueAt<int64_t>(columns[LENGTH].unified, i);
-	row.alphabet = TextAt(columns[ALPHABET].unified, i);
-	row.gathering_threshold_sequence = ValueAt<float>(columns[GATHERING_THRESHOLD_SEQUENCE].unified, i);
-	row.gathering_threshold_domain = ValueAt<float>(columns[GATHERING_THRESHOLD_DOMAIN].unified, i);
-	row.trusted_cutoff_sequence = ValueAt<float>(columns[TRUSTED_CUTOFF_SEQUENCE].unified, i);
-	row.trusted_cutoff_domain = ValueAt<float>(columns[TRUSTED_CUTOFF_DOMAIN].unified, i);
-	row.noise_cutoff_sequence = ValueAt<float>(columns[NOISE_CUTOFF_SEQUENCE].unified, i);
-	row.noise_cutoff_domain = ValueAt<float>(columns[NOISE_CUTOFF_DOMAIN].unified, i);
-	row.consensus = TextAt(columns[CONSENSUS].unified, i);
-	row.msv_mu = ValueAt<float>(columns[MSV_MU].unified, i);
-	row.msv_lambda = ValueAt<float>(columns[MSV_LAMBDA].unified, i);
-	row.viterbi_mu = ValueAt<float>(columns[VITERBI_MU].unified, i);
-	row.viterbi_lambda = ValueAt<float>(columns[VITERBI_LAMBDA].unified, i);
-	row.forward_tau = ValueAt<float>(columns[FORWARD_TAU].unified, i);
-	row.forward_lambda = ValueAt<float>(columns[FORWARD_LAMBDA].unified, i);
-	row.match_emissions = FloatListsAt(columns[MATCH_EMISSIONS], i);
-	row.insert_emissions = FloatListsAt(columns[INSERT_EMISSIONS], i);
-	row.transitions = TransitionsListAt(columns[TRANSITIONS], i);
-	row.node0_insert_emissions = FloatListAt(columns[NODE0_INSERT_EMISSIONS], i);
-	row.node0_transitions = TransitionsAt(columns[NODE0_TRANSITIONS], i);
-	row.composition = FloatListAt(columns[COMPOSITION], i);
-	row.model_mask = TextAt(columns[MODEL_MASK].unified, i);
-	return row;
-}
-
-// One of ForEachItem's tasks: takes items from the shared counter until none
-// are left, checking for an interrupt before each.
-class ItemsTask : public BaseExecutorTask {
-public:
-	ItemsTask(TaskExecutor &executor, ClientContext &context, std::atomic<size_t> &next, size_t n,
-	          const RangeWork &work)
-	    : BaseExecutorTask(executor), context(context), next(next), n(n), work(work) {
-	}
-
-	void ExecuteTask() override {
-		for (size_t i = next++; i < n; i = next++) {
-			context.InterruptCheck();
-			work(i, i + 1);
-		}
-	}
-
-	string TaskType() const override {
-		return "SearchSetupTask";
-	}
-
-private:
-	ClientContext &context;
-	std::atomic<size_t> &next;
-	const size_t n;
-	const RangeWork &work;
-};
-
-// Runs <work> over [0, n), one item at a time, on DuckDB's threads (the calling
-// one too), checking for an interrupt before each item; throws the first error
-// once every task has stopped. Models differ in size by hundreds of times
-// (Pfam's run from 7 to 2443 nodes), so items are handed out one by one rather
-// than in equal ranges.
-void ForEachItem(ClientContext &context, size_t n, const RangeWork &work) {
-	// Before the executor, whose destructor waits for the tasks that use it.
-	std::atomic<size_t> next {0};
-	TaskExecutor executor(context);
-	const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
-	vector<unique_ptr<BaseExecutorTask>> tasks;
-	for (idx_t t = 0; t < std::min<idx_t>(threads, n); t++) {
-		tasks.push_back(make_uniq<ItemsTask>(executor, context, next, n, work));
-	}
-	executor.ScheduleTasks(std::move(tasks));
-	executor.WorkOnTasks();
-}
-
-// Every model of the models table, each row checked and built. One streamed
-// read: only a chunk of rows is held at a time, besides the models. A chunk's
-// rows are built across threads, each row's error kept in its place, so that
-// the first bad row in the table's order is the one reported.
-std::vector<Model> ReadModels(ClientContext &context, const BindData &bind) {
-	std::vector<std::pair<std::string, LogicalType>> read;
-	for (const char *column : MODEL_COLUMNS) {
-		read.emplace_back(column, ReadHmmTableFunction::ColumnType(column));
-	}
-	std::vector<Model> models;
-	std::vector<RecursiveUnifiedVectorFormat> columns(MODEL_COLUMN_COUNT);
-	auto consume = [&](DataChunk &chunk) {
-		for (idx_t c = 0; c < MODEL_COLUMN_COUNT; c++) {
-			columns[c] = RecursiveUnifiedVectorFormat();
-			Vector::RecursiveToUnifiedFormat(chunk.data[c], columns[c]);
-		}
-		std::vector<std::optional<Model>> built(chunk.size());
-		std::vector<std::string> errors(chunk.size());
-		ForEachItem(context, chunk.size(), [&](size_t begin, size_t end) {
-			for (size_t i = begin; i < end; i++) {
-				try {
-					built[i].emplace(miint::hmmer::BuildModel(RowAt(columns, i)));
-				} catch (const miint::hmmer::ModelRowError &e) {
-					errors[i] = e.what();
-				}
-			}
-		});
-		for (idx_t i = 0; i < chunk.size(); i++) {
-			if (!built[i]) {
-				throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, errors[i]);
-			}
-			models.push_back(std::move(*built[i]));
-		}
-	};
-	ReadRelation(context, FN, bind.models, read, consume, "models table");
-	return models;
 }
 
 // Searches batches of sequences until they run out, or another task fails,
@@ -441,7 +144,7 @@ void SearchUntilDone(ClientContext &context, GlobalState &gstate, miint::hmmer::
 		}
 		for (idx_t s = 0; s < batch.size(); s++) {
 			context.BlockingInterruptCheck();
-			if (gstate.failed) {
+			if (gstate.tasks.failed) {
 				return;
 			}
 			// The stream gives a NULL sequence2 as empty.
@@ -466,71 +169,42 @@ void SearchUntilDone(ClientContext &context, GlobalState &gstate, miint::hmmer::
 	}
 }
 
-// One of the search's tasks: searches until the sequences run out, then hands
-// its rows to the search. DuckDB frees the scan's state only once every task
-// has ended.
-class SearchTask : public AsyncTask {
-public:
-	SearchTask(ClientContext &context, GlobalState &gstate) : context(context), gstate(gstate) {
-	}
+// A task's rows, and the read_id of each sequence they are of.
+struct TaskRows {
+	std::vector<DomainHit> hits;
+	std::vector<std::string> read_ids;
+};
 
-	void Execute() override {
-		try {
-			miint::hmmer::Searcher searcher(*gstate.models);
-			std::vector<DomainHit> hits;
-			std::vector<std::string> read_ids;
-			SearchUntilDone(context, gstate, searcher, hits, read_ids);
-			HandOver(hits, read_ids);
-		} catch (const std::exception &e) {
-			Fail(e);
-			throw;
-		}
+// One of the search's tasks: searches until the sequences run out, then hands
+// its rows to the search.
+class HmmsearchTask : public hmmer_table::SearchTask<TaskRows> {
+public:
+	HmmsearchTask(ClientContext &context, GlobalState &gstate)
+	    : hmmer_table::SearchTask<TaskRows>(gstate.tasks), context(context), gstate(gstate) {
 	}
 
 private:
-	void HandOver(std::vector<DomainHit> &hits, std::vector<std::string> &read_ids) {
-		std::lock_guard<std::mutex> guard(gstate.lock);
+	TaskRows Search() override {
+		miint::hmmer::Searcher searcher(*gstate.models);
+		TaskRows rows;
+		SearchUntilDone(context, gstate, searcher, rows.hits, rows.read_ids);
+		return rows;
+	}
+
+	void HandOver(TaskRows &rows) override {
 		const auto offset = static_cast<uint64_t>(gstate.read_ids.size());
-		for (auto &hit : hits) {
+		for (auto &hit : rows.hits) {
 			hit.sequence += offset;
 			gstate.hits.push_back(std::move(hit));
 		}
-		for (auto &read_id : read_ids) {
+		for (auto &read_id : rows.read_ids) {
 			gstate.read_ids.push_back(std::move(read_id));
 		}
-		gstate.running--;
-	}
-
-	// Recorded before DuckDB wakes the scan, which it does at a task's failure
-	// while the others may still be searching; they stop at their next sequence.
-	void Fail(const std::exception &e) {
-		gstate.failed = true;
-		std::lock_guard<std::mutex> guard(gstate.lock);
-		if (!gstate.error.HasError()) {
-			gstate.error = ErrorData(e);
-		}
-		gstate.running--;
 	}
 
 	ClientContext &context;
 	GlobalState &gstate;
 };
-
-// Throws the first task's failure. Otherwise every task has handed its rows over.
-void CheckSearched(GlobalState &gstate) {
-	ErrorData error;
-	{
-		std::lock_guard<std::mutex> guard(gstate.lock);
-		if (!gstate.error.HasError() && gstate.running == 0) {
-			return;
-		}
-		error = gstate.error;
-	}
-	if (!error.HasError()) {
-		throw InternalException("%s: the scan resumed before its search tasks finished", FN);
-	}
-	error.Throw();
-}
 
 } // namespace
 
@@ -539,8 +213,8 @@ unique_ptr<FunctionData> SearchSequencesHmmsearchTableFunction::Bind(ClientConte
                                                                      vector<LogicalType> &return_types,
                                                                      vector<Identifier> &names) {
 	auto data = make_uniq<BindData>();
-	data->sequences = RelationName(input, 0, "sequences");
-	data->models = RelationName(input, 1, "models");
+	data->sequences = hmmer_table::RelationName(FN, input, 0, "sequences");
+	data->models = hmmer_table::RelationName(FN, input, 1, "models");
 
 	// read_id and sequence1 are searched; sequence2 is read only to refuse a
 	// row that has one.
@@ -548,18 +222,7 @@ unique_ptr<FunctionData> SearchSequencesHmmsearchTableFunction::Bind(ClientConte
 	data->schema.has_qual1 = false;
 	data->schema.has_qual2 = false;
 
-	const auto models = GetTableOrViewColumns(context, data->models, "Models table");
-	for (const char *column : MODEL_COLUMNS) {
-		LogicalType type;
-		if (!FindColumnType(models, column, type)) {
-			throw BinderException("%s: models table '%s' has no column '%s'", FN, data->models, column);
-		}
-		const LogicalType expected = ReadHmmTableFunction::ColumnType(column);
-		if (type != expected) {
-			throw BinderException("%s: column '%s' of models table '%s' is %s; read_hmm's is %s", FN, column,
-			                      data->models, type.ToString(), expected.ToString());
-		}
-	}
+	hmmer_table::CheckModelsTable(FN, context, data->models);
 
 	data->options = ParseOptions(input);
 
@@ -577,7 +240,7 @@ unique_ptr<GlobalTableFunctionState> SearchSequencesHmmsearchTableFunction::Init
 	auto &bind = input.bind_data->Cast<BindData>();
 	auto gstate = make_uniq<GlobalState>();
 
-	std::vector<Model> models = ReadModels(context, bind);
+	std::vector<Model> models = hmmer_table::ReadModels(FN, context, bind.models);
 	if (models.empty()) {
 		return std::move(gstate);
 	}
@@ -585,7 +248,7 @@ unique_ptr<GlobalTableFunctionState> SearchSequencesHmmsearchTableFunction::Init
 	try {
 		gstate->models = make_uniq<miint::hmmer::SearchModels>(
 		    std::move(models), bind.options,
-		    [&context](size_t n, const RangeWork &work) { ForEachItem(context, n, work); });
+		    [&context](size_t n, const RangeWork &work) { hmmer_table::ForEachItem(context, n, work); });
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, e.what());
 	}
@@ -605,23 +268,12 @@ void SearchSequencesHmmsearchTableFunction::Execute(ClientContext &context, Tabl
 		return;
 	}
 
-	if (!gstate.scheduled) {
-		gstate.scheduled = true;
-		const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
-		vector<unique_ptr<AsyncTask>> tasks;
-		for (idx_t i = 0; i < threads; i++) {
-			tasks.push_back(make_uniq<SearchTask>(context, gstate));
-		}
-		gstate.running = threads;
-		AsyncResult search(std::move(tasks));
-		// DuckDB schedules the tasks and calls again once they have all finished,
-		// or one has failed; where the scan can't wait, it runs them here first.
-		if (data_p.HandleBlocked(search)) {
-			return;
-		}
+	if (hmmer_table::StartSearchTasks(context, data_p, gstate.tasks,
+	                                  [&] { return make_uniq<HmmsearchTask>(context, gstate); })) {
+		return;
 	}
 	if (!gstate.thresholded) {
-		CheckSearched(gstate);
+		hmmer_table::CheckSearched(FN, gstate.tasks);
 		gstate.models->Threshold(gstate.stream->RowsDelivered(), gstate.hits);
 		gstate.thresholded = true;
 	}

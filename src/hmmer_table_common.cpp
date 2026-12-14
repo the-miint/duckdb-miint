@@ -1,0 +1,360 @@
+#include "hmmer_table_common.hpp"
+
+#include "catalog_utils.hpp"
+#include "read_hmm.hpp"
+#include "tree_function_utils.hpp"
+#include "duckdb/common/exception.hpp"
+#include "duckdb/parallel/task_executor.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
+
+#include <algorithm>
+#include <optional>
+#include <utility>
+
+namespace duckdb {
+namespace hmmer_table {
+
+namespace {
+
+using miint::hmmer::FloatList;
+using miint::hmmer::FloatLists;
+using miint::hmmer::Model;
+using miint::hmmer::ModelRow;
+using miint::hmmer::RangeWork;
+using miint::hmmer::TRANSITION_FIELDS;
+using miint::hmmer::TransitionsRow;
+
+// The columns of the models table a search reads (the ones BuildModel reads),
+// in read_hmm's order. Each must have read_hmm's type.
+enum ModelColumn : idx_t {
+	NAME,
+	ACCESSION,
+	LENGTH,
+	ALPHABET,
+	GATHERING_THRESHOLD_SEQUENCE,
+	GATHERING_THRESHOLD_DOMAIN,
+	TRUSTED_CUTOFF_SEQUENCE,
+	TRUSTED_CUTOFF_DOMAIN,
+	NOISE_CUTOFF_SEQUENCE,
+	NOISE_CUTOFF_DOMAIN,
+	CONSENSUS,
+	MSV_MU,
+	MSV_LAMBDA,
+	VITERBI_MU,
+	VITERBI_LAMBDA,
+	FORWARD_TAU,
+	FORWARD_LAMBDA,
+	MATCH_EMISSIONS,
+	INSERT_EMISSIONS,
+	TRANSITIONS,
+	NODE0_INSERT_EMISSIONS,
+	NODE0_TRANSITIONS,
+	COMPOSITION,
+	MODEL_MASK,
+	MODEL_COLUMN_COUNT
+};
+constexpr const char *MODEL_COLUMNS[] = {
+    "hmm_name",
+    "hmm_accession",
+    "hmm_length",
+    "alphabet",
+    "gathering_threshold_sequence",
+    "gathering_threshold_domain",
+    "trusted_cutoff_sequence",
+    "trusted_cutoff_domain",
+    "noise_cutoff_sequence",
+    "noise_cutoff_domain",
+    "consensus",
+    "msv_mu",
+    "msv_lambda",
+    "viterbi_mu",
+    "viterbi_lambda",
+    "forward_tau",
+    "forward_lambda",
+    "match_emissions",
+    "insert_emissions",
+    "transitions",
+    "node0_insert_emissions",
+    "node0_transitions",
+    "composition",
+    "model_mask",
+};
+static_assert(sizeof(MODEL_COLUMNS) / sizeof(MODEL_COLUMNS[0]) == MODEL_COLUMN_COUNT, "a name per ModelColumn");
+
+// --- A model row, from a chunk of the models table ---
+
+template <class T>
+std::optional<T> ValueAt(const UnifiedVectorFormat &format, idx_t i) {
+	const idx_t at = format.sel->get_index(i);
+	if (!format.validity.RowIsValid(at)) {
+		return std::nullopt;
+	}
+	return UnifiedVectorFormat::GetData<T>(format)[at];
+}
+
+std::optional<std::string> TextAt(const UnifiedVectorFormat &format, idx_t i) {
+	const auto text = ValueAt<string_t>(format, i);
+	if (!text) {
+		return std::nullopt;
+	}
+	return text->GetString();
+}
+
+// The list entry of row <i> of a LIST column, or none for a NULL list.
+std::optional<list_entry_t> ListAt(const RecursiveUnifiedVectorFormat &format, idx_t i) {
+	return ValueAt<list_entry_t>(format.unified, i);
+}
+
+std::optional<FloatList> FloatListAt(const RecursiveUnifiedVectorFormat &format, idx_t i) {
+	const auto list = ListAt(format, i);
+	if (!list) {
+		return std::nullopt;
+	}
+	FloatList values;
+	values.reserve(list->length);
+	for (idx_t k = 0; k < list->length; k++) {
+		values.push_back(ValueAt<float>(format.children[0].unified, list->offset + k));
+	}
+	return values;
+}
+
+std::optional<FloatLists> FloatListsAt(const RecursiveUnifiedVectorFormat &format, idx_t i) {
+	const auto list = ListAt(format, i);
+	if (!list) {
+		return std::nullopt;
+	}
+	FloatLists nodes;
+	nodes.reserve(list->length);
+	for (idx_t k = 0; k < list->length; k++) {
+		nodes.push_back(FloatListAt(format.children[0], list->offset + k));
+	}
+	return nodes;
+}
+
+// Row <i> of a STRUCT of read_hmm's transitions type, whose fields come in
+// TRANSITION_FIELDS' order (CheckModelsTable checks the type is read_hmm's).
+std::optional<TransitionsRow> TransitionsAt(const RecursiveUnifiedVectorFormat &format, idx_t i) {
+	const idx_t at = format.unified.sel->get_index(i);
+	if (!format.unified.validity.RowIsValid(at)) {
+		return std::nullopt;
+	}
+	D_ASSERT(format.children.size() == std::size(TRANSITION_FIELDS));
+	TransitionsRow row;
+	for (idx_t f = 0; f < std::size(TRANSITION_FIELDS); f++) {
+		row.*TRANSITION_FIELDS[f].value = ValueAt<float>(format.children[f].unified, at);
+	}
+	return row;
+}
+
+std::optional<std::vector<std::optional<TransitionsRow>>> TransitionsListAt(const RecursiveUnifiedVectorFormat &format,
+                                                                            idx_t i) {
+	const auto list = ListAt(format, i);
+	if (!list) {
+		return std::nullopt;
+	}
+	std::vector<std::optional<TransitionsRow>> nodes;
+	nodes.reserve(list->length);
+	for (idx_t k = 0; k < list->length; k++) {
+		nodes.push_back(TransitionsAt(format.children[0], list->offset + k));
+	}
+	return nodes;
+}
+
+ModelRow RowAt(const std::vector<RecursiveUnifiedVectorFormat> &columns, idx_t i) {
+	ModelRow row;
+	row.hmm_name = TextAt(columns[NAME].unified, i);
+	row.hmm_accession = TextAt(columns[ACCESSION].unified, i);
+	row.hmm_length = ValueAt<int64_t>(columns[LENGTH].unified, i);
+	row.alphabet = TextAt(columns[ALPHABET].unified, i);
+	row.gathering_threshold_sequence = ValueAt<float>(columns[GATHERING_THRESHOLD_SEQUENCE].unified, i);
+	row.gathering_threshold_domain = ValueAt<float>(columns[GATHERING_THRESHOLD_DOMAIN].unified, i);
+	row.trusted_cutoff_sequence = ValueAt<float>(columns[TRUSTED_CUTOFF_SEQUENCE].unified, i);
+	row.trusted_cutoff_domain = ValueAt<float>(columns[TRUSTED_CUTOFF_DOMAIN].unified, i);
+	row.noise_cutoff_sequence = ValueAt<float>(columns[NOISE_CUTOFF_SEQUENCE].unified, i);
+	row.noise_cutoff_domain = ValueAt<float>(columns[NOISE_CUTOFF_DOMAIN].unified, i);
+	row.consensus = TextAt(columns[CONSENSUS].unified, i);
+	row.msv_mu = ValueAt<float>(columns[MSV_MU].unified, i);
+	row.msv_lambda = ValueAt<float>(columns[MSV_LAMBDA].unified, i);
+	row.viterbi_mu = ValueAt<float>(columns[VITERBI_MU].unified, i);
+	row.viterbi_lambda = ValueAt<float>(columns[VITERBI_LAMBDA].unified, i);
+	row.forward_tau = ValueAt<float>(columns[FORWARD_TAU].unified, i);
+	row.forward_lambda = ValueAt<float>(columns[FORWARD_LAMBDA].unified, i);
+	row.match_emissions = FloatListsAt(columns[MATCH_EMISSIONS], i);
+	row.insert_emissions = FloatListsAt(columns[INSERT_EMISSIONS], i);
+	row.transitions = TransitionsListAt(columns[TRANSITIONS], i);
+	row.node0_insert_emissions = FloatListAt(columns[NODE0_INSERT_EMISSIONS], i);
+	row.node0_transitions = TransitionsAt(columns[NODE0_TRANSITIONS], i);
+	row.composition = FloatListAt(columns[COMPOSITION], i);
+	row.model_mask = TextAt(columns[MODEL_MASK].unified, i);
+	return row;
+}
+
+// One of ForEachItem's tasks: takes items from the shared counter until none
+// are left, checking for an interrupt before each.
+class ItemsTask : public BaseExecutorTask {
+public:
+	ItemsTask(TaskExecutor &executor, ClientContext &context, std::atomic<size_t> &next, size_t n,
+	          const RangeWork &work)
+	    : BaseExecutorTask(executor), context(context), next(next), n(n), work(work) {
+	}
+
+	void ExecuteTask() override {
+		for (size_t i = next++; i < n; i = next++) {
+			context.InterruptCheck();
+			work(i, i + 1);
+		}
+	}
+
+	string TaskType() const override {
+		return "SearchSetupTask";
+	}
+
+private:
+	ClientContext &context;
+	std::atomic<size_t> &next;
+	const size_t n;
+	const RangeWork &work;
+};
+
+} // namespace
+
+std::string RelationName(const char *fn, TableFunctionBindInput &input, idx_t i, const char *what) {
+	if (input.inputs[i].IsNull()) {
+		throw BinderException("%s: the %s table name must not be NULL", fn, what);
+	}
+	std::string name = StringValue::Get(input.inputs[i]);
+	RejectCTERelationName(input, name);
+	return name;
+}
+
+const Value *Parameter(const char *fn, TableFunctionBindInput &input, const char *name) {
+	auto it = input.named_parameters.find(Identifier(name));
+	if (it == input.named_parameters.end()) {
+		return nullptr;
+	}
+	if (it->second.IsNull()) {
+		throw BinderException("%s: %s must not be NULL", fn, name);
+	}
+	return &it->second;
+}
+
+miint::hmmer::Cutoff ParseCutoff(const char *fn, const Value &value) {
+	const std::string cutoff = StringValue::Get(value);
+	if (cutoff == "gathering") {
+		return miint::hmmer::Cutoff::GATHERING;
+	}
+	if (cutoff == "trusted") {
+		return miint::hmmer::Cutoff::TRUSTED;
+	}
+	if (cutoff == "noise") {
+		return miint::hmmer::Cutoff::NOISE;
+	}
+	throw BinderException("%s: cutoff must be 'gathering', 'trusted' or 'noise' (got '%s')", fn, cutoff);
+}
+
+void CheckModelsTable(const char *fn, ClientContext &context, const std::string &models) {
+	const auto columns = GetTableOrViewColumns(context, models, "Models table");
+	for (const char *column : MODEL_COLUMNS) {
+		LogicalType type;
+		if (!FindColumnType(columns, column, type)) {
+			throw BinderException("%s: models table '%s' has no column '%s'", fn, models, column);
+		}
+		const LogicalType expected = ReadHmmTableFunction::ColumnType(column);
+		if (type != expected) {
+			throw BinderException("%s: column '%s' of models table '%s' is %s; read_hmm's is %s", fn, column, models,
+			                      type.ToString(), expected.ToString());
+		}
+	}
+}
+
+void ForEachItem(ClientContext &context, size_t n, const RangeWork &work) {
+	// Before the executor, whose destructor waits for the tasks that use it.
+	std::atomic<size_t> next {0};
+	TaskExecutor executor(context);
+	const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
+	vector<unique_ptr<BaseExecutorTask>> tasks;
+	for (idx_t t = 0; t < std::min<idx_t>(threads, n); t++) {
+		tasks.push_back(make_uniq<ItemsTask>(executor, context, next, n, work));
+	}
+	executor.ScheduleTasks(std::move(tasks));
+	executor.WorkOnTasks();
+}
+
+std::vector<Model> ReadModels(const char *fn, ClientContext &context, const std::string &models_table) {
+	std::vector<std::pair<std::string, LogicalType>> read;
+	for (const char *column : MODEL_COLUMNS) {
+		read.emplace_back(column, ReadHmmTableFunction::ColumnType(column));
+	}
+	std::vector<Model> models;
+	std::vector<RecursiveUnifiedVectorFormat> columns(MODEL_COLUMN_COUNT);
+	auto consume = [&](DataChunk &chunk) {
+		for (idx_t c = 0; c < MODEL_COLUMN_COUNT; c++) {
+			columns[c] = RecursiveUnifiedVectorFormat();
+			Vector::RecursiveToUnifiedFormat(chunk.data[c], columns[c]);
+		}
+		std::vector<std::optional<Model>> built(chunk.size());
+		std::vector<std::string> errors(chunk.size());
+		ForEachItem(context, chunk.size(), [&](size_t begin, size_t end) {
+			for (size_t i = begin; i < end; i++) {
+				try {
+					built[i].emplace(miint::hmmer::BuildModel(RowAt(columns, i)));
+				} catch (const miint::hmmer::ModelRowError &e) {
+					errors[i] = e.what();
+				}
+			}
+		});
+		for (idx_t i = 0; i < chunk.size(); i++) {
+			if (!built[i]) {
+				throw InvalidInputException("%s: models table '%s': %s", fn, models_table, errors[i]);
+			}
+			models.push_back(std::move(*built[i]));
+		}
+	};
+	ReadRelation(context, fn, models_table, read, consume, "models table");
+	return models;
+}
+
+void SearchTasks::Fail(const std::exception &e) {
+	failed = true;
+	std::lock_guard<std::mutex> guard(lock);
+	if (!error.HasError()) {
+		error = ErrorData(e);
+	}
+	running--;
+}
+
+bool StartSearchTasks(ClientContext &context, TableFunctionInput &input, SearchTasks &tasks,
+                      const std::function<unique_ptr<AsyncTask>()> &make_task) {
+	if (tasks.started) {
+		return false;
+	}
+	tasks.started = true;
+	const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
+	vector<unique_ptr<AsyncTask>> search_tasks;
+	for (idx_t i = 0; i < threads; i++) {
+		search_tasks.push_back(make_task());
+	}
+	tasks.running = threads;
+	AsyncResult search(std::move(search_tasks));
+	// DuckDB schedules the tasks and calls again once they have all finished,
+	// or one has failed; where the scan can't wait, it runs them here first.
+	return input.HandleBlocked(search);
+}
+
+void CheckSearched(const char *fn, SearchTasks &tasks) {
+	ErrorData error;
+	{
+		std::lock_guard<std::mutex> guard(tasks.lock);
+		if (!tasks.error.HasError() && tasks.running == 0) {
+			return;
+		}
+		error = tasks.error;
+	}
+	if (!error.HasError()) {
+		throw InternalException("%s: the scan resumed before its search tasks finished", fn);
+	}
+	error.Throw();
+}
+
+} // namespace hmmer_table
+} // namespace duckdb

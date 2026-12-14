@@ -231,6 +231,7 @@ list(
   src/HmmerModel.cpp
   src/HmmerSearch.cpp
   src/read_hmm.cpp
+  src/hmmer_table_common.cpp
   src/search_sequences_hmmsearch.cpp)
 list(
   APPEND
