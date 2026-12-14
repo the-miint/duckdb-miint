@@ -2,6 +2,8 @@
 
 #include "copy_format_common.hpp"
 
+#include <type_traits>
+
 namespace duckdb {
 
 //===--------------------------------------------------------------------===//
@@ -108,7 +110,7 @@ struct SequenceCopyBindData : public FunctionData {
 	// (incorrectly) read as string_t -- see ResolveSequenceRecordId.
 	LogicalType read_id_type;
 
-	// Subclasses must implement Copy() and Equals()
+	// Subclasses implement Copy() and Equals(), and are their FORMAT's BindData (see SequenceCopyWriterFunction).
 };
 
 // Shared global state for sequence formats (100% identical for FASTA/FASTQ)
@@ -376,6 +378,9 @@ CopyFunction SequenceCopyFormatFunction(const char *extension, copy_options_t op
 template <class FORMAT>
 CopyFunction SequenceCopyWriterFunction(const char *extension, const char *writer_format, copy_options_t options,
                                         copy_to_bind_t bind) {
+	// The writer's callbacks read the bind data as both FORMAT::BindData and SequenceCopyBindData.
+	static_assert(std::is_base_of<SequenceCopyBindData, typename FORMAT::BindData>::value,
+	              "FORMAT::BindData must derive from SequenceCopyBindData");
 	CopyFunction func(writer_format);
 	func.copy_options = options;
 	func.copy_to_bind = bind;
