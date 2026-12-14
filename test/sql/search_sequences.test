@@ -234,3 +234,28 @@ DROP TABLE div_queries;
 
 statement ok
 DROP VIEW syn_refs_view;
+
+# A label longer than 1023 characters comes back whole, for the query and for the
+# reference (DESIGN D-15). vsearch 0.1.0 copied labels into 1024-byte buffers, so
+# this function refused longer ones rather than return them cut short. Each pair
+# of labels differs only in its last character, so a truncated label would no
+# longer say which sequence it is.
+statement ok
+CREATE TABLE long_label_queries AS
+SELECT repeat('Q', 1499) || '1' AS read_id, 'ATCGATCGATCGATCGATCGATCG' AS sequence1
+UNION ALL
+SELECT repeat('Q', 1499) || '2', 'GGCCTTAAGGCCTTAAGGCCTTAA';
+
+statement ok
+CREATE TABLE long_label_refs AS
+SELECT repeat('R', 1499) || '1' AS read_id, 'ATCGATCGATCGATCGATCGATCG' AS sequence1
+UNION ALL
+SELECT repeat('R', 1499) || '2', 'GGCCTTAAGGCCTTAAGGCCTTAA';
+
+query ITIT
+SELECT length(read_id), right(read_id, 1), length(target_id), right(target_id, 1)
+FROM search_sequences_vsearch('long_label_queries', db:='long_label_refs', id:=0.97)
+ORDER BY read_id;
+----
+1500	1	1500	1
+1500	2	1500	2

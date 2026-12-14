@@ -229,3 +229,87 @@ FROM mp_nullrows ORDER BY id;
 1	false	false	false	false
 2	true	true	true	true
 3	true	true	true	true
+
+# ---------------------------------------------------------------------------
+# Qualities above 41.
+# The vsearch 0.1.0 library capped input qualities at 41 and ended the process
+# (std::exit) on a higher one, so a single HiFi or ONT read took DuckDB down.
+# With vsearch 2.32, qualities up to 93 merge exactly as the CLI merges them
+# (its merged qualities include Q60, so they are not all capped at 41).
+# Ground truth: the vsearch CLI at the-miint/vsearch tag v2.32.0-miint (e9ab32be),
+# teedee, 2026-12-13:
+#   awk 'NR%4==0{gsub(/./,"]")}1' data/merge/ltp_50_R1.fq > r1_q60.fq
+#   vsearch --fastq_mergepairs r1_q60.fq --reverse data/merge/ltp_50_R2.fq \
+#     --fastq_qmax 93 --fastq_qmaxout 41 --fastqout data/merge/ltp_50_merged_fwd_q60.fq
+# Result: 50/50 pairs merged.
+statement ok
+CREATE TABLE q60_merged AS
+SELECT read_id, sequence1, qual1 FROM read_fastx('data/merge/ltp_50_merged_fwd_q60.fq');
+
+query III
+SELECT count(*),
+       count(*) FILTER (WHERE (mo.m).sequence = v.sequence1),
+       count(*) FILTER (WHERE (mo.m).quality = v.qual1)
+FROM (
+    SELECT r1.read_id,
+           merge_pairs_vsearch(r1.sequence1, list_transform(r1.qual1, lambda q: 60::UTINYINT),
+                               r2.sequence1, r2.qual1) AS m
+    FROM r1 JOIN r2 ON r1.read_id = r2.read_id
+) mo
+JOIN q60_merged v ON mo.read_id = v.read_id
+WHERE (mo.m).merged;
+----
+50	50	50
+
+# Q93 is the highest quality a FASTQ file can hold (93 + 33 = 126, '~'), and
+# vsearch's qmax here is 93, so every quality a FASTQ can carry merges. The CLI
+# at tag v2.32.0-miint merges all 50 pairs with forward qualities set to Q93
+# (as above, with '~' in place of ']').
+query I
+SELECT count(*) FILTER (WHERE (merge_pairs_vsearch(r1.sequence1, list_transform(r1.qual1, lambda q: 93::UTINYINT),
+                                                   r2.sequence1, r2.qual1)).merged)
+FROM r1 JOIN r2 ON r1.read_id = r2.read_id;
+----
+50
+
+# A quality of 94 cannot be written in FASTQ, so this function refuses it before
+# vsearch sees it. That is a query error, not a process exit, and the database
+# keeps working: the next merge succeeds. (No SQL input reaches a vsearch error:
+# its own quality check needs a value outside 0-93.)
+statement error
+SELECT merge_pairs_vsearch(r1.sequence1, list_transform(r1.qual1, lambda q: 94::UTINYINT),
+                           r2.sequence1, r2.qual1)
+FROM r1 JOIN r2 ON r1.read_id = r2.read_id
+WHERE r1.read_id = 'AF530475';
+----
+Quality score overflow: 94 + 33 = 127 exceeds valid ASCII range (max 126)
+
+query I
+SELECT (merge_pairs_vsearch(r1.sequence1, r1.qual1, r2.sequence1, r2.qual1)).merged
+FROM r1 JOIN r2 ON r1.read_id = r2.read_id
+WHERE r1.read_id = 'AF530475';
+----
+true
+
+# ---------------------------------------------------------------------------
+# Pairs longer than 9,999 bases.
+# The 0.1.0 library merged into a fixed 9,999-base buffer, so this function
+# refused longer pairs. vsearch 2.32 has no such buffer: a 10,000-base amplicon,
+# read as two 5,100-base reads that overlap by 200, merges back to the amplicon.
+# Inputs (data/merge/long_10k_R{1,2}.fq), made with python3:
+#   random.seed(20261213); seq = "".join(random.choice("ACGT") for _ in range(10000))
+#   R1 = seq[:5100]; R2 = the reverse complement of seq[4900:]; every quality 40.
+# Ground truth: the vsearch CLI at tag v2.32.0-miint (e9ab32be), teedee, 2026-12-13:
+#   vsearch --fastq_mergepairs data/merge/long_10k_R1.fq \
+#     --reverse data/merge/long_10k_R2.fq --fastqout data/merge/long_10k_merged.fq
+# Result: merged, 10,000 bases, equal to seq.
+query IIII
+SELECT (mo.m).merged, length((mo.m).sequence), (mo.m).sequence = v.sequence1, (mo.m).quality = v.qual1
+FROM (
+    SELECT a.read_id, merge_pairs_vsearch(a.sequence1, a.qual1, b.sequence1, b.qual1) AS m
+    FROM read_fastx('data/merge/long_10k_R1.fq') a
+    JOIN read_fastx('data/merge/long_10k_R2.fq') b ON a.read_id = b.read_id
+) mo
+JOIN read_fastx('data/merge/long_10k_merged.fq') v ON mo.read_id = v.read_id;
+----
+true	10000	true	true

@@ -109,3 +109,29 @@ query I
 SELECT count(*) FROM detect_chimera_uchime_denovo('denovo_view') WHERE flag = 'Y';
 ----
 2
+
+# --- Abundances above 2^31 ---
+# Counts from deep sequencing can pass INT_MAX. They must reach vsearch whole:
+# vsearch 2.32 takes 64-bit abundances, and a parent must be at least abskew
+# times as abundant as its chimera. Here every size in denovo_input.fasta is
+# multiplied by 3,000,000, so seq1 and seq2 (3.0e9 and 2.4e9) are above 2^31,
+# and the flags, scores and parents must be the CLI's.
+# Ground truth: the vsearch CLI at the-miint/vsearch tag v2.32.0-miint (e9ab32be),
+# teedee, 2026-12-13:
+#   awk -F';size=' '/^>/{printf "%s;size=%d\n", $1, $2*3000000; next}1' \
+#     data/uchime/denovo_input.fasta > denovo_input_x3e6.fasta
+#   vsearch --uchime_denovo denovo_input_x3e6.fasta --uchimeout out.tsv
+statement ok
+CREATE TABLE denovo_big AS
+SELECT read_id, sequence1, size::BIGINT * 3000000 AS size FROM denovo_seqs;
+
+query TTRTT
+SELECT read_id, flag, round(score, 4), parent_a_id, parent_b_id
+FROM detect_chimera_uchime_denovo('denovo_big') ORDER BY read_id;
+----
+seq1	N	0.0	NULL	NULL
+seq2	N	0.0	NULL	NULL
+seq3	N	0.0	NULL	NULL
+seq4	Y	16.5019	seq1	seq2
+seq5	Y	16.6693	seq2	seq3
+seq6	N	0.0	NULL	NULL

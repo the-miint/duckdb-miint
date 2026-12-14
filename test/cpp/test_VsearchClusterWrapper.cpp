@@ -3,6 +3,7 @@
 
 #include "VsearchClusterWrapper.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -146,12 +147,27 @@ TEST_CASE("VsearchClusterWrapper empty input throws", "[VsearchCluster]") {
 	CHECK_THROWS_AS(wrapper.set_sequences({}, {}), std::runtime_error);
 }
 
-TEST_CASE("VsearchClusterWrapper label too long throws", "[VsearchCluster]") {
-	std::string long_label(1024, 'X');
+// vsearch 0.1.0 copied labels into 1024-byte buffers, so the wrapper refused
+// longer ones rather than return them cut short. With vsearch 2.32 the labels
+// come from the wrapper's own inputs and come back whole (DESIGN D-15). The two
+// 1500-character labels differ only in their last character.
+TEST_CASE("VsearchClusterWrapper returns long labels whole", "[VsearchCluster]") {
+	const std::string long_a = std::string(1499, 'X') + "1";
+	const std::string long_b = std::string(1499, 'X') + "2";
 	miint::ClusterParams params;
 	params.id = 0.97;
 	miint::VsearchClusterWrapper wrapper(params);
-	CHECK_THROWS_AS(wrapper.set_sequences({long_label}, {"ATCGATCG"}), std::runtime_error);
+	wrapper.set_sequences({long_a, long_b}, {"ATCGATCGATCGATCGATCGATCG", "ATCGATCGATCGATCGATCGATCG"});
+	auto results = wrapper.cluster_all();
+	REQUIRE(results.size() == 2);
+	std::sort(results.begin(), results.end(),
+	          [](const miint::ClusterResult &x, const miint::ClusterResult &y) { return x.read_id < y.read_id; });
+	CHECK(results[0].read_id == long_a);
+	CHECK(results[0].is_centroid);
+	CHECK(results[0].centroid_id == long_a);
+	CHECK(results[1].read_id == long_b);
+	CHECK_FALSE(results[1].is_centroid);
+	CHECK(results[1].centroid_id == long_a);
 }
 
 TEST_CASE("VsearchClusterWrapper cluster_all before set_sequences throws", "[VsearchCluster]") {

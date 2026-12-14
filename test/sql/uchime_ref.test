@@ -191,3 +191,47 @@ query I
 SELECT count(*) FROM detect_chimera_uchime('queries', db:='refs') WHERE flag = 'Y';
 ----
 4
+
+# --- A reference with the query's own label and sequence (DESIGN D-6) ---
+# The vsearch 0.1.0 library ran reference mode with de novo's settings, so it
+# skipped any reference with the query's label as a parent. vsearch's CLI never
+# did: a query that is itself in the database is explained by that reference
+# alone, so it is not a chimera. With vsearch 2.32 this function agrees with the
+# CLI. Here query_chimera1, a chimera of ref1 and ref2, is added to the
+# references under its own label.
+# Ground truth: the vsearch CLI at the-miint/vsearch tag v2.32.0-miint (e9ab32be),
+# teedee, 2026-12-13 (v2.30.6's CLI gives the same row):
+#   (cat data/uchime/chimera_ref.fasta; awk '/^>/{p=($0==">query_chimera1")} p' \
+#     data/uchime/chimera_queries.fasta) > refs_plus_query_chimera1.fasta
+#   vsearch --uchime_ref data/uchime/chimera_queries.fasta \
+#     --db refs_plus_query_chimera1.fasta --uchimeout out.tsv
+#   -> 0.0000 query_chimera1 * * * * * * * * 0 0 0 0 0 0 * N
+statement ok
+CREATE TABLE refs_plus_query_chimera1 AS
+SELECT * FROM refs UNION ALL SELECT * FROM queries WHERE read_id = 'query_chimera1';
+
+query RTTTTRRRRRIIIIIIRT
+SELECT * FROM detect_chimera_uchime('queries', db := 'refs_plus_query_chimera1')
+WHERE read_id = 'query_chimera1';
+----
+0.0	query_chimera1	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	0	0	0	0	0	0	NULL	N
+
+# --- An empty query sequence ---
+# vsearch 2.32 refuses an empty query, so this function builds the row itself;
+# it must be the row the 0.1.0 library returned: non-chimeric, nothing found.
+statement ok
+CREATE TABLE queries_with_empty AS
+SELECT * FROM queries WHERE read_id = 'query_chimera1' UNION ALL SELECT 'empty_q', '';
+
+query RTTTTRRRRRIIIIIIRT
+SELECT * FROM detect_chimera_uchime('queries_with_empty', db := 'refs')
+WHERE read_id = 'empty_q';
+----
+0.0	empty_q	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	0	0	0	0	0	0	NULL	N
+
+# ...and the query beside it in the same batch is still found to be a chimera.
+query TT
+SELECT read_id, flag FROM detect_chimera_uchime('queries_with_empty', db := 'refs') ORDER BY read_id;
+----
+empty_q	N
+query_chimera1	Y

@@ -1,0 +1,72 @@
+# name: test/sql/vsearch_concurrent.test
+# description: vsearch functions running on several connections at once give their serial results
+# group: [sql]
+
+require miint
+
+require-env VSEARCH_AVAILABLE
+
+# vsearch 2.32 has no process-wide lock, so these queries now run at the same
+# time on different connections. Each owns its own vsearch state; one that
+# shared or clobbered another's would change its rows. Each expected value is
+# a count and an md5 of that function's ordered rows, from a serial run.
+# Under the old lock this file passes too, one query at a time; the file that
+# fails without a lock-free vsearch is vsearch_lock_free.test.
+
+statement ok
+CREATE TABLE ltp_refs AS SELECT read_id, sequence1 FROM read_fastx('data/uchime/ltp_subset_500.fasta');
+
+statement ok
+CREATE TABLE ltp_queries AS SELECT read_id, sequence1 FROM read_fastx('data/search/ltp_query_50.fasta');
+
+statement ok
+CREATE TABLE chim_refs AS SELECT read_id, sequence1 FROM read_fastx('data/uchime/chimera_ref.fasta');
+
+statement ok
+CREATE TABLE chim_queries AS SELECT read_id, sequence1 FROM read_fastx('data/uchime/chimera_queries.fasta');
+
+statement ok
+CREATE TABLE denovo_seqs AS SELECT regexp_extract(read_id, '^([^;]+)', 1) AS read_id, sequence1, CAST(regexp_extract(read_id, 'size=(\d+)', 1) AS INTEGER) AS size FROM read_fastx('data/uchime/denovo_input.fasta');
+
+statement ok
+CREATE TABLE ltp_sorted AS SELECT * FROM read_fastx('data/cluster/ltp_200_sorted.fasta');
+
+statement ok
+CREATE TABLE r1 AS SELECT read_id, sequence1, qual1 FROM read_fastx('data/merge/ltp_50_R1.fq');
+
+statement ok
+CREATE TABLE r2 AS SELECT read_id, sequence1, qual1 FROM read_fastx('data/merge/ltp_50_R2.fq');
+
+concurrentloop i 0 4
+
+# global search
+query IT
+SELECT count(*), md5(string_agg(read_id || ':' || target_id || ':' || round(identity, 2), ',' ORDER BY read_id, target_id)) FROM search_sequences_vsearch('ltp_queries', db := 'ltp_refs', id := 0.97)
+----
+50	202769e84631c131150a06a6d0324864
+
+# reference-mode chimera detection
+query IT
+SELECT count(*), md5(string_agg(read_id || ':' || flag || ':' || round(score, 4) || ':' || coalesce(parent_a_id, '-') || ':' || coalesce(parent_b_id, '-'), ',' ORDER BY read_id)) FROM detect_chimera_uchime('chim_queries', db := 'chim_refs')
+----
+8	9e0b6dc14e346535a22a7746e2f16cc3
+
+# de novo chimera detection
+query IT
+SELECT count(*), md5(string_agg(read_id || ':' || flag || ':' || round(score, 4) || ':' || coalesce(parent_a_id, '-') || ':' || coalesce(parent_b_id, '-'), ',' ORDER BY read_id)) FROM detect_chimera_uchime_denovo('denovo_seqs')
+----
+6	ea8d413e56518e0f3a10ab3d9df678f5
+
+# clustering
+query IT
+SELECT count(*), md5(string_agg(read_id || ':' || cluster_id || ':' || centroid_id, ',' ORDER BY read_id)) FROM cluster_sequences_vsearch('ltp_sorted', id := 0.97)
+----
+200	cdd7b7212aa1caccfae268492f401d94
+
+# pair merging
+query IT
+SELECT count(*) FILTER (WHERE (m).merged), md5(string_agg((m).sequence, ',' ORDER BY read_id)) FROM (SELECT r1.read_id, merge_pairs_vsearch(r1.sequence1, r1.qual1, r2.sequence1, r2.qual1) AS m FROM r1 JOIN r2 USING (read_id))
+----
+50	87c96b49ea0da98ba72d6d11f71eada7
+
+endloop

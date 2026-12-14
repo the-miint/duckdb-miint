@@ -249,14 +249,23 @@ SELECT * FROM cluster_sequences_vsearch('empty_seq_seqs', id:=0.97);
 ----
 empty sequence1
 
-# Label > 1023 chars throws
+# A label longer than 1023 characters comes back whole (DESIGN D-15). vsearch
+# 0.1.0 copied labels into 1024-byte buffers, so this function refused longer
+# ones rather than return them cut short. The two labels differ only in their
+# last character, so a truncated label would no longer say which read it is.
 statement ok
-CREATE TABLE long_id_seqs AS SELECT repeat('X', 1024) AS read_id, 'ATCGATCGATCGATCGATCGATCG' AS sequence1;
+CREATE TABLE long_id_seqs AS
+SELECT repeat('X', 1499) || '1' AS read_id, 'ATCGATCGATCGATCGATCGATCG' AS sequence1
+UNION ALL
+SELECT repeat('X', 1499) || '2', 'ATCGATCGATCGATCGATCGATCG';
 
-statement error
-SELECT * FROM cluster_sequences_vsearch('long_id_seqs', id:=0.97);
+query ITIIT
+SELECT length(read_id), right(read_id, 1), is_centroid, length(centroid_id), right(centroid_id, 1)
+FROM cluster_sequences_vsearch('long_id_seqs', id:=0.97)
+ORDER BY read_id;
 ----
-1023-character limit
+1500	1	true	1500	1
+1500	2	false	1500	1
 
 # Re-initialization: two sequential cluster_sequences calls on different tables
 statement ok
