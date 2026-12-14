@@ -291,6 +291,39 @@ WHERE r1.read_id = 'AF530475';
 ----
 true
 
+# A read needs one quality score per base. vsearch takes a read's length from
+# its sequence and reads that many quality scores, so a list one short would be
+# read past its end and a list one long would be silently cut. Either is an
+# error naming both lengths, for either read, and the database keeps working.
+# AF530475's forward read has 761 bases, its reverse read 762.
+statement error
+SELECT merge_pairs_vsearch(r1.sequence1, r1.qual1[1:760], r2.sequence1, r2.qual1)
+FROM r1 JOIN r2 ON r1.read_id = r2.read_id
+WHERE r1.read_id = 'AF530475';
+----
+forward read has 761 bases but 760 quality scores
+
+statement error
+SELECT merge_pairs_vsearch(r1.sequence1, list_append(r1.qual1, 40::UTINYINT), r2.sequence1, r2.qual1)
+FROM r1 JOIN r2 ON r1.read_id = r2.read_id
+WHERE r1.read_id = 'AF530475';
+----
+forward read has 761 bases but 762 quality scores
+
+statement error
+SELECT merge_pairs_vsearch(r1.sequence1, r1.qual1, r2.sequence1, r2.qual1[1:761])
+FROM r1 JOIN r2 ON r1.read_id = r2.read_id
+WHERE r1.read_id = 'AF530475';
+----
+reverse read has 762 bases but 761 quality scores
+
+query I
+SELECT (merge_pairs_vsearch(r1.sequence1, r1.qual1, r2.sequence1, r2.qual1)).merged
+FROM r1 JOIN r2 ON r1.read_id = r2.read_id
+WHERE r1.read_id = 'AF530475';
+----
+true
+
 # ---------------------------------------------------------------------------
 # Pairs longer than 9,999 bases.
 # The 0.1.0 library merged into a fixed 9,999-base buffer, so this function

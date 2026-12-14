@@ -4,6 +4,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "VsearchSearchWrapper.hpp"
+#include "utils/fatal.hpp" // fatal_detail::throw_on_fatal, the per-thread mode a VsearchSession sets
 
 #include <fstream>
 #include <sstream>
@@ -275,6 +276,28 @@ TEST_CASE("VsearchSearchWrapper reinitialize with set_database", "[VsearchSearch
 	// Old DB sequence should not match in new DB (ATCG vs all-C at 97%)
 	auto r3 = handle2.search("q", "ATCGATCGATCGATCGATCGATCG");
 	CHECK(r3.empty());
+}
+
+// A VsearchSession switches the thread it opens on to throwing VsearchError from
+// fatal(), and its destructor switches it back. The mode is per thread, and
+// DuckDB's threads are pooled, so a call that left it switched would change how
+// vsearch fails for whatever that thread runs next. That must hold when the
+// session fails to open, too: vsearch 2.32.0 switches the mode before it checks
+// the parameters, and a constructor that throws never runs its destructor.
+TEST_CASE("VsearchSearchWrapper leaves the thread's vsearch error mode as it found it when a session fails to open",
+          "[VsearchSearch]") {
+	std::vector<std::string> db_labels = {"seqA"};
+	std::vector<std::string> db_seqs = {"ATCGATCGATCGATCGATCGATCG"};
+
+	// Start from vsearch's default for a thread, whatever an earlier test case left.
+	fatal_detail::throw_on_fatal() = false;
+
+	miint::SearchParams bad;
+	bad.id = 0.97;
+	bad.maxaccepts = -1; // fails the session's parameter check, as in the test above
+	miint::VsearchSearchWrapper failing(bad);
+	REQUIRE_THROWS_AS(failing.set_database(db_labels, db_seqs), std::runtime_error);
+	CHECK_FALSE(fatal_detail::throw_on_fatal());
 }
 
 TEST_CASE("VsearchSearchWrapper parallel search", "[VsearchSearch]") {
