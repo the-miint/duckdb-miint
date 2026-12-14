@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <cmath>
 #include <memory>
 #include <numeric>
 #include <random>
@@ -61,6 +62,18 @@ using unifrac_internal::ReadFeatureTable;
 using unifrac_internal::ResolveSampleIdOutputType;
 using unifrac_internal::ResolveThreadsParameter;
 
+// The per-batch values a progressive row carries after `batch`, one per output column
+// (batch_anchor_m2, batch_scale, batch_leverage, batch_anchor_rank): the part of its
+// batch's BatchDiagnostic that is emitted. Kept as one value so that a row's batch
+// values are set in one assignment wherever rows are built (AppendPcoaRows,
+// RefillFromStaged).
+struct PcoaBatchValues {
+	double anchor_m2 = 0.0;
+	double scale = 0.0;
+	double leverage = 0.0;
+	int32_t anchor_rank = 0;
+};
+
 struct PcoaRow {
 	int32_t iteration;
 	std::string sample_id;
@@ -68,12 +81,13 @@ struct PcoaRow {
 	double coordinate;
 	double eigenvalue;
 	double proportion_explained;
-	// Progressive PCoA only (see BatchDiagnostic): which batch placed this sample
-	// and that batch's anchor-overlap disparity. batch < 0 means "not placed by a
-	// batch" — the anchor rows, which ARE the reference frame — and emits NULL for
-	// both columns. Unused (and unemitted) by pcoa / unifrac_pcoa.
+	// Progressive PCoA only (see BatchDiagnostic): which batch placed this sample,
+	// that batch's anchor-overlap disparity and how well its anchors determine it.
+	// batch < 0 means "not placed by a batch" — the anchor rows, which ARE the
+	// reference frame — and emits NULL for all the batch columns. Unused (and unemitted) by
+	// pcoa / unifrac_pcoa.
 	int32_t batch = -1;
-	double batch_anchor_m2 = 0.0;
+	PcoaBatchValues batch_values;
 };
 
 // Inputs for a dense (whole-matrix) PCoA, resolved and validated at bind. Shared
@@ -224,11 +238,17 @@ void WarnIfNegativeAxis(ClientContext &context, const std::string &caller, const
 // invariant is enforced structurally rather than by discipline. `sample_id_type`
 // is the mirrored input id type (see ResolveSampleIdOutputType).
 //
-// `with_batch_diagnostics` APPENDS (batch, batch_anchor_m2) for the progressive
-// functions, whose result is an approximation and must therefore carry its own
-// quality evidence. Appending (rather than interleaving) keeps the first six
-// columns positionally identical to pcoa's, so `SELECT sample_id, axis,
-// coordinate` and column-name-based consumers work across all four functions.
+// `with_batch_diagnostics` APPENDS (batch, batch_anchor_m2, batch_scale,
+// batch_leverage, batch_anchor_rank) for the progressive functions, whose result is
+// an approximation and must therefore carry its own quality evidence. Appending
+// (rather than interleaving) keeps the first six columns positionally identical to
+// pcoa's, so `SELECT sample_id, axis, coordinate` and column-name-based consumers
+// work across all the PCoA functions. The appended columns start at
+// PCOA_BATCH_FIRST_COLUMN and number PCOA_BATCH_COLUMNS; EmitPcoaChunk writes them by
+// those positions.
+constexpr idx_t PCOA_BATCH_FIRST_COLUMN = 6;
+constexpr idx_t PCOA_BATCH_COLUMNS = 5;
+
 void DeclarePcoaOutputSchema(const LogicalType &sample_id_type, vector<LogicalType> &return_types,
                              vector<Identifier> &names, bool with_batch_diagnostics = false) {
 	names.emplace_back("iteration");
@@ -243,11 +263,19 @@ void DeclarePcoaOutputSchema(const LogicalType &sample_id_type, vector<LogicalTy
 	return_types.emplace_back(LogicalType::DOUBLE);
 	names.emplace_back("proportion_explained");
 	return_types.emplace_back(LogicalType::DOUBLE);
+	D_ASSERT(names.size() == PCOA_BATCH_FIRST_COLUMN);
 	if (with_batch_diagnostics) {
 		names.emplace_back("batch");
 		return_types.emplace_back(LogicalType::INTEGER);
 		names.emplace_back("batch_anchor_m2");
 		return_types.emplace_back(LogicalType::DOUBLE);
+		names.emplace_back("batch_scale");
+		return_types.emplace_back(LogicalType::DOUBLE);
+		names.emplace_back("batch_leverage");
+		return_types.emplace_back(LogicalType::DOUBLE);
+		names.emplace_back("batch_anchor_rank");
+		return_types.emplace_back(LogicalType::INTEGER);
+		D_ASSERT(names.size() == PCOA_BATCH_FIRST_COLUMN + PCOA_BATCH_COLUMNS);
 	}
 }
 
@@ -508,9 +536,16 @@ void EmitPcoaChunk(const std::vector<PcoaRow> &rows, size_t &cursor, const Logic
 	auto pe_data = FlatVector::GetDataMutable<double>(output.data[5]);
 	int32_t *batch_data = nullptr;
 	double *m2_data = nullptr;
+	double *scale_data = nullptr;
+	double *leverage_data = nullptr;
+	int32_t *rank_data = nullptr;
 	if (with_batch_diagnostics) {
-		batch_data = FlatVector::GetDataMutable<int32_t>(output.data[6]);
-		m2_data = FlatVector::GetDataMutable<double>(output.data[7]);
+		const idx_t first = PCOA_BATCH_FIRST_COLUMN;
+		batch_data = FlatVector::GetDataMutable<int32_t>(output.data[first]);
+		m2_data = FlatVector::GetDataMutable<double>(output.data[first + 1]);
+		scale_data = FlatVector::GetDataMutable<double>(output.data[first + 2]);
+		leverage_data = FlatVector::GetDataMutable<double>(output.data[first + 3]);
+		rank_data = FlatVector::GetDataMutable<int32_t>(output.data[first + 4]);
 	}
 
 	for (idx_t i = 0; i < n; ++i) {
@@ -528,11 +563,15 @@ void EmitPcoaChunk(const std::vector<PcoaRow> &rows, size_t &cursor, const Logic
 			// batch — NULL rather than a fabricated 0 disparity, which would read as
 			// "perfect fit" and quietly flatter the run.
 			if (r.batch < 0) {
-				FlatVector::SetNull(output.data[6], i, true);
-				FlatVector::SetNull(output.data[7], i, true);
+				for (idx_t col = PCOA_BATCH_FIRST_COLUMN; col < PCOA_BATCH_FIRST_COLUMN + PCOA_BATCH_COLUMNS; ++col) {
+					FlatVector::SetNull(output.data[col], i, true);
+				}
 			} else {
 				batch_data[i] = r.batch;
-				m2_data[i] = r.batch_anchor_m2;
+				m2_data[i] = r.batch_values.anchor_m2;
+				scale_data[i] = r.batch_values.scale;
+				leverage_data[i] = r.batch_values.leverage;
+				rank_data[i] = r.batch_values.anchor_rank;
 			}
 		}
 	}
@@ -2380,6 +2419,11 @@ struct ProgressivePcoaGlobalState : public GlobalTableFunctionState {
 	// A run warns about a negative-eigenvalue axis once, for the first block that
 	// returned one, not once per batch.
 	bool warned_negative_axis = false;
+	// Batches whose leverage is +inf (their anchors do not determine some placement),
+	// counted as they are placed and reported once, with the last wave: the count and
+	// the total are only known then.
+	uint64_t n_infinite_leverage = 0;
+	int32_t first_infinite_leverage = -1;
 
 	// ── global_rotation staging ──────────────────────────────────────────────
 	// The whole configuration, one row per sample with d coordinate columns, held in
@@ -2405,12 +2449,19 @@ struct ProgressivePcoaGlobalState : public GlobalTableFunctionState {
 	}
 };
 
-// Convert one batch's coordinates into output rows. `anchor_m2` is that batch's
-// anchor-overlap disparity; it is ignored for the anchor coordinates themselves
-// (batch < 0), which report NULL because they define the frame rather than being
-// fitted into it.
+// Convert one batch's coordinates into output rows. `diag` is that batch's
+// diagnostic, and null for the anchor coordinates themselves (batch < 0), which
+// report NULL because they define the frame rather than being fitted into it.
 void AppendPcoaRows(const std::vector<miint::progressive::ProgressiveCoord> &coords, const std::vector<double> &eigvals,
-                    const std::vector<double> &proportions, double anchor_m2, std::vector<PcoaRow> &out) {
+                    const std::vector<double> &proportions, const miint::progressive::BatchDiagnostic *diag,
+                    std::vector<PcoaRow> &out) {
+	PcoaBatchValues values;
+	if (diag != nullptr) {
+		values.anchor_m2 = diag->anchor_m2;
+		values.scale = diag->scale;
+		values.leverage = diag->leverage;
+		values.anchor_rank = static_cast<int32_t>(diag->anchor_rank);
+	}
 	out.reserve(out.size() + coords.size());
 	for (const auto &c : coords) {
 		const auto axis = static_cast<uint32_t>(c.axis);
@@ -2422,9 +2473,7 @@ void AppendPcoaRows(const std::vector<miint::progressive::ProgressiveCoord> &coo
 		row.eigenvalue = eigvals[axis];
 		row.proportion_explained = proportions[axis];
 		row.batch = c.batch;
-		if (c.batch >= 0) {
-			row.batch_anchor_m2 = anchor_m2;
-		}
+		row.batch_values = values;
 		out.push_back(std::move(row));
 	}
 }
@@ -2661,6 +2710,27 @@ void WarnIfNegativeAxisOnce(ClientContext &context, const ProgressivePcoaData &d
 	                   data.CallerName(), neg.axis, block, NegativeAxisDetail(neg, data.n_dims), effect);
 }
 
+// Warn when any batch's leverage was +inf: some of its samples are off the affine span
+// of its anchors in the batch's own ordination, so no affine weights on the anchors
+// place them, and where they land along that direction is not determined by the data.
+// Unlike a large finite leverage this needs no threshold. Called once, as the last wave
+// is placed and before its rows are emitted: a query that reads into the last wave is
+// warned, even about batches in it whose rows it never reads, and one that stops
+// before the last wave is not.
+void WarnIfInfiniteLeverage(ClientContext &context, const ProgressivePcoaData &data,
+                            ProgressivePcoaGlobalState &gstate) {
+	if (gstate.n_infinite_leverage == 0) {
+		return;
+	}
+	miint::EmitWarning(context,
+	                   "%s: batch_leverage is +inf in %llu of %llu batches, the first being batch %d. In each such "
+	                   "batch, some samples lie outside the affine span of their anchors in the batch's own "
+	                   "ordination, so the anchors do not determine where those samples are placed along that "
+	                   "direction. Use anchors that span the data, such as from pick_anchors, or more of them.",
+	                   data.CallerName(), static_cast<unsigned long long>(gstate.n_infinite_leverage),
+	                   static_cast<unsigned long long>(gstate.run->n_batches()), gstate.first_infinite_leverage);
+}
+
 // Refill `rows` with the next piece of the run: the anchor coordinates first (they
 // are the reference frame, and the whole batch phase depends on them), then one
 // wave of batches per call. Returns false once the run is complete.
@@ -2672,7 +2742,7 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 		if (!gstate.run) {
 			gstate.run = MakeProgressiveRun(context, data);
 			AppendPcoaRows(gstate.run->Start(), gstate.run->eigvals(), gstate.run->proportion_explained(),
-			               /*anchor_m2=*/0.0, gstate.rows);
+			               /*diag=*/nullptr, gstate.rows);
 			WarnIfNegativeAxisOnce(context, data, gstate, gstate.run->reference_negative_axis(), /*batch=*/-1);
 			return true;
 		}
@@ -2688,9 +2758,20 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 		}
 		gstate.rows.reserve(wave_rows);
 		for (const auto &out : wave) {
-			AppendPcoaRows(out.coords, gstate.run->eigvals(), gstate.run->proportion_explained(), out.diag.anchor_m2,
+			AppendPcoaRows(out.coords, gstate.run->eigvals(), gstate.run->proportion_explained(), &out.diag,
 			               gstate.rows);
 			WarnIfNegativeAxisOnce(context, data, gstate, out.diag.negative_axis, out.diag.batch);
+			// Waves, and the batches within one, arrive in batch order, so the first
+			// counted is the first.
+			if (std::isinf(out.diag.leverage)) {
+				if (gstate.n_infinite_leverage == 0) {
+					gstate.first_infinite_leverage = out.diag.batch;
+				}
+				++gstate.n_infinite_leverage;
+			}
+		}
+		if (!wave.empty() && gstate.run->Done()) {
+			WarnIfInfiniteLeverage(context, data, gstate);
 		}
 	} catch (const std::invalid_argument &e) {
 		// The core's own guards (see RunProgressivePcoa) — a bad anchor set, a provider
@@ -2704,12 +2785,19 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 }
 
 // Types of the staging collection: the sample id as the core produced it (a string;
-// EmitIdCell converts to the caller's id type at emit), the batch diagnostics, and
-// one DOUBLE per axis. Wide rather than long — one row per sample instead of d —
-// because rotating needs a sample's d coordinates together, and a wide row cannot be
-// split across a chunk boundary.
+// EmitIdCell converts to the caller's id type at emit), the batch diagnostics (batch,
+// anchor_m2, scale, leverage, anchor_rank), and one DOUBLE per axis. Wide rather than
+// long — one row per sample instead of d — because rotating needs a sample's d
+// coordinates together, and a wide row cannot be split across a chunk boundary.
+//
+// The coordinates start at STAGED_COORD_OFFSET, after the sample id and the same batch
+// columns the output appends (batch and the PcoaBatchValues).
+constexpr idx_t STAGED_COORD_OFFSET = 1 + PCOA_BATCH_COLUMNS;
+
 vector<LogicalType> StagedRowTypes(uint32_t d) {
-	vector<LogicalType> types {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::DOUBLE};
+	vector<LogicalType> types {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::DOUBLE,
+	                           LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::INTEGER};
+	D_ASSERT(types.size() == STAGED_COORD_OFFSET);
 	for (uint32_t a = 0; a < d; ++a) {
 		types.push_back(LogicalType::DOUBLE);
 	}
@@ -2738,11 +2826,16 @@ void StageWave(const ProgressivePcoaData &data, ProgressivePcoaGlobalState &gsta
 		const auto &first = gstate.rows[r];
 		append_chunk.data[0].SetValue(row, Value(first.sample_id));
 		if (first.batch < 0) {
-			append_chunk.data[1].SetValue(row, Value(LogicalType::INTEGER));
-			append_chunk.data[2].SetValue(row, Value(LogicalType::DOUBLE));
+			for (idx_t col = 1; col < STAGED_COORD_OFFSET; ++col) {
+				append_chunk.data[col].SetValue(row, Value(append_chunk.data[col].GetType()));
+			}
 		} else {
+			const auto &values = first.batch_values;
 			append_chunk.data[1].SetValue(row, Value::INTEGER(first.batch));
-			append_chunk.data[2].SetValue(row, Value::DOUBLE(first.batch_anchor_m2));
+			append_chunk.data[2].SetValue(row, Value::DOUBLE(values.anchor_m2));
+			append_chunk.data[3].SetValue(row, Value::DOUBLE(values.scale));
+			append_chunk.data[4].SetValue(row, Value::DOUBLE(values.leverage));
+			append_chunk.data[5].SetValue(row, Value::INTEGER(values.anchor_rank));
 		}
 		for (uint32_t a = 0; a < d; ++a) {
 			const auto &pr = gstate.rows[r + a];
@@ -2751,7 +2844,7 @@ void StageWave(const ProgressivePcoaData &data, ProgressivePcoaGlobalState &gsta
 				                        first.sample_id.c_str());
 			}
 			coords[a] = pr.coordinate;
-			append_chunk.data[3 + a].SetValue(row, Value::DOUBLE(pr.coordinate));
+			append_chunk.data[STAGED_COORD_OFFSET + a].SetValue(row, Value::DOUBLE(pr.coordinate));
 		}
 		append_chunk.SetChildCardinality(row + 1);
 		axes.Add(coords.data(), 1);
@@ -2816,8 +2909,15 @@ bool RefillFromStaged(const ProgressivePcoaData &data, ProgressivePcoaGlobalStat
 		const std::string sample_id = gstate.staged_chunk.data[0].GetValue(r).ToString();
 		const auto batch_val = gstate.staged_chunk.data[1].GetValue(r);
 		const auto m2_val = gstate.staged_chunk.data[2].GetValue(r);
+		PcoaBatchValues values;
+		if (!m2_val.IsNull()) {
+			values.anchor_m2 = m2_val.GetValue<double>();
+			values.scale = gstate.staged_chunk.data[3].GetValue(r).GetValue<double>();
+			values.leverage = gstate.staged_chunk.data[4].GetValue(r).GetValue<double>();
+			values.anchor_rank = gstate.staged_chunk.data[5].GetValue(r).GetValue<int32_t>();
+		}
 		for (uint32_t a = 0; a < d; ++a) {
-			raw[a] = gstate.staged_chunk.data[3 + a].GetValue(r).GetValue<double>();
+			raw[a] = gstate.staged_chunk.data[STAGED_COORD_OFFSET + a].GetValue(r).GetValue<double>();
 		}
 		// y' = R (y - centroid): centred as well as rotated, so the emitted
 		// configuration is a centred principal-axis one like a real PCoA's.
@@ -2837,9 +2937,7 @@ bool RefillFromStaged(const ProgressivePcoaData &data, ProgressivePcoaGlobalStat
 			row.eigenvalue = gstate.eigvals[a];
 			row.proportion_explained = gstate.proportions[a];
 			row.batch = batch_val.IsNull() ? -1 : batch_val.GetValue<int32_t>();
-			if (!m2_val.IsNull()) {
-				row.batch_anchor_m2 = m2_val.GetValue<double>();
-			}
+			row.batch_values = values;
 			gstate.rows.push_back(std::move(row));
 		}
 	}

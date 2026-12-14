@@ -35,15 +35,11 @@ ProcrustesFit FitProcrustes(const double *ref_paired, const double *other_paired
 	// asarray_chkfinite). NaN/Inf would otherwise flow into the SVD and produce a
 	// silently-garbage transform rather than a clear error — important on the SQL
 	// path where coordinates come from user tables.
-	const std::size_t count = static_cast<std::size_t>(n_paired) * d;
-	for (std::size_t i = 0; i < count; ++i) {
-		if (!std::isfinite(ref_paired[i]) || !std::isfinite(other_paired[i])) {
-			throw std::invalid_argument("procrustes: input contains non-finite values (NaN or Inf)");
-		}
-	}
-
 	Map<const RowMajorMatrix> ref(ref_paired, n_paired, d);
 	Map<const RowMajorMatrix> other(other_paired, n_paired, d);
+	if (!ref.allFinite() || !other.allFinite()) {
+		throw std::invalid_argument("procrustes: input contains non-finite values (NaN or Inf)");
+	}
 
 	// Center each block on its column means (SciPy: mtx -= mtx.mean(0)).
 	Eigen::RowVectorXd ref_mean = ref.colwise().mean();
@@ -117,6 +113,61 @@ double FullDisparity(const double *ref, const double *other, uint32_t n, uint32_
 	ApplyToReference(fit, ref, n, ref_std.data());
 	ApplyToOther(fit, other, n, other_fit.data());
 	return Disparity(ref_std.data(), other_fit.data(), n, d);
+}
+
+AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *others, uint32_t b, uint32_t d, double tol) {
+	if (a == 0 || d == 0) {
+		throw std::invalid_argument("procrustes: anchor leverage needs at least one anchor and one axis");
+	}
+	if (!std::isfinite(tol) || tol < 0.0) {
+		throw std::invalid_argument("procrustes: anchor leverage tolerance must be finite and >= 0");
+	}
+	Map<const RowMajorMatrix> A(anchors, a, d);
+	Map<const RowMajorMatrix> B(others, b, d);
+	if (!A.allFinite() || !B.allFinite()) {
+		throw std::invalid_argument("procrustes: anchor leverage input contains non-finite values (NaN or Inf)");
+	}
+	AnchorSpan out;
+
+	// With the anchors centered, H_A = [1, A_c] times an invertible map, and 1 is
+	// orthogonal to A_c's columns. So, from A_c = U S V^T over the r singular values
+	// above tol, the minimum-norm weights are [1/sqrt(a) | D V_r S_r^-1] [1/sqrt(a) | U_r]^T,
+	// with D the rows less the anchor centroid. The right factor has orthonormal
+	// columns, so the left factor's largest singular value is the leverage, and the
+	// b x a weight matrix is never formed.
+	const Eigen::RowVectorXd centroid = A.colwise().mean();
+	const Eigen::MatrixXd anchors_c = A.rowwise() - centroid;
+	Eigen::JacobiSVD<Eigen::MatrixXd> svd(anchors_c, Eigen::ComputeThinV);
+	const Eigen::VectorXd &sv = svd.singularValues(); // descending
+	uint32_t r = 0;
+	while (static_cast<Eigen::Index>(r) < sv.size() && sv(r) > tol) {
+		++r;
+	}
+	out.rank = r;
+	if (b == 0) {
+		return out; // no rows to place, so no weights: leverage 0
+	}
+	const Eigen::MatrixXd v_r = svd.matrixV().leftCols(r);
+	const Eigen::MatrixXd dev = B.rowwise() - centroid;
+	const Eigen::MatrixXd coeff = dev * v_r; // b x r
+
+	// A row with more than tol outside the anchors' affine span is reproduced by no affine
+	// weights on them, so its placement is not determined.
+	if (r < d) {
+		const Eigen::MatrixXd off_span = dev - coeff * v_r.transpose();
+		for (uint32_t i = 0; i < b; ++i) {
+			if (off_span.row(i).norm() > tol) {
+				out.leverage = std::numeric_limits<double>::infinity();
+				return out;
+			}
+		}
+	}
+
+	Eigen::MatrixXd weights(b, r + 1);
+	weights.col(0).setConstant(1.0 / std::sqrt(static_cast<double>(a)));
+	weights.rightCols(r) = coeff * sv.head(r).cwiseInverse().asDiagonal();
+	out.leverage = Eigen::JacobiSVD<Eigen::MatrixXd>(weights).singularValues()(0);
+	return out;
 }
 
 double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint32_t d, double true_m2,

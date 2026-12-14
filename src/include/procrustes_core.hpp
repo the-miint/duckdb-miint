@@ -60,6 +60,28 @@ double Disparity(const double *ref_std, const double *other_fit, uint32_t n, uin
 // FitProcrustes on degenerate/non-finite input.
 double FullDisparity(const double *ref, const double *other, uint32_t n, uint32_t d);
 
+// How well a set of anchor points determines the placement of other points from
+// them. The leverage is ||H_B H_A^+||_op with H = [1, X] over the anchors (A) and the
+// other points (B): the largest singular value of the minimum-norm affine weights W
+// with W H_A = H_B, i.e. how far the anchors' errors can move the other points. It
+// is over all the other points at once, so it grows with their number: every row of W
+// includes 1/a on each anchor, so it is at least sqrt(b/a). In exact arithmetic with
+// tol = 0 it is unchanged by any invertible affine map of all the points; tol is
+// absolute, so a map that rescales the points can change the rank, and whether the
+// leverage is finite.
+struct AnchorSpan {
+	uint32_t rank = 0;     // numerical rank of the centered anchors (singular values above tol)
+	double leverage = 0.0; // ||H_B H_A^+||_op; +inf when a row leaves the anchors' affine span by more than tol
+};
+
+// `anchors` is (a x d) and `others` (b x d), row-major. The rank counts the centered
+// anchors' singular values above `tol`. When the rank is below d and some other
+// row's component outside the anchors' affine span has Euclidean norm above `tol`, no
+// affine weights reproduce that row and the leverage is +inf. Never NaN; throws
+// std::invalid_argument on non-finite input, on a == 0 or d == 0, and on a negative or
+// non-finite tol.
+AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *others, uint32_t b, uint32_t d, double tol);
+
 // Monte Carlo PROTEST p-value for a full procrustes fit — the Procrustean
 // randomization test of Jackson (1995), Écoscience 2(3), 297-303; see also
 // Peres-Neto & Jackson (2001), Oecologia 129(2), 169-178. Permutes `other`'s rows
