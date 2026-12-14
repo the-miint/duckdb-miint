@@ -706,11 +706,11 @@ GROUP BY ALL ORDER BY 1;
 data/hmmer/XYPPX.hmm	1
 data/hmmer/XYPPX.hmm.gz	1
 
-# globins4, fn3, Pkinase, MADE1, two in example.hmm.gz, and XYPPX.
+# globins4, fn3, Pkinase, MADE1, two in example.hmm.gz, XYPPX, RF00001 and RF00001_cutoffs.
 query I
 SELECT count(*) FROM read_hmm('data/hmmer/*.hmm.gz');
 ----
-7
+9
 
 query I
 SELECT count(*) FROM read_hmm(['data/hmmer/example.hmm.gz', 'data/hmmer/example.hmm2.gz', 'data/hmmer/ecori.hmm2']);
