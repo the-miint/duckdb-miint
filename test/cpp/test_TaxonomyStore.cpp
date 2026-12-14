@@ -601,7 +601,8 @@ Thrown ProblemsOf(const std::vector<TaxonomyRow> &rows, const std::vector<Taxono
 // CladeCountIndex and AssignNames read the taxonomy alone, so a pin adds no row and leaves the row
 // of the tip it pins as it was. A pin's names share the taxonomy's NameIds, so injection compares
 // them with labels as the other stages do, and a name only a pin gives has its parent, so
-// correction can judge a label holding it.
+// correction can judge a label holding it. A pin is found by its id as a row is, each relation
+// apart: an id both list has a row and a pin.
 TEST_CASE("TaxonomyStore keeps the pins apart from the taxonomy's rows", "[taxonomy_store]") {
 	const std::vector<TaxonomyRow> rows {Row("G1", {"A", "B", "C", "D", "E", "F", "F g"}),
 	                                     Row("G2", {"A", "B", "C", "D", "E", "F"})};
@@ -624,6 +625,11 @@ TEST_CASE("TaxonomyStore keeps the pins apart from the taxonomy's rows", "[taxon
 	REQUIRE(store.PinCount() == 2);
 	CHECK(store.PinFeatureId(0) == "G2");
 	CHECK(store.PinFeatureId(1) == "P1");
+	CHECK(store.FindPin("G2") == std::optional<size_t>(0));
+	CHECK(store.FindPin("P1") == std::optional<size_t>(1));
+	CHECK(store.FindRow("G2") == std::optional<size_t>(1));
+	CHECK_FALSE(store.FindPin("G1").has_value());
+	CHECK_FALSE(plain.FindPin("G2").has_value());
 	CHECK(PinText(store, 0, kSpecies) == "F h");
 	CHECK(PinText(store, 1, kGenus) == "H");
 	CHECK(PinText(store, 1, kSpecies) == "<missing>");

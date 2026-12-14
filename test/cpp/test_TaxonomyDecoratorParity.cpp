@@ -253,10 +253,6 @@ FixtureCase LoadCase(const Rows &tree_rows, const Rows &taxonomy_rows, const Row
 
 	TaxonomyStore store(TaxonomyRows(taxonomy_rows), DefaultBadNameTokens(),
 	                    pin_rows ? TaxonomyRows(*pin_rows) : std::vector<TaxonomyRow> {});
-	std::map<std::string, size_t> pin_of_id;
-	for (size_t pin = 0; pin < store.PinCount(); pin++) {
-		pin_of_id.emplace(store.PinFeatureId(pin), pin);
-	}
 	std::vector<std::optional<size_t>> row_of_node(tree_rows.size());
 	std::vector<std::optional<size_t>> pin_of_node(tree_rows.size());
 	size_t rows_on_tips = 0, pins_on_tips = 0;
@@ -264,10 +260,8 @@ FixtureCase LoadCase(const Rows &tree_rows, const Rows &taxonomy_rows, const Row
 		if (!tree_rows[v][2].empty()) {
 			row_of_node[v] = store.FindRow(tree_rows[v][2]);
 			rows_on_tips += row_of_node[v].has_value();
-			if (const auto pin = pin_of_id.find(tree_rows[v][2]); pin != pin_of_id.end()) {
-				pin_of_node[v] = pin->second;
-				pins_on_tips++;
-			}
+			pin_of_node[v] = store.FindPin(tree_rows[v][2]);
+			pins_on_tips += pin_of_node[v].has_value();
 		}
 	}
 	// Every taxonomy row is a tip's, and cleaning keeps every lineage whole (difference 3).

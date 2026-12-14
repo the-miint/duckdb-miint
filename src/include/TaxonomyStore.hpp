@@ -134,9 +134,12 @@ std::optional<std::pair<std::string_view, std::string_view>> SplitSpecies(std::s
 // does.
 bool HoldsPinnedName(size_t rank, std::string_view name, std::string_view pinned);
 
-// Which input a TaxonomyStore's problems are in: the taxonomy, the pins, or the two together (a
-// pin incompatible with the taxonomy).
+// An input to a TaxonomyStore, for naming it in errors: the taxonomy, the pins, or the two together
+// (a pin incompatible with the taxonomy, which is in neither alone).
 enum class TaxonomyRelation { kTaxonomy, kPins, kTaxonomyAndPins };
+
+// How errors name `relation`: "taxonomy", "pins" or "taxonomy and pins".
+const char *RelationText(TaxonomyRelation relation);
 
 // What TaxonomyStore throws for its inputs' problems (the counted passes its comment lists) and
 // for nothing else, so a caller can tell them from its other errors. taxonomy_violations over one
@@ -201,8 +204,9 @@ public:
 	                       const std::vector<std::string> &bad_name_tokens = DefaultBadNameTokens(),
 	                       const std::vector<TaxonomyRow> &pins = {});
 
-	// Not copyable: row_of_id_ views the strings in feature_ids_, and a copy's views would
-	// still point into the original. A move keeps the vector's buffer, so its views stay valid.
+	// Not copyable: row_of_id_ and pin_of_id_ view the strings in feature_ids_ and
+	// pin_feature_ids_, and a copy's views would still point into the original. A move keeps the
+	// vectors' buffers, so their views stay valid.
 	TaxonomyStore(const TaxonomyStore &) = delete;
 	TaxonomyStore &operator=(const TaxonomyStore &) = delete;
 	TaxonomyStore(TaxonomyStore &&) = default;
@@ -236,6 +240,8 @@ public:
 	// the taxonomy's, so the same text at a rank is one NameId in both.
 	size_t PinCount() const;
 	const std::string &PinFeatureId(size_t pin) const;
+	// The pin with this feature_id, if any.
+	std::optional<size_t> FindPin(std::string_view feature_id) const;
 	// The pin's cleaned name at `rank`, or kMissingName.
 	NameId PinName(size_t pin, size_t rank) const;
 	bool IsPinInformative(size_t pin) const;
@@ -254,6 +260,7 @@ private:
 	std::vector<LineageTruncation> truncations_;
 	std::vector<size_t> wiped_rows_;
 	std::vector<std::string> pin_feature_ids_;
+	std::unordered_map<std::string_view, size_t> pin_of_id_;
 	// kLineageRanks.size() NameIds per pin.
 	std::vector<NameId> pin_names_;
 	std::vector<LineageTruncation> pin_truncations_;
