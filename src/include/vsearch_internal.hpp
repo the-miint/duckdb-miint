@@ -1,0 +1,72 @@
+#pragma once
+
+// What the vsearch wrappers share that needs vsearch's own headers. The public
+// wrapper headers, which the DuckDB layer includes, stay free of them.
+
+#include "vsearch_api.h"
+#include "vsearch_utils.hpp"
+
+#include <cstddef>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace miint {
+
+// Runs fn inside a VsearchSession opened on params, and rethrows a VsearchError
+// as std::runtime_error carrying vsearch's message.
+//
+// A VsearchSession makes vsearch's fatal() throw VsearchError on the thread that
+// opened it, instead of ending the process. VsearchError does not derive from
+// std::exception, so DuckDB would report it without its message; the DuckDB layer
+// turns the std::runtime_error into an InvalidInputException.
+//
+// The session lives on the stack for one call and is never stored: its mode is
+// per thread, and DuckDB may run one query's calls on different threads. Opening
+// it runs vsearch's parameter fixups on params, which are idempotent, so the same
+// Parameters can be opened again for every call; it writes params, so a
+// Parameters must not be opened on one thread while another reads it. Only
+// fatal() on this thread throws: a fatal() in a worker thread that a *_batch call
+// starts still ends the process.
+template <class FN>
+auto RunInVsearchSession(Parameters &params, FN &&fn) -> decltype(fn()) {
+	try {
+		VsearchSession const session(params);
+		return fn();
+	} catch (const VsearchError &e) {
+		throw std::runtime_error(e.message);
+	}
+}
+
+// One chunk's queries as vsearch's batch functions take them, without the empty
+// sequences: chimera_detect_single fatals on one, and an empty query has nothing
+// to search. input_index[k] is the position in the chunk of records[k]. Owns the
+// RNA-normalized sequences the records point into; the records point into the
+// caller's labels too, which must outlive the batch.
+struct VsearchQueryBatch {
+	std::vector<std::string> sequences;
+	std::vector<query_record_s> records;
+	std::vector<size_t> input_index;
+
+	VsearchQueryBatch(const std::vector<std::string> &labels, const std::vector<std::string> &seqs) {
+		for (size_t i = 0; i < seqs.size(); i++) {
+			if (!seqs[i].empty()) {
+				input_index.push_back(i);
+				sequences.push_back(normalize_rna(seqs[i]));
+			}
+		}
+		// Built after sequences is complete, so no reallocation moves what they point at.
+		records.reserve(sequences.size());
+		for (size_t k = 0; k < sequences.size(); k++) {
+			const auto &label = labels[input_index[k]];
+			records.push_back(query_record_s {View<char>(label.data(), label.size()),
+			                                  View<char>(sequences[k].data(), sequences[k].size()), 1});
+		}
+	}
+
+	View<query_record_s> view() const {
+		return View<query_record_s>(records.data(), records.size());
+	}
+};
+
+} // namespace miint

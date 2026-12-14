@@ -2,6 +2,7 @@
 #include "catalog_utils.hpp"
 #include "table_function_common.hpp"
 #include "uchime_common.hpp"
+#include "vsearch_error.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -130,7 +131,7 @@ unique_ptr<GlobalTableFunctionState> UchimeRefTableFunction::InitGlobal(ClientCo
 
 	// Reference load is always global — shared read-only by every sample's detect_batch.
 	auto ref = LoadSingleEndSequences(context, data.ref_table, "detect_chimera_uchime");
-	gstate->wrapper.set_reference(ref.labels, ref.sequences);
+	CallVsearchWrapper("detect_chimera_uchime", [&] { gstate->wrapper.set_reference(ref.labels, ref.sequences); });
 
 	if (data.has_sample_id) {
 		return gstate;
@@ -173,7 +174,9 @@ void UchimeRefTableFunction::Execute(ClientContext & /*context*/, TableFunctionI
 				output.SetChildCardinality(0);
 				return;
 			}
-			gstate.wrapper.detect_batch(query_batch.read_ids, query_batch.sequences1, gstate.result_buffer);
+			CallVsearchWrapper("detect_chimera_uchime", [&] {
+				gstate.wrapper.detect_batch(query_batch.read_ids, query_batch.sequences1, gstate.result_buffer);
+			});
 		}
 	}
 
@@ -189,7 +192,9 @@ void UchimeRefTableFunction::Execute(ClientContext & /*context*/, TableFunctionI
 		if (lstate.query_stream) {
 			auto query_batch = lstate.query_stream->FetchSubBatch();
 			if (!query_batch.empty()) {
-				gstate.wrapper.detect_batch(query_batch.read_ids, query_batch.sequences1, lstate.result_buffer);
+				CallVsearchWrapper("detect_chimera_uchime", [&] {
+					gstate.wrapper.detect_batch(query_batch.read_ids, query_batch.sequences1, lstate.result_buffer);
+				});
 				continue;
 			}
 			lstate.query_stream.reset();

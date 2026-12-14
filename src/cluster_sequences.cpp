@@ -2,6 +2,7 @@
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
 #include "sequence_table_reader.hpp"
+#include "vsearch_error.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector_size.hpp"
@@ -161,8 +162,10 @@ unique_ptr<GlobalTableFunctionState> ClusterSequencesTableFunction::InitGlobal(C
 	miint::VsearchClusterWrapper wrapper(data.params);
 
 	auto loaded = LoadSingleEndSequences(context, data.input_table, "cluster_sequences_vsearch", /*strict=*/true);
-	wrapper.set_sequences(loaded.labels, loaded.sequences);
-	gstate->results = wrapper.cluster_all();
+	CallVsearchWrapper("cluster_sequences_vsearch", [&] {
+		wrapper.set_sequences(loaded.labels, loaded.sequences);
+		gstate->results = wrapper.cluster_all();
+	});
 
 	return gstate;
 }

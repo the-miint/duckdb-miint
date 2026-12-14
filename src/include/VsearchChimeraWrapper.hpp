@@ -106,10 +106,8 @@ private:
 	struct VsearchState;
 	std::unique_ptr<VsearchState> state_;
 
-	void init_common(bool denovo);
-	static void load_sequences_into_db(const std::vector<std::string> &labels,
-	                                   const std::vector<std::string> &sequences,
-	                                   const std::vector<int64_t> &abundances);
+	// A state with this wrapper's parameters set, and nothing loaded.
+	std::unique_ptr<VsearchState> new_state(bool denovo) const;
 	// fallback_label is used when the upstream vsearch library leaves the
 	// result struct memset-zero (Status::no_alignment path in
 	// chimera_detect_single — see localdocs/BUG-vsearch-chimera-detect-single-no-alignment.md).

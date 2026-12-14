@@ -180,14 +180,14 @@ SOFTWARE.
 
 ## VSEARCH
 
-Embedded as a static library (`ext/vsearch`, branch `v2.30.5-miint` from
+Embedded as a static library (`ext/vsearch`, tag `v2.32.0-miint` from the
 `the-miint/vsearch` fork). Used by `detect_chimera_uchime`,
 `detect_chimera_uchime_denovo`, `search_sequences`, `cluster_sequences`,
 `merge_pairs`, and `mask_dust`. We use the BSD-2-Clause license (vsearch is
 dual-licensed BSD-2-Clause / GPL-3.0).
 
 - Upstream: https://github.com/torognes/vsearch
-- Fork: https://github.com/the-miint/vsearch (branch `v2.30.5-miint`)
+- Fork: https://github.com/the-miint/vsearch (tag `v2.32.0-miint`)
 - License: BSD-2-Clause (chosen from dual-license with GPL-3.0)
 
 ### Citations
@@ -227,6 +227,40 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---
+
+## SIMDe
+
+SIMD Everywhere: portable implementations of SIMD intrinsics (header-only).
+Compiled into the WebAssembly build only, where vsearch's aligner runs its SSE
+intrinsics through SIMDe on wasm SIMD128 (`ext/simde`, commit `cb5b957a`).
+
+- Repository: https://github.com/simd-everywhere/simde
+- License: MIT
+
+### MIT License
+
+Copyright (c) 2017 Evan Nemerson <evan@nemerson.com>
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ---
 

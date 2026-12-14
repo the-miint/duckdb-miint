@@ -6,60 +6,41 @@
 // This wrapper manages vsearch's global state lifecycle and converts
 // results to miint's ClusterResult format.
 //
-// Session lifecycle:
-//   1.  vsearch_init_defaults()            — acquires session mutex
-//   2.  set opt_* overrides (id, strand, wordlength)
-//   3.  vsearch_apply_defaults_fixups()
-//   4.  db_init / db_add / dust_all        — load sequences
-//   5.  dbindex_prepare(1, mask)           — allocate index (empty)
-//   6.  cluster_session_alloc + init       — allocate clustering state
-//   7.  cluster_assign_single(cs, i, &r)   — sequential assignment
-//   8.  cluster_session_cleanup + free     — teardown clustering
-//   9.  dbindex_free / db_free             — release database
-//   10. vsearch_session_end()              — release session mutex
+// Lifecycle; every vsearch call runs inside a VsearchSession
+// (RunInVsearchSession):
+//   1. Parameters: set the overrides (id, strand, wordlength, threads)
+//   2. db.init / db.add / dust_all          — load sequences
+//   3. dbindex.prepare                      — allocate index (empty)
+//   4. cluster_session_alloc + init         — allocate clustering state
+//   5. cluster_assign_batch                 — assignment in input order
+//   6. cluster_session_cleanup + free       — teardown clustering
+//   7. Database and Dbindex free themselves with the wrapper
 //
-// Centroids are indexed incrementally by vsearch during step 7 — do NOT
-// call dbindex_addallsequences().
+// Centroids are indexed incrementally by vsearch during step 5 — do NOT
+// call dbindex.add_all_sequences().
 
 #include "VsearchClusterWrapper.hpp"
 #include "vsearch_utils.hpp"
 
-#include "vsearch_api.h"
+#include "vsearch_internal.hpp"
 #include "vsearch_serial.hpp"
 
 namespace miint {
 
 // ============================================================================
-// VsearchState — all vsearch global state in one place for correct teardown
+// VsearchState — the wrapper's vsearch configuration, database and index
 // ============================================================================
 
+// Never moved (the wrapper holds it by pointer): a clustering session holds
+// references to the first three members.
 struct VsearchClusterWrapper::VsearchState {
-	bool db_initialized = false;
-	bool index_initialized = false;
-	bool session_mutex_held = false;
+	Parameters params;
+	Database db;
+	Dbindex dbindex;
 	int sequence_count = 0;
 
 	// Stored labels for mapping seqno -> read_id in results.
-	// vsearch's db_getheader() returns the label, but we store our own copy
-	// to avoid depending on vsearch's internal string lifecycle after db_free.
 	std::vector<std::string> labels;
-
-	VsearchState() = default;
-
-	~VsearchState() {
-		if (index_initialized) {
-			dbindex_free();
-		}
-		if (db_initialized) {
-			db_free();
-		}
-		if (session_mutex_held) {
-			vsearch_session_end();
-		}
-	}
-
-	VsearchState(const VsearchState &) = delete;
-	VsearchState &operator=(const VsearchState &) = delete;
 };
 
 // ============================================================================
@@ -93,64 +74,67 @@ void VsearchClusterWrapper::set_sequences(const std::vector<std::string> &labels
 		throw std::runtime_error("Labels and sequences must have the same size");
 	}
 
-	// Release previous session if re-initializing.
+	// Release previous state if re-initializing.
 	state_.reset();
 
 	auto state = std::make_unique<VsearchState>();
+	auto &p = state->params;
 
-	// Step 1: acquire session mutex
-	vsearch_init_defaults();
-	state->session_mutex_held = true;
-
-	// Step 2-3: set parameters and resolve sentinels.
-	opt_wordlength = 8;
-	opt_id = params_.id;
-	opt_strand = params_.strand;
-	opt_maxaccepts = 1;
-	opt_maxrejects = 32;
-	// opt_threads must be set before fixups: fixups resolve 0 → arch_get_cores().
+	p.opt_wordlength = 8;
+	p.opt_id = params_.id;
+	// A bool now (true = both strands); assigning the 1/2 int would make 'plus' search both.
+	p.opt_strand = params_.strand == 2;
+	p.opt_maxaccepts = 1;
+	p.opt_maxrejects = 32;
+	// 0 lets the fixups pick the available cores.
 	if (params_.threads > 0) {
-		opt_threads = params_.threads;
-	}
-	vsearch_apply_defaults_fixups();
-
-	// Step 4: load DB
-	db_init();
-	state->db_initialized = true;
-
-	state->labels.reserve(labels.size());
-	for (size_t i = 0; i < labels.size(); i++) {
-		validate_label_length(labels[i], "set_sequences");
-		auto seq = normalize_rna(sequences[i]);
-		db_add(false, labels[i].c_str(), seq.c_str(), nullptr, labels[i].size(), seq.size(), 1);
-		state->labels.push_back(labels[i]);
+		p.opt_threads = params_.threads;
 	}
 
-	// DUST masking
-	(params_.serial ? DustAllSerial : dust_all)();
+	RunInVsearchSession(p, [&] {
+		state->db.init();
+		state->labels.reserve(labels.size());
+		for (size_t i = 0; i < labels.size(); i++) {
+			validate_label_length(labels[i], "set_sequences");
+			auto seq = normalize_rna(sequences[i]);
+			state->db.add(false,
+			              SeqRecord {View<char>(labels[i].data(), labels[i].size()), View<char>(seq.data(), seq.size()),
+			                         View<char>()},
+			              1);
+			state->labels.push_back(labels[i]);
+		}
 
-	// Step 5: prepare k-mer index (empty — centroids indexed incrementally)
-	dbindex_prepare(1, opt_dbmask);
-	state->index_initialized = true;
+		// DUST masking
+		(params_.serial ? DustAllSerial : dust_all)(state->db, p);
+
+		// Prepare k-mer index (empty — centroids indexed incrementally)
+		state->dbindex.prepare(p.opt_dbmask, state->db, p);
+	});
 
 	state->sequence_count = static_cast<int>(labels.size());
 	state_ = std::move(state);
 }
 
 std::vector<ClusterResult> VsearchClusterWrapper::cluster_all() {
-	if (!state_ || !state_->db_initialized) {
+	if (!state_) {
 		throw std::runtime_error("cluster_all called before set_sequences");
 	}
 
-	// Step 6: allocate clustering session
-	struct cluster_session_s *cs = cluster_session_alloc();
-	cluster_session_init(cs);
-
-	// Step 7: assign sequences to clusters using batch API
-	// (internally parallelizes search across opt_threads)
 	std::vector<cluster_result_s> raw_results(state_->sequence_count);
-	(params_.serial ? ClusterAssignBatchSerial : cluster_assign_batch)(cs, 0, state_->sequence_count,
-	                                                                   raw_results.data());
+	RunInVsearchSession(state_->params, [&] {
+		// cluster_session_cleanup() is safe on a session that a fatal() left half set up.
+		auto teardown = [](cluster_session_s *cs) {
+			cluster_session_cleanup(cs);
+			cluster_session_free(cs);
+		};
+		std::unique_ptr<cluster_session_s, decltype(teardown)> cs(cluster_session_alloc(), teardown);
+		cluster_session_init(cs.get(), state_->params, state_->dbindex, state_->db);
+
+		// Assign sequences to clusters using batch API
+		// (internally parallelizes search across opt_threads)
+		(params_.serial ? ClusterAssignBatchSerial : cluster_assign_batch)(
+		    cs.get(), 0, Span<cluster_result_s>(raw_results.data(), raw_results.size()));
+	});
 
 	std::vector<ClusterResult> results;
 	results.reserve(state_->sequence_count);
@@ -160,16 +144,12 @@ std::vector<ClusterResult> VsearchClusterWrapper::cluster_all() {
 		cr.read_id = state_->labels[i];
 		cr.is_centroid = raw.is_centroid;
 		cr.cluster_id = raw.cluster_id;
-		cr.centroid_id = raw.centroid_label;
+		cr.centroid_id = raw.centroid_label.data();
 		cr.identity = raw.identity;
-		cr.cigar = raw.cigar;
+		cr.cigar = raw.cigar.data();
 		cr.cigar_truncated = raw.cigar_truncated;
 		results.push_back(std::move(cr));
 	}
-
-	// Step 8: cleanup clustering session
-	cluster_session_cleanup(cs);
-	cluster_session_free(cs);
 
 	return results;
 }
