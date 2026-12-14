@@ -258,6 +258,17 @@ static void MergePairsExecute(DataChunk &args, ExpressionState &state, Vector &r
 		GetListUInt8Slice(args.data[1], fwd_qual_data, i, fwd_qual_ptr, fwd_qual_len);
 		GetListUInt8Slice(args.data[3], rev_qual_data, i, rev_qual_ptr, rev_qual_len);
 
+		// vsearch reads one quality score per base of the sequence: a shorter list
+		// would be read past its end, a longer one silently cut.
+		if (fwd_qual_len != fwd_seq_buf.size()) {
+			throw InvalidInputException("merge_pairs_vsearch: forward read has %llu bases but %llu quality scores",
+			                            fwd_seq_buf.size(), fwd_qual_len);
+		}
+		if (rev_qual_len != rev_seq_buf.size()) {
+			throw InvalidInputException("merge_pairs_vsearch: reverse read has %llu bases but %llu quality scores",
+			                            rev_seq_buf.size(), rev_qual_len);
+		}
+
 		lstate.fwd_qual_ascii = miint::encode_quality_ascii(fwd_qual_ptr, fwd_qual_len);
 		lstate.rev_qual_ascii = miint::encode_quality_ascii(rev_qual_ptr, rev_qual_len);
 

@@ -274,6 +274,7 @@ FROM read_fastx('forward.fq', sequence2 = 'reverse.fq');
 
 - NULL inputs return a STRUCT with `merged=false` and NULL fields
 - Quality inputs and outputs use numeric Phred (LIST(UTINYINT)), matching `read_fastx` output
+- Each read needs one quality score per base: a quality list of another length is an error
 - Input qualities from 0 to 93 are accepted (93 is the highest a FASTQ file can hold); a higher value is an error. In the overlap, merged qualities are capped at 41, as vsearch's `--fastq_mergepairs` caps them; bases outside the overlap keep their input quality
 
 **Examples:**
