@@ -1,5 +1,5 @@
 #include "copy_fastq.hpp"
-#include "copy_format_common.hpp"
+#include "copy_fastx_common.hpp"
 #include "id_column_utils.hpp"
 #include "fastq_encoder.hpp"
 #include "QualScore.hpp"
@@ -74,8 +74,8 @@ static unique_ptr<FunctionData> FastqCopyBind(ClientContext &context, CopyFuncti
 		throw BinderException("COPY FORMAT FASTQ requires 'qual1' column");
 	}
 
-	// read_id may be VARCHAR, BIGINT, or UUID (mirrors COPY FORMAT SAM). Validate at
-	// bind so a bad type is a clean BinderError, not a fatal internal error when writing.
+	// read_id may be VARCHAR, BIGINT, or UUID (mirrors COPY FORMAT SAM); ValidateSequenceColumnTypes says why types are
+	// checked at bind.
 	if (!IsAllowedIdType(sql_types[result->indices.read_id_idx])) {
 		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
 	}
@@ -111,12 +111,6 @@ static unique_ptr<FunctionData> FastqCopyBind(ClientContext &context, CopyFuncti
 	// Validate sequence_index parameter
 	ValidateSequenceIndexParameter(result->id_as_sequence_index, has_sequence_index);
 
-	// Same rationale as the read_id check above, for every other column the writer reads with
-	// a typed accessor. Without this, an INTEGER[] qual1 (what [40 for _ in range(n)]
-	// yields) or a non-VARCHAR sequence1 reaches the writer and aborts with a fatal internal
-	// error that invalidates the database. Must run after the options are
-	// parsed: comment and sequence_index are only read when their option is on, and a
-	// present-but-unread column of the wrong type is harmless.
 	ValidateSequenceColumnTypes(result->indices, sql_types, /*validate_quals=*/true,
 	                            /*validate_comment=*/result->include_comment,
 	                            /*validate_sequence_index=*/result->id_as_sequence_index);
@@ -131,25 +125,6 @@ static unique_ptr<FunctionData> FastqCopyBind(ClientContext &context, CopyFuncti
 	}
 
 	return result;
-}
-
-//===--------------------------------------------------------------------===//
-// Global State (use shared implementation)
-//===--------------------------------------------------------------------===//
-using FastqCopyGlobalState = SequenceCopyGlobalState;
-
-static unique_ptr<GlobalFunctionData> FastqCopyInitializeGlobal(ClientContext &context, FunctionData &bind_data,
-                                                                const string &file_path) {
-	auto &fdata = bind_data.Cast<FastqCopyBindData>();
-	return SequenceCopyInitializeGlobal(context, fdata, file_path);
-}
-
-//===--------------------------------------------------------------------===//
-// Finalize (use shared implementation)
-//===--------------------------------------------------------------------===//
-static void FastqCopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate_p) {
-	auto &gstate = gstate_p.Cast<FastqCopyGlobalState>();
-	SequenceCopyFinalize(gstate);
 }
 
 //===--------------------------------------------------------------------===//
@@ -173,6 +148,7 @@ struct FastqRecord {
 // The FORMAT of SequencePrepareBatch for FASTQ: a row's R1 record, then its R2 record when sequence2 and qual2 are set.
 class FastqBatchFormat {
 public:
+	using BindData = FastqCopyBindData;
 	using Record = FastqRecord;
 
 	explicit FastqBatchFormat(const FastqCopyBindData &fdata_p) : fdata(fdata_p), encoder(fdata_p.qual_offset) {
@@ -271,20 +247,6 @@ private:
 	FastqEncoder encoder; // reuses its quality buffer across records
 };
 
-// Reads only the bind data: see SequencePrepareBatch.
-static unique_ptr<PreparedBatchData> FastqPrepareBatch(ClientContext &context, FunctionData &bind_data,
-                                                       GlobalFunctionData &, unique_ptr<ColumnDataCollection> rows) {
-	FastqBatchFormat format(bind_data.Cast<FastqCopyBindData>());
-	return SequencePrepareBatch(context, format, std::move(rows));
-}
-
-static void FastqFlushBatch(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                            PreparedBatchData &batch) {
-	auto &fdata = bind_data.Cast<FastqCopyBindData>();
-	FastqBatchFormat format(fdata);
-	SequenceFlushBatch(context, gstate.Cast<FastqCopyGlobalState>(), batch.Cast<SequenceBatchData>(), format);
-}
-
 //===--------------------------------------------------------------------===//
 // Register Function
 //===--------------------------------------------------------------------===//
@@ -299,32 +261,14 @@ static BoundStatement FastqCopyPlan(Binder &binder, CopyStatement &stmt) {
 	return SequenceCopyPlan(binder, stmt, FASTQ_WRITER_FORMAT);
 }
 
-// FORMAT FASTQ: the options and the plan callback, which rebinds as the writer below (see SequenceCopyPlan).
 CopyFunction CopyFastqFunction::GetFunction() {
-	CopyFunction func("fastq");
-	func.copy_options = FastqCopyOptions;
-	func.plan = FastqCopyPlan;
-	func.extension = "fastq";
-	return func;
-}
-
-// FORMAT _miint_fastq: the writer. Named directly, it writes without the default batch cap.
-static CopyFunction GetWriterFunction() {
-	CopyFunction func(FASTQ_WRITER_FORMAT);
-	func.copy_options = FastqCopyOptions;
-	func.copy_to_bind = FastqCopyBind;
-	func.copy_to_initialize_global = FastqCopyInitializeGlobal;
-	func.copy_to_finalize = FastqCopyFinalize;
-	func.execution_mode = SequenceCopyExecutionMode;
-	func.prepare_batch = FastqPrepareBatch;
-	func.flush_batch = FastqFlushBatch;
-	func.extension = "fastq";
-	return func;
+	return SequenceCopyFormatFunction("fastq", FastqCopyOptions, FastqCopyPlan);
 }
 
 void CopyFastqFunction::Register(ExtensionLoader &loader) {
 	loader.RegisterFunction(GetFunction());
-	loader.RegisterFunction(GetWriterFunction());
+	loader.RegisterFunction(
+	    SequenceCopyWriterFunction<FastqBatchFormat>("fastq", FASTQ_WRITER_FORMAT, FastqCopyOptions, FastqCopyBind));
 }
 
 } // namespace duckdb

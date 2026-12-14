@@ -254,6 +254,7 @@ list(
   src/compute_pileup.cpp
   src/copy_fasta.cpp
   src/copy_fastq.cpp
+  src/copy_fastx_common.cpp
   src/copy_format_common.cpp
   src/copy_gff.cpp
   src/copy_newick.cpp
