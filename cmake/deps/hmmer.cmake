@@ -140,6 +140,7 @@ add_library(
   ${HMMER_DIR}/src/p7_hmm.c
   ${HMMER_DIR}/src/p7_hmmfile.c
   ${HMMER_DIR}/src/p7_hmmwindow.c
+  ${HMMER_DIR}/src/p7_maxlength.c
   ${HMMER_DIR}/src/p7_pipeline.c
   ${HMMER_DIR}/src/p7_profile.c
   ${HMMER_DIR}/src/p7_scoredata.c

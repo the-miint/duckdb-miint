@@ -6,13 +6,6 @@
 
 #include "HmmerInternal.hpp"
 
-extern "C" {
-// Defined in src/p7_tophits.c, but hmmer.h doesn't declare it. It frees each
-// hit's strings and domains and empties the list, which keeps its arrays;
-// p7_tophits_CreateNextHit() then sets every field of a hit it hands out.
-int p7_tophits_Reuse(P7_TOPHITS *h);
-}
-
 namespace miint {
 namespace hmmer {
 
