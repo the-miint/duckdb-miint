@@ -11,8 +11,21 @@
 
 namespace duckdb {
 
+namespace {
+
+// How errors name the relation read, which is one of the two and never both.
+const char *KindText(miint::TaxonomyRelation relation) {
+	if (relation == miint::TaxonomyRelation::kTaxonomyAndPins) {
+		throw InternalException("a taxonomy relation is read as the taxonomy or as the pins, not both");
+	}
+	return miint::RelationText(relation);
+}
+
+} // namespace
+
 TaxonomyColumns BindTaxonomyColumns(const char *fn, const std::string &taxonomy, const TableOrViewColumns &columns,
-                                    const char *kind) {
+                                    miint::TaxonomyRelation relation) {
+	const char *kind = KindText(relation);
 	TaxonomyColumns out;
 	if (!FindColumnType(columns, "feature_id", out.id_type)) {
 		throw BinderException("%s: %s '%s' has no 'feature_id' column", fn, kind, taxonomy);
@@ -35,7 +48,8 @@ TaxonomyColumns BindTaxonomyColumns(const char *fn, const std::string &taxonomy,
 }
 
 void ReadTaxonomy(ClientContext &context, const char *fn, const std::string &taxonomy, const TaxonomyColumns &columns,
-                  std::vector<miint::TaxonomyRow> &rows, std::vector<bool> &id_null, const char *kind) {
+                  std::vector<miint::TaxonomyRow> &rows, std::vector<bool> &id_null, miint::TaxonomyRelation relation) {
+	const char *kind = KindText(relation);
 	constexpr size_t kRanks = miint::kLineageRanks.size();
 	std::vector<std::pair<std::string, LogicalType>> read {{SQLIdentifier::ToString("feature_id"), columns.id_type}};
 	for (size_t r = 0; r < kRanks; r++) {

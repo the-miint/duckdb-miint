@@ -86,19 +86,6 @@ std::string FormatProblems(size_t count, const std::vector<std::string> &listed,
 	return message;
 }
 
-// How what() names the input a TaxonomyProblemsError's problems are in.
-const char *RelationText(TaxonomyRelation relation) {
-	switch (relation) {
-	case TaxonomyRelation::kTaxonomy:
-		return "taxonomy";
-	case TaxonomyRelation::kPins:
-		return "pins";
-	case TaxonomyRelation::kTaxonomyAndPins:
-		return "taxonomy and pins";
-	}
-	throw std::invalid_argument("RelationText: unknown relation");
-}
-
 // Adds the problems FindRowViolations finds in `rows`, in its order. A repeated id is one problem,
 // at its first row, however often it repeats.
 void AddRowProblems(const std::vector<TaxonomyRow> &rows, Problems &problems) {
@@ -163,6 +150,18 @@ void AddMultipleParentProblems(const std::vector<TaxonomyRow> &rows, const std::
 }
 
 } // namespace
+
+const char *RelationText(TaxonomyRelation relation) {
+	switch (relation) {
+	case TaxonomyRelation::kTaxonomy:
+		return "taxonomy";
+	case TaxonomyRelation::kPins:
+		return "pins";
+	case TaxonomyRelation::kTaxonomyAndPins:
+		return "taxonomy and pins";
+	}
+	throw std::invalid_argument("RelationText: unknown relation");
+}
 
 TaxonomyProblemsError::TaxonomyProblemsError(TaxonomyRelation relation, size_t count, std::vector<std::string> listed)
     : std::invalid_argument(std::string(RelationText(relation)) + ": " + FormatProblems(count, listed, "")),

@@ -170,8 +170,9 @@ unique_ptr<FunctionData> DecorateBind(ClientContext &context, TableFunctionBindI
 		const char *own = "pass the pins as a relation of their own";
 		RejectTreeAs(kFn, data->tree, name, own);
 		RejectRelationAs(kFn, "taxonomy", data->taxonomy, name, own);
-		data->pins_columns = BindTaxonomyColumns(
-		    kFn, name, GetTableOrViewColumns(context, name, std::string(kFn) + ": pins table"), "pins");
+		data->pins_columns =
+		    BindTaxonomyColumns(kFn, name, GetTableOrViewColumns(context, name, std::string(kFn) + ": pins table"),
+		                        miint::TaxonomyRelation::kPins);
 		require_tree_type("the pins'", data->pins_columns.id_type);
 	}
 
@@ -280,22 +281,22 @@ std::string RecoveryErrorReason(const char *message, bool has_branch_length) {
 // Problems within one relation name it and point at taxonomy_violations over it, since the message
 // lists only the first few; a conflict between the two is in neither alone, so it names both.
 miint::TaxonomyStore ReadStore(ClientContext &context, const char *fn, const DecorateBindData &bind) {
-	const auto read = [&](const std::string &relation, const TaxonomyColumns &columns, const char *kind) {
+	const auto read = [&](const std::string &relation, const TaxonomyColumns &columns, miint::TaxonomyRelation kind) {
 		std::vector<miint::TaxonomyRow> rows;
 		std::vector<bool> id_null;
 		ReadTaxonomy(context, fn, relation, columns, rows, id_null, kind);
 		// TaxonomyStore sees a NULL id as the empty text it was read as, so it is named here.
 		const auto null_id = std::find(id_null.begin(), id_null.end(), true);
 		if (null_id != id_null.end()) {
-			throw InvalidInputException("%s: %s '%s': row %d has a NULL feature_id", fn, kind, relation,
-			                            static_cast<int64_t>(null_id - id_null.begin() + 1));
+			throw InvalidInputException("%s: %s '%s': row %d has a NULL feature_id", fn, miint::RelationText(kind),
+			                            relation, static_cast<int64_t>(null_id - id_null.begin() + 1));
 		}
 		return rows;
 	};
-	const auto rows = read(bind.taxonomy, bind.taxonomy_columns, "taxonomy");
+	const auto rows = read(bind.taxonomy, bind.taxonomy_columns, miint::TaxonomyRelation::kTaxonomy);
 	std::vector<miint::TaxonomyRow> pins;
 	if (bind.pins) {
-		pins = read(*bind.pins, bind.pins_columns, "pins");
+		pins = read(*bind.pins, bind.pins_columns, miint::TaxonomyRelation::kPins);
 		// A pin naming nothing holds its tip to nothing, which no one means to give; a pin cleaning
 		// empties is reported instead (pin_wiped), as a taxonomy row is.
 		for (const auto &pin : pins) {

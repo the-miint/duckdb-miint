@@ -134,9 +134,12 @@ std::optional<std::pair<std::string_view, std::string_view>> SplitSpecies(std::s
 // does.
 bool HoldsPinnedName(size_t rank, std::string_view name, std::string_view pinned);
 
-// Which input a TaxonomyStore's problems are in: the taxonomy, the pins, or the two together (a
-// pin incompatible with the taxonomy).
+// An input to a TaxonomyStore, for naming it in errors: the taxonomy, the pins, or the two together
+// (a pin incompatible with the taxonomy, which is in neither alone).
 enum class TaxonomyRelation { kTaxonomy, kPins, kTaxonomyAndPins };
+
+// How errors name `relation`: "taxonomy", "pins" or "taxonomy and pins".
+const char *RelationText(TaxonomyRelation relation);
 
 // What TaxonomyStore throws for its inputs' problems (the counted passes its comment lists) and
 // for nothing else, so a caller can tell them from its other errors. taxonomy_violations over one
