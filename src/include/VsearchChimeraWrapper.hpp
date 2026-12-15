@@ -15,10 +15,12 @@ namespace miint {
 //
 // Thread safety:
 // - set_reference() / prepare_denovo(): single-threaded only
-// - DetectHandle::detect(): thread-safe (each handle has its own chimera_info_s;
-//   global DB/index is read-only after set_reference/prepare_denovo)
+// - DetectHandle::detect(): thread-safe (each handle has its own Parameters
+//   copy and chimera_info_s; the wrapper's DB/index is read-only after
+//   set_reference/prepare_denovo)
 // - detect_denovo(): single-threaded (uses internal handle)
-// - index_sequence(): single-threaded (modifies global k-mer index)
+// - index_sequence(): single-threaded (modifies the wrapper's k-mer index)
+// - separate wrappers share no vsearch state
 class VsearchChimeraWrapper {
 public:
 	// Per-thread detection handle. Wraps a chimera_info_s for thread-safe
@@ -27,7 +29,7 @@ public:
 	// LIFETIME: Must not outlive the VsearchChimeraWrapper that created it.
 	// DuckDB enforces this: LocalState (holds handles) is destroyed before
 	// GlobalState (holds wrapper). Using a handle after the wrapper is
-	// destroyed is undefined behavior (reads freed vsearch global DB).
+	// destroyed is undefined behavior (reads the wrapper's freed DB).
 	class DetectHandle {
 	public:
 		~DetectHandle();
@@ -54,16 +56,15 @@ public:
 	VsearchChimeraWrapper(VsearchChimeraWrapper &&) noexcept;
 	VsearchChimeraWrapper &operator=(VsearchChimeraWrapper &&) noexcept;
 
-	// Load reference sequences into vsearch's global DB (uchime_ref mode).
-	// Acquires vsearch session mutex. Applies DUST masking, builds full k-mer
-	// index, and initializes chimera detection infrastructure. After this,
-	// create per-thread DetectHandles for concurrent detection.
+	// Load reference sequences into the wrapper's DB (uchime_ref mode), apply
+	// DUST masking and build the full k-mer index. After this, call
+	// detect_batch(), or create per-thread DetectHandles for concurrent detection.
 	void set_reference(const std::vector<std::string> &labels, const std::vector<std::string> &sequences);
 
-	// Load all sequences into vsearch's global DB (uchime_denovo mode).
-	// Acquires vsearch session mutex. Applies DUST masking and prepares the
-	// k-mer index structure, but does NOT index any sequences. Caller must
-	// incrementally index non-chimeras via index_sequence().
+	// Load all sequences into the wrapper's DB (uchime_denovo mode).
+	// Applies DUST masking and prepares the k-mer index structure, but does
+	// NOT index any sequences. Caller must incrementally index non-chimeras
+	// via index_sequence().
 	// Sequences must be sorted by abundance descending. When two sequences
 	// have equal abundance, the tie-break is caller-determined (SQL ORDER BY).
 	void prepare_denovo(const std::vector<std::string> &labels, const std::vector<std::string> &sequences,

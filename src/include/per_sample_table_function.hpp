@@ -53,8 +53,9 @@ struct PerSampleGlobalState : public GlobalTableFunctionState {
 };
 
 // max_threads_hint: 0 → use DuckDB scheduler threads (clamped to the number of
-// samples found). N>0 → cap to min(N, that number). Pass 1 when the per-sample backend is not
-// thread-safe (MAFFT mutex, VsearchChimeraWrapper).
+// samples found). N>0 → cap to min(N, that number). Pass 1 when samples must not run at once,
+// such as when the backend is not thread-safe (MAFFT's mutex) or one backend instance serves every
+// sample (detect_chimera_uchime's reference wrapper, whose detect_batch is single-threaded).
 void InitPerSampleGlobal(ClientContext &context, Connection &conn, const PerSampleBindInfo &info,
                          PerSampleGlobalState &gstate, idx_t max_threads_hint = 0);
 

@@ -319,8 +319,8 @@ TEST_CASE("VsearchSearchWrapper parallel search", "[VsearchSearch]") {
 
 	constexpr int NUM_THREADS = 4;
 
-	// Create handles on main thread — search_init sets file-statics
-	// (seqcount, tophits) that are not thread-safe to set concurrently.
+	// Create handles on the main thread (create_search_handle is one thread at
+	// a time per wrapper); each thread then uses only its own handle.
 	std::vector<miint::VsearchSearchWrapper::SearchHandle> handles;
 	for (int t = 0; t < NUM_THREADS; t++) {
 		handles.push_back(wrapper.create_search_handle());

@@ -120,7 +120,7 @@ unique_ptr<GlobalTableFunctionState> UchimeRefTableFunction::InitGlobal(ClientCo
 	auto &data = input.bind_data->Cast<Data>();
 	auto gstate = make_uniq<GlobalState>();
 
-	// Samples first: before the reference load, and before set_reference takes vsearch's session lock.
+	// Samples first, before the reference load, so errors about the samples come first.
 	if (data.has_sample_id) {
 		// detect_batch is documented as not thread-safe on the same wrapper instance.
 		auto conn = MakeReadOnlyHelperConnection(context);

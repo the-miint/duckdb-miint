@@ -157,8 +157,7 @@ unique_ptr<GlobalTableFunctionState> ClusterSequencesTableFunction::InitGlobal(C
 
 	// Clustering is materialized upfront: vsearch's clustering algorithm is
 	// inherently sequential (each centroid must be indexed before the next
-	// sequence is processed), and the entire session must complete before
-	// releasing the vsearch mutex. Execute() paginates the results.
+	// sequence is processed). Execute() paginates the results.
 	miint::VsearchClusterWrapper wrapper(data.params);
 
 	auto loaded = LoadSingleEndSequences(context, data.input_table, "cluster_sequences_vsearch", /*strict=*/true);

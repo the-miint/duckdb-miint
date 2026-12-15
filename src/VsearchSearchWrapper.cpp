@@ -15,12 +15,10 @@
 //      search_session_init / search_session_single / search_session_free
 //   5. Database and Dbindex free themselves with the wrapper
 //
-// Session serialization: vsearch uses ~200 global opt_* variables.
-// vsearch_init_defaults() acquires a process-wide session mutex that
-// blocks until vsearch_session_end() releases it. This means only one
-// vsearch-backed operation (search, chimera, cluster) can be active at
-// a time across all DuckDB queries. A second search_sequences_vsearch() call
-// will block until the first completes.
+// Concurrency: vsearch 2.32 keeps no process-wide state or lock, so
+// separate wrappers share nothing and run at once. Within one wrapper,
+// set_database, create_search_handle and search_batch run on one thread at
+// a time; each SearchHandle may run on its own thread.
 
 #include "VsearchSearchWrapper.hpp"
 #include "vsearch_utils.hpp"

@@ -3,8 +3,8 @@
 //
 // vsearch (BSD-2-Clause) provides incremental greedy clustering with
 // SIMD-optimized Needleman-Wunsch alignment and k-mer candidate search.
-// This wrapper manages vsearch's global state lifecycle and converts
-// results to miint's ClusterResult format.
+// This wrapper owns one vsearch configuration, database and index, and
+// converts results to miint's ClusterResult format.
 //
 // Lifecycle; every vsearch call runs inside a VsearchSession
 // (RunInVsearchSession):

@@ -42,16 +42,18 @@ struct SearchResult {
 // Delegates all computation to vsearch's battle-tested implementation.
 //
 // Thread safety:
-// - set_database(): single-threaded only
-// - SearchHandle::search(): not thread-safe across handles (vsearch permits
-//   only one active search session per process; do not share a handle across
-//   threads). Use search_batch() for parallel queries.
+// - set_database(), create_search_handle(), search_batch(): one thread at a
+//   time per wrapper (each opens a session on the wrapper's Parameters, which
+//   the session writes)
+// - SearchHandle::search(): handles may run on separate threads; do not share
+//   one handle across threads
+// - separate wrappers share no vsearch state
 class VsearchSearchWrapper {
 public:
-	// Search handle. Wraps a search_session_s for per-query search against
-	// the shared reference DB. Only one handle may be active per process
-	// (vsearch enforces one active session); for parallel queries, use
-	// search_batch() which internally parallelizes across opt_threads.
+	// Search handle. Wraps a search_session_s, opened on the handle's own copy
+	// of the wrapper's Parameters, for per-query search against the wrapper's
+	// read-only reference DB. search_batch() instead parallelizes one batch
+	// across opt_threads vsearch workers.
 	//
 	// LIFETIME: Must not outlive the VsearchSearchWrapper that created it.
 	class SearchHandle {
@@ -83,13 +85,12 @@ public:
 	VsearchSearchWrapper(VsearchSearchWrapper &&) noexcept;
 	VsearchSearchWrapper &operator=(VsearchSearchWrapper &&) noexcept;
 
-	// Load reference sequences into vsearch's global DB and build index.
-	// Acquires vsearch session mutex. Applies DUST masking and builds full
-	// k-mer index. After this, create a SearchHandle for per-query search.
+	// Load reference sequences into the wrapper's DB, apply DUST masking and
+	// build the full k-mer index. After this, call search_batch(), or create a
+	// SearchHandle for per-query search.
 	void set_database(const std::vector<std::string> &labels, const std::vector<std::string> &sequences);
 
 	// Create a search handle. Must be called AFTER set_database().
-	// Only one handle may be active per process at a time.
 	SearchHandle create_search_handle();
 
 	// Search a batch of queries using vsearch's internal thread pool.
