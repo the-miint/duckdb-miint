@@ -212,9 +212,7 @@ static unique_ptr<FunctionData> UBAMCopyBind(ClientContext &context, CopyFunctio
 	}
 
 	// Types.
-	if (!IsAllowedIdType(sql_types[result->read_id_idx])) {
-		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
-	}
+	CheckReadIdType(sql_types[result->read_id_idx]);
 	result->read_id_type = sql_types[result->read_id_idx];
 	if (sql_types[result->sequence1_idx].id() != LogicalTypeId::VARCHAR) {
 		throw BinderException("Column 'sequence1' must be VARCHAR");

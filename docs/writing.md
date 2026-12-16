@@ -420,7 +420,7 @@ TO 'output.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_table', SEQUENCE_DATA 'seque
 - **Hard clipping**: CIGAR H operations trim the original sequence accordingly (leading H trims from start, trailing H from end)
 - **CIGAR validation**: After hard clipping, sequence length must match the sum of query-consuming CIGAR operations (M, I, S, =, X)
 - **NULL quality**: If `qual1`/`qual2` is NULL, sequence is written but quality is marked as missing
-- **Missing reads**: An error is thrown if any alignment's `read_id` is not found in the SEQUENCE_DATA table
+- **Missing reads**: An error is thrown if any alignment's `read_id` is not found in the SEQUENCE_DATA table; a NULL `read_id` is never found, even when the table holds a read named `*`
 
 **Notes:**
 

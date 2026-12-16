@@ -125,11 +125,8 @@ LogicalType BindRequiredColumns(const ColumnIndices &indices, const vector<Logic
 	if (!has_read_id) {
 		return LogicalType();
 	}
-	const auto &read_id_type = sql_types[indices.read_id_idx];
-	if (!IsAllowedIdType(read_id_type)) {
-		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
-	}
-	return read_id_type;
+	CheckReadIdType(sql_types[indices.read_id_idx]);
+	return sql_types[indices.read_id_idx];
 }
 
 // Local helpers keep the per-column checks to one line each at the call site below, so

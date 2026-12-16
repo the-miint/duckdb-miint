@@ -233,9 +233,7 @@ static unique_ptr<FunctionData> SAMCopyBindInternal(ClientContext &context, Copy
 	}
 
 	// Validate column types
-	if (!IsAllowedIdType(sql_types[indices.read_id_idx])) {
-		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
-	}
+	CheckReadIdType(sql_types[indices.read_id_idx]);
 	if (sql_types[indices.flags_idx].id() != LogicalTypeId::USMALLINT) {
 		throw BinderException("Column 'flags' must be USMALLINT");
 	}

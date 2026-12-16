@@ -57,8 +57,8 @@ void DeclareSequenceCopyOptions(CopyOptionsInput &input);
 // Common Validation Functions
 //===--------------------------------------------------------------------===//
 // Checks the columns that name and hold each record: sequence1 is required, and read_id unless ID_AS_SEQUENCE_INDEX
-// writes the sequence_index in its place. Returns read_id's type, VARCHAR, BIGINT or UUID (mirrors COPY FORMAT SAM;
-// ValidateSequenceColumnTypes says why types are checked at bind), or INVALID without a read_id column. Call it after
+// writes the sequence_index in its place. Returns read_id's type, one CheckReadIdType accepts
+// (ValidateSequenceColumnTypes says why types are checked at bind), or INVALID without a read_id column. Call it after
 // the COPY options are parsed.
 LogicalType BindRequiredColumns(const ColumnIndices &indices, const vector<LogicalType> &sql_types,
                                 bool id_as_sequence_index, const string &format_name);

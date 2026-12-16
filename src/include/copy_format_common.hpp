@@ -163,6 +163,13 @@ BoundStatement SequenceCopyPlan(Binder &binder, CopyStatement &stmt, const strin
 CopyFunction SequenceCopyFormatFunction(const char *name, const char *extension, copy_options_t options,
                                         copy_to_plan_t plan);
 
+// Refuses a read_id column of a type no writer names a record by (IsAllowedIdType: VARCHAR, BIGINT or UUID).
+inline void CheckReadIdType(const LogicalType &read_id_type) {
+	if (!IsAllowedIdType(read_id_type)) {
+		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
+	}
+}
+
 // How a data error names a record by its read_id: "read_id '<id>'", or NULL_READ_ID_NAME for a NULL one (SAM writes it
 // as '*', which is also a name a user can give).
 static constexpr const char *NULL_READ_ID_NAME = "read_id NULL";
@@ -170,7 +177,8 @@ inline string ReadIdName(const string &read_id) {
 	return "read_id '" + read_id + "'";
 }
 
-// The data error for a NULL read_id in a writer that writes the record under its read_id.
+// The data error for a NULL read_id in a writer that cannot write a record without a name: FASTA and FASTQ have no way
+// to spell a missing one, and UBAM refuses one. SAM and BAM write '*' instead.
 [[noreturn]] inline void ThrowNullReadId() {
 	throw InvalidInputException("NULL value in read_id column");
 }

@@ -156,6 +156,18 @@ TO '{TEST_DIR}/err_null_id_star.sam' (FORMAT SAM, REFERENCE_LENGTHS 'ref_lens', 
 ----
 Record read_id NULL not found in SEQUENCE_DATA table
 
+# A read_id that is '*' itself is found under that name: it is the NULL read_id that is in no table, not the name.
+statement ok
+COPY (SELECT '*' AS read_id, 4::USMALLINT AS flags, NULL::VARCHAR AS reference, 0::BIGINT AS position,
+             0::UTINYINT AS mapq, '*' AS cigar, NULL::VARCHAR AS mate_reference, 0::BIGINT AS mate_position,
+             0::BIGINT AS template_length)
+TO '{TEST_DIR}/star_read.sam' (FORMAT SAM, REFERENCE_LENGTHS 'ref_lens', SEQUENCE_DATA 'star_seqs');
+
+query T
+SELECT sequence FROM read_alignments('{TEST_DIR}/star_read.sam', include_seq_qual=true);
+----
+ACGTACGTAC
+
 # ===================================================================
 # Test 13: BAM format roundtrip with SEQUENCE_DATA
 # ===================================================================
