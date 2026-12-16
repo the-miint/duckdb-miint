@@ -1,15 +1,58 @@
 #include "HmmerLongTarget.hpp"
 
+#include <stdexcept>
+#include <string>
 #include <utility>
+
+#include "HmmerInternal.hpp"
 
 namespace miint {
 namespace hmmer {
+
+namespace {
+
+// Throws what the LongTargetModels constructor says it throws.
+void CheckModels(const std::vector<Model> &models) {
+	for (const auto &model : models) {
+		const P7_HMM &hmm = model.Hmm();
+		if (hmm.abc->type != eslDNA && hmm.abc->type != eslRNA) {
+			throw std::invalid_argument(std::string("Model '") + hmm.name + "' is " +
+			                            esl_abc_DecodeType(hmm.abc->type) + ": nhmmer expects DNA or RNA");
+		}
+	}
+	for (const auto &model : models) {
+		const P7_HMM &first = models.front().Hmm();
+		const P7_HMM &hmm = model.Hmm();
+		if (hmm.abc->type != first.abc->type) {
+			throw std::invalid_argument(std::string("Model '") + first.name + "' is " +
+			                            esl_abc_DecodeType(first.abc->type) + " and model '" + hmm.name + "' is " +
+			                            esl_abc_DecodeType(hmm.abc->type) + ": a search's models share one alphabet");
+		}
+	}
+}
+
+} // namespace
 
 struct LongTargetModels::Parts {
 	std::vector<Model> models;
 };
 
-LongTargetModels::LongTargetModels(std::vector<Model> models) : parts(new Parts {std::move(models)}) {
+LongTargetModels::LongTargetModels(std::vector<Model> models) {
+	CheckModels(models);
+	// Anything an earlier call on this thread left must not be taken as this
+	// setup's.
+	TakeExceptionMessage();
+	for (auto &model : models) {
+		P7_HMM &hmm = model.Hmm();
+		// As nhmmer gives a model without a MAXL one (nhmmer.c:941). BuildModel
+		// leaves -1 for no MAXL, and any other value is in range. The only
+		// failure in reach is memory's: eslERANGE needs a MAXL above the bound
+		// the computation starts from.
+		if (hmm.max_length == -1 && p7_Builder_MaxLength(&hmm, p7_DEFAULT_WINDOW_BETA) != eslOK) {
+			ThrowOutOfMemory();
+		}
+	}
+	parts.reset(new Parts {std::move(models)});
 }
 
 LongTargetModels::LongTargetModels(LongTargetModels &&other) noexcept = default;
@@ -21,7 +64,7 @@ size_t LongTargetModels::Size() const {
 }
 
 int64_t LongTargetModels::MaxLength(size_t model) const {
-	return -1;
+	return parts->models[model].Hmm().max_length;
 }
 
 } // namespace hmmer

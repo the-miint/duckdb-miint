@@ -46,15 +46,15 @@ inline constexpr TransitionField TRANSITION_FIELDS[] = {
 // NULL is refused in hmm_name, hmm_length, alphabet, consensus, the six
 // statistics and the five model columns (match_emissions to
 // node0_transitions), and inside any list. NULL is allowed in hmm_accession,
-// in a cutoff pair (both of the pair, or neither), in composition and in
-// model_mask: the model then has no such field, as when HMMER reads a file
-// without it.
+// in max_instance_length, in a cutoff pair (both of the pair, or neither), in
+// composition and in model_mask: the model then has no such field, as when
+// HMMER reads a file without it.
 //
 // read_hmm's other columns are not read: hmm_description, format,
-// max_instance_length, sequence_count, effective_sequence_count, checksum,
-// alignment_map, reference_annotation and consensus_structure. Their HMMER
-// fields don't change a search's results: they label alignments, which a search
-// doesn't return, or are for building and pressing models.
+// sequence_count, effective_sequence_count, checksum, alignment_map,
+// reference_annotation and consensus_structure. Their HMMER fields don't change
+// a search's results: they label alignments, which a search doesn't return, or
+// are for building and pressing models.
 struct ModelRow {
 	std::optional<std::string> hmm_name;
 	std::optional<std::string> hmm_accession;
@@ -99,6 +99,9 @@ public:
 	~Model();
 
 	const p7_hmm_s &Hmm() const;
+	// For the model's owner to change it: a long-target search sets the MAXL it
+	// computes for a model without one, as nhmmer does.
+	p7_hmm_s &Hmm();
 
 private:
 	struct Parts; // defined in HmmerModel.cpp
@@ -114,6 +117,8 @@ private:
 // - Each column ModelRow requires is non-NULL, and no list holds a NULL.
 // - hmm_length is in 1..1000000, HMMER's limit (p7_MAXM); alphabet is one HMMER reads
 //   (amino, DNA, RNA, coins or dice, in any case, as HMMER reads ALPH).
+// - max_instance_length, when given, is in 1..20000000, the MAXL HMMER's reader
+//   takes (p7_MAXL_LIMIT).
 // - Each list of nodes has hmm_length nodes, and each emission list (and
 //   composition) one value per residue of the alphabet; consensus and
 //   model_mask have one character per node.

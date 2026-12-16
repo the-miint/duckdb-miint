@@ -225,6 +225,10 @@ const p7_hmm_s &Model::Hmm() const {
 	return *parts->hmm;
 }
 
+p7_hmm_s &Model::Hmm() {
+	return *parts->hmm;
+}
+
 Model BuildModel(const ModelRow &row) {
 	// Anything an earlier call on this thread left must not be taken as this
 	// build's.
@@ -249,6 +253,10 @@ Model BuildModel(const ModelRow &row) {
 	const int type = esl_abc_EncodeType(&alphabet_name[0]);
 	if (type == eslUNKNOWN || type == eslNONSTANDARD) {
 		check.Fail("alphabet is '" + *row.alphabet + "', not one HMMER reads (amino, DNA, RNA, coins or dice)");
+	}
+	if (row.max_instance_length && (*row.max_instance_length < 1 || *row.max_instance_length > p7_MAXL_LIMIT)) {
+		check.Fail("max_instance_length is " + std::to_string(*row.max_instance_length) + ", not in 1.." +
+		           std::to_string(p7_MAXL_LIMIT));
 	}
 	// Declared before the model, which borrows it, so the model is destroyed
 	// first.
@@ -278,6 +286,9 @@ Model BuildModel(const ModelRow &row) {
 	}
 	if (row.hmm_accession && p7_hmm_SetAccession(hmm.get(), const_cast<char *>(row.hmm_accession->c_str())) != eslOK) {
 		ThrowOutOfMemory();
+	}
+	if (row.max_instance_length) {
+		hmm->max_length = static_cast<int>(*row.max_instance_length);
 	}
 
 	if (check.CutoffPair(row.gathering_threshold_sequence, "gathering_threshold_sequence",
