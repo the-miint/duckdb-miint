@@ -193,8 +193,11 @@ SparseTable ReadSparse(ClientContext &context, const RpcaData &data) {
 			cells.push_back({s_index.at(r.sample_id), f_index.at(r.feature_id), r.count});
 		}
 	}
+	// duplicate cells are summed smallest first, so the sums do not depend on scan order
 	std::sort(cells.begin(), cells.end(), [](const Cell &a, const Cell &b) {
-		return a.sample != b.sample ? a.sample < b.sample : a.feature < b.feature;
+		return a.sample != b.sample     ? a.sample < b.sample
+		       : a.feature != b.feature ? a.feature < b.feature
+		                                : a.count < b.count;
 	});
 	auto &c = t.counts;
 	c.n = static_cast<uint32_t>(t.sample_ids.size());
@@ -211,6 +214,13 @@ SparseTable ReadSparse(ClientContext &context, const RpcaData &data) {
 	}
 	for (uint32_t r = 0; r < c.n; ++r) {
 		c.row_start[r + 1] += c.row_start[r];
+		double total = 0.0;
+		for (size_t e = c.row_start[r]; e < c.row_start[r + 1]; ++e) {
+			total += c.val[e];
+		}
+		if (std::isinf(total)) {
+			throw InvalidInputException("%s: sample '%s''s values sum past a DOUBLE's range", data.fn, t.sample_ids[r]);
+		}
 	}
 	return t;
 }
@@ -378,13 +388,14 @@ unique_ptr<FunctionData> DistancesBind(ClientContext &context, TableFunctionBind
 		throw BinderException("%s: the fit's name must not be empty", kRpcaDistances);
 	}
 	const auto columns = GetTableOrViewColumns(context, data->fit, "Fit");
-	LogicalType id_type;
 	for (const char *column : {"matrix", "sample_id", "axis", "coordinate"}) {
-		if (!FindColumnType(columns, column, id_type)) {
+		LogicalType type;
+		if (!FindColumnType(columns, column, type)) {
 			throw BinderException("%s: '%s' is not an rpca or phylo_rpca fit: it has no '%s' column", kRpcaDistances,
 			                      data->fit, column);
 		}
 	}
+	LogicalType id_type;
 	FindColumnType(columns, "sample_id", id_type);
 	data->sample_id_type = ResolveSampleIdOutputType(id_type);
 	names.emplace_back("sample_a");
@@ -400,7 +411,7 @@ unique_ptr<GlobalTableFunctionState> DistancesInitGlobal(ClientContext &context,
 	const auto &data = input.bind_data->Cast<DistancesData>();
 	auto state = make_uniq<DistancesState>();
 	const std::string weights_only =
-	    std::string("matrix = '") + kBlockNames[static_cast<uint8_t>(Block::SAMPLE_WEIGHTS)] + "'";
+	    "matrix = " + SQLString::ToString(kBlockNames[static_cast<uint8_t>(Block::SAMPLE_WEIGHTS)]);
 	state->weights = ReadCoordinateTable(context, data.fit, kRpcaDistances, 0, weights_only);
 	if (state->weights.n_samples < 2) {
 		throw InvalidInputException("%s: the fit '%s' has fewer than 2 samples' sample_weights rows; pass the "

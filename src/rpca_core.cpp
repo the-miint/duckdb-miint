@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -10,12 +11,9 @@
 
 #include <Eigen/Dense>
 
-// Ported/adapted from gemelli 0.0.13 (BSD-3-Clause):
-//   gemelli.preprocessing.matrix_rclr, gemelli.preprocessing.fast_unifrac,
-//   gemelli.optspace.OptSpace, gemelli.rpca.optspace_helper
-//   Copyright (c) 2019, Cameron Martino.
-// See rpca_core.hpp for what follows gemelli and what does not, and
-// THIRD_PARTY_LICENSES.md for the license.
+// Ported/adapted from gemelli 0.0.13 (BSD-3-Clause), Copyright (c) 2019,
+// Cameron Martino. rpca_core.hpp lists the modules ported and what follows
+// gemelli and what does not; THIRD_PARTY_LICENSES.md holds the license.
 namespace miint::rpca {
 
 namespace {
@@ -40,6 +38,10 @@ constexpr double LSTSQ_RCOND = 1e-12;
 constexpr uint32_t SUBSPACE_OVERSAMPLING = 10;
 constexpr double SUBSPACE_TOL = 1e-13;
 constexpr int SUBSPACE_MAX_ITERATIONS = 1000;
+// A residual that has stopped falling is at rounding's floor, which grows with
+// the table's size; below this (relative to the largest singular value) such a
+// start is accepted, though above SUBSPACE_TOL.
+constexpr double SUBSPACE_FLOOR_TOL = 1e-9;
 
 // The residual U S V^T - obs at each observed entry, in obs's order.
 std::vector<double> Residual(const SparseRows &obs, const MatrixXd &U, const MatrixXd &S, const MatrixXd &V) {
@@ -194,6 +196,7 @@ MatrixXd FixedStart(uint32_t rows, uint32_t cols) {
 void LeadingSingularVectors(const SparseRows &obs, uint32_t k, MatrixXd &U, MatrixXd &V) {
 	const uint32_t b = std::min({obs.n, obs.m, k + SUBSPACE_OVERSAMPLING});
 	MatrixXd Q = Orthonormalize(TransposeTimes(obs, Times(obs, FixedStart(obs.m, b))));
+	double previous = std::numeric_limits<double>::infinity();
 	for (int iter = 0;; ++iter) {
 		// Rayleigh-Ritz: obs Q = W diag(s) Z^T, so obs ~ W diag(s) (Q Z)^T
 		Eigen::JacobiSVD<MatrixXd> small(Times(obs, Q), Eigen::ComputeThinU | Eigen::ComputeThinV);
@@ -202,14 +205,16 @@ void LeadingSingularVectors(const SparseRows &obs, uint32_t k, MatrixXd &U, Matr
 		const VectorXd s = small.singularValues().head(k);
 		const MatrixXd OtU = TransposeTimes(obs, U); // obs^T U
 		const double residual = (OtU - V * s.asDiagonal()).colwise().norm().maxCoeff();
-		if (b == std::min(obs.n, obs.m) || residual <= SUBSPACE_TOL * s[0]) {
+		if (b == std::min(obs.n, obs.m) || residual <= SUBSPACE_TOL * s[0] ||
+		    (residual >= previous && residual <= SUBSPACE_FLOOR_TOL * s[0])) {
 			return;
 		}
 		if (iter == SUBSPACE_MAX_ITERATIONS) {
 			throw std::invalid_argument("OptSpace: the initial SVD did not converge in " +
-			                            std::to_string(SUBSPACE_MAX_ITERATIONS) +
-			                            " steps; the table may have tied singular values at n_components");
+			                            std::to_string(SUBSPACE_MAX_ITERATIONS) + " steps (residual " +
+			                            std::to_string(residual / s[0]) + " of the largest singular value)");
 		}
+		previous = residual;
 		Q = Orthonormalize(TransposeTimes(obs, Times(obs, Q)));
 	}
 }
@@ -558,9 +563,6 @@ NodeFeatures BuildNodeFeatures(const TreeIndex &tree, const std::vector<double> 
 		if (len < 0.0) {
 			throw std::invalid_argument("phylogenetic rpca: a branch length is negative");
 		}
-		if (std::isinf(len)) {
-			throw std::invalid_argument("phylogenetic rpca: a branch length is infinite");
-		}
 		return len;
 	};
 	std::vector<int64_t> column_of(p, -1);
@@ -576,6 +578,9 @@ NodeFeatures BuildNodeFeatures(const TreeIndex &tree, const std::vector<double> 
 		double len = length_of(i);
 		for (uint32_t a = up[i]; a != NONE && children[a] == 1; a = up[a]) {
 			len += length_of(a);
+		}
+		if (std::isinf(len)) {
+			throw std::invalid_argument("phylogenetic rpca: a branch length is infinite, or a chain of them overflows");
 		}
 		if (!(len > 0.0) || !(total[i] > 0.0)) {
 			continue;

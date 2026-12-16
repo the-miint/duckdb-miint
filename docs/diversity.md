@@ -1200,8 +1200,8 @@ FROM pfit f JOIN tree t USING (node_index) WHERE f.matrix = 'features';
 - **rclr.** Each sample is closed to proportions, logged, and centered on the mean of its observed logs. A zero is missing, not small: no pseudocount is added. OptSpace also treats an rclr value of exactly 0 as missing, as gemelli does (a sample with one feature has no observed values).
 - **Fit.** OptSpace matrix completion (Keshavan et al. 2010) of rank `n_components`, gemelli's constants throughout. The biplot is the SVD of the completed matrix, doubly centered; scores and loadings are unit vectors. The distances are the Euclidean distances between the fit's sample factors (`'sample_weights'`), as gemelli computes them, not distances between the biplot scores.
 - **Phylogenetic features.** The tree is sheared to the table's tips and each single-child node collapsed into its child, whose branch length absorbs its parent's (the root's included, when the root has one child). A NULL branch length counts as zero.
-- **Where results differ from gemelli's.** `phylo_rpca` drops nodes whose collapsed branch length is zero, which gemelli keeps as features with no observed value; on a tree with zero-length branches (Greengenes2's has many) its results therefore differ from gemelli's and q2-gemelli's, slightly. `rpca` matches gemelli to rounding.
-- **No seed.** A fit needs no seed and gives the same result every run. The table is held sparse, so memory grows with its nonzero cells.
+- **Where results differ from gemelli's.** `phylo_rpca` drops nodes whose collapsed branch length is zero, which gemelli keeps as features with no observed value; on a tree with zero-length branches (Greengenes2's has many) its results therefore differ from gemelli's and q2-gemelli's. `rpca` matches gemelli to rounding, barring a tie between the `n_components`-th and the next singular value.
+- **No seed.** A fit needs no seed and gives the same result every run, duplicate cells included. The table is held sparse, so memory grows with its nonzero cells.
 - **Signs and axes.** An axis's sign is arbitrary in any SVD; each is set so its sample score (or weight) of largest magnitude is positive. `'sample_weights'` is gemelli's sample factor matrix rotated, which leaves its distances unchanged.
 - **Rows.** Zero and NULL values are absent cells, so a sample or feature with none is not in the fit; rows with a NULL id are skipped. Duplicate cells are summed. In `phylo_rpca`, a sample whose counts all fall on dropped nodes stays in the fit with no observed value, as in gemelli. gemelli's minimum-count filters (all off by default) are a `WHERE` clause on the feature table.
 
@@ -1209,10 +1209,10 @@ FROM pfit f JOIN tree t USING (node_index) WHERE f.matrix = 'features';
 
 - A relation is NULL, empty, does not exist, or names a common table expression; the feature table and the tree are the same relation.
 - `n_components` or `max_iterations` is NULL; `n_components` is below 2 or too large for the table, or `max_iterations` is below 1.
-- A value is negative, infinite or NaN.
+- A value is negative, infinite or NaN, or a sample's values sum past a `DOUBLE`'s range.
 - The fit fails: its initial SVD does not converge, or it diverges.
 - `phylo_rpca`: a feature names no tip of the tree, or several; the tree is not one rooted tree; a branch length on the sheared tree is negative or infinite; or no node has a positive branch length.
-- `rpca_distances`: the relation has no `matrix`, `sample_id`, `axis` or `coordinate` column, or holds fewer than 2 samples' `'sample_weights'` rows, a sample is missing an axis, or a sample has an axis twice.
+- `rpca_distances`: the relation has no `matrix`, `sample_id`, `axis` or `coordinate` column, or holds fewer than 2 samples' `'sample_weights'` rows (or none), a sample is missing an axis, or a sample has an axis twice.
 <!-- END REFERENCE: rpca -->
 ### Citations
 

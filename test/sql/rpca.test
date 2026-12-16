@@ -336,6 +336,15 @@ features	2100
 sample_weights	210
 samples	210
 
+# no row repeated or shifted across a chunk: each (feature, axis) once, and
+# each axis's loadings a unit vector
+query II
+SELECT count(DISTINCT (feature_id, axis)), count(*) FILTER (WHERE abs(norm - 1) < 1e-12)
+FROM wide_fit, (SELECT axis AS a, sum(coordinate ^ 2) AS norm FROM wide_fit WHERE matrix = 'features' GROUP BY axis)
+WHERE matrix = 'features' AND axis = a;
+----
+2100	2100
+
 # every pair once, each distance the one between the two samples' weights
 query II
 SELECT count(*), count(*) FILTER (WHERE abs(g.distance - w.d) < 1e-12)
@@ -383,6 +392,12 @@ query I
 SELECT currval('tree_seq') = (SELECT count(*) FROM ph_tree);
 ----
 true
+
+statement ok
+CREATE VIEW boom_tree AS SELECT * REPLACE (CAST(error('read at planning') AS DOUBLE) AS branch_length) FROM ph_tree;
+
+statement ok
+EXPLAIN SELECT * FROM phylo_rpca('ph', 'boom_tree');
 
 statement ok
 CREATE SEQUENCE fit_seq;
@@ -537,11 +552,14 @@ SELECT * FROM rpca_distances('');
 ----
 rpca_distances: the fit's name must not be empty
 
-# a fit name is never run as SQL
-statement error
-SELECT * FROM rpca_distances('small_fit; DROP TABLE small; --');
+# a fit name is quoted, never run as SQL
+statement ok
+CREATE TABLE "small_fit'; DROP TABLE small; --" AS SELECT * FROM small_fit;
+
+query I
+SELECT count(*) FROM rpca_distances('small_fit''; DROP TABLE small; --');
 ----
-small_fit; DROP TABLE small; --
+28
 
 query I
 SELECT count(*) > 0 FROM small;
@@ -579,6 +597,23 @@ statement error
 SELECT * FROM rpca('infinite');
 ----
 rpca: values must be finite and non-negative, but sample 'S000' has inf of feature 'F003'
+
+statement ok
+CREATE TABLE huge AS SELECT * FROM small UNION ALL SELECT 'S000', 'F003', 1e308 UNION ALL SELECT 'S000', 'F004', 1e308;
+
+statement error
+SELECT * FROM rpca('huge');
+----
+rpca: sample 'S000''s values sum past a DOUBLE's range
+
+# the root's length counts once the root collapses into its one child
+statement ok
+CREATE TABLE ph_tree_inf AS SELECT * REPLACE (CASE WHEN parent_index IS NULL THEN 'Infinity'::DOUBLE ELSE branch_length END AS branch_length) FROM ph_tree;
+
+statement error
+SELECT * FROM phylo_rpca('ph', 'ph_tree_inf');
+----
+phylo_rpca: phylogenetic rpca: a branch length is infinite, or a chain of them overflows
 
 # 10 samples and 22 tree nodes: at most 9 components
 statement error

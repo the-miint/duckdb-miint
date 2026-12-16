@@ -23,10 +23,12 @@
 //    (samples x features) matrices, so memory grows with the nonzero cells.
 //  - OptSpace's initial truncated SVD (gemelli: ARPACK svds from a random start)
 //    is block subspace iteration with Rayleigh-Ritz from a fixed start, run until
-//    each of the k triplets' residual is below 1e-13 of the largest singular value
-//    (an error after 1000 steps). OptSpace's result does not depend on the signs
-//    or rotation of the factors it starts from, so given a gap between the k-th
-//    and (k+1)-th singular values it is gemelli's up to rounding, with no seed.
+//    each of the k triplets' residual is below 1e-13 of the largest singular value,
+//    or has stopped falling below 1e-9 of it (rounding's floor on a large table);
+//    an error after 1000 steps. The non-finite and step-cap errors guard states
+//    no tested input reaches, as ARPACK's no-convergence error does in gemelli. OptSpace's result does not depend on
+//    the signs or rotation of the factors it starts from, so given a gap between the k-th and (k+1)-th singular values
+//    it is gemelli's up to rounding, with no seed.
 //  - The biplot's SVD is taken from the fit's rank-k factors (a QR of each and an
 //    SVD of the k x k core) instead of a full SVD of the (samples x features)
 //    matrix: the same k singular triplets.

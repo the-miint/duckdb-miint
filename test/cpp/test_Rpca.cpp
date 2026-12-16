@@ -421,6 +421,10 @@ TEST_CASE("BuildNodeFeatures refuses columns it cannot place", "[rpca]") {
 	// every used branch has zero length
 	const std::vector<double> zero = {0, 0, 0, 0, 0};
 	CHECK_THROWS_AS(BuildNodeFeatures(Index(parent, zero), zero, {3, 4}, counts), std::invalid_argument);
+	// collapsed lengths that overflow: 1e308 + 1e308 down a single-child chain
+	const std::vector<uint32_t> chain = {NO_PARENT, 0, 1, 2, 2};
+	const std::vector<double> big = {0, 1e308, 1e308, 1, 1};
+	CHECK_THROWS_AS(BuildNodeFeatures(Index(chain, big), big, {3, 4}, counts), std::invalid_argument);
 	// a negative count
 	CHECK_THROWS_AS(BuildNodeFeatures(tree, length, {3, 4}, Sparse({1, -2}, 1, 2)), std::invalid_argument);
 }
