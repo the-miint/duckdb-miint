@@ -73,14 +73,9 @@ void RejectNaN(double value, const char *function, const char *argument) {
 //! The non-NULL elements of one list.
 void CollectSample(const ListInput &input, idx_t row, const char *function, const char *argument,
                    std::vector<double> &out) {
-	out.clear();
-	const auto &entry = input.Entry(row);
-	double value;
-	for (idx_t k = 0; k < entry.length; k++) {
-		if (input.Get(entry.offset + k, value)) {
-			RejectNaN(value, function, argument);
-			out.push_back(value);
-		}
+	CollectNonNullDoubles(input.list, input.child, row, out);
+	for (double value : out) {
+		RejectNaN(value, function, argument);
 	}
 }
 
@@ -144,16 +139,21 @@ void RunTest(const TestSpec &spec, DataChunk &args, Vector &result) {
 	auto pvalue_data = FlatVector::GetDataMutable<double>(entries[1]);
 
 	std::vector<double> x, y;
+	Alternative alternative = Alternative::TwoSided;
+	string_t parsed_from;
+	bool parsed = false;
 	try {
 		for (idx_t i = 0; i < count; i++) {
-			Alternative alternative = Alternative::TwoSided;
 			bool alternative_null = false;
 			if (has_alternative) {
 				const auto ai = alt_fmt.sel->get_index(i);
-				if (alt_fmt.validity.RowIsValid(ai)) {
-					alternative = miint::stats::ParseAlternative(alt_values[ai].GetString(), spec.name);
-				} else {
+				if (!alt_fmt.validity.RowIsValid(ai)) {
 					alternative_null = true;
+				} else if (!parsed || !(alt_values[ai] == parsed_from)) {
+					// usually one constant: parse it again only when it changes
+					alternative = miint::stats::ParseAlternative(alt_values[ai].GetString(), spec.name);
+					parsed_from = alt_values[ai];
+					parsed = true;
 				}
 			}
 			if (alternative_null || x_input.IsNull(i) || y_input.IsNull(i)) {

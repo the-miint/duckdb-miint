@@ -156,6 +156,11 @@ void GetListUInt8Slice(Vector &list_vec, UnifiedVectorFormat &list_data, idx_t r
 // The full inventory and the evidence are in test/sql/struct_null_children.test.
 void SetStructRowNull(Vector &result, idx_t row_idx);
 
+// The non-NULL elements of row `row_idx` of a LIST(DOUBLE), given the list's and its
+// child's unified formats (ks_2samp, the hypothesis tests).
+void CollectNonNullDoubles(const UnifiedVectorFormat &list_fmt, const UnifiedVectorFormat &child_fmt, idx_t row_idx,
+                           std::vector<double> &out);
+
 void SetResultVectorInt32(Vector &result_vector, const std::vector<int32_t> &values);
 void SetResultVectorInt32Nullable(Vector &result_vector, const std::vector<int32_t> &values,
                                   const std::vector<bool> &valid);

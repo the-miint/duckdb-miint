@@ -248,3 +248,15 @@ pearson_r,correlation,offset_25,less,0.832666127667351,0.9999998786236122
 spearman_r,correlation,offset_25,less,0.8653846153846154,0.9999999882270004
 pearson_r,correlation,offset_25,greater,0.832666127667351,1.2137638779825165e-07
 spearman_r,correlation,offset_25,greater,0.8653846153846154,1.177299959979463e-08
+pearson_r,correlation,strong_302_40,two-sided,0.9513652061662538,1.8939348523253944e-155
+spearman_r,correlation,strong_302_40,two-sided,0.954360598542528,1.7173550124654116e-159
+pearson_r,correlation,strong_302_40,less,0.9513652061662538,1.0
+spearman_r,correlation,strong_302_40,less,0.954360598542528,1.0
+pearson_r,correlation,strong_302_40,greater,0.9513652061662538,9.469674261626972e-156
+spearman_r,correlation,strong_302_40,greater,0.954360598542528,8.586775062327058e-160
+pearson_r,correlation,strong_302_20,two-sided,0.9871401221327163,6.143296180540171e-241
+spearman_r,correlation,strong_302_20,two-sided,0.9873592516453908,4.741112542051415e-242
+pearson_r,correlation,strong_302_20,less,0.9871401221327163,1.0
+spearman_r,correlation,strong_302_20,less,0.9873592516453908,1.0
+pearson_r,correlation,strong_302_20,greater,0.9871401221327163,3.0716480902700854e-241
+spearman_r,correlation,strong_302_20,greater,0.9873592516453908,2.3705562710257076e-242

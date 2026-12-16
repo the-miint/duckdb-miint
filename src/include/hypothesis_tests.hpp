@@ -31,9 +31,9 @@ struct TestResult {
 //! most 8 values and no value ties, as scipy chooses; the asymptotic normal
 //! approximation with tie correction otherwise. Both samples must be non-empty.
 //!
-//! The exact null distribution is counted in 128-bit integers, so it is exact while
-//! C(n1 + n2, min(n1, n2)) < 2^128 (for 8 against about 250000 values); beyond that it
-//! throws InvalidInputException rather than lose precision.
+//! The exact null distribution is counted in 128-bit integers, up to 2^22 counts: it
+//! throws InvalidInputException past either bound (8 values against about 250000, or
+//! one value against about 8 million) rather than lose precision or allocate per row.
 TestResult MannWhitneyU(const std::vector<double> &x, const std::vector<double> &y, Alternative alternative);
 
 //! scipy.stats.wilcoxon(x, y, alternative) with its defaults: zero differences dropped

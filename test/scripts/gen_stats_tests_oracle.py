@@ -114,6 +114,11 @@ def correlation_cases(rng):
     # a large offset: centring must happen before the products
     x = 1e8 + rng.normal(size=25)
     cases.append(("offset_25", x, x + rng.normal(size=25)))
+    # strong correlations at n = 302: Pearson's p from the far tail of Beta(150, 150),
+    # 1e-155 and 1e-241 (no random draws, so the cases above keep theirs)
+    for c in (40.0, 20.0):
+        x = np.arange(302.0)
+        cases.append((f"strong_302_{int(c)}", x, x + c * np.sin(1.7 * x)))
     return cases
 
 

@@ -496,4 +496,18 @@ void SetStructRowNull(Vector &result, idx_t row_idx) {
 	FlatVector::SetNull(result, row_idx, true);
 }
 
+void CollectNonNullDoubles(const UnifiedVectorFormat &list_fmt, const UnifiedVectorFormat &child_fmt, idx_t row_idx,
+                           std::vector<double> &out) {
+	out.clear();
+	auto list_entries = UnifiedVectorFormat::GetData<list_entry_t>(list_fmt);
+	auto &entry = list_entries[list_fmt.sel->get_index(row_idx)];
+	auto child_values = UnifiedVectorFormat::GetData<double>(child_fmt);
+	for (idx_t k = 0; k < entry.length; k++) {
+		const auto ci = child_fmt.sel->get_index(entry.offset + k);
+		if (child_fmt.validity.RowIsValid(ci)) {
+			out.push_back(child_values[ci]);
+		}
+	}
+}
+
 } // namespace duckdb

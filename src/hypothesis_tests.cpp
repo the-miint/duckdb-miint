@@ -142,25 +142,38 @@ struct U128 {
 	}
 };
 
+//! Largest number of counts the exact Mann-Whitney U distribution builds (16 bytes
+//! each, so 64 MiB): past it, mann_whitney_u raises rather than allocate per row.
+constexpr size_t kMaxExactCounts = size_t {1} << 22;
+
 //! P(U <= k) for the Mann-Whitney U of untied samples of sizes m and n.
 //!
 //! The number of arrangements with U = u is the coefficient of q^u in the Gaussian
 //! binomial [m + n choose m]_q, built up as
 //!     [n + j choose j]_q = [n + j - 1 choose j - 1]_q * (1 - q^(n + j)) / (1 - q^j)
 //! for j = 1..m: a subtraction and a running sum per step, each reading only lower
-//! coefficients, so truncating at k is exact. O(m * k), m the smaller size.
+//! coefficients, so truncating at k is exact. O(m * k), m the smaller size. Past the
+//! midpoint the complement 1 - P(U <= mn - k - 1) is taken instead (U is symmetric),
+//! which keeps k below mn/2 and loses nothing, the result then being at least 1/2.
 double MannWhitneyExactCdf(size_t m, size_t n, size_t k) {
 	if (m > n) {
 		std::swap(m, n);
+	}
+	const size_t pairs = m * n;
+	if (k >= pairs) {
+		return 1.0;
+	}
+	if (2 * k > pairs) {
+		return 1.0 - MannWhitneyExactCdf(m, n, pairs - k - 1);
 	}
 	// C(m + n, m) arrangements, which also bounds every count
 	double total = 1.0;
 	for (size_t j = 1; j <= m; ++j) {
 		total *= static_cast<double>(n + j) / static_cast<double>(j);
 	}
-	if (!(total < 0x1p127)) {
-		throw InvalidInputException("mann_whitney_u: the exact p-value for samples of " + std::to_string(m) + " and " +
-		                            std::to_string(n) + " values without ties needs counts beyond 128 bits");
+	if (!(total < 0x1p127) || k >= kMaxExactCounts) {
+		throw InvalidInputException("mann_whitney_u: the exact p-value scipy uses for samples of " + std::to_string(m) +
+		                            " and " + std::to_string(n) + " untied values is too large to count here");
 	}
 	std::vector<U128> coef(k + 1);
 	coef[0].lo = 1;
@@ -495,9 +508,19 @@ double StudentTQuantile(double q, double df) {
 	const auto f = [&](double t) {
 		return std::log(StudentTSurvival(t, df)) - log_p;
 	};
+	// bracket the root: the survival function falls below p before hi overflows for any
+	// df > 0 and p > 0 (it decays like t^-df), unless it fails to evaluate
 	double hi = 1.0;
-	while (f(hi) > 0.0) {
+	double f_hi = f(hi);
+	while (f_hi > 0.0 && std::isfinite(hi)) {
 		hi *= 2.0;
+		f_hi = f(hi);
+	}
+	if (std::isnan(f_hi)) {
+		return kNaN;
+	}
+	if (std::isinf(hi)) {
+		return upper ? kInf : -kInf;
 	}
 	const double t = Brent(f, 0.0, hi);
 	return upper ? t : -t;

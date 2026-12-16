@@ -7,8 +7,11 @@
 # choice each case reaches. None of these is random, so this is a numeric parity check.
 # Tolerances are relative, with measured worst errors of about 1e-13 (the t quantile at
 # df = 1e6 is the exception, at 5e-12, where the incomplete beta's continued fraction
-# converges slowly). NaN must meet NaN; the one place this differs from scipy on
-# purpose is fewer than two pairs for spearman_r, which gives NULL (scipy: NaN).
+# converges slowly), and the strong_* correlations at 1e-10: there the p-value's relative
+# sensitivity to r is about (n/2)/(1 - |r|), 300 to 2000, so the 1e-16 by which this r
+# and scipy's differ (summation order) shows as up to 1e-11. NaN must meet NaN; the one
+# place this differs from scipy on purpose is fewer than two pairs for spearman_r, which
+# gives NULL (scipy: NaN).
 
 require miint
 
@@ -52,7 +55,8 @@ true
 query IIII
 SELECT test, case_id, alternative, r FROM mine
 WHERE NOT (test = 'spearman_r' AND case_id = 'n1')
-  AND (r IS NULL OR NOT agrees((r).statistic, statistic, 1e-13) OR NOT agrees((r).pvalue, pvalue, 1e-12));
+  AND (r IS NULL OR NOT agrees((r).statistic, statistic, 1e-13)
+       OR NOT agrees((r).pvalue, pvalue, CASE WHEN case_id LIKE 'strong_%' THEN 1e-10 ELSE 1e-12 END));
 ----
 
 query I
@@ -60,7 +64,8 @@ SELECT count(*) FROM mine WHERE test = 'spearman_r' AND case_id = 'n1' AND r IS 
 ----
 3
 
-# linregress: all six fields
+# linregress: all six fields. In the strong_* cases the intercept, mean(y) - slope * mean(x),
+# is about 0.05 from 150 - 150, so rounding at the scale of 150 reaches 1.5e-12 of it.
 statement ok
 CREATE TABLE lin AS
 SELECT case_id, x::DOUBLE[] AS x, y::DOUBLE[] AS y, slope::DOUBLE AS slope, intercept::DOUBLE AS intercept,
@@ -69,12 +74,14 @@ FROM read_csv('data/stats_tests/linregress.csv', all_varchar = true);
 
 query II
 SELECT count(*), count(*) FILTER (
-    WHERE agrees((r).slope, slope, 1e-13) AND agrees((r).intercept, intercept, 1e-13)
-      AND agrees((r).rvalue, rvalue, 1e-13) AND agrees((r).pvalue, pvalue, 1e-12)
+    WHERE agrees((r).slope, slope, 1e-13)
+      AND agrees((r).intercept, intercept, CASE WHEN case_id LIKE 'strong_%' THEN 1e-10 ELSE 1e-13 END)
+      AND agrees((r).rvalue, rvalue, 1e-13)
+      AND agrees((r).pvalue, pvalue, CASE WHEN case_id LIKE 'strong_%' THEN 1e-10 ELSE 1e-12 END)
       AND agrees((r).stderr, se, 1e-12) AND agrees((r).intercept_stderr, ise, 1e-12))
 FROM (SELECT *, linregress(x, y) AS r FROM lin);
 ----
-10	10
+12	12
 
 # quantiles
 statement ok

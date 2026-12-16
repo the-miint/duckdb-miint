@@ -55,22 +55,6 @@ LogicalType KsTwoSampleReturnType() {
 	return LogicalType::STRUCT({{"statistic", LogicalType::DOUBLE}, {"pvalue", LogicalType::DOUBLE}});
 }
 
-// The non-NULL elements of one list row.
-void CollectSample(UnifiedVectorFormat &list_fmt, UnifiedVectorFormat &child_fmt, idx_t row_idx,
-                   std::vector<double> &out) {
-	out.clear();
-	auto list_entries = UnifiedVectorFormat::GetData<list_entry_t>(list_fmt);
-	auto &entry = list_entries[list_fmt.sel->get_index(row_idx)];
-	auto child_values = UnifiedVectorFormat::GetData<double>(child_fmt);
-	for (idx_t k = 0; k < entry.length; k++) {
-		const auto ci = child_fmt.sel->get_index(entry.offset + k);
-		if (!child_fmt.validity.RowIsValid(ci)) {
-			continue;
-		}
-		out.push_back(child_values[ci]);
-	}
-}
-
 void KsTwoSampleScalarFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	const idx_t count = args.size();
 	const bool has_method = args.ColumnCount() >= 3;
@@ -122,8 +106,8 @@ void KsTwoSampleScalarFunction(DataChunk &args, ExpressionState &state, Vector &
 				continue;
 			}
 
-			CollectSample(a_fmt, a_child_fmt, i, a);
-			CollectSample(b_fmt, b_child_fmt, i, b);
+			CollectNonNullDoubles(a_fmt, a_child_fmt, i, a);
+			CollectNonNullDoubles(b_fmt, b_child_fmt, i, b);
 
 			// NaN is checked BEFORE the empty short circuit, or a NaN in one sample would go
 			// unreported whenever the other sample is empty -- ks_2samp([], ['nan']) is a

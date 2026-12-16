@@ -29,8 +29,10 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 // precision, far tighter than the ~6 significant figures a pvalue needs.
 double BetaContinuedFraction(double a, double b, double x) {
 	// The fraction needs O(sqrt(max(a, b))) terms near the reflection point, so a fixed
-	// cap of 300 left a = df/2 past about 5e4 unconverged (NaN).
-	const int kMaxIter = 300 + static_cast<int>(10.0 * std::sqrt(std::max(a, b)));
+	// cap of 300 left a = df/2 past about 5e4 unconverged (NaN). Formed in double and
+	// clamped: StudentTSurvival sends df beyond 1e12 to the normal tail, so a stays
+	// below 5e11 and the cap below about 7.4e6 on every caller's path.
+	const int kMaxIter = static_cast<int>(std::min(300.0 + 10.0 * std::sqrt(std::max(a, b)), 1.0e7));
 	constexpr double kEps = 3.0e-16;
 	constexpr double kFpMin = 1.0e-300;
 
@@ -81,10 +83,10 @@ double BetaContinuedFraction(double a, double b, double x) {
 			return h;
 		}
 	}
-	// Non-convergence is unreachable for the (a, b, x) this port generates --
-	// a = df/2, b = 1/2, with the reflection applied -- but returning NaN rather
-	// than a half-converged value keeps a silent wrong answer impossible should
-	// a future caller widen the domain.
+	// Not reached on the callers' paths -- a = df/2, b = 1/2 from StudentTSurvival, and
+	// a = b = n/2 - 1 from miint::stats::PearsonR, with the reflection applied and the
+	// cap scaled to sqrt(max(a, b)) -- but NaN rather than a half-converged value keeps a
+	// silent wrong answer impossible should a caller widen the domain further.
 	return kNaN;
 }
 
@@ -119,10 +121,14 @@ double LogBetaFront(double a, double b, double x, double y) {
 		return a * log_x + b * log_y - log_beta;
 	}
 	// x^a y^b / B(a, b) = sqrt(ab / (2 pi (a + b))) (x (a+b)/a)^a (y (a+b)/b)^b
-	//                    * exp(S(a + b) - S(a) - S(b)),
-	// with x (a+b)/a = 1 + (x b - y a)/a, since x + y = 1
+	//                    * exp(S(a + b) - S(a) - S(b)).
+	// Near the mode, x (a+b)/a = 1 + (x b - y a)/a (as x + y = 1) keeps the log small
+	// and exact; away from it, where that ratio is far from 1 and 1 + d/a would cancel,
+	// log x + log((a+b)/a) is the accurate form. Likewise for y.
 	const double d = x * b - y * a;
-	return 0.5 * std::log(a * b / (6.283185307179586477 * sum)) + a * std::log1p(d / a) + b * std::log1p(-d / b) +
+	const double log_ratio_x = std::fabs(d / a) < 0.5 ? std::log1p(d / a) : log_x + std::log(sum / a);
+	const double log_ratio_y = std::fabs(d / b) < 0.5 ? std::log1p(-d / b) : log_y + std::log(sum / b);
+	return 0.5 * std::log(a * b / (6.283185307179586477 * sum)) + a * log_ratio_x + b * log_ratio_y +
 	       StirlingRemainder(sum) - StirlingRemainder(a) - StirlingRemainder(b);
 }
 
@@ -183,6 +189,12 @@ double StudentTSurvival(double t, double df) {
 	if (std::isinf(t)) {
 		return t > 0.0 ? 0.0 : 1.0;
 	}
+	// Past 1e12 degrees of freedom, where the continued fraction would need more than
+	// its 1e7-term cap, the normal tail stands in. Its relative error is about
+	// (t^4 + t^2)/(4 df): 1e-11 at |t| = 5, 2e-7 at |t| = 30, where the tail is 1e-197.
+	if (df > 1.0e12) {
+		return 0.5 * std::erfc(t * 0.70710678118654752440);
+	}
 
 	// sf(t, df) = 0.5 * I_{df/(df+t^2)}(df/2, 1/2) for t >= 0, mirrored below.
 	// Reproduces scipy.stats.t.sf on data/syndna/studentt_sf_oracle.csv.
@@ -199,8 +211,10 @@ double StudentTSurvival(double t, double df) {
 	// complement is then ~w and exact; x is tiny for large t and exact there.
 	// Handing both to the incomplete beta means neither regime has to reconstruct
 	// the other by subtracting from 1.
+	// (past w = 1 the complement is formed as 1/(1 + 1/w), which stays 1 rather than
+	// inf/inf when w overflows at |t| beyond about 1e154)
 	const double x = 1.0 / (1.0 + w);
-	const double one_minus_x = w / (1.0 + w);
+	const double one_minus_x = w <= 1.0 ? w / (1.0 + w) : 1.0 / (1.0 + 1.0 / w);
 	const double half = 0.5 * RegularizedIncompleteBetaC(0.5 * df, 0.5, x, one_minus_x);
 	return t > 0.0 ? half : 1.0 - half;
 }

@@ -79,7 +79,7 @@ TEST_CASE("Exact Mann-Whitney U is the enumerated null distribution", "[hypothes
 	}
 }
 
-TEST_CASE("Exact Mann-Whitney U stays exact past 64 bits, and refuses past 128", "[hypothesis_tests]") {
+TEST_CASE("Exact Mann-Whitney U stays exact past 64 bits, and refuses past its bounds", "[hypothesis_tests]") {
 	// 8 against 3000, x all below y: p = 1 / C(3008, 8), about 2.5e-23. C(3008, 8) is
 	// above 2^64, where a 64-bit count would wrap.
 	std::vector<double> x, y;
@@ -101,7 +101,19 @@ TEST_CASE("Exact Mann-Whitney U stays exact past 64 bits, and refuses past 128",
 	for (int j = 0; j < 400000; ++j) {
 		big.push_back(100.0 + j);
 	}
-	CHECK_THROWS_WITH(MannWhitneyU(x, big, Alternative::TwoSided), ContainsSubstring("exact"));
+	CHECK_THROWS_WITH(MannWhitneyU(x, big, Alternative::TwoSided), ContainsSubstring("too large to count"));
+	// two values amid 4.3 million: U sits mid-range, past the 2^22 counts allowed
+	std::vector<double> pair = {2.15e6 + 0.5, 2.15e6 + 1.5}, many;
+	for (int j = 0; j < 4300000; ++j) {
+		many.push_back(j);
+	}
+	CHECK_THROWS_WITH(MannWhitneyU(pair, many, Alternative::TwoSided), ContainsSubstring("too large to count"));
+	// near either end the tail needs only a few counts, through the complement too
+	pair = {0.5, 1.5};
+	CHECK(MannWhitneyU(pair, many, Alternative::Less).pvalue > 0.0);
+	const double greater = MannWhitneyU(pair, many, Alternative::Greater).pvalue; // 1 - P(U <= 2)
+	CHECK(greater < 1.0);
+	CHECK(greater > 1.0 - 1e-12);
 	// with a tie the asymptotic method applies and there is no limit
 	x[1] = x[0];
 	CHECK(std::isfinite(MannWhitneyU(x, big, Alternative::TwoSided).pvalue));
@@ -207,4 +219,14 @@ TEST_CASE("Student's t survival holds up at large degrees of freedom", "[hypothe
 	CHECK_THAT(StudentTSurvival(2.0, 1e5), WithinRel(0.022751481728753246, 1e-11));
 	CHECK_THAT(StudentTSurvival(2.576, 1e6), WithinRel(0.004997603389598539, 1e-10));
 	CHECK_THAT(StudentTSurvival(5.0, 1e6), WithinRel(2.8669989354453713e-07, 1e-10));
+}
+
+TEST_CASE("The incomplete beta keeps the far tail with both parameters large", "[hypothesis_tests]") {
+	// pearson_r reaches a = b = n/2 - 1. References from mpmath at 50 digits, for the same
+	// double x. What is left (~1e-13 at 1e-212) is the rounding of a log x, about -690.
+	using miint::absquant::RegularizedIncompleteBetaC;
+	CHECK_THAT(RegularizedIncompleteBetaC(150, 150, 0.01, 0.99), WithinRel(1.0592051042602047728e-212, 1e-12));
+	CHECK_THAT(RegularizedIncompleteBetaC(150, 150, 0.3, 0.7), WithinRel(2.4806845671061285074e-13, 1e-13));
+	CHECK_THAT(RegularizedIncompleteBetaC(40, 40, 1e-3, 0.999), WithinRel(5.1745826971554545866e-98, 1e-13));
+	CHECK_THAT(RegularizedIncompleteBetaC(25, 60, 0.05, 0.95), WithinRel(2.5262687066687600052e-13, 1e-13));
 }

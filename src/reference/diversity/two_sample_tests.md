@@ -25,7 +25,7 @@ FROM alpha_diversity;
 
 #### Statistics and methods
 
-- `mann_whitney_u`: the statistic is U for `x`. Exact when one sample has at most 8 values and no value ties; otherwise the normal approximation with tie and continuity corrections. The exact count runs in 128-bit integers and raises past their range (8 values against about 250,000).
+- `mann_whitney_u`: the statistic is U for `x`. Exact when one sample has at most 8 values and no value ties; otherwise the normal approximation with tie and continuity corrections. The exact count runs in 128-bit integers and raises an error past its bounds (8 values against about 250,000, or one value against about 8 million).
 - `wilcoxon_signed_rank`: tests the differences `x - y`. Zero differences are dropped and there is no continuity correction (scipy's `zero_method='wilcox'`, `correction=False`). The statistic is min(R+, R-) for two-sided and R+ otherwise. Exact for at most 50 pairs with no zero and no tied |difference|; for at most 13 pairs with zeros or ties, the exhaustive sign-flip permutation test scipy runs (deterministic); the tie-corrected normal approximation otherwise.
 - `ttest_ind`: Student's t with pooled variance (scipy's `equal_var=True`).
 
