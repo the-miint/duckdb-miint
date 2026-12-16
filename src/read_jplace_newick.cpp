@@ -2,8 +2,10 @@
 #include "remote_file_helper.hpp"
 #include "table_function_common.hpp"
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "utf8proc_wrapper.hpp"
 
 #include "miint_named_parameter.hpp"
 
@@ -11,7 +13,8 @@ namespace duckdb {
 
 // Extract the "tree" string value from jplace JSON content.
 // The jplace format (Matsen et al., 2012) has a top-level "tree" key whose value
-// is always a Newick string. We find this key and extract the JSON string value.
+// is always a Newick string. The key is found by a text search for the first "tree",
+// not by parsing the JSON document; its string value is then decoded as JSON.
 std::string ReadJplaceNewickTableFunction::ExtractTreeFromJplaceContent(const std::string &content,
                                                                         const std::string &path) {
 	auto pos = content.find("\"tree\"");
@@ -37,19 +40,102 @@ std::string ReadJplaceNewickTableFunction::ExtractTreeFromJplaceContent(const st
 		throw IOException("Jplace file '%s': 'tree' field value is not a string", path);
 	}
 
-	// Quick-and-dirty JSON string extraction: only handles \\ and \" escapes.
-	// Does NOT decode \n, \t, \uXXXX etc. — sufficient for Newick tree strings
-	// which contain no such escapes in practice.
+	// The value is a JSON string: decode its escapes as JSON defines them. A writer such as Python's
+	// json.dump writes every non-ASCII character as \uXXXX, and one above U+FFFF as a surrogate pair.
 	pos++;
 	std::string result;
-	while (pos < content.size() && content[pos] != '"') {
-		if (content[pos] == '\\' && pos + 1 < content.size()) {
+	auto refuse = [&](const char *what) {
+		throw IOException("Jplace file '%s': 'tree' field %s", path, what);
+	};
+	auto read_hex4 = [&]() -> uint32_t {
+		if (pos + 4 > content.size()) {
+			refuse("has an invalid escape (\\u needs four hex digits)");
+		}
+		uint32_t value = 0;
+		for (idx_t i = 0; i < 4; i++) {
+			const char c = content[pos + i];
+			if (!StringUtil::CharacterIsHex(c)) {
+				refuse("has an invalid escape (\\u needs four hex digits)");
+			}
+			value = (value << 4) | static_cast<uint32_t>(StringUtil::GetHexValue(c));
+		}
+		pos += 4;
+		return value;
+	};
+	while (true) {
+		if (pos >= content.size()) {
+			refuse("is not terminated");
+		}
+		const char c = content[pos];
+		if (c == '"') {
+			break;
+		}
+		if (static_cast<unsigned char>(c) < 0x20) {
+			// RFC 8259 section 7: a control character must be escaped inside a JSON string.
+			refuse("has an unescaped control character");
+		}
+		if (c != '\\') {
+			result += c;
 			pos++;
-			result += content[pos];
-		} else {
-			result += content[pos];
+			continue;
 		}
 		pos++;
+		if (pos >= content.size()) {
+			refuse("is not terminated");
+		}
+		const char e = content[pos++];
+		switch (e) {
+		case '"':
+		case '\\':
+		case '/':
+			result += e;
+			break;
+		case 'b':
+			result += '\b';
+			break;
+		case 'f':
+			result += '\f';
+			break;
+		case 'n':
+			result += '\n';
+			break;
+		case 'r':
+			result += '\r';
+			break;
+		case 't':
+			result += '\t';
+			break;
+		case 'u': {
+			uint32_t code_point = read_hex4();
+			if (code_point == 0) {
+				refuse("has a \\u0000 escape (a NUL character cannot be part of a name)");
+			}
+			if (code_point >= 0xDC00 && code_point <= 0xDFFF) {
+				refuse("has an unpaired surrogate");
+			}
+			if (code_point >= 0xD800 && code_point <= 0xDBFF) {
+				if (pos + 2 > content.size() || content[pos] != '\\' || content[pos + 1] != 'u') {
+					refuse("has an unpaired surrogate");
+				}
+				pos += 2;
+				const uint32_t low = read_hex4();
+				if (low < 0xDC00 || low > 0xDFFF) {
+					refuse("has an unpaired surrogate");
+				}
+				code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00);
+			}
+			// Surrogates are refused or combined above, so code_point is a scalar value up to U+10FFFF.
+			char utf8[4];
+			int length = 0;
+			const bool encoded = Utf8Proc::CodepointToUtf8(static_cast<int>(code_point), length, utf8);
+			D_ASSERT(encoded);
+			(void)encoded;
+			result.append(utf8, static_cast<size_t>(length));
+			break;
+		}
+		default:
+			refuse("has an invalid escape");
+		}
 	}
 
 	if (result.empty()) {

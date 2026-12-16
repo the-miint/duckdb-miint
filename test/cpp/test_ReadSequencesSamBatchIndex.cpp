@@ -88,8 +88,10 @@ std::vector<std::vector<Chunk>> ReadChunks(ClientContext &context, ReadSequences
 		}
 		auto partition_info = OperatorPartitionInfo::BatchIndex();
 		TableFunctionGetPartitionInput partition_input(&data, &local, &global, partition_info);
-		Chunk chunk {ReadSequencesSamTableFunction::GetPartitionData(context, partition_input).batch_index,
-		             output.size(), 0, 0};
+		Chunk chunk {
+		    ScanBatchIndex::GetPartitionData<ReadSequencesSamTableFunction::LocalState>(context, partition_input)
+		        .batch_index,
+		    output.size(), 0, 0};
 		for (idx_t row = 0; row < output.size(); row++) {
 			auto read_bytes = ReadBytes(output, row);
 			if (row == 0) {

@@ -204,7 +204,7 @@ void ReadAlignmentsTableFunction::Execute(ClientContext &context, TableFunctionI
 				local_state.current_file_idx = global_state.next_file_idx;
 				global_state.next_file_idx++;
 				local_state.has_file = true;
-				local_state.file_chunks = 0;
+				local_state.batch_index_cursor.Claim(local_state.current_file_idx);
 			} // Lock released before I/O
 
 			// Open reader without holding the lock — safe because this thread
@@ -229,8 +229,7 @@ void ReadAlignmentsTableFunction::Execute(ClientContext &context, TableFunctionI
 	}
 
 	// Files are claimed in increasing order, and a chunk never spans two, as ScanBatchIndex requires.
-	local_state.batch_index =
-	    ScanBatchIndex::Index(local_state.current_file_idx, local_state.file_chunks++, global_state.batch_stride);
+	local_state.batch_index_cursor.FinishChunk(global_state.batch_stride);
 
 	// Set result vectors by directly copying from SOA batch
 	size_t field_idx = 0;
@@ -270,11 +269,6 @@ void ReadAlignmentsTableFunction::Execute(ClientContext &context, TableFunctionI
 	output.SetChildCardinality(batch.size());
 }
 
-OperatorPartitionData ReadAlignmentsTableFunction::GetPartitionData(ClientContext &context,
-                                                                    TableFunctionGetPartitionInput &input) {
-	return ScanBatchIndex::PartitionData(input, input.local_state->Cast<LocalState>().batch_index);
-}
-
 TableFunction ReadAlignmentsTableFunction::GetFunction() {
 	auto tf = TableFunction("read_alignments", {LogicalType::ANY}, Execute, Bind, InitGlobal, InitLocal);
 	tf.GetSignature().GetParameter(0).SetName("filename");
@@ -282,7 +276,7 @@ TableFunction ReadAlignmentsTableFunction::GetFunction() {
 	AddNamedParameter(tf, "include_filepath", LogicalType::BOOLEAN);
 	AddNamedParameter(tf, "include_seq_qual", LogicalType::BOOLEAN);
 	AddNamedParameter(tf, "max_batch_bytes", LogicalType::VARCHAR);
-	tf.get_partition_data = GetPartitionData;
+	tf.get_partition_data = ScanBatchIndex::GetPartitionData<LocalState>;
 	return tf;
 }
 

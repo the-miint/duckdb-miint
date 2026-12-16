@@ -181,7 +181,7 @@ void ReadFastxTableFunction::Execute(ClientContext &context, TableFunctionInput 
 				local_state.current_file_idx = global_state.next_file_idx;
 				global_state.next_file_idx++;
 				local_state.has_file = true;
-				local_state.file_chunks = 0;
+				local_state.batch_index_cursor.Claim(local_state.current_file_idx);
 			} // Lock released before I/O
 
 			// Open reader without holding the lock — safe because this thread
@@ -220,8 +220,7 @@ void ReadFastxTableFunction::Execute(ClientContext &context, TableFunctionInput 
 	}
 
 	// Files are claimed in increasing order, and a chunk never spans two, as ScanBatchIndex requires.
-	local_state.batch_index =
-	    ScanBatchIndex::Index(local_state.current_file_idx, local_state.file_chunks++, global_state.batch_stride);
+	local_state.batch_index_cursor.FinishChunk(global_state.batch_stride);
 	const auto &reader = *global_state.readers[local_state.current_file_idx];
 
 	// Get sequence indices for this chunk from the current file's counter
@@ -271,11 +270,6 @@ void ReadFastxTableFunction::Execute(ClientContext &context, TableFunctionInput 
 	output.SetChildCardinality(batch.size());
 }
 
-OperatorPartitionData ReadFastxTableFunction::GetPartitionData(ClientContext &context,
-                                                               TableFunctionGetPartitionInput &input) {
-	return ScanBatchIndex::PartitionData(input, input.local_state->Cast<LocalState>().batch_index);
-}
-
 // Cardinality estimate so joins stream read_fastx rather than hash it; see
 // EstimateFileScanCardinality. 50 bytes/record is below both bacterial-genome FASTA
 // (~5 MB/record) and short-read FASTQ (~300 B/record), so both resolve to "big" when the file
@@ -299,7 +293,7 @@ TableFunction ReadFastxTableFunction::GetFunction() {
 	AddNamedParameter(tf, "max_batch_bytes", LogicalType::VARCHAR);
 	AddNamedParameter(tf, "allow_empty", LogicalType::BOOLEAN);
 	tf.cardinality = ReadFastxCardinality;
-	tf.get_partition_data = GetPartitionData;
+	tf.get_partition_data = ScanBatchIndex::GetPartitionData<LocalState>;
 	return tf;
 }
 

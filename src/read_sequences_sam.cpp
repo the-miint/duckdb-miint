@@ -103,7 +103,7 @@ void ReadSequencesSamTableFunction::Execute(ClientContext &context, TableFunctio
 			local_state.current_file_idx = global_state.next_file_idx;
 			global_state.next_file_idx++;
 			local_state.has_file = true;
-			local_state.file_chunks = 0;
+			local_state.batch_index_cursor.Claim(local_state.current_file_idx);
 		}
 
 		auto &reader = *global_state.readers[local_state.current_file_idx];
@@ -178,8 +178,7 @@ void ReadSequencesSamTableFunction::Execute(ClientContext &context, TableFunctio
 	}
 
 	// Files are claimed in increasing order, and a chunk never spans two, as ScanBatchIndex requires.
-	local_state.batch_index =
-	    ScanBatchIndex::Index(local_state.current_file_idx, local_state.file_chunks++, global_state.batch_stride);
+	local_state.batch_index_cursor.FinishChunk(global_state.batch_stride);
 
 	// Finalize qual1 child with a single bulk copy of the accumulated raw Phred bytes.
 	ListVector::Reserve(qual1_vector, qual_scratch.size());
@@ -219,17 +218,12 @@ void ReadSequencesSamTableFunction::Execute(ClientContext &context, TableFunctio
 	output.SetChildCardinality(count);
 }
 
-OperatorPartitionData ReadSequencesSamTableFunction::GetPartitionData(ClientContext &context,
-                                                                      TableFunctionGetPartitionInput &input) {
-	return ScanBatchIndex::PartitionData(input, input.local_state->Cast<LocalState>().batch_index);
-}
-
 TableFunction ReadSequencesSamTableFunction::GetFunction() {
 	auto tf = TableFunction("read_sequences_sam", {LogicalType::ANY}, Execute, Bind, InitGlobal, InitLocal);
 	tf.GetSignature().GetParameter(0).SetName("filename");
 	AddNamedParameter(tf, "include_filepath", LogicalType::BOOLEAN);
 	AddNamedParameter(tf, "max_batch_bytes", LogicalType::VARCHAR);
-	tf.get_partition_data = GetPartitionData;
+	tf.get_partition_data = ScanBatchIndex::GetPartitionData<LocalState>;
 	return tf;
 }
 

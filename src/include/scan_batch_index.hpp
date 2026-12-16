@@ -39,13 +39,35 @@ struct ScanBatchIndex {
 		}
 	}
 
-	// A get_partition_data result: `index`, the batch index of the chunk just emitted. Partition columns are another
-	// kind of partition data, which these readers do not provide.
-	static OperatorPartitionData PartitionData(const TableFunctionGetPartitionInput &input, idx_t index) {
+	// The get_partition_data of a reader whose local state keeps its BatchIndexCursor as `batch_index_cursor`: the
+	// batch index of the chunk just emitted. Partition columns are another kind of partition data, which these readers
+	// do not provide.
+	template <class LOCAL_STATE>
+	static OperatorPartitionData GetPartitionData(ClientContext &context, TableFunctionGetPartitionInput &input) {
 		if (input.partition_info.RequiresPartitionColumns()) {
 			throw NotImplementedException("This table function does not provide partition columns");
 		}
-		return OperatorPartitionData(index);
+		return OperatorPartitionData(input.local_state->Cast<LOCAL_STATE>().batch_index_cursor.index);
+	}
+};
+
+// A reader thread's place in the batch indexes: the file it claimed, the chunks of that file it finished, and the
+// index of the chunk finished last. That index is kept because get_partition_data runs after Execute returns the
+// chunk. A reader keeps one in its local state as `batch_index_cursor`, calls Claim with each file the lock hands it
+// (files go out in increasing order), and FinishChunk once a chunk is filled, and registers
+// ScanBatchIndex::GetPartitionData<its local state>.
+struct BatchIndexCursor {
+	idx_t file = 0;
+	idx_t chunks = 0;
+	idx_t index = 0;
+
+	void Claim(idx_t file_p) {
+		file = file_p;
+		chunks = 0;
+	}
+
+	void FinishChunk(idx_t stride) {
+		index = ScanBatchIndex::Index(file, chunks++, stride);
 	}
 };
 

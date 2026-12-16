@@ -9,6 +9,8 @@
 #include "procrustes_core.hpp"
 
 using Catch::Approx;
+using miint::procrustes::AnchorLeverage;
+using miint::procrustes::AnchorSpan;
 using miint::procrustes::ApplyToOther;
 using miint::procrustes::ApplyToReference;
 using miint::procrustes::Disparity;
@@ -255,4 +257,186 @@ TEST_CASE("procrustes Monte Carlo p-value: determinism, range, and perfect-fit f
 
 	// permutations == 0 -> NaN (mirrors q2's disable path).
 	REQUIRE(std::isnan(MonteCarloPValue(kRef5.data(), image.data(), 5, 2, true_m2, 0, 1)));
+}
+
+// ============================================================================
+// AnchorLeverage: how well anchors determine the placement of other points
+// ============================================================================
+//
+// A progressive batch is placed through its anchors, so each batch sample is in
+// effect an affine combination of them, and the anchors' errors reach it through
+// those weights. These tests pin what the leverage measures and when it must read
+// +inf. Inputs are exact, so values are compared to 1e-12 relative.
+
+TEST_CASE("anchor leverage is the operator norm of the affine weights", "[procrustes]") {
+	// WHY: the anchors' errors reach every batch sample at once, so a bound on the
+	// batch's error needs the operator norm of the weights over the whole batch, not a
+	// per-sample or an entrywise norm. Anchors {-1, 1} and rows {3, -3}: the weights are
+	// (-1, 2) and (2, -1), whose largest row norm is sqrt(5), Frobenius norm sqrt(10)
+	// and operator norm 3. Only 3 is right.
+	const std::vector<double> anchors = {-1.0, 1.0};
+	const std::vector<double> rows = {3.0, -3.0};
+	const AnchorSpan span = AnchorLeverage(anchors.data(), 2, rows.data(), 2, 1, 1e-12);
+	REQUIRE(span.rank == 1);
+	REQUIRE(span.leverage == Approx(3.0).epsilon(1e-12));
+}
+
+TEST_CASE("anchor leverage of a row at an anchor", "[procrustes]") {
+	// WHY: a sample that sits on an anchor is placed exactly as that anchor is. With
+	// d + 1 anchors its weights are unique, that anchor's indicator, so its leverage is 1.
+	const std::vector<double> triangle = {0.0, 0.0, 2.0, 0.0, 0.0, 3.0};
+	const std::vector<double> at_anchor = {2.0, 0.0};
+	const AnchorSpan unique = AnchorLeverage(triangle.data(), 3, at_anchor.data(), 1, 2, 1e-12);
+	REQUIRE(unique.rank == 2);
+	REQUIRE(unique.leverage == Approx(1.0).epsilon(1e-12));
+
+	// With more anchors the weights are not unique, and the leverage is the minimum-norm
+	// weights' (the pseudo-inverse's), which spread over the anchors: for anchors
+	// {-1, 0, 1} and a row at 1 it is sqrt(1/3 + 1/2), the square root of that anchor's
+	// hat-matrix diagonal.
+	const std::vector<double> line = {-1.0, 0.0, 1.0};
+	const std::vector<double> at_end = {1.0};
+	const AnchorSpan spread = AnchorLeverage(line.data(), 3, at_end.data(), 1, 1, 1e-12);
+	REQUIRE(spread.rank == 1);
+	REQUIRE(spread.leverage == Approx(std::sqrt(5.0 / 6.0)).epsilon(1e-12));
+}
+
+TEST_CASE("anchor leverage is unchanged by an affine map of all the points", "[procrustes]") {
+	// WHY: a batch's own ordination has an arbitrary orientation, and the fit that
+	// places it is itself an affine map, so a leverage that changed under one would
+	// describe the ordination's frame rather than the batch. The map here shears,
+	// reflects, scales and translates.
+	const std::vector<double> rows = {2.0, 3.0, -1.0, 0.5, 0.3, -2.0};
+	const double M[4] = {2.0, 0.5, 1.0, -3.0}; // det -6.5
+	const double t[2] = {5.0, -7.0};
+	const std::vector<double> anchors_mapped = image2d(kRef5, 5, M, 1.7, t);
+	const std::vector<double> rows_mapped = image2d(rows, 3, M, 1.7, t);
+
+	const AnchorSpan before = AnchorLeverage(kRef5.data(), 5, rows.data(), 3, 2, 1e-12);
+	const AnchorSpan after = AnchorLeverage(anchors_mapped.data(), 5, rows_mapped.data(), 3, 2, 1e-12);
+	REQUIRE(before.rank == 2);
+	REQUIRE(after.rank == 2);
+	REQUIRE(before.leverage > 1.0); // rows outside the anchors' hull, so not a value any map keeps
+	REQUIRE(after.leverage == Approx(before.leverage).epsilon(1e-12));
+}
+
+TEST_CASE("anchor leverage of exactly lower-dimensional data is finite", "[procrustes]") {
+	// WHY: anchors spanning fewer than d directions are no defect when the data lie in
+	// the same directions. Such data are recovered exactly, so the rank drops but the
+	// leverage stays finite. Collinear anchors (-1,0), (0,0), (1,0) and a row (2.5, 0):
+	// the weights are 1/3 - 1.25, 1/3 and 1/3 + 1.25.
+	const std::vector<double> anchors = {-1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+	const std::vector<double> row = {2.5, 0.0};
+	const AnchorSpan span = AnchorLeverage(anchors.data(), 3, row.data(), 1, 2, 1e-9);
+	REQUIRE(span.rank == 1);
+	REQUIRE(span.leverage == Approx(std::sqrt(1.0 / 3.0 + 3.125)).epsilon(1e-12));
+}
+
+TEST_CASE("anchor leverage is infinite for a row off the anchors' span", "[procrustes]") {
+	// WHY: no affine weights on the anchors reproduce a row off their span, so the
+	// anchors do not determine where it is placed. That must read +inf, never a large
+	// finite number that a threshold might pass.
+	const double tol = 1e-6;
+	const std::vector<double> anchors = {-1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+	const std::vector<double> off_line = {0.0, 1.0};
+	const AnchorSpan off = AnchorLeverage(anchors.data(), 3, off_line.data(), 1, 2, tol);
+	REQUIRE(off.rank == 1);
+	REQUIRE(std::isinf(off.leverage));
+	REQUIRE(off.leverage > 0.0);
+
+	// One such row makes the whole batch's leverage +inf.
+	const std::vector<double> mixed = {2.5, 0.0, 0.0, 1.0};
+	REQUIRE(std::isinf(AnchorLeverage(anchors.data(), 3, mixed.data(), 2, 2, tol).leverage));
+
+	// The threshold, from both sides: an out-of-span component of half the tolerance is
+	// noise, and the row is placed by its in-span part; twice the tolerance is not.
+	const std::vector<double> within = {2.5, 0.5 * tol};
+	const AnchorSpan in = AnchorLeverage(anchors.data(), 3, within.data(), 1, 2, tol);
+	REQUIRE(in.rank == 1);
+	REQUIRE(in.leverage == Approx(std::sqrt(1.0 / 3.0 + 3.125)).epsilon(1e-12));
+	const std::vector<double> beyond = {2.5, 2.0 * tol};
+	REQUIRE(std::isinf(AnchorLeverage(anchors.data(), 3, beyond.data(), 1, 2, tol).leverage));
+}
+
+TEST_CASE("anchor leverage grows with the number of rows placed", "[procrustes]") {
+	// WHY: the leverage is the operator norm over the whole batch, so a bigger batch
+	// reads higher even when every row is placed well, and batches of different sizes
+	// are not comparable (docs/diversity.md says so). Every weight row includes 1/a on
+	// each anchor, so the leverage is at least sqrt(b/a), with equality for rows at the
+	// anchors' centroid.
+	const std::vector<double> triangle = {0.0, 0.0, 2.0, 0.0, 0.0, 3.0}; // centroid (2/3, 1)
+	for (uint32_t b : {1u, 4u, 12u}) {
+		std::vector<double> rows;
+		for (uint32_t i = 0; i < b; ++i) {
+			rows.push_back(2.0 / 3.0);
+			rows.push_back(1.0);
+		}
+		const AnchorSpan span = AnchorLeverage(triangle.data(), 3, rows.data(), b, 2, 1e-12);
+		REQUIRE(span.leverage == Approx(std::sqrt(b / 3.0)).epsilon(1e-12));
+	}
+}
+
+TEST_CASE("anchor rank does not depend on the rows placed", "[procrustes]") {
+	// WHY: the rank describes the anchors alone, so a caller with no rows to place still
+	// gets the anchors' rank, not 0. With no rows there are no weights, and the leverage
+	// is 0.
+	const std::vector<double> triangle = {0.0, 0.0, 2.0, 0.0, 0.0, 3.0};
+	const AnchorSpan none = AnchorLeverage(triangle.data(), 3, nullptr, 0, 2, 1e-12);
+	REQUIRE(none.rank == 2);
+	REQUIRE(none.leverage == 0.0);
+}
+
+TEST_CASE("anchor rank counts singular values above the tolerance", "[procrustes]") {
+	// WHY: the rank decides whether a row off the anchors' span reads +inf, so its
+	// threshold is pinned from both sides. Anchors (-1,0), (1,0), (0,h), (0,-h) have
+	// centered singular values sqrt(2) and h*sqrt(2).
+	const double tol = 1e-6;
+	const auto anchors_with = [](double sigma2) {
+		const double h = sigma2 / std::sqrt(2.0);
+		return std::vector<double> {-1.0, 0.0, 1.0, 0.0, 0.0, h, 0.0, -h};
+	};
+	const std::vector<double> row = {0.5, 0.0};
+	const std::vector<double> above = anchors_with(2.0 * tol);
+	const std::vector<double> below = anchors_with(0.5 * tol);
+	REQUIRE(AnchorLeverage(above.data(), 4, row.data(), 1, 2, tol).rank == 2);
+	REQUIRE(AnchorLeverage(below.data(), 4, row.data(), 1, 2, tol).rank == 1);
+}
+
+TEST_CASE("anchor leverage of coincident anchors, and of non-finite input", "[procrustes]") {
+	// WHY: the diagnostics are finite or +inf, never NaN, and bad input fails loud
+	// instead of producing one. Coincident anchors have rank 0: a row at their common
+	// point is placed by equal weights 1/a, leverage 1/sqrt(a), and a row anywhere else
+	// by none.
+	const std::vector<double> same = {1.0, 2.0, 1.0, 2.0, 1.0, 2.0};
+	const std::vector<double> at = {1.0, 2.0};
+	const AnchorSpan centroid = AnchorLeverage(same.data(), 3, at.data(), 1, 2, 1e-12);
+	REQUIRE(centroid.rank == 0);
+	REQUIRE(centroid.leverage == Approx(1.0 / std::sqrt(3.0)).epsilon(1e-12));
+	const std::vector<double> away = {2.0, 2.0};
+	const AnchorSpan elsewhere = AnchorLeverage(same.data(), 3, away.data(), 1, 2, 1e-12);
+	REQUIRE(elsewhere.rank == 0);
+	REQUIRE(std::isinf(elsewhere.leverage));
+
+	const double nan = std::numeric_limits<double>::quiet_NaN();
+	const double inf = std::numeric_limits<double>::infinity();
+	const std::vector<double> nan_anchor = {-1.0, 0.0, nan, 0.0, 1.0, 0.0};
+	REQUIRE_THROWS_AS(AnchorLeverage(nan_anchor.data(), 3, at.data(), 1, 2, 1e-12), std::invalid_argument);
+	const std::vector<double> inf_row = {inf, 0.0};
+	REQUIRE_THROWS_AS(AnchorLeverage(kRef5.data(), 5, inf_row.data(), 1, 2, 1e-12), std::invalid_argument);
+}
+
+TEST_CASE("anchor leverage rejects inputs it cannot measure", "[procrustes]") {
+	// WHY: never NaN, and fail loud. No anchors or no axes leave nothing to place from,
+	// and a negative or non-finite tolerance would count zero singular values toward the
+	// rank and divide by them.
+	const std::vector<double> row = {0.5, 0.5};
+	REQUIRE_THROWS_AS(AnchorLeverage(nullptr, 0, row.data(), 1, 2, 1e-12), std::invalid_argument);
+	REQUIRE_THROWS_AS(AnchorLeverage(kRef5.data(), 5, row.data(), 1, 0, 1e-12), std::invalid_argument);
+	REQUIRE_THROWS_AS(AnchorLeverage(kRef5.data(), 5, row.data(), 1, 2, -1e-12), std::invalid_argument);
+	REQUIRE_THROWS_AS(AnchorLeverage(kRef5.data(), 5, row.data(), 1, 2, std::numeric_limits<double>::quiet_NaN()),
+	                  std::invalid_argument);
+	REQUIRE_THROWS_AS(AnchorLeverage(kRef5.data(), 5, row.data(), 1, 2, std::numeric_limits<double>::infinity()),
+	                  std::invalid_argument);
+	// tol = 0 is the exact-arithmetic case, and allowed.
+	REQUIRE(AnchorLeverage(kRef5.data(), 5, row.data(), 1, 2, 0.0).rank == 2);
 }

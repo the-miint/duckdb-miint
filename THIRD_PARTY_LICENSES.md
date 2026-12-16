@@ -333,6 +333,12 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 The SFF binary parser (`src/SFFReader.cpp`) was developed with reference to
 Biopython's `Bio.SeqIO.SffIO` module for understanding the SFF file format.
 
+The `ambiguous` modes of `sequence_dna_gc` and `sequence_rna_gc`
+(`src/sequence_functions.cpp`) follow `Bio.SeqUtils.gc_fraction`, and their
+weights for the ambiguity codes are its `_gc_values` table
+(`Bio/SeqUtils/__init__.py`, which that file offers under the Biopython
+License Agreement or the BSD 3-Clause License).
+
 - Repository: https://github.com/biopython/biopython
 - License: Biopython License Agreement (also available under BSD 3-Clause)
 

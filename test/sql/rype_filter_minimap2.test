@@ -319,9 +319,17 @@ SELECT i AS ord, host_piece(i, 400) AS sequence1, host_piece(i + 50, 150) AS seq
 
 # The scan's first chunk decides, up to 2,048 rows: short reads there make the
 # run a short-read one, though the longer reads after them lift the mean over 300.
+# ORDER BY fixes which rows are stored first: host_piece's subquery is joined back
+# to range(), and that join leaves the order free.
 statement ok
 CREATE TABLE short_first_chunk AS
-SELECT i AS ord, host_piece(i, CASE WHEN i < 2048 THEN 150 ELSE 1000 END) AS sequence1 FROM range(3000) t(i);
+SELECT i AS ord, host_piece(i, CASE WHEN i < 2048 THEN 150 ELSE 1000 END) AS sequence1 FROM range(3000) t(i)
+ORDER BY i;
+
+query I
+SELECT count(*) FROM short_first_chunk WHERE rowid <> ord;
+----
+0
 
 query I
 SELECT avg(length(sequence1)) > 300 FROM short_first_chunk;

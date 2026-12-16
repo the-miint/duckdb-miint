@@ -1,0 +1,301 @@
+# name: test/sql/sequence_composition.test
+# description: sequence_{dna,rna}_composition, _gc and _kmer_counts count a sequence's bases and k-mers
+# group: [sql]
+
+require miint
+
+# GC follows Biopython's Bio.SeqUtils.gc_fraction and its three `ambiguous` modes, so a value
+# here is the one a Biopython user gets for the same sequence.
+
+# =============================================================================
+# sequence_dna_composition / sequence_rna_composition
+# =============================================================================
+
+query T
+SELECT typeof(sequence_dna_composition('ACGT'));
+----
+STRUCT(A BIGINT, C BIGINT, G BIGINT, T BIGINT, R BIGINT, Y BIGINT, S BIGINT, W BIGINT, K BIGINT, M BIGINT, B BIGINT, D BIGINT, H BIGINT, V BIGINT, N BIGINT, gap BIGINT)
+
+query T
+SELECT typeof(sequence_rna_composition('ACGU'));
+----
+STRUCT(A BIGINT, C BIGINT, G BIGINT, U BIGINT, R BIGINT, Y BIGINT, S BIGINT, W BIGINT, K BIGINT, M BIGINT, B BIGINT, D BIGINT, H BIGINT, V BIGINT, N BIGINT, gap BIGINT)
+
+# Every symbol the DNA functions accept is counted, lower case with upper, '-' and '.' as gaps.
+query IIIIIIIIIIIIIIII
+SELECT c.A, c.C, c.G, c.T, c.R, c.Y, c.S, c.W, c.K, c.M, c.B, c.D, c.H, c.V, c.N, c.gap
+FROM (SELECT sequence_dna_composition('AACCCGGGGTrysswkmbdhvnN-.') AS c);
+----
+2	3	4	1	1	1	2	1	1	1	1	1	1	1	2	2
+
+query IIII
+SELECT c.A, c.C, c.G, c.U FROM (SELECT sequence_rna_composition('ACGUuu') AS c);
+----
+1	1	1	3
+
+# An empty sequence has no bases; a NULL one has no composition.
+query IIII
+SELECT c.A, c.C, c.N, c.gap FROM (SELECT sequence_dna_composition('') AS c);
+----
+0	0	0	0
+
+query I
+SELECT sequence_dna_composition(NULL) IS NULL;
+----
+true
+
+# The counts add up: two contigs' summed counts are the counts of the two joined.
+query I
+SELECT (SELECT {'A': sum(c.A), 'C': sum(c.C), 'G': sum(c.G), 'T': sum(c.T), 'N': sum(c.N)}
+        FROM (SELECT sequence_dna_composition(s) AS c FROM (VALUES ('ACGTNN'), ('GGCCAT')) t(s)))
+     = (SELECT {'A': c.A, 'C': c.C, 'G': c.G, 'T': c.T, 'N': c.N}
+        FROM (SELECT sequence_dna_composition('ACGTNNGGCCAT') AS c));
+----
+true
+
+# A character outside the molecule's alphabet is refused, as the other sequence_dna_ and
+# sequence_rna_ functions refuse it.
+statement error
+SELECT sequence_dna_composition('ACGU');
+----
+Invalid DNA base 'U' at position 4
+
+statement error
+SELECT sequence_rna_composition('ACGT');
+----
+Invalid RNA base 'T' at position 4
+
+statement error
+SELECT sequence_dna_composition('ACGX');
+----
+Invalid DNA base 'X' at position 4
+
+# =============================================================================
+# sequence_dna_gc / sequence_rna_gc
+# =============================================================================
+
+query RRRR
+SELECT sequence_dna_gc('GGCC'), sequence_dna_gc('ATAT'), sequence_dna_gc('acgt'), sequence_rna_gc('GCAU');
+----
+1.0	0.0	0.5	0.5
+
+# Biopython's own examples (gc_fraction's docstring, Biopython 1.85), in every mode. S (G or C)
+# counts as GC in all three, so ACTGSSSS is 0.75 whichever is used.
+query RRR
+SELECT sequence_dna_gc('ACTGSSSS', 'remove'), sequence_dna_gc('ACTGSSSS', 'ignore'),
+       sequence_dna_gc('ACTGSSSS', 'weighted');
+----
+0.75	0.75	0.75
+
+# N lowers GC only under 'ignore', which keeps it in the length but never counts it as GC.
+query RRR
+SELECT sequence_dna_gc('ACTGN', 'remove'), sequence_dna_gc('ACTGN', 'ignore'),
+       sequence_dna_gc('ACTGN', 'weighted');
+----
+0.5	0.4	0.5
+
+# D and V are each one of three bases: 'weighted' counts D as 1/3 and V as 2/3 GC.
+query RRR
+SELECT sequence_dna_gc('GDVV', 'remove'), sequence_dna_gc('GDVV', 'ignore'),
+       round(sequence_dna_gc('GDVV', 'weighted'), 4);
+----
+1.0	0.25	0.6667
+
+query R
+SELECT sequence_rna_gc('GGAUCUUCGGAUCU');
+----
+0.5
+
+# 'remove' is the default, as in Biopython: the one-argument form gives its value.
+query I
+SELECT bool_and(sequence_dna_gc(s) = sequence_dna_gc(s, 'remove'))
+FROM (VALUES ('ACGTSSNN'), ('GDVV'), ('ACTGN'), ('gWsN')) t(s);
+----
+true
+
+# 'remove' counts W (A or T) in the length and S in both, and drops the other codes; 'ignore' and
+# 'weighted' take the length of the whole sequence, gaps included, as Biopython does.
+query RRRR
+SELECT sequence_dna_gc('GW'), sequence_dna_gc('ACGTSSNN'), sequence_dna_gc('GC--', 'remove'),
+       sequence_dna_gc('GC--', 'ignore');
+----
+0.5	0.6666666666666666	1.0	0.5
+
+# Nothing to count gives 0, as Biopython returns for it; only a NULL sequence gives NULL.
+query RRRI
+SELECT sequence_dna_gc('NNNN'), sequence_dna_gc(''), sequence_dna_gc('', 'weighted'), sequence_dna_gc(NULL) IS NULL;
+----
+0.0	0.0	0.0	true
+
+# A NULL mode gives NULL; a mode Biopython does not have is an error, as its ValueError.
+query I
+SELECT sequence_dna_gc('ACGT', NULL) IS NULL;
+----
+true
+
+# The mode is read per row, so a table can carry it, NULLs included: a literal NULL is folded
+# away when the query is bound, and only a stored one reaches the function.
+query IR
+SELECT id, sequence_dna_gc(s, m)
+FROM (VALUES (1, 'ACTGN', 'remove'), (2, 'ACTGN', 'ignore'), (3, 'ACTGN', 'weighted'),
+             (4, 'ACTGN', NULL), (5, NULL, 'ignore')) t(id, s, m)
+ORDER BY id;
+----
+1	0.5
+2	0.4
+3	0.5
+4	NULL
+5	NULL
+
+# The mode is checked before the sequence, as Biopython raises for an unknown mode first.
+statement error
+SELECT sequence_dna_gc(s, m) FROM (VALUES ('ACGT', 'remove'), (NULL::VARCHAR, 'bogus')) t(s, m);
+----
+ambiguous must be 'remove', 'ignore' or 'weighted', got 'bogus'
+
+statement error
+SELECT sequence_dna_gc('ACGT', 'Remove');
+----
+ambiguous must be 'remove', 'ignore' or 'weighted', got 'Remove'
+
+statement error
+SELECT sequence_rna_gc('ACGU', 'exclude');
+----
+ambiguous must be 'remove', 'ignore' or 'weighted', got 'exclude'
+
+# The default mode is the composition's (G+C+S)/(A+C+G+T+S+W), so per-genome GC summed over
+# contigs from sequence_dna_composition agrees with it.
+query I
+SELECT bool_and(sequence_dna_gc(s) = (c.G + c.C + c.S) / (c.A + c.C + c.G + c.T + c.S + c.W))
+FROM (SELECT s, sequence_dna_composition(s) AS c
+      FROM (VALUES ('ACGTTTGCA'), ('gggcccAAAT'), ('ACNNRYSWGT'), ('C')) t(s));
+----
+true
+
+# The per-genome recipe over a genome with nothing to count is 0 / 0, which DuckDB gives as NaN
+# (as the docs say), where sequence_dna_gc gives 0.
+query II
+SELECT isnan(sum(c.G + c.C + c.S) / sum(c.A + c.C + c.G + c.T + c.S + c.W)), max(sequence_dna_gc(s))
+FROM (SELECT s, sequence_dna_composition(s) AS c FROM (VALUES ('NNNN'), ('--')) t(s));
+----
+true	0.0
+
+# An independent oracle: Biopython's three formulas written with regexp_replace, so the counting
+# is checked against code that does not use the composition table. Each weight is the share of
+# its code's bases that are G or C.
+statement ok
+CREATE TEMP MACRO n(x, re) AS (length(x) - length(regexp_replace(x, re, '', 'g')))::DOUBLE;
+
+query III
+SELECT bool_and(abs(sequence_dna_gc(s, 'remove') - n(s, '[GCSgcs]') / n(s, '[ACGTSWacgtsw]')) < 1e-12),
+       bool_and(abs(sequence_dna_gc(s, 'ignore') - n(s, '[GCSgcs]') / length(s)) < 1e-12),
+       bool_and(abs(sequence_dna_gc(s, 'weighted')
+                    - (n(s, '[GCSgcs]') + 0.5 * n(s, '[KMNRYkmnry]') + 2 / 3 * n(s, '[BVbv]')
+                       + 1 / 3 * n(s, '[DHdh]')) / length(s)) < 1e-12)
+FROM (VALUES ('ACGTTTGCA'), ('gggcccAAAT'), ('ACNNRYSWGT'), ('C'), ('BDHVKMRYNSW-.acgt')) t(s);
+----
+true	true	true
+
+statement error
+SELECT sequence_rna_gc('GCAT');
+----
+Invalid RNA base 'T' at position 4
+
+# =============================================================================
+# sequence_dna_kmer_counts / sequence_rna_kmer_counts
+# =============================================================================
+
+query T
+SELECT typeof(sequence_dna_kmer_counts('ACGT', 2));
+----
+MAP(VARCHAR, BIGINT)
+
+# Overlapping windows, read on the strand given, keys upper case and in lexicographic order.
+query T
+SELECT sequence_dna_kmer_counts('ACGTT', 2);
+----
+{AC=1, CG=1, GT=1, TT=1}
+
+query T
+SELECT sequence_dna_kmer_counts('AAAA', 2);
+----
+{AA=3}
+
+query T
+SELECT sequence_dna_kmer_counts('acgtACGT', 3);
+----
+{ACG=2, CGT=2, GTA=1, TAC=1}
+
+query T
+SELECT sequence_rna_kmer_counts('ACGU', 2);
+----
+{AC=1, CG=1, GU=1}
+
+query T
+SELECT sequence_dna_kmer_counts('GATTACA', 4);
+----
+{ATTA=1, GATT=1, TACA=1, TTAC=1}
+
+# A window holding anything but A, C, G or T is skipped: an ambiguity code or gap names no
+# single k-mer.
+query T
+SELECT sequence_dna_kmer_counts('ACNGT-TA', 2);
+----
+{AC=1, GT=1, TA=1}
+
+# Shorter than k: no windows.
+query I
+SELECT cardinality(sequence_dna_kmer_counts('AC', 3));
+----
+0
+
+# A clean sequence of length L has L - k + 1 windows.
+query I
+SELECT list_sum(map_values(sequence_dna_kmer_counts(repeat('ACGTTGCA', 50), 4)));
+----
+397
+
+query II
+SELECT sequence_dna_kmer_counts(NULL, 2) IS NULL, sequence_dna_kmer_counts('ACGT', NULL) IS NULL;
+----
+true	true
+
+# Each row of a table gets its own map: a NULL row stays NULL and a row with no clean window is
+# an empty map, without shifting the rows after it.
+query IT
+SELECT id, sequence_dna_kmer_counts(s, 2)
+FROM (VALUES (1, 'ACGT'), (2, NULL), (3, 'NNNN'), (4, 'AAAAA'), (5, 'ACGTT')) t(id, s)
+ORDER BY id;
+----
+1	{AC=1, CG=1, GT=1}
+2	NULL
+3	{}
+4	{AA=4}
+5	{AC=1, CG=1, GT=1, TT=1}
+
+query IR
+SELECT id, sequence_dna_gc(s)
+FROM (VALUES (1, 'ACGT'), (2, NULL), (3, 'NNNN'), (4, 'AAAAA'), (5, 'ACGTT')) t(id, s)
+ORDER BY id;
+----
+1	0.5
+2	NULL
+3	0.0
+4	0.0
+5	0.4
+
+# k must be 2, 3 or 4.
+statement error
+SELECT sequence_dna_kmer_counts('ACGT', 1);
+----
+k must be 2, 3 or 4
+
+statement error
+SELECT sequence_dna_kmer_counts('ACGT', 5);
+----
+k must be 2, 3 or 4
+
+statement error
+SELECT sequence_dna_kmer_counts('ACGU', 2);
+----
+Invalid DNA base 'U' at position 4

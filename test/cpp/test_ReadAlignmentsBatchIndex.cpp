@@ -113,7 +113,9 @@ std::vector<std::vector<Chunk>> ReadChunks(ClientContext &context, ReadAlignment
 		}
 		auto partition_info = OperatorPartitionInfo::BatchIndex();
 		TableFunctionGetPartitionInput partition_input(&data, &local, &global, partition_info);
-		Chunk chunk {ReadAlignmentsTableFunction::GetPartitionData(context, partition_input).batch_index, {}};
+		Chunk chunk {ScanBatchIndex::GetPartitionData<ReadAlignmentsTableFunction::LocalState>(context, partition_input)
+		                 .batch_index,
+		             {}};
 		for (idx_t row = 0; row < output.size(); row++) {
 			chunk.read_ids.push_back(StringValue::Get(output.GetValue(0, row)));
 		}
