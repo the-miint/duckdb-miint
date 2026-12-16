@@ -1,10 +1,12 @@
 #pragma once
 
-// What the HMMER layer's tests share: test_HmmerProfile.cpp, test_HmmerModel.cpp
-// and test_HmmerSearch.cpp.
+// What the HMMER layer's tests share: test_HmmerProfile.cpp, test_HmmerModel.cpp,
+// test_HmmerSearch.cpp and test_HmmerLongTarget.cpp.
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
+#include <exception>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -63,6 +65,7 @@ inline miint::hmmer::ModelRow RowOf(const miint::hmmer::ProfileHmm &h) {
 	row.hmm_accession = h.accession;
 	row.hmm_length = h.length;
 	row.alphabet = h.alphabet;
+	row.max_instance_length = h.max_instance_length;
 	row.gathering_threshold_sequence = h.gathering_threshold_sequence;
 	row.gathering_threshold_domain = h.gathering_threshold_domain;
 	row.trusted_cutoff_sequence = h.trusted_cutoff_sequence;
@@ -90,6 +93,65 @@ inline miint::hmmer::ModelRow RowOf(const miint::hmmer::ProfileHmm &h) {
 	}
 	row.model_mask = h.model_mask;
 	return row;
+}
+
+// <residues> probabilities that sum to exactly 1: 1/residues each for DNA's 4,
+// and for amino's 20, 1/16 for the first 16 and 0 for the rest.
+inline miint::hmmer::FloatList Distribution(int residues) {
+	const int nonzero = residues == 20 ? 16 : residues;
+	miint::hmmer::FloatList values;
+	for (int x = 0; x < residues; x++) {
+		values.emplace_back(x < nonzero ? 1.0f / static_cast<float>(nonzero) : 0.0f);
+	}
+	return values;
+}
+
+// A valid two-node model of <alphabet> (DNA, RNA or amino), with statistics and no
+// cutoffs, for the tests that need a model but not HMMER's results.
+inline miint::hmmer::ModelRow SmallModel(const std::string &name, const std::string &alphabet) {
+	const int residues = alphabet == "amino" ? 20 : 4;
+	miint::hmmer::ModelRow row;
+	row.hmm_name = name;
+	row.hmm_length = 2;
+	row.alphabet = alphabet;
+	row.consensus = alphabet == "amino" ? "AC" : "ac";
+	row.msv_mu = -8.5f;
+	row.msv_lambda = 0.75f;
+	row.viterbi_mu = -9.25f;
+	row.viterbi_lambda = 0.75f;
+	row.forward_tau = -3.5f;
+	row.forward_lambda = 0.75f;
+	row.match_emissions = miint::hmmer::FloatLists {Distribution(residues), Distribution(residues)};
+	row.insert_emissions = miint::hmmer::FloatLists {Distribution(residues), Distribution(residues)};
+	row.transitions = std::vector<std::optional<miint::hmmer::TransitionsRow>> {
+	    Transitions(0.75f, 0.125f, 0.125f, 0.5f, 0.5f, 0.75f, 0.25f),
+	    Transitions(0.875f, 0.125f, 0.0f, 0.5f, 0.5f, 1.0f, 0.0f)};
+	row.node0_insert_emissions = Distribution(residues);
+	row.node0_transitions = Transitions(0.875f, 0.0625f, 0.0625f, 0.5f, 0.5f, 1.0f, 0.0f);
+	return row;
+}
+
+inline std::vector<miint::hmmer::Model> Models(const std::vector<miint::hmmer::ModelRow> &rows) {
+	std::vector<miint::hmmer::Model> models;
+	for (const auto &row : rows) {
+		models.push_back(miint::hmmer::BuildModel(row));
+	}
+	return models;
+}
+
+// <call> throws an exception of type E whose what() is <message>.
+template <typename E>
+void ExpectThrows(const std::function<void()> &call, const std::string &message) {
+	try {
+		call();
+	} catch (const E &e) {
+		CHECK(std::string(e.what()) == message);
+		return;
+	} catch (const std::exception &e) {
+		FAIL_CHECK("expected \"" << message << "\", got: " << e.what());
+		return;
+	}
+	FAIL_CHECK("nothing was thrown; expected \"" << message << "\"");
 }
 
 #ifndef __EMSCRIPTEN__
@@ -126,6 +188,11 @@ inline std::vector<std::string> Records(const std::string &text) {
 		at = end;
 	}
 	return records;
+}
+
+// The one model in a model file of data/hmmer/, built from read_hmm's values.
+inline miint::hmmer::Model FixtureModel(const std::string &name) {
+	return miint::hmmer::BuildModel(RowOf(miint::hmmer::ParseProfile(ReadFile("data/hmmer/" + name + ".hmm.gz"))));
 }
 #endif
 

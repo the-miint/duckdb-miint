@@ -60,6 +60,7 @@ struct ModelRow {
 	std::optional<std::string> hmm_accession;
 	std::optional<int64_t> hmm_length;
 	std::optional<std::string> alphabet;
+	std::optional<int64_t> max_instance_length;
 	std::optional<float> gathering_threshold_sequence;
 	std::optional<float> gathering_threshold_domain;
 	std::optional<float> trusted_cutoff_sequence;

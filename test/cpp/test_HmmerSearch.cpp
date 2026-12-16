@@ -45,8 +45,6 @@ using miint::hmmer::BuildModel;
 using miint::hmmer::CheckSearchOptions;
 using miint::hmmer::Cutoff;
 using miint::hmmer::DomainHit;
-using miint::hmmer::FloatList;
-using miint::hmmer::FloatLists;
 using miint::hmmer::Initialize;
 using miint::hmmer::Model;
 using miint::hmmer::ModelRow;
@@ -55,78 +53,21 @@ using miint::hmmer::Searcher;
 using miint::hmmer::SearchModels;
 using miint::hmmer::SearchOptions;
 using miint::hmmer::SequenceError;
-using miint::hmmer::TransitionsRow;
+using miint_test::ExpectThrows;
+using miint_test::Models;
 using miint_test::RowOf;
-using miint_test::Transitions;
+using miint_test::SmallModel;
 #ifndef __EMSCRIPTEN__
+using miint_test::FixtureModel;
 using miint_test::ReadFile;
 #endif
 
 namespace {
 
-// <residues> probabilities that sum to exactly 1: 1/residues each for DNA's 4,
-// and for amino's 20, 1/16 for the first 16 and 0 for the rest.
-FloatList Distribution(int residues) {
-	const int nonzero = residues == 20 ? 16 : residues;
-	FloatList values;
-	for (int x = 0; x < residues; x++) {
-		values.emplace_back(x < nonzero ? 1.0f / static_cast<float>(nonzero) : 0.0f);
-	}
-	return values;
-}
-
-// A valid two-node model of <alphabet> (DNA or amino), with statistics and no
-// cutoffs, for the tests that need a model but not HMMER's results.
-ModelRow SmallModel(const std::string &name, const std::string &alphabet) {
-	const int residues = alphabet == "amino" ? 20 : 4;
-	ModelRow row;
-	row.hmm_name = name;
-	row.hmm_length = 2;
-	row.alphabet = alphabet;
-	row.consensus = alphabet == "amino" ? "AC" : "ac";
-	row.msv_mu = -8.5f;
-	row.msv_lambda = 0.75f;
-	row.viterbi_mu = -9.25f;
-	row.viterbi_lambda = 0.75f;
-	row.forward_tau = -3.5f;
-	row.forward_lambda = 0.75f;
-	row.match_emissions = FloatLists {Distribution(residues), Distribution(residues)};
-	row.insert_emissions = FloatLists {Distribution(residues), Distribution(residues)};
-	row.transitions =
-	    std::vector<std::optional<TransitionsRow>> {Transitions(0.75f, 0.125f, 0.125f, 0.5f, 0.5f, 0.75f, 0.25f),
-	                                                Transitions(0.875f, 0.125f, 0.0f, 0.5f, 0.5f, 1.0f, 0.0f)};
-	row.node0_insert_emissions = Distribution(residues);
-	row.node0_transitions = Transitions(0.875f, 0.0625f, 0.0625f, 0.5f, 0.5f, 1.0f, 0.0f);
-	return row;
-}
-
-std::vector<Model> Models(const std::vector<ModelRow> &rows) {
-	std::vector<Model> models;
-	for (const auto &row : rows) {
-		models.push_back(BuildModel(row));
-	}
-	return models;
-}
-
 SearchOptions WithZ(double z) {
 	SearchOptions options;
 	options.z = z;
 	return options;
-}
-
-// <call> throws an exception of type E whose what() is <message>.
-template <typename E>
-void ExpectThrows(const std::function<void()> &call, const std::string &message) {
-	try {
-		call();
-	} catch (const E &e) {
-		CHECK(std::string(e.what()) == message);
-		return;
-	} catch (const std::exception &e) {
-		FAIL_CHECK("expected \"" << message << "\", got: " << e.what());
-		return;
-	}
-	FAIL_CHECK("nothing was thrown; expected \"" << message << "\"");
 }
 
 void ExpectOptionsError(const SearchOptions &options, const std::string &message) {
@@ -170,11 +111,6 @@ std::vector<std::string> Lines(const std::string &text) {
 		lines.push_back(line);
 	}
 	return lines;
-}
-
-// The one model in a model file of data/hmmer/, built from read_hmm's values.
-Model FixtureModel(const std::string &name) {
-	return BuildModel(RowOf(miint::hmmer::ParseProfile(ReadFile("data/hmmer/" + name + ".hmm.gz"))));
 }
 
 struct Sequence {

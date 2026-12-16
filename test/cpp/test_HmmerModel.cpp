@@ -57,6 +57,7 @@ ModelRow ValidRow() {
 	row.hmm_accession = "TOY00001.1";
 	row.hmm_length = 3;
 	row.alphabet = "DNA";
+	row.max_instance_length = 75;
 	row.gathering_threshold_sequence = 25.5f;
 	row.gathering_threshold_domain = 20.25f;
 	row.trusted_cutoff_sequence = 30.5f;
@@ -151,7 +152,6 @@ void CheckFieldsNotCarried(const P7_HMM &hmm) {
 	CHECK(hmm.map == nullptr);
 	CHECK(hmm.nseq == -1);
 	CHECK(hmm.eff_nseq == -1.0f);
-	CHECK(hmm.max_length == -1);
 	CHECK(hmm.checksum == 0);
 	CHECK(hmm.offset == 0);
 }
@@ -205,6 +205,9 @@ std::string ModelDifference(const P7_HMM &built, const P7_HMM &expected) {
 	}
 	if (built.flags != (expected.flags & CARRIED_FLAGS)) {
 		return "flags: " + std::to_string(built.flags) + ", expected " + std::to_string(expected.flags & CARRIED_FLAGS);
+	}
+	if (built.max_length != expected.max_length) {
+		return "max_length: " + std::to_string(built.max_length) + ", expected " + std::to_string(expected.max_length);
 	}
 	const int K = expected.abc->K;
 	std::string difference;
@@ -269,6 +272,7 @@ TEST_CASE("HMMER model - a row builds HMMER's model, holding the row's values", 
 
 	CHECK(hmm.M == 3);
 	CHECK(hmm.abc->type == eslDNA);
+	CHECK(hmm.max_length == 75);
 	CHECK(std::string(hmm.name) == "toy");
 	REQUIRE(hmm.acc != nullptr);
 	CHECK(std::string(hmm.acc) == "TOY00001.1");
@@ -320,9 +324,13 @@ TEST_CASE("HMMER model - the optional columns NULL: the model has no such field"
 		r.noise_cutoff_domain.reset();
 		r.composition.reset();
 		r.model_mask.reset();
+		r.max_instance_length.reset();
 	}));
 	const P7_HMM &hmm = model.Hmm();
 	CHECK(hmm.flags == (p7H_CONS | p7H_STATS));
+	// No MAXL: -1, as HMMER reads a file without one. nhmmer computes one for
+	// such a model when it searches with it, and so does LongTargetModels.
+	CHECK(hmm.max_length == -1);
 	CHECK(hmm.acc == nullptr);
 	CHECK(hmm.mm == nullptr);
 	for (int i = 0; i < p7_NCUTOFFS; i++) {
@@ -437,6 +445,25 @@ TEST_CASE("HMMER model - hmm_length outside 1 to HMMER's limit is an error", "[h
 	               "Model 'toy': hmm_length is 1000001, not in 1..1000000");
 	ExpectRowError(Changed([](ModelRow &r) { r.hmm_length = int64_t(1) << 32; }),
 	               "Model 'toy': hmm_length is 4294967296, not in 1..1000000");
+}
+
+// MAXL, which nhmmer sizes its windows by, in the range HMMER's reader takes
+// from HMMER3/c on (p7_MAXL_LIMIT): a row may not give a search a MAXL that no
+// model file could.
+TEST_CASE("HMMER model - max_instance_length outside 1 to HMMER's limit is an error", "[hmmer]") {
+	Initialize();
+	ExpectRowError(Changed([](ModelRow &r) { r.max_instance_length = 0; }),
+	               "Model 'toy': max_instance_length is 0, not in 1..20000000");
+	ExpectRowError(Changed([](ModelRow &r) { r.max_instance_length = -3; }),
+	               "Model 'toy': max_instance_length is -3, not in 1..20000000");
+	ExpectRowError(Changed([](ModelRow &r) { r.max_instance_length = 20000001; }),
+	               "Model 'toy': max_instance_length is 20000001, not in 1..20000000");
+	ExpectRowError(Changed([](ModelRow &r) { r.max_instance_length = int64_t(1) << 32; }),
+	               "Model 'toy': max_instance_length is 4294967296, not in 1..20000000");
+	for (const int64_t maxl : {int64_t(1), int64_t(20000000)}) {
+		const Model model = BuildModel(Changed([maxl](ModelRow &r) { r.max_instance_length = maxl; }));
+		CHECK(model.Hmm().max_length == maxl);
+	}
 }
 
 TEST_CASE("HMMER model - a list of the wrong length is an error naming it", "[hmmer]") {
@@ -593,7 +620,7 @@ TEST_CASE("HMMER model - a model built from read_hmm's values equals HMMER's rea
 	    {"data/hmmer/globins4.hmm.gz", 1}, {"data/hmmer/fn3.hmm.gz", 1},      {"data/hmmer/Pkinase.hmm.gz", 1},
 	    {"data/hmmer/MADE1.hmm.gz", 1},    {"data/hmmer/example.hmm.gz", 2},  {"data/hmmer/XYPPX.hmm", 1},
 	    {"data/hmmer/XYPPX.hmm.gz", 1},    {"data/hmmer/example.hmm2.gz", 2}, {"data/hmmer/ecori.hmm2", 1},
-	    {"data/hmmer/dice.hmm", 1},
+	    {"data/hmmer/dice.hmm", 1},        {"data/hmmer/RF00001.hmm.gz", 1},  {"data/hmmer/RF00001_cutoffs.hmm.gz", 1},
 	};
 	for (const auto &file : files) {
 		INFO(file.first);
