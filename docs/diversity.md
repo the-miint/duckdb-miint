@@ -760,7 +760,7 @@ This ceiling is not a practical constraint for the curve-comparison use case: `n
 
 Cost grows with both the sample sizes and the observed statistic — the exact computation sweeps a band of an `n₁ × n₂` lattice whose width is proportional to `D`, so a *small* `D` at a large `n` is cheap and only a large `D` at a large `n` is not. Measured: 100 vs 100 is 6 ms, 1000 vs 1000 is 4 ms, 10000 vs 10000 with a small `D` is 2 ms, and 10000 vs 10000 with `D = 1` — the widest band, and the worst case at the ceiling — is 513 ms. 2000 separate 100-vs-100 comparisons in one query total 88 ms. A lopsided pair is cheap in memory as well as time: the working state is `O(min(n₁, n₂))`, so 10000 vs 5 needs six doubles, not ten thousand.
 
-#### Examples
+#### Kolmogorov-Smirnov examples
 
 Long-form input, one list per group:
 
@@ -946,7 +946,7 @@ FROM a JOIN b USING (iteration, sample_id, axis);
 
 Axis **signs** are also not stable across calls (a known property of any randomized SVD); compare coordinates as `abs(coordinate)` or perform Procrustes alignment for cross-iteration aggregation.
 
-#### Examples
+#### UniFrac PCoA examples
 
 ```sql
 -- Single-iteration default
@@ -1004,7 +1004,7 @@ SELECT * FROM unifrac_permanova('observations', 'tree', 'metadata',
 | `p_value` | DOUBLE | one-sided p-value, fraction of permuted F-stats ≥ observed |
 | `n_permutations` | INTEGER | copy of the input parameter for downstream record-keeping |
 
-#### Behavior
+#### UniFrac PERMANOVA behavior
 
 - **Variable resolution:** `variables` is case-insensitive but the emitted `variable` column uses the canonical column name from the metadata table, not the user-supplied spelling.
 - **Identical groupings produce identical f_stat:** factorization is value-driven and order-stable (encoded by first-appearance in canonical sample order). Two variables that partition samples identically under different labels — e.g. `treatment = {A, B, A, B, ...}` and `condition = {0, 1, 0, 1, ...}` — get the same `labels[]` array and therefore the same `f_stat` for a given seed.
@@ -1012,7 +1012,7 @@ SELECT * FROM unifrac_permanova('observations', 'tree', 'metadata',
 - **Missing metadata fails loud:** a sample present in the feature-table but absent for a requested variable throws a bind-time error naming both the sample and the variable.
 - **Seed reproducibility:** `skbb_permanova_fp32` reconstructs its RNG from `seed` at every call, so the permutation sequence is deterministic. `p_value`, `n_groups`, and `n_permutations` are byte-identical across invocations under the same seed. **`f_stat` is not** — it's computed on the same fp32 UniFrac distance matrix that PCoA uses, so the cblas/LAPACKE reduction-ordering noise (~1e-7) carries through. Use a `abs(f_stat_a - f_stat_b) < 1e-5` tolerance when comparing across invocations.
 
-#### Examples
+#### UniFrac PERMANOVA examples
 
 ```sql
 -- Default: test every metadata column
@@ -1054,13 +1054,13 @@ SELECT * FROM unifrac_faith_pd('observations', 'tree',
 | `sample_id` | mirrors input type — see [Sample identifier types](#sample-identifier-types) | sample identifier |
 | `faith_pd` | DOUBLE | sum of branch lengths on the spanning subtree (non-negative) |
 
-#### Behavior
+#### Faith PD behavior
 
 - **No subsampling** (`subsample_depth = 0`): one row per input sample; output is deterministic regardless of `seed`. `n_subsamples > 1` is rejected because iterations would be identical.
 - **Subsampling** (`subsample_depth > 0`): per iteration, `subsample_table_inmem_seeded(seed + i)` is called and Faith PD is computed on the bridged result. Same seed **at the same thread count** → byte-identical reconstruction (no fp32 tolerance needed); across thread counts the draw itself changes, see [seeded subsampling and thread count](#subsample-thread-count).
 - **Subsampling drops low-count samples:** if a sample's total count falls below `subsample_depth`, it does not appear in that iteration's output.
 
-#### Examples
+#### Faith PD examples
 
 ```sql
 -- Per-sample Faith PD on the full table
