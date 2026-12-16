@@ -585,6 +585,8 @@ Read the `S` (segment) records of a GFA file, with the specification's tags as t
 - `tag_ur` (VARCHAR, nullable): `UR`, a URI or path for the sequence
 - `tags` (MAP(VARCHAR, VARCHAR)): The segment's other tags, e.g. an assembler's depth tags
 
+`read_gfa_segments` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A typed tag column is NULL when the segment does not carry the tag. Read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`), it is an error naming the record. It accepts the same paths as `read_gfa` (a path, a glob, or a list); for a `filepath` column, query `read_gfa` directly.
+
 **Example:**
 ```sql
 -- Segment lengths, from the sequence when it is stored and from the LN tag otherwise
@@ -605,7 +607,7 @@ Read the `L` (link) records of a GFA file, with the specification's tags as type
 - `tag_id` (VARCHAR, nullable): `ID`, the link's identifier
 - `tags` (MAP(VARCHAR, VARCHAR)): The link's other tags
 
-Both views read through `read_gfa`, so a malformed record of any type fails either one, as it fails `read_gfa`. A typed tag column is NULL when the record does not carry the tag. Read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`), it is an error naming the record. Both views accept the same paths as `read_gfa` (a path, a glob, or a list); for a `filepath` column, query `read_gfa` directly. The functions named `_miint_gfa_*` in `duckdb_functions()` are internal helpers.
+`read_gfa_links` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A typed tag column is NULL when the link does not carry the tag. Read with a value that is not a 64-bit integer, it is an error naming the record. It accepts the same paths as `read_gfa` (a path, a glob, or a list); for a `filepath` column, query `read_gfa` directly. The functions named `_miint_gfa_*` in `duckdb_functions()` are internal helpers.
 
 **Example:**
 ```sql
@@ -688,6 +690,8 @@ The read slices each unpolished myloasm contig is built from, in order: the cont
 
 Only backbone reads are listed, a small fraction of the reads; `read_myloasm_mappings` has every read.
 
+Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
+
 - `contig_id` (VARCHAR), `contig_num` (BIGINT), `layout_order` (BIGINT): The contig and the slice's 1-based place in it
 - `position`, `stop_position` (BIGINT): The slice on the unpolished contig. Consecutive slices abut, and the last stops at `unpolished_length + 1`. A slice can be empty when its neighbours cover the read entirely.
 - `read_id` (VARCHAR), `split_suffix` (VARCHAR, nullable), `piece_offset` (BIGINT), `piece_length` (BIGINT): The read, and the piece of it this is
@@ -712,6 +716,8 @@ ORDER BY layout_order;
 myloasm's final mapping of every read, contained ones included, to the unpolished contigs.
 
 It is the input to polishing.
+
+Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
 
 - `read_id` (VARCHAR), `split_suffix` (VARCHAR, nullable), `piece_offset` (BIGINT), `piece_length` (BIGINT): The read, and the piece of it that was mapped
 - `query_start`, `query_stop` (BIGINT): The aligned block on the original read
@@ -775,7 +781,7 @@ WHERE 'u491ctg' IN (from_contig_id, to_contig_id);
 
 Every breakpoint myloasm split a read at, from both cleaning rounds' logs.
 
-Only reads with a breakpoint are listed.
+Only reads with a breakpoint are listed. `query_start` and `query_stop` are 1-based half-open on the original read as sequenced ([myloasm](#myloasm)).
 
 - `read_id` (VARCHAR): The read
 - `parent_split_suffix` (VARCHAR, nullable): The piece that was split, when round 2 split a round-1 piece; NULL when the read itself was split
@@ -786,9 +792,10 @@ Only reads with a breakpoint are listed.
 
 **Example:**
 ```sql
--- Reads myloasm split as chimeric, with their breakpoints in each cleaning round
+-- Reads split inside, not only trimmed at an end, with their breakpoints in each cleaning round
 SELECT read_id, cleaning_round, count(*) AS breakpoints
 FROM read_myloasm_splits('myloasm_out')
+WHERE split_condition >= 0
 GROUP BY ALL
 ORDER BY breakpoints DESC;
 ```
@@ -983,7 +990,7 @@ COPY's deflines carry `read_id` only, not the spot name and `length=` of `faster
 <!-- BEGIN REFERENCE: read_mzml -->
 ### mzML and mzXML
 
-Read mzML and mzXML mass spectrometry files: one row per spectrum, with its metadata and peak arrays, or one per chromatogram with `read_mzml_chromatograms`.
+Read mzML and mzXML mass spectrometry spectra, one row per spectrum with its metadata and peak arrays, and mzML chromatograms with `read_mzml_chromatograms`.
 
 **Basic example:**
 

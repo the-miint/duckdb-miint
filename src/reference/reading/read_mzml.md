@@ -2,7 +2,7 @@
 ### mzML and mzXML
 
 <!-- manual:summary -->
-Read mzML and mzXML mass spectrometry files: one row per spectrum, with its metadata and peak arrays, or one per chromatogram with `read_mzml_chromatograms`.
+Read mzML and mzXML mass spectrometry spectra, one row per spectrum with its metadata and peak arrays, and mzML chromatograms with `read_mzml_chromatograms`.
 
 **Basic example:**
 

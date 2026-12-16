@@ -10,6 +10,8 @@ Read the `S` (segment) records of a GFA file, with the specification's tags as t
 - `tag_ur` (VARCHAR, nullable): `UR`, a URI or path for the sequence
 - `tags` (MAP(VARCHAR, VARCHAR)): The segment's other tags, e.g. an assembler's depth tags
 
+`read_gfa_segments` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A typed tag column is NULL when the segment does not carry the tag. Read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`), it is an error naming the record. It accepts the same paths as `read_gfa` (a path, a glob, or a list); for a `filepath` column, query `read_gfa` directly.
+
 **Example:**
 <!-- manual:example -->
 ```sql

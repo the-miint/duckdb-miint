@@ -3,7 +3,7 @@
 <!-- manual:summary -->
 Every breakpoint myloasm split a read at, from both cleaning rounds' logs.
 
-Only reads with a breakpoint are listed.
+Only reads with a breakpoint are listed. `query_start` and `query_stop` are 1-based half-open on the original read as sequenced ([myloasm](#myloasm)).
 
 - `read_id` (VARCHAR): The read
 - `parent_split_suffix` (VARCHAR, nullable): The piece that was split, when round 2 split a round-1 piece; NULL when the read itself was split
@@ -15,9 +15,10 @@ Only reads with a breakpoint are listed.
 **Example:**
 <!-- manual:example -->
 ```sql
--- Reads myloasm split as chimeric, with their breakpoints in each cleaning round
+-- Reads split inside, not only trimmed at an end, with their breakpoints in each cleaning round
 SELECT read_id, cleaning_round, count(*) AS breakpoints
 FROM read_myloasm_splits('myloasm_out')
+WHERE split_condition >= 0
 GROUP BY ALL
 ORDER BY breakpoints DESC;
 ```
