@@ -149,9 +149,7 @@ def rpca_case(case, n, m, density, n_components):
     table = biom.Table(X.T, fids, sids)
     table = rpca_table_processing(table)  # gemelli's defaults: drop all-zero rows
     rclr = matrix_rclr(table.matrix_data.toarray().T)
-    ord_res, dist_res = optspace_helper(
-        rclr, table.ids("observation"), table.ids(), n_components=n_components
-    )
+    ord_res, dist_res = optspace_helper(rclr, table.ids("observation"), table.ids(), n_components=n_components)
     _ordination(case, sids, fids, ord_res, dist_res, n_components)
     # the low-rank fit itself, which is sign- and rotation-invariant
     opt = MatrixCompletion(n_components=n_components, max_iterations=5)
@@ -219,21 +217,15 @@ def phylo_case(case, n, n_tips, n_features, density, n_components):
         node = tree_index["id_index"][int(fid[1:])] if fid not in used else None
         own.append(fid if node is None else names[id(node)])
     rclr = matrix_rclr(counts_by_node, branch_lengths=branch_lengths)
-    ord_res, dist_res = optspace_helper(
-        rclr, own, table.ids(), n_components=n_components
-    )
+    ord_res, dist_res = optspace_helper(rclr, own, table.ids(), n_components=n_components)
     _ordination(case, sids, own, ord_res, dist_res, n_components)
     # the input tree as arrays, preorder, for the C++ test of BuildNodeFeatures
     nodes = list(skbio.TreeNode.read([newick]).preorder(include_self=True))
     index = {id(node): i for i, node in enumerate(nodes)}
     return {
         "tree_names": [node.name for node in nodes],
-        "tree_parent": [
-            index[id(node.parent)] if node.parent else -1 for node in nodes
-        ],
-        "tree_lengths": [
-            np.nan if node.length is None else node.length for node in nodes
-        ],
+        "tree_parent": [index[id(node.parent)] if node.parent else -1 for node in nodes],
+        "tree_lengths": [np.nan if node.length is None else node.length for node in nodes],
         "table_features": used,
         "node_names": own,
         "branch_lengths": np.asarray(branch_lengths, float),
@@ -246,8 +238,7 @@ def phylo_case(case, n, n_tips, n_features, density, n_components):
 # ── the C++ header ──
 def _array(name, values):
     flat = ", ".join(
-        "std::numeric_limits<double>::quiet_NaN()" if np.isnan(v) else "%.17g" % v
-        for v in np.ravel(values)
+        "std::numeric_limits<double>::quiet_NaN()" if np.isnan(v) else "%.17g" % v for v in np.ravel(values)
     )
     return f"inline const std::vector<double> {name} = {{{flat}}};\n"
 
@@ -285,8 +276,7 @@ def write_header(small, phylo, versions):
         f"inline constexpr unsigned PHYLO_NODES = {phylo['counts_by_node'].shape[1]};\n",
         "// the input tree, preorder: each node's name, parent (-1: the root) and length\n",
         _strings("PHYLO_TREE_NAMES", phylo["tree_names"]),
-        "inline const std::vector<int> PHYLO_TREE_PARENT = {%s};\n"
-        % ", ".join(str(p) for p in phylo["tree_parent"]),
+        "inline const std::vector<int> PHYLO_TREE_PARENT = {%s};\n" % ", ".join(str(p) for p in phylo["tree_parent"]),
         _array("PHYLO_TREE_LENGTHS", phylo["tree_lengths"]),
         "// the table's columns (tip names), in order\n",
         _strings("PHYLO_TABLE_FEATURES", phylo["table_features"]),
@@ -312,8 +302,7 @@ def main():
     cases = {
         "rpca_small": "8 samples x 12 features, density 0.5, 2 components",
         "rpca_medium": "30 samples x 80 features, density 0.3, 3 components",
-        "rpca_tall": "40 samples x 15 features (more samples than features), "
-        "density 0.5, 3 components",
+        "rpca_tall": "40 samples x 15 features (more samples than features), " "density 0.5, 3 components",
         "phylo_small": "10 samples, 12 of a 16-tip tree's tips, density 0.5, "
         "3 components; single-child chain at the root, a zero-length tip (T001, "
         "kept: its single-child parent collapses into it) and a zero-length "
@@ -329,9 +318,7 @@ def main():
         for name, desc in cases.items():
             fh.write(f"{name}: {desc}\n")
     expected = sorted(
-        f
-        for f in os.listdir(OUTDIR)
-        if f.endswith((".samples.csv", ".features.csv", ".eigen.csv", ".distances.csv"))
+        f for f in os.listdir(OUTDIR) if f.endswith((".samples.csv", ".features.csv", ".eigen.csv", ".distances.csv"))
     )
     with open(f"{OUTDIR}/goldens.sha256", "w") as fh:
         for f in expected:
