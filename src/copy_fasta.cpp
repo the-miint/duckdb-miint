@@ -219,7 +219,7 @@ static BoundStatement FastaCopyPlan(Binder &binder, CopyStatement &stmt) {
 }
 
 CopyFunction CopyFastaFunction::GetFunction() {
-	return SequenceCopyFormatFunction("fasta", FastaCopyOptions, FastaCopyPlan);
+	return SequenceCopyFormatFunction("fasta", "fasta", FastaCopyOptions, FastaCopyPlan);
 }
 
 void CopyFastaFunction::Register(ExtensionLoader &loader) {

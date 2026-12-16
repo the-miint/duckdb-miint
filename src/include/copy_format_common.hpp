@@ -158,6 +158,11 @@ CopyFunctionExecutionMode SequenceCopyExecutionMode(bool preserve_insertion_orde
 // PRESERVE_ORDER.
 BoundStatement SequenceCopyPlan(Binder &binder, CopyStatement &stmt, const string &writer_format);
 
+// The public registration of COPY format `name` ("fasta"): the options, `plan` (which calls SequenceCopyPlan to rebind
+// the statement as the writer) and the file extension, which is the name but for UBAM's ("bam").
+CopyFunction SequenceCopyFormatFunction(const char *name, const char *extension, copy_options_t options,
+                                        copy_to_plan_t plan);
+
 // How a data error names a record by its read_id: "read_id '<id>'".
 inline string ReadIdName(const string &read_id) {
 	return "read_id '" + read_id + "'";

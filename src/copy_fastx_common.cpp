@@ -253,12 +253,4 @@ string SequenceChunkReader::RecordName(idx_t row) const {
 	return "read_id NULL";
 }
 
-CopyFunction SequenceCopyFormatFunction(const char *name, copy_options_t options, copy_to_plan_t plan) {
-	CopyFunction func(name);
-	func.copy_options = options;
-	func.plan = plan;
-	func.extension = name;
-	return func;
-}
-
 } // namespace duckdb

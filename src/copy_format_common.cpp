@@ -254,6 +254,15 @@ BoundStatement SequenceCopyPlan(Binder &binder, CopyStatement &stmt, const strin
 	return result;
 }
 
+CopyFunction SequenceCopyFormatFunction(const char *name, const char *extension, copy_options_t options,
+                                        copy_to_plan_t plan) {
+	CopyFunction func(name);
+	func.copy_options = options;
+	func.plan = plan;
+	func.extension = extension;
+	return func;
+}
+
 //===--------------------------------------------------------------------===//
 // Record Writers on DuckDB's Batch API
 //===--------------------------------------------------------------------===//

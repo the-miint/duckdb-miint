@@ -262,7 +262,7 @@ static BoundStatement FastqCopyPlan(Binder &binder, CopyStatement &stmt) {
 }
 
 CopyFunction CopyFastqFunction::GetFunction() {
-	return SequenceCopyFormatFunction("fastq", FastqCopyOptions, FastqCopyPlan);
+	return SequenceCopyFormatFunction("fastq", "fastq", FastqCopyOptions, FastqCopyPlan);
 }
 
 void CopyFastqFunction::Register(ExtensionLoader &loader) {

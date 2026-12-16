@@ -542,11 +542,7 @@ static BoundStatement UBAMCopyPlan(Binder &binder, CopyStatement &stmt) {
 // A uBAM is a BAM file, so files DuckDB names end in .bam. A .bam path with no FORMAT still binds FORMAT BAM: DuckDB
 // takes a missing format from the path's extension, by name.
 CopyFunction CopyUBAMFunction::GetFunction() {
-	CopyFunction function("ubam");
-	function.copy_options = UBAMCopyOptions;
-	function.plan = UBAMCopyPlan;
-	function.extension = "bam";
-	return function;
+	return SequenceCopyFormatFunction("ubam", "bam", UBAMCopyOptions, UBAMCopyPlan);
 }
 
 // FORMAT _miint_ubam: the writer. Named directly, it writes without the default batch cap.

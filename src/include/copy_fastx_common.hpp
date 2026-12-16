@@ -389,11 +389,8 @@ void SequenceFlushBatch(ClientContext &context, SequenceCopyGlobalState &gstate,
 //===--------------------------------------------------------------------===//
 // Registering FASTA and FASTQ
 //===--------------------------------------------------------------------===//
-// Each format is two registrations, which differ between FASTA and FASTQ only in what these take.
-
-// The public COPY format `name` ("fasta"), which is also its file extension: the options and `plan`, which calls
-// SequenceCopyPlan to rebind the statement as the writer.
-CopyFunction SequenceCopyFormatFunction(const char *name, copy_options_t options, copy_to_plan_t plan);
+// Each format is two registrations: the public one, through SequenceCopyFormatFunction (copy_format_common.hpp), and
+// the writer, which differs between FASTA and FASTQ only in what this takes.
 
 // The COPY format `writer_format` ("_miint_fasta"): the writer of format `name`, with its extension. The template
 // parameter FORMAT is the one SequencePrepareBatch takes, and FORMAT::BindData what `bind` returns. Named directly,

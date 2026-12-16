@@ -1159,19 +1159,11 @@ static BoundStatement BAMCopyPlan(Binder &binder, CopyStatement &stmt) {
 }
 
 CopyFunction CopySAMFunction::GetFunction() {
-	CopyFunction function("sam");
-	function.copy_options = SAMCopyOptions;
-	function.plan = SAMCopyPlan;
-	function.extension = "sam";
-	return function;
+	return SequenceCopyFormatFunction("sam", "sam", SAMCopyOptions, SAMCopyPlan);
 }
 
 CopyFunction CopySAMFunction::GetBAMFunction() {
-	CopyFunction function("bam");
-	function.copy_options = SAMCopyOptions;
-	function.plan = BAMCopyPlan;
-	function.extension = "bam";
-	return function;
+	return SequenceCopyFormatFunction("bam", "bam", SAMCopyOptions, BAMCopyPlan);
 }
 
 // FORMAT _miint_sam / _miint_bam: the writers. Named directly, they write without the default batch cap.
