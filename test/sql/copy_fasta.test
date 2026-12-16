@@ -38,6 +38,29 @@ SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2b.fa') ORDER BY seq
 7	ACGT
 8	GG
 
+# Test 2c: the same with the NULL read_id from a literal (a constant vector) and from a table.
+statement ok
+COPY (SELECT sequence_index, NULL::VARCHAR AS read_id, sequence1 FROM test_fasta_single ORDER BY sequence_index)
+TO '{TEST_DIR}/output2c.fa' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+
+query II
+SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2c.fa') ORDER BY sequence_index;
+----
+1	ATGCATGCATGC
+2	GGCCGGCCGGCC
+
+statement ok
+CREATE TABLE fasta_null_ids AS SELECT sequence_index, CASE WHEN sequence_index = 2 THEN NULL ELSE read_id END AS read_id, sequence1 FROM test_fasta_single;
+
+statement ok
+COPY (FROM fasta_null_ids ORDER BY sequence_index) TO '{TEST_DIR}/output2c_table.fa' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+
+query II
+SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2c_table.fa') ORDER BY sequence_index;
+----
+1	ATGCATGCATGC
+2	GGCCGGCCGGCC
+
 # Test 3: Single-end with compression
 statement ok
 COPY (SELECT read_id, comment, sequence1 FROM test_fasta_single ORDER BY sequence_index) TO '{TEST_DIR}/output3.fa.gz' (FORMAT FASTA);

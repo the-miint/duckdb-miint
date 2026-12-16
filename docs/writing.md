@@ -43,14 +43,14 @@ The writer treats the NULL mate columns from a single-end read as single-end inp
 
 **Required columns:**
 
-- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`).
+- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`). A NULL `read_id` is an error, except with `ID_AS_SEQUENCE_INDEX`, which does not write it.
 - `sequence1` (VARCHAR): DNA/RNA sequence
 - `qual1` (`UTINYINT[]`): Decoded Phred scores for R1
 
 **Optional columns:**
 
 - `comment` (VARCHAR): Comment line (only included if `INCLUDE_COMMENT=true`). Note this defaults to **false**, so a `read_fastx` → `COPY` round trip drops the comment unless you pass `INCLUDE_COMMENT true`. For Illumina data the comment carries the read number, filter flag and index (`1:N:0:ATCACG`), so pass it when a faithful round trip matters.
-- `sequence_index` (BIGINT): Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id`, not written, may then be NULL
+- `sequence_index` (BIGINT): Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id` is then not written and may be NULL
 - `sequence2` (VARCHAR): Second read for paired-end data
 - `qual2` (`UTINYINT[]`): Decoded Phred scores for R2
 
@@ -75,7 +75,7 @@ Local gzip output uses BGZF (block gzip via HTSlib), which standard gzip tools c
 
 You do not need to project away `sequence2`/`qual2` or pre-declare whether the data is paired. `read_fastx` always emits `sequence2`/`qual2` (NULL for single-end), and the writer decides per record from whether those values are NULL:
 
-- **`{ORIENTATION}` in the path** selects **split** output: R1 → the `R1` file, R2 → the `R2` file. Every `{ORIENTATION}` in the path is replaced, not only the first. If the data turns out to be entirely single-end, only the R1 file is written (no empty R2 file is created).
+- **`{ORIENTATION}` in the path** selects **split** output: R1 → the `R1` file, R2 → the `R2` file. Every `{ORIENTATION}` in the path is replaced. If the data turns out to be entirely single-end, only the R1 file is written (no empty R2 file is created).
 - **No `{ORIENTATION}`** selects a **single file**. Single-end data is written as-is. Paired-end data is interleaved only if `INTERLEAVE=true`.
 - A record is **paired** when both `sequence2` and `qual2` are non-NULL, and **single-end** when both are NULL. A single COPY must be all one or all the other.
 
@@ -86,7 +86,7 @@ The writer fails loud (rather than guessing or silently dropping data) when:
 - `sequence2` and `qual2` disagree on NULL-ness within a record, or
 - the input mixes single-end and paired-end records.
 
-An error about a record's data names its `read_id` (with `ID_AS_SEQUENCE_INDEX` and a NULL `read_id`, its `sequence_index`): a NULL `sequence1`, `qual1` or (with `ID_AS_SEQUENCE_INDEX`) `sequence_index`; a NULL quality score; a score that would encode past `~` (126); a quality length that does not match the sequence; `sequence2` and `qual2` disagreeing on NULL; a paired record with nowhere to put R2.
+An error about a record's data names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too): a NULL `sequence1`, `qual1` or (with `ID_AS_SEQUENCE_INDEX`) `sequence_index`; a NULL quality score; a score that would encode past `~` (126); a quality length that does not match the sequence; `sequence2` and `qual2` disagreeing on NULL; a paired record with nowhere to put R2.
 
 **Threads, order and memory:**
 
@@ -149,7 +149,7 @@ TO 'output.fasta' (FORMAT FASTA);
 
 **Required columns:**
 
-- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`).
+- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`). A NULL `read_id` is an error, except with `ID_AS_SEQUENCE_INDEX`, which does not write it.
 - `sequence1` (VARCHAR): DNA/RNA/protein sequence
 
 **Optional columns:**
@@ -157,7 +157,7 @@ TO 'output.fasta' (FORMAT FASTA);
 | Column | Type | Description |
 | --- | --- | --- |
 | `comment` | VARCHAR | Comment line (only included if `INCLUDE_COMMENT=true`) |
-| `sequence_index` | BIGINT | Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id`, not written, may then be NULL |
+| `sequence_index` | BIGINT | Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id` is then not written and may be NULL |
 | `sequence2` | VARCHAR | Second read for paired-end data |
 
 **COPY options**
@@ -187,7 +187,7 @@ FASTA paired-end output works the same way as FASTQ (a record is paired when `se
 - **No `{ORIENTATION}`** writes a single file; paired data is interleaved only if `INTERLEAVE=true`.
 - The writer fails loud when paired data is sent to a single-file path without `INTERLEAVE=true`, when `{ORIENTATION}` is combined with `INTERLEAVE=true`, or when the input mixes single-end and paired-end records.
 
-An error about a record's data (a NULL `sequence1`, or with `ID_AS_SEQUENCE_INDEX` a NULL `sequence_index`; a paired record with nowhere to put R2) names its `read_id`, or with `ID_AS_SEQUENCE_INDEX` and a NULL `read_id` its `sequence_index`.
+An error about a record's data (a NULL `sequence1`, or with `ID_AS_SEQUENCE_INDEX` a NULL `sequence_index`; a paired record with nowhere to put R2) names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too).
 
 **Threads, order and memory:** as for [FASTQ](#fastq), with files named `data_0.fasta` (`data_0.fasta.gz` with gzip), and `FORMAT _miint_fasta` as the writer behind `FORMAT FASTA`.
 
@@ -460,7 +460,7 @@ UBAM is written to local files only; a remote target is refused.
 
 `REFERENCE_LENGTHS` is **not** accepted — a uBAM's header has no `@SQ` lines, as its reads are unaligned. Use `FORMAT BAM` for aligned records.
 
-An error about a record's data names its `read_id`, as FORMAT FASTQ's do: a NULL `sequence1` or `qual1` (a NULL `read_id` has no name to give); a NULL quality score; a quality length that does not match the sequence; an empty `sequence1` (a record without bases reads as one whose sequence was left out); a score past 93, the highest SAM text can show (a first score of 255 would mark the record as having none); a `read_id` longer than 254 bytes, the longest a BAM record holds (`Column 'read_id' is 300 bytes for read '…', past 254, the longest a BAM record holds`), or empty, which a BAM record cannot hold (htslib would write `*`); and a `TAGS` value outside the 32-bit signed range of a SAM integer tag, from any integer type `TAGS` takes (`Column 'zmw' (tag 'zm') is 2147483648 for read 'm1/7/ccs', outside the 32-bit signed range of a SAM integer tag`). A data error or a failed write fails the COPY as for [SAM and BAM](#sam-and-bam): DuckDB removes the file the COPY created, and a file that was already there keeps its old contents. A failed write names the format and the file, such as `COPY FORMAT UBAM: cannot write 'out.bam': sam_close failed: File too large`.
+An error about a record's data names its `read_id`, so a NULL `read_id` is itself an error: a NULL `sequence1` or `qual1`; a NULL quality score; a quality length that does not match the sequence; an empty `sequence1` (a record without bases reads as one whose sequence was left out); a score past 93, the highest SAM text can show (a first score of 255 would mark the record as having none); a `read_id` longer than 254 bytes, the longest a BAM record holds (`Column 'read_id' is 300 bytes for read '…', past 254, the longest a BAM record holds`), or empty, which a BAM record cannot hold (htslib would write `*`); and a `TAGS` value outside the 32-bit signed range of a SAM integer tag, from any integer type `TAGS` takes (`Column 'zmw' (tag 'zm') is 2147483648 for read 'm1/7/ccs', outside the 32-bit signed range of a SAM integer tag`). A data error or a failed write fails the COPY as for [SAM and BAM](#sam-and-bam): DuckDB removes the file the COPY created, and a file that was already there keeps its old contents. A failed write names the format and the file, such as `COPY FORMAT UBAM: cannot write 'out.bam': sam_close failed: File too large`.
 
 **Threads, order and memory:**
 

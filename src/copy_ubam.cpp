@@ -1,5 +1,5 @@
 #include "copy_ubam.hpp"
-#include "copy_format_common.hpp" // ResolveSequenceRecordId, SequenceCopyPlan, RecordPrepareBatch/RecordFlushBatch
+#include "copy_format_common.hpp" // such as SequenceCopyFormatFunction, RecordPrepareBatch/RecordFlushBatch
 #include "copy_option_parsing.hpp"
 #include "htslib_raii.hpp"
 #include "QualScore.hpp"       // MAX_PHRED_QUALITY
@@ -336,7 +336,7 @@ public:
 
 private:
 	// Reads row `row` of the chunk into the members below. Every data error a row can have is raised here, naming the
-	// row's read_id as FORMAT FASTQ's errors do.
+	// row's read_id (ReadIdName).
 	void Read(idx_t row);
 	int32_t TagValue(idx_t t, idx_t idx) const;
 	template <class T>
@@ -522,8 +522,8 @@ static void UBAMCopyFinalize(ClientContext &context, FunctionData &bind_data, Gl
 //===--------------------------------------------------------------------===//
 // Registration
 //===--------------------------------------------------------------------===//
-// FORMAT UBAM is two registrations: the public one ("ubam") declares the options, the extension and a plan callback,
-// which rebinds the statement as the writer ("_miint_ubam"). See SequenceCopyPlan.
+// FORMAT UBAM is two registrations: the public one ("ubam"), built by SequenceCopyFormatFunction, and the writer
+// ("_miint_ubam") its plan callback rebinds the statement as.
 static constexpr const char *UBAM_WRITER_FORMAT = "_miint_ubam";
 
 // READ_GROUP and TAGS are structs, checked by ParseReadGroup and ParseTags. REFERENCE_LENGTHS is

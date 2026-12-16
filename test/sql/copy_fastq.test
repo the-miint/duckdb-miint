@@ -39,6 +39,29 @@ SELECT read_id, sequence1, qual1 FROM read_fastx('{TEST_DIR}/output2b.fq') ORDER
 7	AC	[30, 30]
 8	GG	[31, 31]
 
+# Test 2c: the same with the NULL read_id from a literal (a constant vector) and from a table.
+statement ok
+COPY (SELECT sequence_index, NULL::VARCHAR AS read_id, sequence1, qual1 FROM test_single ORDER BY sequence_index)
+TO '{TEST_DIR}/output2c.fq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true);
+
+query II
+SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2c.fq') ORDER BY sequence_index;
+----
+1	AAAA
+2	TTTT
+
+statement ok
+CREATE TABLE fastq_null_ids AS SELECT sequence_index, CASE WHEN sequence_index = 2 THEN NULL ELSE read_id END AS read_id, sequence1, qual1 FROM test_single;
+
+statement ok
+COPY (FROM fastq_null_ids ORDER BY sequence_index) TO '{TEST_DIR}/output2c_table.fq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true);
+
+query II
+SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2c_table.fq') ORDER BY sequence_index;
+----
+1	AAAA
+2	TTTT
+
 # Test 3: Single-end with QUAL_OFFSET 64
 statement ok
 COPY (SELECT read_id, comment, sequence1, qual1 FROM test_single ORDER BY sequence_index) TO '{TEST_DIR}/output3.fq' (FORMAT FASTQ, QUAL_OFFSET 64);
@@ -240,8 +263,8 @@ COPY (
 must both be set
 
 # Test 24: {ORIENTATION} twice in the path. Every occurrence names the orientation: replacing only
-# the first wrote 'twice.R1.{ORIENTATION}.fq' and 'twice.R2.{ORIENTATION}.fq', file names that
-# still carry the placeholder, so a reader of the substituted names found nothing.
+# the first would write 'twice.R1.{ORIENTATION}.fq' and 'twice.R2.{ORIENTATION}.fq', file names that
+# still carry the placeholder, so reading the substituted names would find nothing.
 statement ok
 COPY (SELECT read_id, comment, sequence1, sequence2, qual1, qual2 FROM test_paired ORDER BY sequence_index) TO '{TEST_DIR}/twice.{ORIENTATION}.{ORIENTATION}.fq' (FORMAT FASTQ);
 

@@ -10,7 +10,8 @@ namespace duckdb {
 // COPY FORMAT FASTA and FASTQ
 //===--------------------------------------------------------------------===//
 // What the two writers share. Each format's own bind and records are in copy_fasta.cpp and copy_fastq.cpp; what they
-// share with the other writers (SequenceCopyPlan, QualColumn, CopyFileHandle) is in copy_format_common.hpp.
+// share with the other writers (such as SequenceCopyPlan, SequenceCopyFormatFunction and QualColumn) is in
+// copy_format_common.hpp.
 
 // FASTQ/FASTA gzip level when COMPRESSION_LEVEL is not given. COPY usually writes whole read sets,
 // such as every read that survives a host filter; there, level 1 compressed about three times as fast
@@ -284,6 +285,7 @@ private:
 
 	// The row's sequence_index (with ID_AS_SEQUENCE_INDEX only); false when it is NULL.
 	bool SequenceIndex(idx_t row, int64_t &value) const {
+		D_ASSERT(fdata.id_as_sequence_index); // else sequence_index_data was never set
 		auto seq_idx_row = sequence_index_data.sel->get_index(row);
 		if (!sequence_index_data.validity.RowIsValid(seq_idx_row)) {
 			return false;

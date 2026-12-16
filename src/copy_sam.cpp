@@ -1137,8 +1137,8 @@ static void SAMCopyFinalize(ClientContext &context, FunctionData &bind_data, Glo
 //===--------------------------------------------------------------------===//
 // Function Definition
 //===--------------------------------------------------------------------===//
-// FORMAT SAM and BAM are two registrations each: the public one ("sam") declares the options, the extension and a plan
-// callback, which rebinds the statement as the writer ("_miint_sam"). See SequenceCopyPlan.
+// FORMAT SAM and BAM are two registrations each: the public one ("sam"), built by SequenceCopyFormatFunction, and the
+// writer ("_miint_sam") its plan callback rebinds the statement as.
 static constexpr const char *SAM_WRITER_FORMAT = "_miint_sam";
 static constexpr const char *BAM_WRITER_FORMAT = "_miint_bam";
 
