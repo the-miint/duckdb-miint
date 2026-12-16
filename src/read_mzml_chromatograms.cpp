@@ -69,7 +69,7 @@ TableFunction ReadMzMLChromatogramsTableFunction::GetFunction() {
 	auto tf = TableFunction("read_mzml_chromatograms", {LogicalType::ANY}, Execute, BindMassSpec<Data>, InitGlobal,
 	                        InitLocal);
 	AddNamedParameter(tf, "include_filepath", LogicalType::BOOLEAN);
-	tf.get_partition_data = GetMassSpecPartitionData;
+	tf.get_partition_data = ScanBatchIndex::GetPartitionData<MassSpecLocalState>;
 	return tf;
 }
 

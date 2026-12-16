@@ -213,7 +213,7 @@ std::vector<Chunk> ReadChunks(Connection &con, const std::vector<std::string> &p
 		}
 		auto partition_info = OperatorPartitionInfo::BatchIndex();
 		TableFunctionGetPartitionInput partition_input(&data, local.get(), &global, partition_info);
-		Chunk chunk {GetMassSpecPartitionData(context, partition_input).batch_index, {}};
+		Chunk chunk {ScanBatchIndex::GetPartitionData<MassSpecLocalState>(context, partition_input).batch_index, {}};
 		for (idx_t row = 0; row < output.size(); row++) {
 			chunk.names.push_back(StringValue::Get(output.GetValue(1, row)));
 		}

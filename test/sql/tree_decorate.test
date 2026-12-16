@@ -1815,3 +1815,970 @@ statement error
 EXECUTE prep_dec_tax;
 ----
 <REGEX>:.*tree_decorate: column 'feature_id' of taxonomy 'prep_tax' is VARCHAR now but was BIGINT when the statement was bound.*
+
+# =============================================================================
+# Pins: known lineages for listed tips, a second relation of the taxonomy's schema given as
+# pins := '<relation>'. A pin's names below the deepest name on its tip's path go on the tip's
+# parent, after backfill and before promotion, when the path agrees with the pin from the domain
+# down, every other tip below the parent agrees with the names, and no label below the parent would
+# lose a name. After every stage, each pinned tip's lineage must hold its pin from the domain to the
+# pin's deepest rank: the pin's names, a polyphyletic form of them (g__Foo_A holds g__Foo), or
+# either with a number uniquing added. tree_decorate and tree_decorate_scores raise on a pin not
+# held, naming the diagnostics call that lists each; tree_decorate_diagnostics reports pins as five
+# kinds and does not raise. The C++ stages are held to the rules, and to tax2tree's
+# backfill_from_secondary, by unit and parity tests; these tests hold the SQL functions to them:
+# the relation is read and checked as the taxonomy is, pins reach decoration, every outcome is
+# reported in its words with nodes by node_index and ids in the tree's type, and every input rule
+# is an error naming the relation.
+# =============================================================================
+
+# On the worked example: T1 gains a strain (injected on node 2, its parent); T5's strain holds a
+# bad-name token, so its pin is cut back to its species, which its path holds; T6's phylum holds
+# one, which leaves no phylum, so the pin is emptied; T7, with no taxonomy row, is pinned to a
+# species its parent's other tips do not name; and X9 is on no tip.
+statement ok
+CREATE TABLE ex_pins AS SELECT * FROM (VALUES
+    ('T1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus subtilis', 'Bacillus subtilis 168'),
+    ('T5', 'Bacteria', 'Bacillota', 'Clostridia', 'Lachnospirales', 'Lachnospiraceae', 'Blautia', 'Blautia obeum', 'uncultured Blautia obeum'),
+    ('T6', 'Bacteria', 'unclassified Bacillota', NULL, NULL, NULL, NULL, NULL, NULL),
+    ('T7', 'Bacteria', 'Bacillota', 'Clostridia', 'Lachnospirales', 'Lachnospiraceae', 'Blautia', 'Blautia wexlerae', NULL),
+    ('X9', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Cytobacillus', 'Cytobacillus firmus', NULL)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+# Pins every one of which is held: T1's strain, injected, and T3 pinned to its own row, which its
+# path already holds.
+statement ok
+CREATE TABLE ex_pins_held AS SELECT * FROM (VALUES
+    ('T1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus subtilis', 'Bacillus subtilis 168'),
+    ('T3', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Priestia', 'Priestia megaterium', NULL)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+# No pins, given as NULL, is no pins: each function's result is what it is without the parameter.
+foreach fn tree_decorate tree_decorate_diagnostics tree_decorate_scores
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM {fn}('ex', 'ex_tax', pins := NULL)),
+     want AS MATERIALIZED (SELECT * FROM {fn}('ex', 'ex_tax'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+endloop
+
+# -----------------------------------------------------------------------------
+# Held pins. T1's strain goes on node 2, its parent, below the species the path holds there; T2,
+# under the same parent, takes it too (name-holders would give T1 a parent of its own). T3's pin is
+# already held, so nothing changes for it.
+# -----------------------------------------------------------------------------
+
+query IT
+SELECT node_index, label FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_held') WHERE NOT is_tip ORDER BY node_index;
+----
+2	g__Bacillus; s__Bacillus subtilis; t__Bacillus subtilis 168
+5	g__Priestia; s__Priestia megaterium
+6	c__Bacilli; o__Bacillales; f__Bacillaceae
+9	s__Blautia obeum
+11	c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia
+12	d__Bacteria; p__Bacillota
+
+statement ok
+CREATE TABLE ex_pins_dec AS SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_held');
+
+query TTT
+SELECT feature_id, species, strain FROM tree_lineages('ex_pins_dec') WHERE strain IS NOT NULL ORDER BY feature_id;
+----
+T1	Bacillus subtilis	Bacillus subtilis 168
+T2	Bacillus subtilis	Bacillus subtilis 168
+
+# A pin held as written has no diagnostics row, so the diagnostics are the ones without pins.
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'ex_pins_held')),
+     want AS MATERIALIZED (SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+# Pins come after placement, so the scores are the ones without pins.
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'ex_pins_held')),
+     want AS MATERIALIZED (SELECT * FROM tree_decorate_scores('ex', 'ex_tax'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+# The pins need feature_id and the eight rank columns, in any order and case, as the taxonomy does;
+# other columns are not read.
+statement ok
+CREATE TABLE ex_pins_extra AS
+SELECT strain, species, genus, family, "order", class, phylum, domain, feature_id AS Feature_ID, 42 AS taxid
+FROM ex_pins_held;
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_extra')),
+     want AS MATERIALIZED (SELECT * FROM ex_pins_dec)
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+# A consistent pin persists through uniquing. P1 is split over nodes 6 and 13, so it is numbered on
+# each, and y1, pinned to P1, holds its pin as P1_2, a number decoration added.
+statement ok
+CREATE TABLE inv_pins AS SELECT * FROM inv_tax WHERE feature_id = 'y1';
+
+query IT
+SELECT node_index, label FROM tree_decorate('inv', 'inv_tax', pins := 'inv_pins') WHERE label IS NOT NULL
+ORDER BY node_index;
+----
+6	p__P1_1; c__C1; o__O1
+13	p__P1_2; c__C9; o__O9
+17	p__P2; c__C3; o__O3
+18	d__D1
+
+query I
+SELECT count(*) FROM tree_decorate_diagnostics('inv', 'inv_tax', pins := 'inv_pins') WHERE kind LIKE 'pin_%';
+----
+0
+
+# -----------------------------------------------------------------------------
+# The five kinds, after the kinds without pins: pin_truncated and pin_wiped as lineage_truncated and
+# lineage_wiped are, pin_without_tip, pin_not_held and pin_held_as_form; each by pin. A pin not held
+# gives its tip, the first rank its pin and the output differ at, the pin's name there, the node
+# involved, and why, then the pin (as cleaned) and the lineage emitted (as output, numbers kept).
+# -----------------------------------------------------------------------------
+
+# T7's parent, node 11, holds T5 and T6 too, which are Blautia obeum: T7's species would make them
+# Blautia wexlerae. T5, pinned, is read by its pin, and comes first below node 11.
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'ex_pins');
+----
+taxonomy_without_tip	NULL	NULL	NULL	X1	NULL
+tip_without_taxonomy	NULL	NULL	NULL	T7	NULL
+pin_truncated	strain	NULL	NULL	T5	uncultured
+pin_truncated	phylum	NULL	NULL	T6	unclassified
+pin_wiped	NULL	NULL	NULL	T6	NULL
+pin_without_tip	NULL	NULL	NULL	X9	NULL
+pin_not_held	species	Blautia wexlerae	11	T7	not injected: the parent holds tips of other names, first T5 at species; insert name-holders; pin: d__Bacteria; p__Bacillota; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia; s__Blautia wexlerae; emitted: d__Bacteria; p__Bacillota; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia
+
+# tree_decorate and tree_decorate_scores raise on it, giving the count of pins not held among all
+# pins, and the diagnostics call that lists them.
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins');
+----
+<REGEX>:.*tree_decorate: 1 of 5 pins not held \(tree_decorate_diagnostics\('ex', 'ex_tax', pins := 'ex_pins'\) lists each, kind 'pin_not_held'\).*
+
+statement error
+SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'ex_pins');
+----
+<REGEX>:.*tree_decorate_scores: 1 of 5 pins not held \(tree_decorate_diagnostics\('ex', 'ex_tax', pins := 'ex_pins'\) lists each, kind 'pin_not_held'\).*
+
+# The pins as a TSV, for a curator: the pin rows, written and read back whole.
+statement ok
+COPY (SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'ex_pins') WHERE kind LIKE 'pin_%')
+TO '{TEST_DIR}/dec_pins.tsv' (FORMAT csv, DELIMITER E'\t', HEADER);
+
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail FROM read_csv('{TEST_DIR}/dec_pins.tsv', delim = E'\t', header = true);
+----
+pin_truncated	strain	NULL	NULL	T5	uncultured
+pin_truncated	phylum	NULL	NULL	T6	unclassified
+pin_wiped	NULL	NULL	NULL	T6	NULL
+pin_without_tip	NULL	NULL	NULL	X9	NULL
+pin_not_held	species	Blautia wexlerae	11	T7	not injected: the parent holds tips of other names, first T5 at species; insert name-holders; pin: d__Bacteria; p__Bacillota; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia; s__Blautia wexlerae; emitted: d__Bacteria; p__Bacillota; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia
+
+# A pin under another phylum's label is not injected, and not held: on a path the shallower name
+# wins, so no label below the root's p__Bacillota can give T7 a p__Pseudomonadota. One pin, so the
+# error says "pin".
+statement ok
+CREATE TABLE ex_pins_phylum AS SELECT * FROM (VALUES
+    ('T7', 'Bacteria', 'Pseudomonadota', NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'ex_pins_phylum') WHERE kind LIKE 'pin_%';
+----
+pin_not_held	phylum	Pseudomonadota	12	T7	not injected: the path names p__Bacillota at node 12; pin: d__Bacteria; p__Pseudomonadota; emitted: d__Bacteria; p__Bacillota; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_phylum');
+----
+<REGEX>:.*tree_decorate: 1 of 1 pin not held \(tree_decorate_diagnostics\('ex', 'ex_tax', pins := 'ex_pins_phylum'\) lists each, kind 'pin_not_held'\).*
+
+# A genus split into Bacillus_A and Bacillus_B, as GTDB splits one. T1, with no taxonomy row, is
+# pinned to Bacillus; the tips' rows all name a form of it, so they agree, but node 3's
+# g__Bacillus_A would become Bacillus for a1 and a2 under a g__Bacillus on the root, which their
+# rows do not say: not injected. a1 is pinned to Bacillus cereus, and holds it as Bacillus_A cereus,
+# a form.
+statement ok
+COPY (SELECT '(T1,(a1,a2),(b1,b2));') TO '{TEST_DIR}/dec_forms.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE forms AS SELECT * FROM read_newick('{TEST_DIR}/dec_forms.nwk');
+
+# Nodes: T1 0, a1 1, a2 2, (a1,a2) 3, b1 4, b2 5, (b1,b2) 6, root 7. The root holds domain to
+# family, and nodes 3 and 6 each a genus and a species.
+statement ok
+CREATE TABLE forms_tax AS SELECT * FROM (VALUES
+    ('a1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus_A', 'Bacillus_A cereus', NULL::VARCHAR),
+    ('a2', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus_A', 'Bacillus_A cereus', NULL),
+    ('b1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus_B', 'Bacillus_B flexus', NULL),
+    ('b2', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus_B', 'Bacillus_B flexus', NULL)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+statement ok
+CREATE TABLE forms_pins AS SELECT * FROM (VALUES
+    ('T1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', NULL::VARCHAR, NULL::VARCHAR),
+    ('a1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus cereus', NULL)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+query IT
+SELECT node_index, label FROM tree_decorate('forms', 'forms_tax') WHERE label IS NOT NULL ORDER BY node_index;
+----
+3	g__Bacillus_A; s__Bacillus_A cereus
+6	g__Bacillus_B; s__Bacillus_B flexus
+7	d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae
+
+# pin_held_as_form names the first rank held as a form, the pin's name there and the node that
+# gives it; its detail is the forms emitted.
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('forms', 'forms_tax', pins := 'forms_pins') WHERE kind LIKE 'pin_%';
+----
+pin_not_held	genus	Bacillus	3	T1	not injected: node 3 below the parent would lose g__Bacillus_A; pin: d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae; g__Bacillus; emitted: d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae
+pin_held_as_form	genus	Bacillus	3	a1	g__Bacillus_A; s__Bacillus_A cereus
+
+# The detail lists the forms only, not the ranks held as written: a strain pinned below the forms
+# goes on node 3, is held as written, and is not listed.
+statement ok
+CREATE TABLE forms_pins_strain AS SELECT * FROM (VALUES
+    ('a1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus cereus', 'Bacillus cereus 14579')
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+query IT
+SELECT node_index, label FROM tree_decorate('forms', 'forms_tax', pins := 'forms_pins_strain') WHERE node_index = 3;
+----
+3	g__Bacillus_A; s__Bacillus_A cereus; t__Bacillus cereus 14579
+
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('forms', 'forms_tax', pins := 'forms_pins_strain') WHERE kind LIKE 'pin_%';
+----
+pin_held_as_form	genus	Bacillus	3	a1	g__Bacillus_A; s__Bacillus_A cereus
+
+# The forms are as the output names them: a form uniquing numbered keeps its number, though the
+# check compares the name the number was added to. Bacillus_A's two species sit in two clades, so
+# its genus is on both, numbered on each, and a1 holds its pin as g__Bacillus_A_1.
+statement ok
+COPY (SELECT '((a1,a2),(c1,c2),(b1,b2));') TO '{TEST_DIR}/dec_forms_split.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE forms_split AS SELECT * FROM read_newick('{TEST_DIR}/dec_forms_split.nwk');
+
+# Nodes: a1 0, a2 1, (a1,a2) 2, c1 3, c2 4, (c1,c2) 5, b1 6, b2 7, (b1,b2) 8, root 9.
+statement ok
+CREATE TABLE forms_split_tax AS SELECT * FROM forms_tax UNION ALL SELECT * FROM (VALUES
+    ('c1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus_A', 'Bacillus_A mycoides', NULL::VARCHAR),
+    ('c2', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus_A', 'Bacillus_A mycoides', NULL)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+statement ok
+CREATE TABLE forms_split_pins AS SELECT * FROM forms_pins WHERE feature_id = 'a1';
+
+query IT
+SELECT node_index, label FROM tree_decorate('forms_split', 'forms_split_tax', pins := 'forms_split_pins')
+WHERE label IS NOT NULL ORDER BY node_index;
+----
+2	g__Bacillus_A_1; s__Bacillus_A cereus
+5	g__Bacillus_A_2; s__Bacillus_A mycoides
+8	g__Bacillus_B; s__Bacillus_B flexus
+9	d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae
+
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('forms_split', 'forms_split_tax', pins := 'forms_split_pins') WHERE kind LIKE 'pin_%';
+----
+pin_held_as_form	genus	Bacillus	2	a1	g__Bacillus_A_1; s__Bacillus_A cereus
+
+# A pinned tip that is the root has no node above it to take a name, and its lineage is empty.
+statement ok
+CREATE TABLE one_tip AS SELECT 0::BIGINT AS node_index, 'T1' AS name, NULL::BIGINT AS parent_index;
+
+statement ok
+CREATE TABLE ex_pins_t1 AS SELECT * FROM ex_tax WHERE feature_id = 'T1';
+
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('one_tip', 'ex_tax', pins := 'ex_pins_t1') WHERE kind LIKE 'pin_%';
+----
+pin_not_held	domain	Bacteria	NULL	T1	not injected: the tip is the root; pin: d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae; g__Bacillus; s__Bacillus subtilis; emitted: none
+
+statement error
+SELECT * FROM tree_decorate('one_tip', 'ex_tax', pins := 'ex_pins_t1');
+----
+<REGEX>:.*tree_decorate: 1 of 1 pin not held.*
+
+# A pin held at injection can be lost after it. Recovery renames node 6's Foo to Foo_A, whose order
+# is O2, so correction removes node 6's label, and the genera below it with theirs (above): a1,
+# pinned to its own row, keeps no order. The removal named is the shallowest on the path of a label
+# holding that rank, the cause, in label_removed's words. Without recovery the pin is held.
+statement ok
+CREATE TABLE cr_pins AS SELECT * FROM cr_tax WHERE feature_id = 'a1';
+
+query I
+SELECT count(*) FROM tree_decorate_diagnostics('cr', 'cr_tax', pins := 'cr_pins') WHERE kind LIKE 'pin_%';
+----
+0
+
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('cr', 'cr_tax', pins := 'cr_pins', recover_polyphyletic := true) WHERE kind LIKE 'pin_%';
+----
+pin_not_held	order	O1	6	a1	correction removed node 6's label, o__O1; f__Foo_A: O2 expected, O1 at node 6; pin: d__D1; p__P1; c__C1; o__O1; f__Foo; g__G1; emitted: d__D1; p__P1; c__C1
+
+# Recovery renaming a name on the path to a form of it loses the pin only at the species, whose
+# epithet a form must match as written: G1 bar_A does not hold G1 bar. Nodes 2, 5 and 8 hold G1 bar,
+# G1 bar_A and G1 qux; with three species, promotion moves none to node 9. With recovery, node 2's
+# G1 bar becomes G1 bar_A, numbered on nodes 2 and 5.
+statement ok
+CREATE TABLE rl_sp_tax AS
+SELECT feature_id, domain, phylum, class, "order", CASE WHEN phylum = 'P1' THEN 'F1' ELSE 'F2' END AS family,
+       CASE WHEN phylum = 'P1' THEN 'G1' END AS genus,
+       CASE left(feature_id, 1) WHEN 'a' THEN 'G1 bar' WHEN 'b' THEN 'G1 bar_A' WHEN 'c' THEN 'G1 qux' END AS species, strain
+FROM rl_tax;
+
+statement ok
+CREATE TABLE rl_sp_pins AS SELECT * FROM rl_sp_tax WHERE feature_id = 'a1';
+
+query IT
+SELECT node_index, label FROM tree_decorate('rl', 'rl_sp_tax', pins := 'rl_sp_pins') WHERE label IS NOT NULL
+ORDER BY node_index;
+----
+2	s__G1 bar
+5	s__G1 bar_A
+8	s__G1 qux
+9	p__P1; c__C1; o__O1; f__F1; g__G1
+12	p__P2; c__C2; o__O2; f__F2
+13	d__D1
+
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('rl', 'rl_sp_tax', pins := 'rl_sp_pins', recover_polyphyletic := true)
+WHERE kind LIKE 'pin_%';
+----
+pin_not_held	species	G1 bar	2	a1	recovery renamed s__G1 bar to s__G1 bar_A at node 2; pin: d__D1; p__P1; c__C1; o__O1; f__F1; g__G1; s__G1 bar; emitted: d__D1; p__P1; c__C1; o__O1; f__F1; g__G1; s__G1 bar_A_1
+
+# With only G1 bar and G1 bar_A, which agree as a name and its form, promotion moves the suffixed
+# one to node 9, from both: a1's species is then G1 bar_A, which no stage's record explains.
+statement ok
+CREATE TABLE rl_merge_tax AS SELECT * REPLACE (CASE WHEN feature_id LIKE 'c%' THEN NULL ELSE species END AS species)
+FROM rl_sp_tax;
+
+query IT
+SELECT node_index, label FROM tree_decorate('rl', 'rl_merge_tax') WHERE label IS NOT NULL ORDER BY node_index;
+----
+9	p__P1; c__C1; o__O1; f__F1; g__G1; s__G1 bar_A
+12	p__P2; c__C2; o__O2; f__F2
+13	d__D1
+
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('rl', 'rl_merge_tax', pins := 'rl_sp_pins') WHERE kind LIKE 'pin_%';
+----
+pin_not_held	species	G1 bar	9	a1	the output names s__G1 bar_A where the pin names s__G1 bar; pin: d__D1; p__P1; c__C1; o__O1; f__F1; g__G1; s__G1 bar; emitted: d__D1; p__P1; c__C1; o__O1; f__F1; g__G1; s__G1 bar_A
+
+# -----------------------------------------------------------------------------
+# The call the error names is one to paste: it gives each parameter not at its default, so it
+# reruns the decoration that failed, and each relation's name as a SQL string literal.
+# -----------------------------------------------------------------------------
+
+statement error
+SELECT * FROM tree_decorate_scores('forms', 'forms_tax', pins := 'forms_pins', min_count := 1,
+    bad_name_tokens := ['uncultured', 'it''s'], correct_binomials := false, unique_names := false);
+----
+<REGEX>:.*tree_decorate_scores: 1 of 2 pins not held \(tree_decorate_diagnostics\('forms', 'forms_tax', pins := 'forms_pins', min_count := 1, bad_name_tokens := \['uncultured', 'it''s'\], correct_binomials := false, unique_names := false\) lists each, kind 'pin_not_held'\).*
+
+query I
+SELECT count(*) FROM tree_decorate_diagnostics('forms', 'forms_tax', pins := 'forms_pins', min_count := 1,
+    bad_name_tokens := ['uncultured', 'it''s'], correct_binomials := false, unique_names := false)
+WHERE kind = 'pin_not_held';
+----
+1
+
+# Parameters given at their defaults, or as NULL, are left out.
+statement error
+SELECT * FROM tree_decorate('forms', 'forms_tax', pins := 'forms_pins', min_count := 2, bad_name_tokens := NULL,
+    recover_polyphyletic := false, correct_binomials := true, unique_names := NULL);
+----
+<REGEX>:.*tree_decorate: 1 of 2 pins not held \(tree_decorate_diagnostics\('forms', 'forms_tax', pins := 'forms_pins'\) lists each, kind 'pin_not_held'\).*
+
+statement error
+SELECT * FROM tree_decorate('forms', 'forms_tax', pins := 'forms_pins', bad_name_tokens := []);
+----
+<REGEX>:.*tree_decorate: 1 of 2 pins not held \(tree_decorate_diagnostics\('forms', 'forms_tax', pins := 'forms_pins', bad_name_tokens := \[\]\) lists each, kind 'pin_not_held'\).*
+
+statement ok
+CREATE TABLE "forms_pins's" AS SELECT * FROM forms_pins;
+
+statement error
+SELECT * FROM tree_decorate('forms', 'forms_tax', pins := 'forms_pins''s');
+----
+<REGEX>:.*tree_decorate: 1 of 2 pins not held \(tree_decorate_diagnostics\('forms', 'forms_tax', pins := 'forms_pins''s'\) lists each, kind 'pin_not_held'\).*
+
+# The tree's and the taxonomy's names are quoted too, and recover_polyphyletic, the one parameter
+# the section's first case leaves at its default, is given when it is not.
+statement ok
+CREATE TABLE "forms's" AS SELECT * FROM forms;
+
+statement ok
+CREATE TABLE "forms_tax's" AS SELECT * FROM forms_tax;
+
+statement error
+SELECT * FROM tree_decorate('forms''s', 'forms_tax''s', pins := 'forms_pins', recover_polyphyletic := true);
+----
+<REGEX>:.*tree_decorate: 1 of 2 pins not held \(tree_decorate_diagnostics\('forms''s', 'forms_tax''s', pins := 'forms_pins', recover_polyphyletic := true\) lists each, kind 'pin_not_held'\).*
+
+query I
+SELECT count(*) FROM tree_decorate_diagnostics('forms''s', 'forms_tax''s', pins := 'forms_pins', recover_polyphyletic := true)
+WHERE kind = 'pin_not_held';
+----
+1
+
+# -----------------------------------------------------------------------------
+# Every node is named by its node_index, and every id in the tree's type. The trees renumbered
+# 3v + 10 (an order-keeping renumbering) name ex's nodes 11 and 12 as 43 and 46, forms' node 3 as
+# 19, cr's node 6 as 28, and rl's nodes 2 and 9 as 16 and 37.
+# -----------------------------------------------------------------------------
+
+statement ok
+CREATE TABLE ex_pins_big AS
+SELECT CASE WHEN feature_id = 'X9' THEN 1098 ELSE 1000 + substr(feature_id, 2)::BIGINT END AS feature_id,
+       * EXCLUDE (feature_id)
+FROM ex_pins;
+
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('ex_big', 'ex_tax_big', pins := 'ex_pins_big') WHERE kind LIKE 'pin_%';
+----
+pin_truncated	strain	NULL	NULL	1005	uncultured
+pin_truncated	phylum	NULL	NULL	1006	unclassified
+pin_wiped	NULL	NULL	NULL	1006	NULL
+pin_without_tip	NULL	NULL	NULL	1098	NULL
+pin_not_held	species	Blautia wexlerae	43	1007	not injected: the parent holds tips of other names, first 1005 at species; insert name-holders; pin: d__Bacteria; p__Bacillota; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia; s__Blautia wexlerae; emitted: d__Bacteria; p__Bacillota; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM tree_decorate_diagnostics('ex_big', 'ex_tax_big',
+    pins := 'ex_pins_big')) WHERE column_name = 'feature_id';
+----
+feature_id	BIGINT
+
+statement ok
+CREATE TABLE ex_pins_phylum_big AS SELECT 1007::BIGINT AS feature_id, * EXCLUDE (feature_id) FROM ex_pins_phylum;
+
+query IT
+SELECT node_index, detail FROM tree_decorate_diagnostics('ex_big', 'ex_tax_big', pins := 'ex_pins_phylum_big')
+WHERE kind = 'pin_not_held';
+----
+46	not injected: the path names p__Bacillota at node 46; pin: d__Bacteria; p__Pseudomonadota; emitted: d__Bacteria; p__Bacillota; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia
+
+# A VARCHAR tree takes BIGINT pins, matched by text, as it takes a BIGINT taxonomy.
+query TIT
+SELECT kind, node_index, feature_id FROM tree_decorate_diagnostics('ex_vb', 'ex_tax_big', pins := 'ex_pins_big')
+WHERE kind IN ('pin_without_tip', 'pin_not_held');
+----
+pin_without_tip	NULL	1098
+pin_not_held	43	1007
+
+statement ok
+CREATE TABLE ex_pins_uuid AS
+SELECT ('00000000-0000-0000-0000-00000000000' || CASE WHEN feature_id = 'X9' THEN '8' ELSE substr(feature_id, 2) END)::UUID
+           AS feature_id,
+       * EXCLUDE (feature_id)
+FROM ex_pins;
+
+query TITT
+SELECT kind, node_index, feature_id, detail FROM tree_decorate_diagnostics('ex_uuid', 'ex_tax_uuid', pins := 'ex_pins_uuid')
+WHERE kind IN ('pin_without_tip', 'pin_not_held');
+----
+pin_without_tip	NULL	00000000-0000-0000-0000-000000000008	NULL
+pin_not_held	11	00000000-0000-0000-0000-000000000007	not injected: the parent holds tips of other names, first 00000000-0000-0000-0000-000000000005 at species; insert name-holders; pin: d__Bacteria; p__Bacillota; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia; s__Blautia wexlerae; emitted: d__Bacteria; p__Bacillota; c__Clostridia; o__Lachnospirales; f__Lachnospiraceae; g__Blautia
+
+statement ok
+CREATE TABLE forms_shift AS SELECT node_index * 3 + 10 AS node_index, name, parent_index * 3 + 10 AS parent_index FROM forms;
+
+query TIT
+SELECT kind, node_index, detail FROM tree_decorate_diagnostics('forms_shift', 'forms_tax', pins := 'forms_pins')
+WHERE kind LIKE 'pin_%';
+----
+pin_not_held	19	not injected: node 19 below the parent would lose g__Bacillus_A; pin: d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae; g__Bacillus; emitted: d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae
+pin_held_as_form	19	g__Bacillus_A; s__Bacillus_A cereus
+
+statement ok
+CREATE TABLE cr_shift AS SELECT node_index * 3 + 10 AS node_index, name, parent_index * 3 + 10 AS parent_index FROM cr;
+
+query IT
+SELECT node_index, detail FROM tree_decorate_diagnostics('cr_shift', 'cr_tax', pins := 'cr_pins', recover_polyphyletic := true)
+WHERE kind = 'pin_not_held';
+----
+28	correction removed node 28's label, o__O1; f__Foo_A: O2 expected, O1 at node 28; pin: d__D1; p__P1; c__C1; o__O1; f__Foo; g__G1; emitted: d__D1; p__P1; c__C1
+
+statement ok
+CREATE TABLE rl_shift AS
+SELECT node_index * 3 + 10 AS node_index, name, branch_length, parent_index * 3 + 10 AS parent_index FROM rl;
+
+query IT
+SELECT node_index, detail FROM tree_decorate_diagnostics('rl_shift', 'rl_sp_tax', pins := 'rl_sp_pins',
+    recover_polyphyletic := true) WHERE kind = 'pin_not_held';
+----
+16	recovery renamed s__G1 bar to s__G1 bar_A at node 16; pin: d__D1; p__P1; c__C1; o__O1; f__F1; g__G1; s__G1 bar; emitted: d__D1; p__P1; c__C1; o__O1; f__F1; g__G1; s__G1 bar_A_1
+
+query I
+SELECT node_index FROM tree_decorate_diagnostics('rl_shift', 'rl_merge_tax', pins := 'rl_sp_pins') WHERE kind = 'pin_not_held';
+----
+37
+
+# -----------------------------------------------------------------------------
+# Errors: the pins are read and checked as the taxonomy is, each error naming the pins.
+# -----------------------------------------------------------------------------
+
+# The relation.
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'nope');
+----
+does not exist
+
+# A value of another type is cast to a relation name, as a named VARCHAR parameter's is.
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 42);
+----
+<REGEX>:.*42.*does not exist.*
+
+statement error
+WITH p AS (SELECT * FROM ex_pins_held) SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'p');
+----
+<REGEX>:.*'p' is a common table expression.*
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex');
+----
+<REGEX>:.*tree_decorate: 'ex' is the tree table; pass the pins as a relation of their own.*
+
+# Nor the taxonomy, which would be read twice, and a volatile view could give the two reads
+# different rows. Names are identifiers, so case does not tell them apart.
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'EX_TAX');
+----
+<REGEX>:.*tree_decorate: 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
+
+statement error
+SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'EX_TAX');
+----
+<REGEX>:.*tree_decorate_diagnostics: 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
+
+statement error
+SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'EX_TAX');
+----
+<REGEX>:.*tree_decorate_scores: 'EX_TAX' is the taxonomy table; pass the pins as a relation of their own.*
+
+# The schema.
+statement ok
+CREATE TABLE pins_no_genus AS SELECT * EXCLUDE (genus) FROM ex_pins_held;
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'pins_no_genus');
+----
+<REGEX>:.*tree_decorate: pins 'pins_no_genus' has no 'genus' column.*
+
+statement ok
+CREATE TABLE pins_int_genus AS SELECT * REPLACE (1 AS genus) FROM ex_pins_held;
+
+statement error
+SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'pins_int_genus');
+----
+<REGEX>:.*tree_decorate_scores: column 'genus' of pins 'pins_int_genus' is INTEGER; the rank columns must be VARCHAR.*
+
+statement ok
+CREATE TABLE pins_double_id AS SELECT * REPLACE (1.5 AS feature_id) FROM ex_pins_held;
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'pins_double_id');
+----
+<REGEX>:.*tree_decorate: feature_id must be VARCHAR, BIGINT, or UUID, but it is DECIMAL.* in pins 'pins_double_id'; cast it.*
+
+# A typed tree takes pins of its own type only, as it takes a taxonomy.
+statement error
+SELECT * FROM tree_decorate('ex_big', 'ex_tax_big', pins := 'ex_pins');
+----
+<REGEX>:.*tree_decorate: the pins' feature_id is VARCHAR, but the tree's names are BIGINT; cast feature_id to BIGINT.*
+
+statement error
+SELECT * FROM tree_decorate_diagnostics('ex_uuid', 'ex_tax_uuid', pins := 'ex_pins_big');
+----
+<REGEX>:.*tree_decorate_diagnostics: the pins' feature_id is BIGINT, but the tree's names are UUID; cast feature_id to UUID.*
+
+# The values. A NULL feature_id is named as NULL; and a pin with every rank NULL pins nothing, which
+# no one means to give.
+statement ok
+CREATE TABLE pins_null_id AS SELECT * REPLACE (CASE WHEN feature_id = 'T3' THEN NULL ELSE feature_id END AS feature_id)
+FROM ex_pins_held;
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'pins_null_id');
+----
+<REGEX>:.*tree_decorate: pins 'pins_null_id': row 2 has a NULL feature_id.*
+
+statement ok
+CREATE TABLE pins_all_null AS
+SELECT feature_id, NULL::VARCHAR AS domain, NULL::VARCHAR AS phylum, NULL::VARCHAR AS class, NULL::VARCHAR AS "order",
+       NULL::VARCHAR AS family, NULL::VARCHAR AS genus, NULL::VARCHAR AS species, NULL::VARCHAR AS strain
+FROM ex_pins_held;
+
+statement error
+SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'pins_all_null');
+----
+<REGEX>:.*tree_decorate_diagnostics: pins 'pins_all_null': feature_id 'T1' has every rank NULL, so it pins nothing.*
+
+# Problems within the pins are named as the pins', and point at taxonomy_violations over them,
+# which lists every one, as the taxonomy's do.
+statement ok
+CREATE TABLE pins_prefix AS SELECT * REPLACE (CASE WHEN feature_id = 'T1' THEN 'p__Bacillota' ELSE phylum END AS phylum)
+FROM ex_pins_held;
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'pins_prefix');
+----
+<REGEX>:.*tree_decorate: pins 'pins_prefix': 1 problem \(taxonomy_violations\('pins_prefix'\) lists every one\):\s+feature_id 'T1', column 'phylum': value 'p__Bacillota'.*
+
+statement ok
+CREATE TABLE pins_gap AS SELECT * REPLACE (CASE WHEN feature_id = 'T1' THEN NULL ELSE class END AS class) FROM ex_pins_held;
+
+statement error
+SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'pins_gap');
+----
+<REGEX>:.*tree_decorate_diagnostics: pins 'pins_gap': 1 problem \(taxonomy_violations\('pins_gap'\) lists every one\):\s+feature_id 'T1': 'class' is NULL but deeper rank 'order' is not.*
+
+statement ok
+CREATE TABLE "pins_gap's" AS SELECT * FROM pins_gap;
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'pins_gap''s');
+----
+<REGEX>:.*tree_decorate: pins 'pins_gap's': 1 problem \(taxonomy_violations\('pins_gap''s'\) lists every one\):.*
+
+statement ok
+CREATE TABLE pins_dup AS SELECT * FROM ex_pins_held UNION ALL SELECT * FROM ex_pins_held WHERE feature_id = 'T1';
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'pins_dup');
+----
+<REGEX>:.*tree_decorate: pins 'pins_dup': 1 problem \(taxonomy_violations\('pins_dup'\) lists every one\):\s+feature_id 'T1' appears 2 times.*
+
+# A name only the pins have takes one parent across them, so two pins giving it different parents
+# are a problem within the pins.
+statement ok
+CREATE TABLE pins_two_parents AS SELECT * FROM (VALUES
+    ('X8', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Fooella', NULL::VARCHAR, NULL::VARCHAR),
+    ('X9', 'Bacteria', 'Bacillota', 'Clostridia', 'Lachnospirales', 'Lachnospiraceae', 'Fooella', NULL, NULL)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'pins_two_parents');
+----
+<REGEX>:.*tree_decorate: pins 'pins_two_parents': 1 problem \(taxonomy_violations\('pins_two_parents'\) lists every one\):\s+'Fooella' \(genus\) is under 2 different family names.*
+
+query TTT
+SELECT kind, feature_id, parent FROM taxonomy_violations('pins_two_parents');
+----
+multiple_parents	X8	Bacillaceae
+multiple_parents	X9	Lachnospiraceae
+
+# Pins must agree with the taxonomy: the two form one hierarchy. A name the taxonomy has sits under
+# its taxonomy parent in the pins, and a pinned id's taxonomy row names, at each rank both name, a
+# name that holds the pin's, so g__Bacillus holds no pin of g__Bacillus_A. Each such problem names
+# both relations and the lineages each gives; no one relation lists them.
+statement ok
+CREATE TABLE pins_rule1 AS SELECT * FROM (VALUES
+    ('X9', 'Bacteria', 'Bacillota', 'Clostridia', 'Bacillales', NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR, NULL::VARCHAR)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'pins_rule1');
+----
+<REGEX>:.*tree_decorate: taxonomy 'ex_tax' and pins 'pins_rule1': 1 problem:\s+'Bacillales' \(order\) is under different class names in the taxonomy \[d__Bacteria; p__Bacillota; c__Bacilli\] and in the pins \[d__Bacteria; p__Bacillota; c__Clostridia\].*
+
+statement ok
+CREATE TABLE pins_rule3 AS SELECT * FROM (VALUES
+    ('T1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus_A', NULL::VARCHAR, NULL::VARCHAR),
+    ('T3', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', NULL, NULL)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+statement error
+SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'pins_rule3');
+----
+<REGEX>:.*tree_decorate_scores: taxonomy 'ex_tax' and pins 'pins_rule3': 2 problems:\s+feature_id 'T1' is pinned to 'Bacillus_A' \(genus\), but its taxonomy row names 'Bacillus'\s+feature_id 'T3' is pinned to 'Bacillus' \(genus\), but its taxonomy row names 'Priestia'.*
+
+# The error lists the first 10 of them, and counts them all.
+statement ok
+CREATE TABLE tax12 AS
+SELECT 'x' || i AS feature_id, 'D1' AS domain, 'P1' AS phylum, 'C1' AS class, 'O1' AS "order", 'F1' AS family,
+       'G' || i AS genus, NULL::VARCHAR AS species, NULL::VARCHAR AS strain
+FROM range(1, 13) t(i);
+
+statement ok
+CREATE TABLE pins12 AS SELECT * REPLACE ('H' || substr(feature_id, 2) AS genus) FROM tax12;
+
+statement error
+SELECT * FROM tree_decorate('ex', 'tax12', pins := 'pins12');
+----
+<REGEX>:.*tree_decorate: taxonomy 'tax12' and pins 'pins12': 12 problems; the first 10:\s+feature_id 'x1' is pinned to 'H1' \(genus\), but its taxonomy row names 'G1'.*
+
+# The two queries the reference gives to list every such problem ("Compatibility" under "Pins" in
+# src/reference/taxonomy/tree_decorate.md), copied as they are there, over relations named as they
+# name them: each lists what the errors above list. The second matches ids by text, as decoration
+# does, so it runs on a BIGINT taxonomy with VARCHAR pins, which a VARCHAR tree takes.
+statement ok
+CREATE MACRO holds_pin(name, pinned) AS name = pinned OR regexp_replace(name, '_[A-Z]+$', '') = pinned;
+
+statement ok
+CREATE VIEW taxonomy AS FROM ex_tax;
+
+statement ok
+CREATE VIEW pins AS FROM pins_rule1;
+
+statement ok
+CREATE VIEW taxonomy_and_pins AS
+SELECT 'taxonomy ' || feature_id AS feature_id, * EXCLUDE (feature_id) FROM taxonomy
+UNION ALL BY NAME
+SELECT 'pins ' || feature_id AS feature_id, * EXCLUDE (feature_id) FROM pins;
+
+query TTTTTT rowsort
+SELECT * FROM taxonomy_violations('taxonomy_and_pins');
+----
+multiple_parents	pins X9	order	Bacillales	Clostridia	NULL
+multiple_parents	taxonomy T1	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy T2	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy T3	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy T4	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy X1	order	Bacillales	Bacilli	NULL
+
+statement ok
+CREATE OR REPLACE VIEW pins AS FROM pins_rule3;
+
+query TTTT rowsort
+WITH t AS (UNPIVOT taxonomy ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE name),
+     p AS (UNPIVOT pins ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE pinned)
+SELECT p.feature_id, p.rank, pinned, name
+FROM p JOIN t ON p.feature_id::VARCHAR = t.feature_id::VARCHAR AND p.rank = t.rank
+WHERE NOT CASE WHEN p.rank = 'species'
+               THEN holds_pin(split_part(name, ' ', 1), split_part(pinned, ' ', 1))
+                    AND regexp_extract(name, ' .*') = regexp_extract(pinned, ' .*')
+               ELSE holds_pin(name, pinned) END;
+----
+T1	genus	Bacillus_A	Bacillus
+T3	genus	Bacillus	Priestia
+
+statement ok
+CREATE OR REPLACE VIEW taxonomy AS FROM ex_tax_big;
+
+statement ok
+CREATE OR REPLACE VIEW pins AS
+SELECT CASE feature_id WHEN 'T1' THEN '1001' ELSE '1003' END AS feature_id, * EXCLUDE (feature_id) FROM pins_rule3;
+
+query TTTT rowsort
+WITH t AS (UNPIVOT taxonomy ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE name),
+     p AS (UNPIVOT pins ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE pinned)
+SELECT p.feature_id, p.rank, pinned, name
+FROM p JOIN t ON p.feature_id::VARCHAR = t.feature_id::VARCHAR AND p.rank = t.rank
+WHERE NOT CASE WHEN p.rank = 'species'
+               THEN holds_pin(split_part(name, ' ', 1), split_part(pinned, ' ', 1))
+                    AND regexp_extract(name, ' .*') = regexp_extract(pinned, ' .*')
+               ELSE holds_pin(name, pinned) END;
+----
+1001	genus	Bacillus_A	Bacillus
+1003	genus	Bacillus	Priestia
+
+# The first lists, with the relation, ids of any type, here BIGINT taxonomy ids.
+statement ok
+CREATE OR REPLACE VIEW pins AS FROM pins_rule1;
+
+query TTTTTT rowsort
+SELECT * FROM taxonomy_violations('taxonomy_and_pins');
+----
+multiple_parents	pins X9	order	Bacillales	Clostridia	NULL
+multiple_parents	taxonomy 1001	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy 1002	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy 1003	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy 1004	order	Bacillales	Bacilli	NULL
+multiple_parents	taxonomy 1099	order	Bacillales	Bacilli	NULL
+
+# The second lists every one, where the error lists 10 of 12.
+statement ok
+CREATE OR REPLACE VIEW taxonomy AS FROM tax12;
+
+statement ok
+CREATE OR REPLACE VIEW pins AS FROM pins12;
+
+query TTTT rowsort
+WITH t AS (UNPIVOT taxonomy ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE name),
+     p AS (UNPIVOT pins ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE pinned)
+SELECT p.feature_id, p.rank, pinned, name
+FROM p JOIN t ON p.feature_id::VARCHAR = t.feature_id::VARCHAR AND p.rank = t.rank
+WHERE NOT CASE WHEN p.rank = 'species'
+               THEN holds_pin(split_part(name, ' ', 1), split_part(pinned, ' ', 1))
+                    AND regexp_extract(name, ' .*') = regexp_extract(pinned, ' .*')
+               ELSE holds_pin(name, pinned) END;
+----
+x1	genus	H1	G1
+x10	genus	H10	G10
+x11	genus	H11	G11
+x12	genus	H12	G12
+x2	genus	H2	G2
+x3	genus	H3	G3
+x4	genus	H4	G4
+x5	genus	H5	G5
+x6	genus	H6	G6
+x7	genus	H7	G7
+x8	genus	H8	G8
+x9	genus	H9	G9
+
+# And each rank a pinned id's row does not hold, where the error names the first: T3's pin names
+# another family and genus, both only the pins give.
+statement ok
+CREATE TABLE pins_two_ranks AS SELECT * FROM (VALUES
+    ('T3', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Fooaceae', 'Fooella', NULL::VARCHAR, NULL::VARCHAR)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'pins_two_ranks');
+----
+<REGEX>:.*tree_decorate: taxonomy 'ex_tax' and pins 'pins_two_ranks': 1 problem:\s+feature_id 'T3' is pinned to 'Fooaceae' \(family\), but its taxonomy row names 'Bacillaceae'.*
+
+statement ok
+CREATE OR REPLACE VIEW taxonomy AS FROM ex_tax;
+
+statement ok
+CREATE OR REPLACE VIEW pins AS FROM pins_two_ranks;
+
+query TTTT rowsort
+WITH t AS (UNPIVOT taxonomy ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE name),
+     p AS (UNPIVOT pins ON domain, phylum, class, "order", family, genus, species, strain INTO NAME rank VALUE pinned)
+SELECT p.feature_id, p.rank, pinned, name
+FROM p JOIN t ON p.feature_id::VARCHAR = t.feature_id::VARCHAR AND p.rank = t.rank
+WHERE NOT CASE WHEN p.rank = 'species'
+               THEN holds_pin(split_part(name, ' ', 1), split_part(pinned, ' ', 1))
+                    AND regexp_extract(name, ' .*') = regexp_extract(pinned, ' .*')
+               ELSE holds_pin(name, pinned) END;
+----
+T3	family	Fooaceae	Bacillaceae
+T3	genus	Fooella	Priestia
+
+# Nothing after this reads the names the docs gave.
+statement ok
+DROP VIEW taxonomy_and_pins;
+
+statement ok
+DROP VIEW pins;
+
+statement ok
+DROP VIEW taxonomy;
+
+statement ok
+DROP MACRO holds_pin;
+
+# -----------------------------------------------------------------------------
+# The pins are read exactly once, at execution, by each of the three functions; planning reads
+# none of their rows; and a read checks their types against the bound ones.
+# -----------------------------------------------------------------------------
+
+statement ok
+CREATE SEQUENCE dec_pins_seq START 1;
+
+statement ok
+CREATE VIEW ex_pins_volatile AS
+SELECT concat(feature_id, repeat('x', 0 * nextval('dec_pins_seq'))) AS feature_id, * EXCLUDE (feature_id)
+FROM ex_pins_held;
+
+# Each function's two pin rows move the sequence by 2, checked after each, so one function
+# reading the pins twice cannot hide behind another that reads them not at all.
+statement ok
+EXPLAIN SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_held'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+query I
+SELECT currval('dec_pins_seq');
+----
+2
+
+statement ok
+EXPLAIN SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'ex_pins_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'ex_pins_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'ex_pins_held'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+query I
+SELECT currval('dec_pins_seq');
+----
+4
+
+statement ok
+EXPLAIN SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'ex_pins_volatile');
+
+query I
+WITH got AS MATERIALIZED (SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'ex_pins_volatile')),
+     want AS MATERIALIZED (SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'ex_pins_held'))
+SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*) FROM (FROM want EXCEPT ALL FROM got));
+----
+0
+
+query I
+SELECT currval('dec_pins_seq');
+----
+6
+
+statement ok
+CREATE VIEW ex_pins_boom AS SELECT CAST(error('pins read at planning') AS VARCHAR) AS feature_id, * EXCLUDE (feature_id)
+FROM ex_pins_held;
+
+statement ok
+EXPLAIN SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_boom');
+
+statement error
+SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_boom');
+----
+pins read at planning
+
+statement ok
+CREATE TABLE ex_pins_held_big AS SELECT 1000 + substr(feature_id, 2)::BIGINT AS feature_id, * EXCLUDE (feature_id)
+FROM ex_pins_held;
+
+statement ok
+COPY (SELECT * FROM ex_pins_held_big) TO '{TEST_DIR}/dec_prep_pins.csv';
+
+statement ok
+CREATE VIEW prep_pins AS SELECT * FROM read_csv('{TEST_DIR}/dec_prep_pins.csv');
+
+statement ok
+PREPARE prep_dec_pins AS
+SELECT node_index, label FROM tree_decorate('ex_vb', 'ex_tax_big', pins := 'prep_pins') WHERE node_index = 16;
+
+query IT
+EXECUTE prep_dec_pins;
+----
+16	g__Bacillus; s__Bacillus subtilis; t__Bacillus subtilis 168
+
+statement ok
+COPY (SELECT 'g' || feature_id AS feature_id, * EXCLUDE (feature_id) FROM ex_pins_held_big) TO '{TEST_DIR}/dec_prep_pins.csv';
+
+statement error
+EXECUTE prep_dec_pins;
+----
+<REGEX>:.*tree_decorate: column 'feature_id' of pins 'prep_pins' is VARCHAR now but was BIGINT when the statement was bound.*

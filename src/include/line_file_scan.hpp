@@ -79,11 +79,9 @@ struct LineFile {
 // descriptors scale with threads rather than with files.
 struct LineScanLocalState : public LocalTableFunctionState {
 	std::unique_ptr<LineFile> file;
-	// The index of the file last claimed, the chunks emitted from it so far, and the batch
-	// index of the chunk just emitted, which get_partition_data reads after Execute returns it.
+	// The index of the file last claimed, and the thread's place in the batch indexes.
 	idx_t current_file_idx = 0;
-	idx_t file_chunks = 0;
-	idx_t batch_index = 0;
+	BatchIndexCursor batch_index_cursor;
 };
 
 // Open, as the calling thread's `file`, the next file no thread has taken. Returns false once
@@ -98,9 +96,6 @@ bool ClaimNextFile(ClientContext &context, const LineScanData &data, LineScanGlo
 // files are claimed in increasing order, as ScanBatchIndex requires.
 void FinishLineScanChunk(const LineScanData &data, const LineScanGlobalState &global, LineScanLocalState &local,
                          DataChunk &output, idx_t rows);
-
-// The table function's get_partition_data: the batch index of the chunk just emitted.
-OperatorPartitionData GetLineScanPartitionData(ClientContext &context, TableFunctionGetPartitionInput &input);
 
 // Write `value` as row `row` of a VARCHAR vector.
 void SetString(Vector &vec, idx_t row, const std::string &value);
