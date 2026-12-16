@@ -585,7 +585,7 @@ Read the `S` (segment) records of a GFA file, with the specification's tags as t
 - `tag_ur` (VARCHAR, nullable): `UR`, a URI or path for the sequence
 - `tags` (MAP(VARCHAR, VARCHAR)): The segment's other tags, e.g. an assembler's depth tags
 
-`read_gfa_segments` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A typed tag column is NULL when the segment does not carry the tag. Read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`), it is an error naming the record. It accepts the same paths as `read_gfa` (a path, a glob, or a list); for a `filepath` column, query `read_gfa` directly.
+`read_gfa_segments` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A tag column is NULL when the segment does not carry the tag. An integer tag column (`tag_ln`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`) is an error naming the record. It accepts the same paths as `read_gfa` (a path, a glob, or a list); for a `filepath` column, query `read_gfa` directly.
 
 **Example:**
 ```sql
@@ -607,7 +607,7 @@ Read the `L` (link) records of a GFA file, with the specification's tags as type
 - `tag_id` (VARCHAR, nullable): `ID`, the link's identifier
 - `tags` (MAP(VARCHAR, VARCHAR)): The link's other tags
 
-`read_gfa_links` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A typed tag column is NULL when the link does not carry the tag. Read with a value that is not a 64-bit integer, it is an error naming the record. It accepts the same paths as `read_gfa` (a path, a glob, or a list); for a `filepath` column, query `read_gfa` directly. The functions named `_miint_gfa_*` in `duckdb_functions()` are internal helpers.
+`read_gfa_links` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A tag column is NULL when the link does not carry the tag. An integer tag column (`tag_mq`, `tag_nm`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer is an error naming the record. It accepts the same paths as `read_gfa` (a path, a glob, or a list); for a `filepath` column, query `read_gfa` directly. The functions named `_miint_gfa_*` in `duckdb_functions()` are internal helpers.
 
 **Example:**
 ```sql
@@ -688,7 +688,7 @@ JOIN read_fastx('myloasm_out/assembly_primary.fa') f ON f.read_id = c.fasta_id;
 
 The read slices each unpolished myloasm contig is built from, in order: the contig is these slices laid end to end.
 
-Only backbone reads are listed, a small fraction of the reads; `read_myloasm_mappings` has every read.
+Only backbone reads are listed, a small fraction of the reads; `read_myloasm_mappings` has every mapped read.
 
 Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
 
@@ -713,7 +713,7 @@ ORDER BY layout_order;
 <!-- BEGIN REFERENCE: read_myloasm_mappings -->
 #### `read_myloasm_mappings(dir)`
 
-myloasm's final mapping of every read, contained ones included, to the unpolished contigs.
+myloasm's final mapping of each mapped read, contained ones included, to the unpolished contigs.
 
 It is the input to polishing.
 
@@ -1232,8 +1232,7 @@ ORDER BY filepath, sample_id;
 
 Read jplace phylogenetic placement files: the placements with `read_jplace`, the reference tree with `read_jplace_newick`.
 
-The jplace format stores query sequence placements onto a reference phylogenetic tree, as defined in [Matsen et al. 2012](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0031009). We support reading the placement data, and separately, reading the phylogeny stored in `jplace`.
-These methods are differentiated as the output schemas are not the same.
+The jplace format stores query sequence placements onto a reference phylogenetic tree, as defined in [Matsen et al. 2012](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0031009).
 
 **Basic example:**
 
@@ -1502,7 +1501,7 @@ SELECT * FROM read_newick('/dev/stdin');
 SELECT * FROM read_newick('tree.nwk')
 WHERE parent_index IS NULL;
 
--- Calculate tree depth (distance from root)
+-- Calculate tree depth (number of edges from the root)
 WITH RECURSIVE node_depth AS (
     SELECT node_index, name, parent_index, is_tip, 0 AS depth
     FROM read_newick('tree.nwk')

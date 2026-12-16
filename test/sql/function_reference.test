@@ -91,8 +91,8 @@ true
 # The reading page's other readers: .manual sends each to the section that documents it, and shows that
 # section's first example. A heading renamed in a fragment moves its anchor, and an example moved between
 # fragments changes which function shows it; both fail here. A fragment's names (read_mzml's three,
-# read_jplace's two) share its section and examples. read_biom and read_hmm are left out: a build without
-# HDF5 or HMMER does not register them.
+# read_jplace's two) share its section and examples. read_biom and read_hmm, which a build without HDF5 or
+# HMMER does not register, are checked in function_reference_hdf5.test and function_reference_hmmer.test.
 query TII
 SELECT function_name,
        starts_with(split_part(description, 'Full documentation: ', 2), 'https://')

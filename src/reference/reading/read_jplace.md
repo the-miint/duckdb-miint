@@ -4,8 +4,7 @@
 <!-- manual:summary -->
 Read jplace phylogenetic placement files: the placements with `read_jplace`, the reference tree with `read_jplace_newick`.
 
-The jplace format stores query sequence placements onto a reference phylogenetic tree, as defined in [Matsen et al. 2012](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0031009). We support reading the placement data, and separately, reading the phylogeny stored in `jplace`.
-These methods are differentiated as the output schemas are not the same.
+The jplace format stores query sequence placements onto a reference phylogenetic tree, as defined in [Matsen et al. 2012](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0031009).
 
 **Basic example:**
 

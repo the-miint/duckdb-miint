@@ -3,7 +3,7 @@
 <!-- manual:summary -->
 The read slices each unpolished myloasm contig is built from, in order: the contig is these slices laid end to end.
 
-Only backbone reads are listed, a small fraction of the reads; `read_myloasm_mappings` has every read.
+Only backbone reads are listed, a small fraction of the reads; `read_myloasm_mappings` has every mapped read.
 
 Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
 

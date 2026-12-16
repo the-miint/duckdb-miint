@@ -1,7 +1,7 @@
 #### `read_myloasm_mappings(dir)`
 
 <!-- manual:summary -->
-myloasm's final mapping of every read, contained ones included, to the unpolished contigs.
+myloasm's final mapping of each mapped read, contained ones included, to the unpolished contigs.
 
 It is the input to polishing.
 

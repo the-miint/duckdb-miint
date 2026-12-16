@@ -131,7 +131,7 @@ SELECT * FROM read_newick('/dev/stdin');
 SELECT * FROM read_newick('tree.nwk')
 WHERE parent_index IS NULL;
 
--- Calculate tree depth (distance from root)
+-- Calculate tree depth (number of edges from the root)
 WITH RECURSIVE node_depth AS (
     SELECT node_index, name, parent_index, is_tip, 0 AS depth
     FROM read_newick('tree.nwk')
