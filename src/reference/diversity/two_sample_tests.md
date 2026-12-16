@@ -34,7 +34,7 @@ FROM alpha_diversity;
 - A NULL list or NULL `alternative` returns NULL, as does an empty sample (no pairs left, for `wilcoxon_signed_rank`), where scipy returns NaN.
 - NULL elements are dropped; in `wilcoxon_signed_rank` a NULL drops its pair.
 - NaN anywhere raises an error, as does an unknown `alternative` (checked on a row whose stored data is NULL too) or paired lists of different lengths.
-- Infinite values rank like any others in `mann_whitney_u`; in `wilcoxon_signed_rank` a pair of equal infinities, whose difference is NaN, raises an error; in `ttest_ind` an infinity gives NaN, as in scipy.
+- Infinite values rank like any others in `mann_whitney_u`; in `wilcoxon_signed_rank` a pair of equal infinities, whose difference is NaN, raises an error; in `ttest_ind` an infinity gives NaN, or an infinite t with p-value 0 when it is its sample's only value, as in scipy.
 - Where scipy returns NaN or an infinite statistic, these do too: constant samples, or one value on each side, in `ttest_ind`; every difference zero past 13 pairs in `wilcoxon_signed_rank` (at 13 pairs or fewer the statistic is 0 and the p-value 1).
 
 #### Two-sample and paired test examples

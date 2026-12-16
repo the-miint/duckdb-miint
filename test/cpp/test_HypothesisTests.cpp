@@ -264,6 +264,9 @@ TEST_CASE("Quantiles keep their relative precision near 1/2 and far out", "[hypo
 	CHECK_THAT(StudentTQuantile(0.74, 0.001), WithinRel(1.5696572690028496e+282, 1e-12));
 	CHECK_THAT(StudentTQuantile(0.5 + 1e-12, 0.001), WithinRel(6.3287980799336902e-11, 1e-13));
 	CHECK(StudentTQuantile(0.7, 1e-300) == std::numeric_limits<double>::infinity());
+	CHECK_THAT(StudentTQuantile(0.7499, 0.001), WithinRel(1.1362164584828254e+299, 1e-12));
+	CHECK(StudentTQuantile(0.7499, 0.00097) == std::numeric_limits<double>::infinity()); // 2.26e308
+	CHECK(std::isnan(StudentTQuantile(0.7, 4.94e-324)));                                 // df/2 rounds to 0; scipy NaN
 	// a quantile past the largest double is infinite
 	CHECK(StudentTQuantile(1e-300, 0.5) == -std::numeric_limits<double>::infinity());
 	CHECK(StudentTQuantile(1.0 - 1e-16, 0.05) == std::numeric_limits<double>::infinity());
@@ -282,6 +285,10 @@ TEST_CASE("Infinite inputs: NaN for Pearson, an error for an equal pair, a rank 
 	// an infinity ranks like any other value in the rank tests (scipy agrees)
 	CHECK(MannWhitneyU({inf, 1.0, 2.0}, {3.0, 4.0}, Alternative::TwoSided).statistic == 2.0);
 	CHECK(SpearmanR({inf, 1.0, 2.0}, {1.0, 2.0, 3.0}, Alternative::TwoSided).statistic == -0.5);
+	// ttest_ind: NaN, unless the infinity is its sample's only value (scipy agrees)
+	CHECK(std::isnan(TTestInd({inf, 1.0}, {1.0, 2.0}, Alternative::TwoSided).pvalue));
+	const auto lone = TTestInd({inf}, {1.0, 2.0}, Alternative::TwoSided);
+	CHECK((lone.statistic == inf && lone.pvalue == 0.0));
 }
 
 TEST_CASE("The incomplete beta keeps the far tail with both parameters large", "[hypothesis_tests]") {

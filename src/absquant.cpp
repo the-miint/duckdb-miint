@@ -152,9 +152,8 @@ double RegularizedIncompleteBetaC(double a, double b, double x, double one_minus
 		return 1.0;
 	}
 
-	// Front factor x^a (1-x)^b / B(a,b), in log space so the large-df cases
-	// cannot overflow. The two log
-	// terms take x and its complement separately -- that is the whole point of
+	// Front factor x^a (1-x)^b / B(a,b), in log space so the large-df cases cannot
+	// overflow. The two log terms take x and its complement separately -- that is the whole point of
 	// this entry point, since log(x) is harmless when x has rounded to 1.0 but
 	// log(1-x) computed from that same rounded x would be log(0).
 	const double front = std::exp(LogBetaFront(a, b, x, one_minus_x));
@@ -263,11 +262,11 @@ double StudentTSurvival(double t, double df) {
 	if (std::isinf(t)) {
 		return t > 0.0 ? 0.0 : 1.0;
 	}
-	// Past 1000 degrees of freedom the continued fraction converges slowly (it needs
-	// O(sqrt(df)) terms and loses digits as it goes); an expansion in 1/df takes over.
 	if (std::isinf(df)) {
 		return NormalSurvival(t);
 	}
+	// Past 1000 degrees of freedom the continued fraction converges slowly (it needs
+	// O(sqrt(df)) terms and loses digits as it goes); an expansion in 1/df takes over.
 	if (df > kLargeDf) {
 		const double tail = StudentTailLargeDf(std::fabs(t), df);
 		return t > 0.0 ? tail : 1.0 - tail;

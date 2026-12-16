@@ -840,7 +840,7 @@ FROM alpha_diversity;
 - A NULL list or NULL `alternative` returns NULL, as does an empty sample (no pairs left, for `wilcoxon_signed_rank`), where scipy returns NaN.
 - NULL elements are dropped; in `wilcoxon_signed_rank` a NULL drops its pair.
 - NaN anywhere raises an error, as does an unknown `alternative` (checked on a row whose stored data is NULL too) or paired lists of different lengths.
-- Infinite values rank like any others in `mann_whitney_u`; in `wilcoxon_signed_rank` a pair of equal infinities, whose difference is NaN, raises an error; in `ttest_ind` an infinity gives NaN, as in scipy.
+- Infinite values rank like any others in `mann_whitney_u`; in `wilcoxon_signed_rank` a pair of equal infinities, whose difference is NaN, raises an error; in `ttest_ind` an infinity gives NaN, or an infinite t with p-value 0 when it is its sample's only value, as in scipy.
 - Where scipy returns NaN or an infinite statistic, these do too: constant samples, or one value on each side, in `ttest_ind`; every difference zero past 13 pairs in `wilcoxon_signed_rank` (at 13 pairs or fewer the statistic is 0 and the p-value 1).
 
 #### Two-sample and paired test examples
@@ -888,7 +888,7 @@ SELECT (spearman_r(list(depth), list(richness))).* FROM samples;
 - A NULL list or NULL `alternative` returns NULL. A pair with a NULL on either side is dropped; fewer than two pairs left returns NULL (scipy raises or returns NaN).
 - A constant input returns NaN for both fields of `pearson_r` and `spearman_r`; two pairs give r = ±1 with p-value 1 (`pearson_r`) or NaN (`spearman_r`), as in scipy.
 - `linregress` returns NULL when there is no line: a constant `x`, or fewer than two pairs. Otherwise its fields are scipy's, NaN included: a constant `y` gives slope 0 and a NaN r, p-value and standard errors.
-- An infinite value gives NaN in `pearson_r` and `linregress`, as in scipy; `spearman_r` ranks it like any other value.
+- An infinite value gives NaN in `pearson_r` and in `linregress`'s fitted line (with two pairs its p-value and standard errors stay those of a perfect fit), as in scipy; `spearman_r` ranks it like any other value.
 - NaN anywhere, lists of different lengths, or an unknown `alternative` raise an error.
 
 #### Correlation examples
@@ -929,7 +929,7 @@ FROM measurements;
 #### Quantile and FDR behavior
 
 - `q = 0` and `q = 1` give -inf and +inf; a `q` outside [0, 1], or `df <= 0`, gives NaN, as in scipy. NULL gives NULL, and `df = inf` is the normal.
-- Both match scipy to about 1e-13 on the committed grid (df from 1 to 1e13). They keep their relative precision near `q = 0.5`, where scipy's `t.ppf` loses digits (8e-6 at df = 1, `q = 0.5 + 1e-12`), and far into the tails, where it can return inf for a finite quantile (df = 3, `q = 1e-300`). A quantile past the largest double is ±inf.
+- Both match scipy to about 1e-13 on the committed grid (df from 1 to 1e13). They keep their relative precision near `q = 0.5` (for df from 0.01 up; below that, t's relative error grows to about 1e-16/(df |q - 0.5|)), where scipy's `t.ppf` loses digits (8e-6 at df = 1, `q = 0.5 + 1e-12`), and far into the tails, where it can return inf for a finite quantile (df = 3, `q = 1e-300`). A quantile past the largest double is ±inf.
 - `fdr_bh` returns NULL for a NULL list, leaves NULL elements NULL and counts only the others; an empty list returns an empty list. A p-value outside [0, 1], or NaN, raises an error.
 
 #### Quantile and FDR examples

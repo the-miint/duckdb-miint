@@ -170,8 +170,9 @@ double MannWhitneyExactCdf(size_t n1, size_t n2, size_t k) {
 		total *= static_cast<double>(n + j) / static_cast<double>(j);
 	}
 	if (!(total < 0x1p127)) {
-		throw InvalidInputException("mann_whitney_u: the exact p-value scipy uses for " + sizes() +
-		                            " counts more than 2^127 arrangements, more than miint's 128-bit counter holds");
+		throw InvalidInputException(
+		    "mann_whitney_u: the exact p-value scipy uses for " + sizes() +
+		    " counts more than 2^127 arrangements, past the margin miint keeps below its 128-bit counter");
 	}
 	if (k >= kMaxExactCounts) {
 		throw InvalidInputException("mann_whitney_u: the exact p-value scipy uses for " + sizes() +
@@ -561,7 +562,9 @@ double StudentTQuantile(double q, double df) {
 		// Central: P(0 < T < t) = I_{t^2/(df + t^2)}(1/2, df/2) / 2 = |q - 1/2|, both sides
 		// exact (Sterbenz), so t keeps its relative precision near q = 1/2 where the
 		// survival function, near 1/2 itself, could not. The root is at most 1 for
-		// df >= 1, and about (1 - 2|q - 1/2|)^(-1/df) below.
+		// df >= 1, and about (sqrt(df)/2) (1 - 2|q - 1/2|)^(-1/df) below. Below df = 0.01
+		// the tail falls so slowly (as t^-df) that rounding in the incomplete beta's
+		// reflection costs about eps/(df |q - 1/2|) of t's relative precision.
 		const double d = std::fabs(q - 0.5);
 		const auto g = [&](double t) {
 			// t^2/(df + t^2) and its complement, from whichever of t^2/df and df/t^2 is
@@ -577,10 +580,15 @@ double StudentTQuantile(double q, double df) {
 			return 0.5 * RegularizedIncompleteBetaC(0.5, 0.5 * df, above, below) - d;
 		};
 		double hi = 1.0;
-		while (g(hi) < 0.0 && std::isfinite(hi)) {
+		double g_hi = g(hi);
+		while (g_hi < 0.0 && std::isfinite(hi)) {
 			hi *= 2.0;
+			g_hi = g(hi);
 		}
-		if (std::isinf(hi)) { // the quantile is past the largest double (df below ~0.002)
+		if (std::isnan(g_hi)) { // df/2 rounds to 0 (df subnormal): no distribution
+			return std::numeric_limits<double>::quiet_NaN();
+		}
+		if (std::isinf(hi)) { // the quantile is past the largest double (df below ~0.00097)
 			return upper ? kInf : -kInf;
 		}
 		const double t = Brent(g, 0.0, hi);
