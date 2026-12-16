@@ -12,6 +12,7 @@
 namespace miint {
 namespace stats {
 
+using absquant::NormalSurvival;
 using absquant::RegularizedIncompleteBetaC;
 using absquant::StudentTSurvival;
 
@@ -58,19 +59,14 @@ Ranks AverageRanks(const std::vector<double> &values) {
 	return out;
 }
 
-//! Standard normal CDF, as scipy.special.ndtr: erf near 0 and erfc in the tails, so
-//! neither side loses relative precision.
 double NormalCdf(double x) {
-	const double z = x * kSqrtHalf;
-	if (std::fabs(z) < kSqrtHalf) {
-		return 0.5 + 0.5 * std::erf(z);
-	}
-	const double tail = 0.5 * std::erfc(std::fabs(z));
-	return z > 0 ? 1.0 - tail : tail;
+	return NormalSurvival(-x);
 }
 
-double NormalSurvival(double z) {
-	return NormalCdf(-z);
+//! v clamped to [lo, hi], with NaN kept (std::min and std::max would turn it into a
+//! bound, reporting a perfect correlation or p = 1 for an undefined one).
+double Clamp(double v, double lo, double hi) {
+	return std::isnan(v) ? v : std::max(lo, std::min(hi, v));
 }
 
 //! The p-value of a statistic whose null distribution is symmetric about 0, from its
@@ -146,34 +142,38 @@ struct U128 {
 //! each, so 64 MiB): past it, mann_whitney_u raises rather than allocate per row.
 constexpr size_t kMaxExactCounts = size_t {1} << 22;
 
-//! P(U <= k) for the Mann-Whitney U of untied samples of sizes m and n.
+//! P(U <= k) for the Mann-Whitney U of untied samples of sizes n1 and n2.
 //!
 //! The number of arrangements with U = u is the coefficient of q^u in the Gaussian
-//! binomial [m + n choose m]_q, built up as
+//! binomial [m + n choose m]_q (m, n the smaller and larger size), built up as
 //!     [n + j choose j]_q = [n + j - 1 choose j - 1]_q * (1 - q^(n + j)) / (1 - q^j)
 //! for j = 1..m: a subtraction and a running sum per step, each reading only lower
-//! coefficients, so truncating at k is exact. O(m * k), m the smaller size. Past the
-//! midpoint the complement 1 - P(U <= mn - k - 1) is taken instead (U is symmetric),
-//! which keeps k below mn/2 and loses nothing, the result then being at least 1/2.
-double MannWhitneyExactCdf(size_t m, size_t n, size_t k) {
-	if (m > n) {
-		std::swap(m, n);
-	}
-	const size_t pairs = m * n;
+//! coefficients, so truncating at k is exact. O(m * k). Past the midpoint the
+//! complement 1 - P(U <= mn - k - 1) is taken instead (U is symmetric), which keeps k
+//! below mn/2 and loses nothing, the result then being at least 1/2.
+double MannWhitneyExactCdf(size_t n1, size_t n2, size_t k) {
+	const size_t pairs = n1 * n2;
 	if (k >= pairs) {
 		return 1.0;
 	}
-	if (2 * k > pairs) {
-		return 1.0 - MannWhitneyExactCdf(m, n, pairs - k - 1);
+	const bool complement = 2 * k > pairs;
+	if (complement) {
+		k = pairs - k - 1;
 	}
+	const size_t m = std::min(n1, n2), n = std::max(n1, n2);
+	const std::string sizes = "samples of " + std::to_string(n1) + " and " + std::to_string(n2) + " untied values";
 	// C(m + n, m) arrangements, which also bounds every count
 	double total = 1.0;
 	for (size_t j = 1; j <= m; ++j) {
 		total *= static_cast<double>(n + j) / static_cast<double>(j);
 	}
-	if (!(total < 0x1p127) || k >= kMaxExactCounts) {
-		throw InvalidInputException("mann_whitney_u: the exact p-value scipy uses for samples of " + std::to_string(m) +
-		                            " and " + std::to_string(n) + " untied values is too large to count here");
+	if (!(total < 0x1p127)) {
+		throw InvalidInputException("mann_whitney_u: the exact p-value scipy uses for " + sizes +
+		                            " counts more than 2^127 arrangements, beyond its 128-bit counts");
+	}
+	if (k >= kMaxExactCounts) {
+		throw InvalidInputException("mann_whitney_u: the exact p-value scipy uses for " + sizes +
+		                            " needs more than 2^22 counts at this U");
 	}
 	std::vector<U128> coef(k + 1);
 	coef[0].lo = 1;
@@ -190,7 +190,8 @@ double MannWhitneyExactCdf(size_t m, size_t n, size_t k) {
 	for (const auto &c : coef) {
 		cdf += c;
 	}
-	return cdf.ToDouble() / total;
+	const double lower = cdf.ToDouble() / total;
+	return complement ? 1.0 - lower : lower;
 }
 
 // ---------------------------------------------------------------------------------
@@ -321,7 +322,7 @@ TestResult MannWhitneyU(const std::vector<double> &x, const std::vector<double> 
 		// continuity correction: the upper tail includes the mass at u
 		p = NormalSurvival((u - d1 * d2 / 2.0 - 0.5) / s);
 	}
-	return {u1, std::max(0.0, std::min(1.0, p * factor))};
+	return {u1, Clamp(p * factor, 0.0, 1.0)};
 }
 
 TestResult WilcoxonSignedRank(const std::vector<double> &x, const std::vector<double> &y, Alternative alternative) {
@@ -329,6 +330,9 @@ TestResult WilcoxonSignedRank(const std::vector<double> &x, const std::vector<do
 	std::vector<double> nonzero;
 	for (size_t i = 0; i < n_pairs; ++i) {
 		const double d = x[i] - y[i];
+		if (std::isnan(d)) {
+			throw InvalidInputException("wilcoxon_signed_rank: x - y is NaN for a pair of equal infinities");
+		}
 		if (d != 0.0) {
 			nonzero.push_back(d);
 		}
@@ -408,7 +412,10 @@ TestResult PearsonR(const std::vector<double> &x, const std::vector<double> &y, 
 	for (size_t i = 0; i < n; ++i) {
 		r += (xm[i] / xnorm) * (ym[i] / ynorm);
 	}
-	r = std::max(-1.0, std::min(1.0, r));
+	r = Clamp(r, -1.0, 1.0);
+	if (std::isnan(r)) { // an infinite input
+		return {kNaN, kNaN};
+	}
 	if (n == 2) {
 		return {std::round(r), 1.0};
 	}
@@ -452,7 +459,7 @@ TestResult SpearmanR(const std::vector<double> &x, const std::vector<double> &y,
 	}
 	const double ddof = static_cast<double>(n) - 1.0;
 	double rs = sxy / ddof / std::sqrt(sxx / ddof) / std::sqrt(syy / ddof);
-	rs = std::max(-1.0, std::min(1.0, rs));
+	rs = Clamp(rs, -1.0, 1.0);
 	const double df = static_cast<double>(n) - 2.0;
 	const double t = rs * std::sqrt(std::max(df / ((rs + 1.0) * (1.0 - rs)), 0.0));
 	return {rs, SymmetricPValue(t, alternative, [df](double s) { return StudentTSurvival(s, df); })};
@@ -468,21 +475,65 @@ double NormalQuantile(double q) {
 	if (q == 0.5) {
 		return 0.0;
 	}
-	// solve in the lower tail, where p keeps its relative precision; 1 - q is exact
-	// for q >= 0.5 (Sterbenz)
+	const auto pdf = [](double x) {
+		return kInvSqrtTwoPi * std::exp(-0.5 * x * x);
+	};
+	// Halley's step for a residual over the pdf; the residual's second derivative over
+	// its first is -x for every form below, so the step is the same
+	const auto halley = [](double x, double newton) {
+		return newton / (1.0 + 0.5 * x * newton);
+	};
+	if (q > 0.25 && q < 0.75) {
+		// Central: solve erf(x/sqrt 2)/2 = q - 1/2, exact here (Sterbenz), so x keeps
+		// its relative precision however close q is to 1/2. The cubic start is the
+		// series of the inverse, then Halley steps converge in two or three.
+		const double d = q - 0.5;
+		const double s = 2.506628274631000502 * d; // sqrt(2 pi) d
+		double x = s + s * s * s / 6.0;
+		for (int iteration = 0; iteration < 8; ++iteration) {
+			const double step = halley(x, (0.5 * std::erf(x * kSqrtHalf) - d) / pdf(x));
+			x -= step;
+			if (std::fabs(step) <= 1e-17 * std::fabs(x)) {
+				break;
+			}
+		}
+		return x;
+	}
+	// a tail: solve in the lower one, where p keeps its relative precision; 1 - q is
+	// exact for q >= 0.5 (Sterbenz)
 	const bool upper = q > 0.5;
 	const double p = upper ? 1.0 - q : q;
-	// Abramowitz and Stegun 26.2.23 to start (error below 4.5e-4), then Halley steps
-	// on NormalCdf(x) = p, which converge cubically
+	// Abramowitz and Stegun 26.2.23 to start (error below 4.5e-4)
 	const double t = std::sqrt(-2.0 * std::log(p));
 	double x = -(t - (2.515517 + 0.802853 * t + 0.010328 * t * t) /
 	                     (1.0 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t));
-	for (int iteration = 0; iteration < 8; ++iteration) {
-		const double newton = (NormalCdf(x) - p) / (kInvSqrtTwoPi * std::exp(-0.5 * x * x));
-		const double step = newton / (1.0 + 0.5 * x * newton);
-		x -= step;
-		if (std::fabs(step) <= 1e-17 * std::fabs(x)) {
-			break;
+	if (p >= 1e-290) {
+		// Halley steps on NormalCdf(x) = p
+		for (int iteration = 0; iteration < 8; ++iteration) {
+			const double step = halley(x, (NormalCdf(x) - p) / pdf(x));
+			x -= step;
+			if (std::fabs(step) <= 1e-17 * std::fabs(x)) {
+				break;
+			}
+		}
+	} else {
+		// Far enough out that the pdf and the cdf reach subnormals, where neither is
+		// precise: Newton on log cdf(x) = log p instead, with log cdf from the
+		// asymptotic series of the Mills ratio, (x < -37: the terms kept leave 1e-17),
+		// log cdf(x) = log pdf(x) - log(-x) + log(1 - 1/x^2 + 3/x^4 - ...)
+		const double log_p = std::log(p);
+		for (int iteration = 0; iteration < 20; ++iteration) {
+			const double r = 1.0 / (x * x);
+			const double series =
+			    1.0 - r * (1.0 - 3.0 * r * (1.0 - 5.0 * r * (1.0 - 7.0 * r * (1.0 - 9.0 * r * (1.0 - 11.0 * r)))));
+			const double log_pdf = -0.5 * x * x - 0.91893853320467274178; // log(1/sqrt(2 pi))
+			const double log_cdf = log_pdf - std::log(-x) + std::log(series);
+			// d/dx log cdf = pdf/cdf = -x / series to the same order
+			const double step = (log_cdf - log_p) / (-x / series);
+			x -= step;
+			if (std::fabs(step) <= 1e-17 * std::fabs(x)) {
+				break;
+			}
 		}
 	}
 	return upper ? -x : x;
@@ -502,14 +553,32 @@ double StudentTQuantile(double q, double df) {
 		return 0.0;
 	}
 	const bool upper = q > 0.5;
+	if (q > 0.25 && q < 0.75) {
+		// Central: P(0 < T < t) = I_{t^2/(df + t^2)}(1/2, df/2) / 2 = |q - 1/2|, both sides
+		// exact (Sterbenz), so t keeps its relative precision near q = 1/2 where the
+		// survival function, near 1/2 itself, could not. The root lies below the
+		// quartile, at most 1 for df >= 1 and below 2^(2/df) otherwise.
+		const double d = std::fabs(q - 0.5);
+		const auto g = [&](double t) {
+			const double w = (t / df) * t;
+			return 0.5 * RegularizedIncompleteBetaC(0.5, 0.5 * df, w / (1.0 + w), 1.0 / (1.0 + w)) - d;
+		};
+		double hi = 1.0;
+		while (g(hi) < 0.0) {
+			hi *= 2.0;
+		}
+		const double t = Brent(g, 0.0, hi);
+		return upper ? t : -t;
+	}
 	const double p = upper ? 1.0 - q : q; // the tail probability, exact as above
 	// t >= 0 with P(T > t) = p, on the log scale so tiny tails stay well conditioned
 	const double log_p = std::log(p);
 	const auto f = [&](double t) {
 		return std::log(StudentTSurvival(t, df)) - log_p;
 	};
-	// bracket the root: the survival function falls below p before hi overflows for any
-	// df > 0 and p > 0 (it decays like t^-df), unless it fails to evaluate
+	// bracket the root: the survival function falls below p for some finite t for any
+	// df > 0 and p > 0 (it decays like t^-df); when that t is past the largest double,
+	// hi overflows and the quantile is infinite
 	double hi = 1.0;
 	double f_hi = f(hi);
 	while (f_hi > 0.0 && std::isfinite(hi)) {

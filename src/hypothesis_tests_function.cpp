@@ -10,6 +10,7 @@
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace duckdb {
@@ -19,21 +20,18 @@ namespace duckdb {
 //
 // NULLs follow ks_2samp. A NULL list or a NULL alternative gives NULL. NULL elements
 // are dropped: from a sample in the two-sample tests, and with their partner in the
-// paired ones (wilcoxon_signed_rank, the correlations, linregress), whose lists must
-// be the same length. Too few values left -- an empty sample, or fewer than two pairs
-// for a correlation -- also gives NULL, since the test is undefined rather than
-// insignificant. NaN is an error: it has no rank, and dropping it silently would change
-// the n a p-value is computed against. The alternative is validated before the NULL
-// checks, so a typo is reported even on a row whose data is NULL.
+// paired ones (kTests[].paired, and linregress), whose lists must be the same length.
+// Too few values left -- an empty sample, or fewer than two pairs for a correlation --
+// also gives NULL, since the test is undefined rather than insignificant. NaN is an
+// error: it has no rank, and dropping it silently would change the n a p-value is
+// computed against. The alternative is validated before the NULL checks, so a typo is
+// reported on a row whose stored data is NULL (a literal NULL argument folds the call
+// to NULL before it runs).
 
 namespace {
 
 using miint::stats::Alternative;
 using miint::stats::TestResult;
-
-LogicalType TestResultType() {
-	return LogicalType::STRUCT({{"statistic", LogicalType::DOUBLE}, {"pvalue", LogicalType::DOUBLE}});
-}
 
 struct ListInput {
 	UnifiedVectorFormat list;
@@ -215,12 +213,14 @@ void LinregressScalarFunction(DataChunk &args, ExpressionState &, Vector &result
 			continue;
 		}
 		CollectPairs(x_input, y_input, i, "linregress", x, y);
-		// fewer than two pairs, or a constant x (scipy raises), has no fitted line
-		const auto fit = miint::absquant::Linregress(x, y);
-		if (!fit.ok) {
+		// fewer than two pairs, or a constant x (scipy raises), has no fitted line; any
+		// other fit keeps its fields, NaN where scipy's are (a constant y has slope 0
+		// and NaN r, p-value and standard errors)
+		if (x.size() < 2 || std::all_of(x.begin(), x.end(), [&](double v) { return v == x[0]; })) {
 			SetStructRowNull(result, i);
 			continue;
 		}
+		const auto fit = miint::absquant::Linregress(x, y);
 		const double values[6] = {fit.slope, fit.intercept, fit.rvalue, fit.pvalue, fit.stderr_, fit.intercept_stderr};
 		for (idx_t f = 0; f < 6; f++) {
 			fields[f][i] = values[f];
@@ -288,8 +288,8 @@ void HypothesisTestsFunctions::Register(ExtensionLoader &loader) {
 	for (size_t t = 0; t < sizeof(kTests) / sizeof(kTests[0]); t++) {
 		const char *name = kTests[t].name;
 		ScalarFunctionSet set(name);
-		ScalarFunction two(name, {list_double, list_double}, TestResultType(), kTestFunctions[t]);
-		ScalarFunction three(name, {list_double, list_double, LogicalType::VARCHAR}, TestResultType(),
+		ScalarFunction two(name, {list_double, list_double}, StatisticPvalueType(), kTestFunctions[t]);
+		ScalarFunction three(name, {list_double, list_double, LogicalType::VARCHAR}, StatisticPvalueType(),
 		                     kTestFunctions[t]);
 		set.AddFunction(two);
 		set.AddFunction(three);

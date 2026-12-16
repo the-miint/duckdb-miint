@@ -51,10 +51,6 @@ namespace duckdb {
 
 namespace {
 
-LogicalType KsTwoSampleReturnType() {
-	return LogicalType::STRUCT({{"statistic", LogicalType::DOUBLE}, {"pvalue", LogicalType::DOUBLE}});
-}
-
 void KsTwoSampleScalarFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	const idx_t count = args.size();
 	const bool has_method = args.ColumnCount() >= 3;
@@ -135,8 +131,8 @@ void KsTwoSampleScalarFunction(DataChunk &args, ExpressionState &state, Vector &
 void KsTwoSampleFunction::Register(ExtensionLoader &loader) {
 	const auto list_double = LogicalType::LIST(LogicalType::DOUBLE);
 
-	ScalarFunction two_arg("ks_2samp", {list_double, list_double}, KsTwoSampleReturnType(), KsTwoSampleScalarFunction);
-	ScalarFunction three_arg("ks_2samp", {list_double, list_double, LogicalType::VARCHAR}, KsTwoSampleReturnType(),
+	ScalarFunction two_arg("ks_2samp", {list_double, list_double}, StatisticPvalueType(), KsTwoSampleScalarFunction);
+	ScalarFunction three_arg("ks_2samp", {list_double, list_double, LogicalType::VARCHAR}, StatisticPvalueType(),
 	                         KsTwoSampleScalarFunction);
 
 	ScalarFunctionSet function_set("ks_2samp");

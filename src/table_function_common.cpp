@@ -496,6 +496,10 @@ void SetStructRowNull(Vector &result, idx_t row_idx) {
 	FlatVector::SetNull(result, row_idx, true);
 }
 
+LogicalType StatisticPvalueType() {
+	return LogicalType::STRUCT({{"statistic", LogicalType::DOUBLE}, {"pvalue", LogicalType::DOUBLE}});
+}
+
 void CollectNonNullDoubles(const UnifiedVectorFormat &list_fmt, const UnifiedVectorFormat &child_fmt, idx_t row_idx,
                            std::vector<double> &out) {
 	out.clear();

@@ -28,10 +28,10 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 // convergence target; at 3e-16 the result sits at the limit of double
 // precision, far tighter than the ~6 significant figures a pvalue needs.
 double BetaContinuedFraction(double a, double b, double x) {
-	// The fraction needs O(sqrt(max(a, b))) terms near the reflection point, so a fixed
-	// cap of 300 left a = df/2 past about 5e4 unconverged (NaN). Formed in double and
-	// clamped: StudentTSurvival sends df beyond 1e12 to the normal tail, so a stays
-	// below 5e11 and the cap below about 7.4e6 on every caller's path.
+	// The fraction needs O(sqrt(max(a, b))) terms near the reflection point. The cap is
+	// formed in double and clamped at 1e7 terms, which StudentTSurvival never reaches (it
+	// sends df beyond 1e12 to the normal tail, so a <= 5e11 and the cap <= about 7.07e6);
+	// PearsonR's a = b = n/2 - 1 reaches the clamp only past n = 2e12 pairs.
 	const int kMaxIter = static_cast<int>(std::min(300.0 + 10.0 * std::sqrt(std::max(a, b)), 1.0e7));
 	constexpr double kEps = 3.0e-16;
 	constexpr double kFpMin = 1.0e-300;
@@ -100,7 +100,7 @@ double StirlingRemainder(double z) {
 // log of the incomplete beta's front factor, x^a (1-x)^b / B(a, b), with x and its
 // complement y supplied.
 //
-// Below 20 in both parameters this is the plain lgamma form, unchanged. Above, that
+// Below 20 in both parameters this is the plain lgamma form. Above, that
 // form subtracts lgamma values of order a log a, whose rounding (1e-10 at a = 5e5)
 // would pass straight into the result; the Stirling series lets the large terms
 // cancel algebraically instead, leaving only terms of the size of the answer.
@@ -189,11 +189,11 @@ double StudentTSurvival(double t, double df) {
 	if (std::isinf(t)) {
 		return t > 0.0 ? 0.0 : 1.0;
 	}
-	// Past 1e12 degrees of freedom, where the continued fraction would need more than
-	// its 1e7-term cap, the normal tail stands in. Its relative error is about
-	// (t^4 + t^2)/(4 df): 1e-11 at |t| = 5, 2e-7 at |t| = 30, where the tail is 1e-197.
+	// Past 1e12 degrees of freedom, where the continued fraction would need millions of
+	// terms, the normal tail stands in. Its relative error is about (t^4 + t^2)/(4 df):
+	// 1e-11 at |t| = 5, 2e-7 at |t| = 30, where the tail is 1e-197.
 	if (df > 1.0e12) {
-		return 0.5 * std::erfc(t * 0.70710678118654752440);
+		return NormalSurvival(t);
 	}
 
 	// sf(t, df) = 0.5 * I_{df/(df+t^2)}(df/2, 1/2) for t >= 0, mirrored below.
@@ -211,12 +211,30 @@ double StudentTSurvival(double t, double df) {
 	// complement is then ~w and exact; x is tiny for large t and exact there.
 	// Handing both to the incomplete beta means neither regime has to reconstruct
 	// the other by subtracting from 1.
-	// (past w = 1 the complement is formed as 1/(1 + 1/w), which stays 1 rather than
-	// inf/inf when w overflows at |t| beyond about 1e154)
+	// Past w = 1e300, x itself would underflow (at |t| beyond about 1e154 sqrt(df) it is
+	// 0), so the tail is its leading term, I_x(a, 1/2) = x^a / (a B(a, 1/2)), with log x
+	// = log df - 2 log |t|; the next term is O(a x) relative, below 1e-288.
+	if (w > 1.0e300) {
+		const double a = 0.5 * df;
+		const double log_x = std::log(df) - 2.0 * std::log(abs_t);
+		const double log_beta = std::lgamma(a) + 0.5723649429247000870717 - std::lgamma(a + 0.5); // lgamma(1/2)
+		const double tail = 0.5 * std::exp(a * log_x - std::log(a) - log_beta);
+		return t > 0.0 ? tail : 1.0 - tail;
+	}
 	const double x = 1.0 / (1.0 + w);
-	const double one_minus_x = w <= 1.0 ? w / (1.0 + w) : 1.0 / (1.0 + 1.0 / w);
+	const double one_minus_x = w / (1.0 + w);
 	const double half = 0.5 * RegularizedIncompleteBetaC(0.5 * df, 0.5, x, one_minus_x);
 	return t > 0.0 ? half : 1.0 - half;
+}
+
+double NormalSurvival(double z) {
+	constexpr double kSqrtHalf = 0.70710678118654752440;
+	const double s = z * kSqrtHalf;
+	if (std::fabs(s) < kSqrtHalf) {
+		return 0.5 - 0.5 * std::erf(s);
+	}
+	const double tail = 0.5 * std::erfc(std::fabs(s));
+	return s > 0 ? tail : 1.0 - tail;
 }
 
 namespace {

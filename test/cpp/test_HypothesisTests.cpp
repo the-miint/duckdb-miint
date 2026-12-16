@@ -101,13 +101,13 @@ TEST_CASE("Exact Mann-Whitney U stays exact past 64 bits, and refuses past its b
 	for (int j = 0; j < 400000; ++j) {
 		big.push_back(100.0 + j);
 	}
-	CHECK_THROWS_WITH(MannWhitneyU(x, big, Alternative::TwoSided), ContainsSubstring("too large to count"));
+	CHECK_THROWS_WITH(MannWhitneyU(x, big, Alternative::TwoSided), ContainsSubstring("2^127"));
 	// two values amid 4.3 million: U sits mid-range, past the 2^22 counts allowed
 	std::vector<double> pair = {2.15e6 + 0.5, 2.15e6 + 1.5}, many;
 	for (int j = 0; j < 4300000; ++j) {
 		many.push_back(j);
 	}
-	CHECK_THROWS_WITH(MannWhitneyU(pair, many, Alternative::TwoSided), ContainsSubstring("too large to count"));
+	CHECK_THROWS_WITH(MannWhitneyU(pair, many, Alternative::TwoSided), ContainsSubstring("2^22 counts"));
 	// near either end the tail needs only a few counts, through the complement too
 	pair = {0.5, 1.5};
 	CHECK(MannWhitneyU(pair, many, Alternative::Less).pvalue > 0.0);

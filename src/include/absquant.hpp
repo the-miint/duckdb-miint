@@ -64,6 +64,10 @@ double RegularizedIncompleteBetaC(double a, double b, double x, double one_minus
 //! `df` must be > 0. Returns NaN otherwise, and for NaN `t`.
 double StudentTSurvival(double t, double df);
 
+//! The standard normal survival function P(Z > z), as scipy.special.ndtr(-z): erf
+//! near 0 and erfc in the tails, so neither side loses relative precision.
+double NormalSurvival(double z);
+
 //! The six fields scipy.stats.linregress returns, in its order.
 //!
 //! `ok == false` means no usable model: either the fit raised (constant x with
