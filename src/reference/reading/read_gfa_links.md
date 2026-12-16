@@ -1,0 +1,22 @@
+#### `read_gfa_links(filename)`
+
+<!-- manual:summary -->
+Read the `L` (link) records of a GFA file, with the specification's tags as typed columns.
+
+- `from_segment` (VARCHAR), `from_orientation` (VARCHAR): The link's source segment and its orientation, `+` or `-`
+- `to_segment` (VARCHAR), `to_orientation` (VARCHAR): The link's target segment and its orientation
+- `overlap` (VARCHAR, nullable): The overlap CIGAR; NULL when the file stores `*`
+- `tag_mq`, `tag_nm`, `tag_rc`, `tag_fc`, `tag_kc` (BIGINT, nullable): The specification's `MQ` (mapping quality), `NM` (mismatches and gaps), `RC` (read count), `FC` (fragment count) and `KC` (k-mer count) tags
+- `tag_id` (VARCHAR, nullable): `ID`, the link's identifier
+- `tags` (MAP(VARCHAR, VARCHAR)): The link's other tags
+
+Both views read through `read_gfa`, so a malformed record of any type fails either one, as it fails `read_gfa`. A typed tag column is NULL when the record does not carry the tag. Read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`), it is an error naming the record. Both views accept the same paths as `read_gfa` (a path, a glob, or a list); for a `filepath` column, query `read_gfa` directly. The functions named `_miint_gfa_*` in `duckdb_functions()` are internal helpers.
+
+**Example:**
+<!-- manual:example -->
+```sql
+-- Every segment linked to one segment, in either direction
+SELECT DISTINCT CASE WHEN from_segment = 'contig_1' THEN to_segment ELSE from_segment END AS neighbour
+FROM read_gfa_links('assembly_graph.gfa')
+WHERE 'contig_1' IN (from_segment, to_segment);
+```

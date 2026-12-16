@@ -1,4 +1,5 @@
 #include "read_hmm.hpp"
+#include "function_reference.hpp"
 
 #include "HmmerProfile.hpp"
 #include "table_function_common.hpp"
@@ -345,7 +346,7 @@ LogicalType ReadHmmTableFunction::ColumnType(const std::string &name) {
 void ReadHmmTableFunction::Register(ExtensionLoader &loader) {
 	auto function = MakeLineScanFunction("read_hmm", Execute, Bind, InitLocal);
 	function.cardinality = ReadHmmCardinality;
-	loader.RegisterFunction(function);
+	::miint::reference::Register(loader, std::move(function));
 }
 
 } // namespace duckdb

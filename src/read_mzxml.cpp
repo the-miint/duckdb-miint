@@ -1,4 +1,5 @@
 #include "MzXMLReader.hpp"
+#include "function_reference.hpp"
 #include "table_function_common.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/vector_size.hpp"
@@ -39,6 +40,6 @@ TableFunction ReadMzXMLTableFunction::GetFunction() {
 }
 
 void ReadMzXMLTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(GetFunction());
+	::miint::reference::Register(loader, GetFunction());
 }
 } // namespace duckdb
