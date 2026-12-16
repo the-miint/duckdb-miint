@@ -239,18 +239,11 @@ void SequenceCopyFinalize(ClientContext &context, FunctionData &bind_data, Globa
 }
 
 string SequenceChunkReader::RecordName(idx_t row) const {
-	if (HasReadId(row)) {
-		string buf;
-		const char *ptr;
-		idx_t size;
-		ResolveSequenceRecordId(read_id_data, row, fdata.read_id_type, buf, ptr, size);
-		return ReadIdName(string(ptr, size));
-	}
 	int64_t sequence_index;
-	if (fdata.id_as_sequence_index && SequenceIndex(row, sequence_index)) {
+	if (!HasReadId(row) && fdata.id_as_sequence_index && SequenceIndex(row, sequence_index)) {
 		return "sequence_index " + to_string(sequence_index);
 	}
-	return "read_id NULL";
+	return ReadIdName(read_id_data, row, fdata.read_id_type);
 }
 
 } // namespace duckdb

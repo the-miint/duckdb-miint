@@ -208,7 +208,7 @@ public:
 			id_size = id_buf.size();
 		} else {
 			if (!HasReadId(row)) {
-				throw InvalidInputException("NULL value in read_id column");
+				ThrowNullReadId();
 			}
 			ResolveSequenceRecordId(read_id_data, row, fdata.read_id_type, id_buf, id, id_size);
 		}
@@ -270,7 +270,7 @@ public:
 	}
 
 	// How a data error names the row's record: ReadIdName of its read_id; with ID_AS_SEQUENCE_INDEX and a NULL
-	// read_id, "sequence_index <n>", the id the record is written under; "read_id NULL" when it has neither.
+	// read_id, "sequence_index <n>", the id the record is written under (NULL_READ_ID_NAME when it has neither).
 	string RecordName(idx_t row) const;
 
 	// The data error for a NULL in `column`, naming the row's record.

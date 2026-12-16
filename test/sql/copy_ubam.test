@@ -240,7 +240,7 @@ COPY (SELECT CASE WHEN i = 2999 THEN 'long_' || repeat('x', 250) ELSE read_id EN
       FROM many_reads)
 TO '{TEST_DIR}/e.bam' (FORMAT UBAM);
 ----
-<REGEX>:.*Column 'read_id' is 255 bytes for read 'long_x{250}', past 254, the longest a BAM record holds.*
+<REGEX>:.*Column 'read_id' is 255 bytes for read_id 'long_x{250}', past 254, the longest a BAM record holds.*
 
 # What a BAM record cannot hold as given is refused rather than changed: an empty name (htslib writes '*'), an empty
 # sequence (a record without bases reads as one whose sequence was left out, which read_sequences_sam refuses), and a
@@ -257,18 +257,18 @@ COPY (SELECT read_id, CASE WHEN i = 2999 THEN '' ELSE sequence1 END AS sequence1
       FROM many_reads)
 TO '{TEST_DIR}/e.bam' (FORMAT UBAM);
 ----
-Column 'sequence1' is empty for read 'r2999': a BAM record without bases reads as one whose sequence was left out
+Column 'sequence1' is empty for read_id 'r2999': a BAM record without bases reads as one whose sequence was left out
 
 statement error
 COPY (SELECT read_id, sequence1, CASE WHEN i = 2999 THEN [30, 31, 94, 33]::UTINYINT[] ELSE qual1 END AS qual1
       FROM many_reads)
 TO '{TEST_DIR}/e.bam' (FORMAT UBAM);
 ----
-Column 'qual1' has a quality score of 94 for read 'r2999', past 93, the highest SAM text can show
+Column 'qual1' has a quality score of 94 for read_id 'r2999', past 93, the highest SAM text can show
 
 statement error
 COPY (SELECT read_id, sequence1, CASE WHEN i = 2999 THEN [255, 31, 32, 33]::UTINYINT[] ELSE qual1 END AS qual1
       FROM many_reads)
 TO '{TEST_DIR}/e.bam' (FORMAT UBAM);
 ----
-Column 'qual1' has a quality score of 255 for read 'r2999', past 93, the highest SAM text can show
+Column 'qual1' has a quality score of 255 for read_id 'r2999', past 93, the highest SAM text can show

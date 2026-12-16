@@ -139,7 +139,7 @@ CREATE TABLE partial_seqs AS SELECT * FROM seq_data WHERE read_id = 'readA';
 statement error
 COPY alignments TO '{TEST_DIR}/err_missing.sam' (FORMAT SAM, REFERENCE_LENGTHS 'ref_lens', SEQUENCE_DATA 'partial_seqs');
 ----
-not found in SEQUENCE_DATA
+<REGEX>:.*Record read_id '[^']+' not found in SEQUENCE_DATA table.*
 
 # ===================================================================
 # Test 13: BAM format roundtrip with SEQUENCE_DATA

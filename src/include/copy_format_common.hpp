@@ -163,9 +163,29 @@ BoundStatement SequenceCopyPlan(Binder &binder, CopyStatement &stmt, const strin
 CopyFunction SequenceCopyFormatFunction(const char *name, const char *extension, copy_options_t options,
                                         copy_to_plan_t plan);
 
-// How a data error names a record by its read_id: "read_id '<id>'".
+// How a data error names a record by its read_id: "read_id '<id>'", or NULL_READ_ID_NAME for a NULL one (SAM writes it
+// as '*', which is also a name a user can give).
+static constexpr const char *NULL_READ_ID_NAME = "read_id NULL";
 inline string ReadIdName(const string &read_id) {
 	return "read_id '" + read_id + "'";
+}
+
+// The same for row `row` of a read_id column.
+inline string ReadIdName(const UnifiedVectorFormat &read_id_data, idx_t row, const LogicalType &read_id_type) {
+	if (!read_id_data.validity.RowIsValid(read_id_data.sel->get_index(row))) {
+		return NULL_READ_ID_NAME;
+	}
+	string buf;
+	const char *ptr;
+	idx_t size;
+	ResolveSequenceRecordId(read_id_data, row, read_id_type, buf, ptr, size);
+	return ReadIdName(string(ptr, size));
+}
+
+// The data error for a NULL read_id where the record is written under it (FASTA/FASTQ without ID_AS_SEQUENCE_INDEX,
+// UBAM).
+[[noreturn]] inline void ThrowNullReadId() {
+	throw InvalidInputException("NULL value in read_id column");
 }
 
 // The data error for a NULL in `column`, naming the record as `record` (ReadIdName, unless the writer names it by
@@ -294,9 +314,8 @@ inline void CheckBAMReadName(const char *name, idx_t size) {
 		throw InvalidInputException("Column 'read_id' is empty, and a BAM record cannot hold an empty name");
 	}
 	if (size > BAM_MAX_READ_NAME_BYTES) {
-		throw InvalidInputException(
-		    "Column 'read_id' is %llu bytes for read '%s', past %llu, the longest a BAM record holds", size,
-		    string(name, size), BAM_MAX_READ_NAME_BYTES);
+		throw InvalidInputException("Column 'read_id' is %llu bytes for %s, past %llu, the longest a BAM record holds",
+		                            size, ReadIdName(string(name, size)), BAM_MAX_READ_NAME_BYTES);
 	}
 }
 
