@@ -314,6 +314,8 @@ def main():
     cases = {
         "rpca_small": "8 samples x 12 features, density 0.5, 2 components",
         "rpca_medium": "30 samples x 80 features, density 0.3, 3 components",
+        "rpca_tall": "40 samples x 15 features (more samples than features), "
+        "density 0.5, 3 components",
         "phylo_small": "10 samples, 12 of a 16-tip tree's tips, density 0.5, "
         "3 components; single-child chain at the root, a zero-length tip and "
         "internal branch, every internal node named; zero-length nodes dropped "
@@ -321,6 +323,7 @@ def main():
     }
     small = rpca_case("rpca_small", 8, 12, 0.5, 2)
     rpca_case("rpca_medium", 30, 80, 0.3, 3)
+    rpca_case("rpca_tall", 40, 15, 0.5, 3)
     phylo = phylo_case("phylo_small", 10, 16, 12, 0.5, 3)
     write_header(small, phylo, versions)
     with open(f"{OUTDIR}/oracle.manifest.txt", "w") as fh:

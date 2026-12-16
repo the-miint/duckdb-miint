@@ -1,12 +1,12 @@
 #include "rpca_function.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "TreeIndex.hpp"
@@ -16,7 +16,6 @@
 #include "miint_named_parameter.hpp"
 #include "rpca_core.hpp"
 #include "tree_function_utils.hpp"
-#include "tree_table_reader.hpp"
 #include "unifrac_function_common.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -54,25 +53,18 @@ struct RpcaData : public TableFunctionData {
 	int32_t max_iterations = 5;
 
 	bool Phylo() const {
-		return !tree.empty();
+		return fn == kPhyloRpca;
 	}
-};
-
-struct RpcaRow {
-	Block block;
-	uint32_t id;        // a sample's or a feature's position in its dictionary
-	int64_t node_index; // phylo_rpca features: the tree's node_index
-	int32_t axis;
-	double coordinate;
 };
 
 struct RpcaState : public GlobalTableFunctionState {
 	std::vector<std::string> sample_ids;
-	std::vector<std::string> feature_ids; // per feature; empty for an internal node
-	std::vector<int64_t> node_index;      // per feature (phylo_rpca)
-	std::vector<double> eigenvalues;
-	std::vector<double> proportion_explained;
-	std::vector<RpcaRow> rows;
+	std::vector<std::string> feature_ids; // the table's
+	std::vector<int64_t> column;          // per fit feature: its feature_ids entry, -1 for an internal node
+	std::vector<int64_t> node_index;      // per fit feature (phylo_rpca): the tree's node_index
+	miint::rpca::Ordination ord;
+	// rows are emitted samples, then features, then sample weights, each by
+	// (row, axis); `cursor` counts the rows emitted
 	size_t cursor = 0;
 
 	idx_t MaxThreads() const override {
@@ -109,9 +101,12 @@ unique_ptr<FunctionData> BindFit(ClientContext &context, TableFunctionBindInput 
 	if (data->table.empty()) {
 		throw BinderException("%s: the feature table's name must not be empty", fn);
 	}
-	if (input.inputs.size() > 1) {
+	if (data->Phylo()) {
 		// both names are checked for a CTE before either relation is looked up
 		data->tree = RelationNameArgument(input, 1, fn, "tree");
+		if (data->tree.empty()) {
+			throw BinderException("%s: the tree's name must not be empty", fn);
+		}
 	}
 	for (const auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
@@ -152,24 +147,27 @@ unique_ptr<FunctionData> PhyloRpcaBind(ClientContext &context, TableFunctionBind
 	return BindFit(context, input, types, names, kPhyloRpca);
 }
 
-// The feature table as a dense (samples x features) matrix, ids in text order,
-// duplicate cells summed.
-struct DenseTable {
+// The feature table as sparse (samples x features) rows, ids in text order,
+// duplicate cells summed, zero cells absent.
+struct SparseTable {
 	std::vector<std::string> sample_ids;
 	std::vector<std::string> feature_ids;
-	std::vector<double> counts; // n x m row-major
+	miint::rpca::SparseRows counts;
 };
 
-DenseTable ReadDense(ClientContext &context, const RpcaData &data) {
+SparseTable ReadSparse(ClientContext &context, const RpcaData &data) {
 	const auto rows = ReadFeatureTable(context, data.table, data.fn);
-	DenseTable t;
+	SparseTable t;
 	for (const auto &r : rows) {
-		if (r.count < 0.0) {
-			throw InvalidInputException("%s: values must be non-negative, but sample '%s' has %g of feature '%s'",
+		if (!(r.count >= 0.0) || std::isinf(r.count)) {
+			throw InvalidInputException("%s: values must be finite and non-negative, but sample '%s' has %g of "
+			                            "feature '%s'",
 			                            data.fn, r.sample_id, r.count, r.feature_id);
 		}
-		t.sample_ids.push_back(r.sample_id);
-		t.feature_ids.push_back(r.feature_id);
+		if (r.count > 0.0) {
+			t.sample_ids.push_back(r.sample_id);
+			t.feature_ids.push_back(r.feature_id);
+		}
 	}
 	for (auto *ids : {&t.sample_ids, &t.feature_ids}) {
 		std::sort(ids->begin(), ids->end());
@@ -182,10 +180,35 @@ DenseTable ReadDense(ClientContext &context, const RpcaData &data) {
 	for (uint32_t j = 0; j < t.feature_ids.size(); ++j) {
 		f_index.emplace(t.feature_ids[j], j);
 	}
-	const size_t m = t.feature_ids.size();
-	t.counts.assign(t.sample_ids.size() * m, 0.0);
+	struct Cell {
+		uint32_t sample, feature;
+		double count;
+	};
+	std::vector<Cell> cells;
+	cells.reserve(rows.size());
 	for (const auto &r : rows) {
-		t.counts[s_index.at(r.sample_id) * m + f_index.at(r.feature_id)] += r.count;
+		if (r.count > 0.0) {
+			cells.push_back({s_index.at(r.sample_id), f_index.at(r.feature_id), r.count});
+		}
+	}
+	std::sort(cells.begin(), cells.end(), [](const Cell &a, const Cell &b) {
+		return a.sample != b.sample ? a.sample < b.sample : a.feature < b.feature;
+	});
+	auto &c = t.counts;
+	c.n = static_cast<uint32_t>(t.sample_ids.size());
+	c.m = static_cast<uint32_t>(t.feature_ids.size());
+	c.row_start.assign(c.n + 1, 0);
+	for (size_t e = 0; e < cells.size(); ++e) {
+		if (e > 0 && cells[e].sample == cells[e - 1].sample && cells[e].feature == cells[e - 1].feature) {
+			c.val.back() += cells[e].count;
+			continue;
+		}
+		c.col.push_back(cells[e].feature);
+		c.val.push_back(cells[e].count);
+		++c.row_start[cells[e].sample + 1];
+	}
+	for (uint32_t r = 0; r < c.n; ++r) {
+		c.row_start[r + 1] += c.row_start[r];
 	}
 	return t;
 }
@@ -200,35 +223,15 @@ void RequireRank(const RpcaData &data, size_t n, size_t m, const char *features)
 }
 
 // phylo_rpca's features: the tree's nodes above the table's tips.
-miint::rpca::NodeFeatures ReadNodeFeatures(ClientContext &context, const RpcaData &data, const DenseTable &table,
+miint::rpca::NodeFeatures ReadNodeFeatures(ClientContext &context, const RpcaData &data, const SparseTable &table,
                                            std::vector<int64_t> &node_ids) {
-	std::unordered_set<std::string_view> keep(table.feature_ids.begin(), table.feature_ids.end());
-	TreeTableArrays tree;
-	try {
-		tree = ReadTreeArrays(context, data.tree, keep, data.tree_name_type);
-		// validates the shape (one root, no cycles), which BuildNodeFeatures relies on
-		miint::TreeIndex::Build(tree.tree.parent, tree.tree.branch_length, &tree.tree.node_ids,
-		                        miint::LengthPolicy::UnknownAllowed);
-	} catch (const std::invalid_argument &e) {
-		throw InvalidInputException("%s: the tree '%s' cannot be used: %s", data.fn, data.tree, e.what());
-	}
-	std::vector<bool> has_child(tree.tree.parent.size(), false);
-	for (uint32_t p : tree.tree.parent) {
-		if (p != miint::TreeIndex::NO_PARENT) {
-			has_child[p] = true;
-		}
-	}
 	TipMatches tips;
 	for (const auto &name : table.feature_ids) {
 		tips.emplace(name, TipMatch {});
 	}
-	for (const auto &named : tree.named) {
-		if (!has_child[named.first]) {
-			auto &match = tips.at(named.second);
-			match.node = named.first;
-			++match.count;
-		}
-	}
+	std::vector<double> branch_length;
+	auto tree = ReadIndexedTree(context, data.fn, data.tree, tips, data.tree_name_type,
+	                            miint::LengthPolicy::UnknownAllowed, "used", &branch_length);
 	RequireUnambiguousTips(data.fn, data.tree, tips, "each feature");
 	std::vector<uint32_t> tip_of_column;
 	tip_of_column.reserve(table.feature_ids.size());
@@ -239,76 +242,49 @@ miint::rpca::NodeFeatures ReadNodeFeatures(ClientContext &context, const RpcaDat
 		}
 		tip_of_column.push_back(match.node);
 	}
-	node_ids = std::move(tree.tree.node_ids);
-	try {
-		return miint::rpca::BuildNodeFeatures(tree.tree.parent, tree.tree.branch_length, tip_of_column,
-		                                      table.counts.data(), static_cast<uint32_t>(table.sample_ids.size()),
-		                                      static_cast<uint32_t>(table.feature_ids.size()));
-	} catch (const std::invalid_argument &e) {
-		throw InvalidInputException("%s: %s", data.fn, e.what());
-	}
+	node_ids = std::move(tree.node_ids);
+	return miint::rpca::BuildNodeFeatures(tree.index, branch_length, tip_of_column, table.counts);
 }
 
 unique_ptr<GlobalTableFunctionState> RpcaInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	const auto &data = input.bind_data->Cast<RpcaData>();
 	auto state = make_uniq<RpcaState>();
-	DenseTable table = ReadDense(context, data);
-	const auto n = static_cast<uint32_t>(table.sample_ids.size());
-	const auto k = static_cast<uint32_t>(data.n_components);
-
-	std::vector<double> rclr;
-	uint32_t m;
+	SparseTable table = ReadSparse(context, data);
+	const auto n = table.counts.n;
 	try {
+		miint::rpca::SparseRows rclr;
 		if (data.Phylo()) {
 			std::vector<int64_t> node_ids;
 			const auto nodes = ReadNodeFeatures(context, data, table, node_ids);
-			m = static_cast<uint32_t>(nodes.node.size());
-			RequireRank(data, n, m, "tree nodes");
-			for (uint32_t f = 0; f < m; ++f) {
-				state->feature_ids.push_back(nodes.column[f] < 0 ? std::string() : table.feature_ids[nodes.column[f]]);
+			RequireRank(data, n, nodes.node.size(), "tree nodes");
+			for (size_t f = 0; f < nodes.node.size(); ++f) {
 				state->node_index.push_back(node_ids[nodes.node[f]]);
 			}
-			rclr = miint::rpca::Rclr(nodes.counts.data(), n, m, nodes.branch_length.data());
+			state->column = nodes.column;
+			rclr = miint::rpca::Rclr(nodes.counts, nodes.branch_length.data());
 		} else {
-			m = static_cast<uint32_t>(table.feature_ids.size());
-			RequireRank(data, n, m, "features");
-			rclr = miint::rpca::Rclr(table.counts.data(), n, m);
-			state->feature_ids = std::move(table.feature_ids);
+			RequireRank(data, n, table.counts.m, "features");
+			for (uint32_t j = 0; j < table.counts.m; ++j) {
+				state->column.push_back(j);
+			}
+			rclr = miint::rpca::Rclr(table.counts);
 		}
-	} catch (const std::invalid_argument &e) {
-		throw InvalidInputException("%s: %s", data.fn, e.what());
-	}
-	table.counts = std::vector<double>();
-	miint::rpca::Ordination ord;
-	try {
-		ord = miint::rpca::Rpca(rclr, n, m, k, static_cast<uint32_t>(data.max_iterations));
+		table.counts = miint::rpca::SparseRows();
+		state->ord = miint::rpca::Rpca(rclr, static_cast<uint32_t>(data.n_components),
+		                               static_cast<uint32_t>(data.max_iterations));
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: %s", data.fn, e.what());
 	}
 	state->sample_ids = std::move(table.sample_ids);
-	state->eigenvalues = ord.eigenvalues;
-	state->proportion_explained = ord.proportion_explained;
-
-	auto &rows = state->rows;
-	rows.reserve(static_cast<size_t>(2 * n + m) * k);
-	auto add = [&](Block block, const std::vector<double> &mat, uint32_t count) {
-		for (uint32_t i = 0; i < count; ++i) {
-			const int64_t node = block == Block::FEATURES && data.Phylo() ? state->node_index[i] : -1;
-			for (uint32_t a = 0; a < k; ++a) {
-				rows.push_back({block, i, node, static_cast<int32_t>(a), mat[static_cast<size_t>(i) * k + a]});
-			}
-		}
-	};
-	add(Block::SAMPLES, ord.samples, n);
-	add(Block::FEATURES, ord.features, m);
-	add(Block::SAMPLE_WEIGHTS, ord.sample_weights, n);
+	state->feature_ids = std::move(table.feature_ids);
 	return std::move(state);
 }
 
 void RpcaExecute(ClientContext &, TableFunctionInput &input, DataChunk &output) {
 	const auto &data = input.bind_data->Cast<RpcaData>();
 	auto &state = input.global_state->Cast<RpcaState>();
-	const idx_t count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, state.rows.size() - state.cursor);
+	const size_t total = static_cast<size_t>(2 * state.ord.n + state.ord.m) * state.ord.k;
+	const idx_t count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, total - state.cursor);
 	idx_t col = 0;
 	auto &matrix = output.data[col++];
 	auto &sample_id = output.data[col++];
@@ -319,37 +295,55 @@ void RpcaExecute(ClientContext &, TableFunctionInput &input, DataChunk &output) 
 	auto &eigenvalue = output.data[col++];
 	auto &proportion = output.data[col++];
 	const LogicalType &feature_type = data.Phylo() ? data.tree_name_type : data.feature_id_type;
+	// one copy of each `matrix` value per chunk
+	string_t block_names[3];
+	for (int b = 0; b < 3; ++b) {
+		block_names[b] = StringVector::AddString(matrix, kBlockNames[b]);
+	}
+	const auto &ord = state.ord;
+	const size_t k = ord.k;
+	const size_t features_from = ord.n * k, weights_from = (ord.n + ord.m) * k;
 	for (idx_t r = 0; r < count; ++r) {
-		const auto &row = state.rows[state.cursor + r];
-		FlatVector::GetDataMutable<string_t>(matrix)[r] =
-		    StringVector::AddString(matrix, kBlockNames[static_cast<uint8_t>(row.block)]);
-		if (row.block == Block::FEATURES) {
+		const size_t pos = state.cursor + r;
+		const Block block = pos < features_from  ? Block::SAMPLES
+		                    : pos < weights_from ? Block::FEATURES
+		                                         : Block::SAMPLE_WEIGHTS;
+		const size_t offset = pos - (block == Block::SAMPLES    ? 0
+		                             : block == Block::FEATURES ? features_from
+		                                                        : weights_from);
+		const size_t id = offset / k;
+		const auto a = static_cast<int32_t>(offset % k);
+		FlatVector::GetDataMutable<string_t>(matrix)[r] = block_names[static_cast<uint8_t>(block)];
+		if (block == Block::FEATURES) {
 			FlatVector::SetNull(sample_id, r, true);
-			const auto &id = state.feature_ids[row.id];
-			if (id.empty() && data.Phylo()) {
+			const int64_t column = state.column[id];
+			if (column < 0) {
 				FlatVector::SetNull(feature_id, r, true);
 			} else {
-				EmitIdCell(feature_id, r, id, feature_type);
+				EmitIdCell(feature_id, r, state.feature_ids[column], feature_type);
 			}
 		} else {
-			EmitIdCell(sample_id, r, state.sample_ids[row.id], data.sample_id_type);
+			EmitIdCell(sample_id, r, state.sample_ids[id], data.sample_id_type);
 			FlatVector::SetNull(feature_id, r, true);
 		}
 		if (node_index) {
-			if (row.node_index < 0) {
-				FlatVector::SetNull(*node_index, r, true);
+			if (block == Block::FEATURES) {
+				FlatVector::GetDataMutable<int64_t>(*node_index)[r] = state.node_index[id];
 			} else {
-				FlatVector::GetDataMutable<int64_t>(*node_index)[r] = row.node_index;
+				FlatVector::SetNull(*node_index, r, true);
 			}
 		}
-		axis[r] = row.axis;
-		coordinate[r] = row.coordinate;
-		if (row.block == Block::SAMPLE_WEIGHTS) {
+		axis[r] = a;
+		const auto &values = block == Block::SAMPLES    ? ord.samples
+		                     : block == Block::FEATURES ? ord.features
+		                                                : ord.sample_weights;
+		coordinate[r] = values[offset];
+		if (block == Block::SAMPLE_WEIGHTS) {
 			FlatVector::SetNull(eigenvalue, r, true);
 			FlatVector::SetNull(proportion, r, true);
 		} else {
-			FlatVector::GetDataMutable<double>(eigenvalue)[r] = state.eigenvalues[row.axis];
-			FlatVector::GetDataMutable<double>(proportion)[r] = state.proportion_explained[row.axis];
+			FlatVector::GetDataMutable<double>(eigenvalue)[r] = ord.eigenvalues[a];
+			FlatVector::GetDataMutable<double>(proportion)[r] = ord.proportion_explained[a];
 		}
 	}
 	state.cursor += count;
@@ -365,7 +359,8 @@ struct DistancesData : public TableFunctionData {
 
 struct DistancesState : public GlobalTableFunctionState {
 	std::vector<std::string> sample_ids;
-	std::vector<double> distances; // n x n
+	std::vector<double> points; // n x k row-major: the fit's sample weights
+	uint32_t k = 0;
 	uint32_t i = 0;
 	uint32_t j = 1;
 
@@ -456,7 +451,8 @@ unique_ptr<GlobalTableFunctionState> DistancesInitGlobal(ClientContext &context,
 			points[static_cast<size_t>(i) * k + axis.first] = axis.second;
 		}
 	}
-	state->distances = miint::rpca::RowDistances(points, n, k);
+	state->points = std::move(points);
+	state->k = k;
 	return std::move(state);
 }
 
@@ -469,7 +465,7 @@ void DistancesExecute(ClientContext &, TableFunctionInput &input, DataChunk &out
 	for (; count < STANDARD_VECTOR_SIZE && state.i + 1 < n; ++count) {
 		EmitIdCell(output.data[0], count, state.sample_ids[state.i], data.sample_id_type);
 		EmitIdCell(output.data[1], count, state.sample_ids[state.j], data.sample_id_type);
-		distance[count] = state.distances[static_cast<size_t>(state.i) * n + state.j];
+		distance[count] = miint::rpca::RowDistance(state.points, state.k, state.i, state.j);
 		if (++state.j == n) {
 			++state.i;
 			state.j = state.i + 1;

@@ -120,7 +120,8 @@ std::set<std::string> ReadIdTexts(ClientContext &context, const char *fn, const 
 }
 
 IndexedTree ReadIndexedTree(ClientContext &context, const char *fn, const std::string &tree_table, TipMatches &tips,
-                            const LogicalType &name_type, miint::LengthPolicy policy, const char *use) {
+                            const LogicalType &name_type, miint::LengthPolicy policy, const char *use,
+                            std::vector<double> *branch_length) {
 	std::unordered_set<std::string_view> keep_names;
 	keep_names.reserve(tips.size());
 	for (const auto &tip : tips) {
@@ -142,8 +143,11 @@ IndexedTree ReadIndexedTree(ClientContext &context, const char *fn, const std::s
 		}
 	}
 	out.node_ids = std::move(tree.tree.node_ids);
-	// The rest of the arrays are released here: the index, the ids and the matches are all
-	// a caller needs.
+	if (branch_length) {
+		*branch_length = std::move(tree.tree.branch_length);
+	}
+	// The rest of the arrays are released here: the index, the ids, the matches and the
+	// lengths asked for are all a caller needs.
 	return out;
 }
 

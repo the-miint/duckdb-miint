@@ -13,7 +13,7 @@ FROM read_csv('data/rpca/goldens.sha256', delim = ' ', header = false,
               columns = {'hash': 'VARCHAR', 'pad': 'VARCHAR', 'file': 'VARCHAR'}) m
 LEFT JOIN read_blob('data/rpca/*.csv') b ON parse_filename(b.filename) = m.file;
 ----
-12	12	0
+16	16	0
 
 statement ok
 CREATE TABLE small AS SELECT * FROM read_csv('data/rpca/rpca_small.table.csv');
@@ -144,6 +144,43 @@ JOIN read_csv('data/rpca/rpca_medium.distances.csv') e
   ON (g.sample_a = e.sample_a AND g.sample_b = e.sample_b) OR (g.sample_a = e.sample_b AND g.sample_b = e.sample_a);
 ----
 435	435
+
+# ── rpca_tall: 40 samples x 15 features (more samples than features), 3 components ──
+statement ok
+CREATE TABLE tall AS SELECT * FROM read_csv('data/rpca/rpca_tall.table.csv');
+
+statement ok
+CREATE TABLE tall_fit AS SELECT * FROM rpca('tall');
+
+statement ok
+CREATE TABLE tall_sign AS
+SELECT axis, sign(sum(g.coordinate * e.coordinate)) AS s
+FROM tall_fit g JOIN read_csv('data/rpca/rpca_tall.samples.csv') e USING (sample_id, axis)
+WHERE g.matrix = 'samples' GROUP BY axis;
+
+query I
+SELECT count(*) FROM tall_fit g
+JOIN read_csv('data/rpca/rpca_tall.samples.csv') e USING (sample_id, axis)
+JOIN tall_sign USING (axis)
+WHERE g.matrix = 'samples' AND abs(g.coordinate * s - e.coordinate) < 1e-7;
+----
+120
+
+query I
+SELECT count(*) FROM tall_fit g
+JOIN read_csv('data/rpca/rpca_tall.features.csv') e USING (feature_id, axis)
+JOIN tall_sign USING (axis)
+WHERE g.matrix = 'features' AND abs(g.coordinate * s - e.coordinate) < 1e-7;
+----
+45
+
+query II
+SELECT count(*), count(*) FILTER (WHERE abs(g.distance - e.distance) < 1e-7)
+FROM rpca_distances('tall_fit') g
+JOIN read_csv('data/rpca/rpca_tall.distances.csv') e
+  ON (g.sample_a = e.sample_a AND g.sample_b = e.sample_b) OR (g.sample_a = e.sample_b AND g.sample_b = e.sample_a);
+----
+780	780
 
 # ── phylo_rpca (phylo_small: 10 samples, 12 tips of a 16-tip tree) ──
 statement ok
@@ -298,7 +335,15 @@ CREATE TABLE negative AS SELECT * FROM small UNION ALL SELECT 'S000', 'F003', -1
 statement error
 SELECT * FROM rpca('negative');
 ----
-rpca: values must be non-negative
+rpca: values must be finite and non-negative, but sample 'S000' has -1 of feature 'F003'
+
+statement ok
+CREATE TABLE not_a_number AS SELECT * FROM small UNION ALL SELECT 'S000', 'F003', 'NaN'::DOUBLE;
+
+statement error
+SELECT * FROM rpca('not_a_number');
+----
+rpca: feature-table 'not_a_number' cell (sample 'S000', feature 'F003') is NaN
 
 statement error
 SELECT * FROM rpca('no_such_table');
@@ -327,6 +372,25 @@ statement error
 SELECT * FROM phylo_rpca('ph', 'no_such_tree');
 ----
 no_such_tree
+
+# an empty tree name is an error, not plain rpca
+statement error
+SELECT * FROM phylo_rpca('ph', '');
+----
+phylo_rpca: the tree's name must not be empty
+
+# a tip named '' is a tip: its feature_id is '', not NULL
+statement ok
+CREATE TABLE ph_blank AS SELECT sample_id, CASE WHEN feature_id = 'T013' THEN '' ELSE feature_id END AS feature_id, value FROM ph;
+
+statement ok
+CREATE TABLE ph_tree_blank AS SELECT * REPLACE (CASE WHEN name = 'T013' THEN '' ELSE name END AS name) FROM ph_tree;
+
+query II
+SELECT count(*) FILTER (WHERE feature_id = ''), count(*) FILTER (WHERE feature_id IS NULL)
+FROM phylo_rpca('ph_blank', 'ph_tree_blank') WHERE matrix = 'features';
+----
+3	30
 
 statement error
 SELECT * FROM rpca_distances('small');
