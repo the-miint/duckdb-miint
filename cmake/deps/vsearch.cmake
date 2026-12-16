@@ -21,7 +21,15 @@ set(VSEARCH_STAGE_COMMAND "")
 
 # Cross-compilation (same pattern as htslib)
 set(VSEARCH_ARCH_CFLAGS "${MIINT_OSX_ARCH_CFLAGS}")
+set(VSEARCH_EH_CXXFLAGS "")
 if(EMSCRIPTEN)
+  # vsearch builds its library with -fexceptions (fatal() throws VsearchError in
+  # a session), which under Emscripten alone selects JS exceptions. Use the C++
+  # side's model instead, as the Rust glue does (rust_glue.cmake): wasm_eh's
+  # -fwasm-exceptions, after -fexceptions, makes them wasm-native.
+  if(CMAKE_CXX_FLAGS MATCHES "-fwasm-exceptions")
+    set(VSEARCH_EH_CXXFLAGS "-fwasm-exceptions")
+  endif()
   # -Wno-c++11-narrowing: vsearch brace-initializes Span<char>{ptr, len} with a
   # uint64_t len (buffer/header lengths), an error where size_t is 32-bit. The
   # value is the length of an in-memory buffer, which cannot exceed wasm32's
@@ -29,11 +37,21 @@ if(EMSCRIPTEN)
   set(VSEARCH_ARCH_CFLAGS
       "-msimd128 -Wno-c++11-narrowing -I${CMAKE_CURRENT_SOURCE_DIR}/ext/simde ${EMSCRIPTEN_THREAD_CFLAGS}"
   )
+  message(
+    STATUS "vsearch cross-compiling for Emscripten/WASM (SIMDe -> SIMD128)")
+endif()
+if(ENABLE_THREAD_SANITIZER)
+  # DuckDB's ThreadSanitizer build instruments only CMake targets; without this
+  # a race inside libvsearch.a would go unreported.
+  set(VSEARCH_ARCH_CFLAGS "${VSEARCH_ARCH_CFLAGS} -fsanitize=thread")
+endif()
+if(EMSCRIPTEN OR ENABLE_THREAD_SANITIZER)
   # Build from a private copy of the tracked sources. The native build
   # configures ext/vsearch in place and links ext/vsearch/src/libvsearch.a
-  # directly, so an in-source wasm build in the same checkout would replace it
-  # with wasm objects. (autotools' own out-of-tree build is refused once the
-  # source tree has been configured in place.)
+  # directly, so an in-source wasm or ThreadSanitizer build in the same checkout
+  # would replace it with objects a release build cannot link. (autotools' own
+  # out-of-tree build is refused once the source tree has been configured in
+  # place.)
   set(VSEARCH_BUILD_DIR ${CMAKE_CURRENT_BINARY_DIR}/vsearch_src)
   set(VSEARCH_DIR_ARGS BINARY_DIR ${VSEARCH_BUILD_DIR})
   set(VSEARCH_STAGE_SH ${CMAKE_CURRENT_BINARY_DIR}/vsearch_stage.sh)
@@ -48,8 +66,6 @@ git ls-files -z --recurse-submodules | tar --null -T - -cf - | tar -xf - -C \"$2
 ")
   set(VSEARCH_STAGE_COMMAND sh ${VSEARCH_STAGE_SH} ${VSEARCH_SRC_DIR}
                             ${VSEARCH_BUILD_DIR} COMMAND)
-  message(
-    STATUS "vsearch cross-compiling for Emscripten/WASM (SIMDe -> SIMD128)")
 endif()
 
 ExternalProject_Add(
@@ -67,7 +83,7 @@ ExternalProject_Add(
   # (including the SIMD Needleman-Wunsch aligner) builds at -O0, ~4x slower.
   COMMAND
     ${CMAKE_COMMAND} -E env ${MIINT_SUBBUILD_COMPILER_VARS}
-    "CXXFLAGS=-O3 -fPIC ${VSEARCH_ARCH_CFLAGS}"
+    "CXXFLAGS=-O3 -fPIC ${VSEARCH_ARCH_CFLAGS} ${VSEARCH_EH_CXXFLAGS}"
     "CFLAGS=-O3 -fPIC ${VSEARCH_ARCH_CFLAGS}" ${VSEARCH_BUILD_DIR}/configure
     ${MIINT_AUTOTOOLS_HOST}
   BUILD_COMMAND make -C src -j${MIINT_SUBBUILD_JOBS} libvsearch.a
@@ -102,9 +118,15 @@ list(APPEND MIINT_EXTENSION_SOURCES ${VSEARCH_SOURCES})
 if(EMSCRIPTEN)
   # Same SIMD mode as libvsearch.a: SIMDe's vector types (reached through
   # vsearch.h) lower differently with and without -msimd128, so mixing modes
-  # across the wrapper/library boundary would disagree on signatures.
-  set_source_files_properties(${VSEARCH_SOURCES} PROPERTIES COMPILE_OPTIONS
-                                                            -msimd128)
+  # across the wrapper/library boundary would disagree on signatures. And the
+  # same -Wno-c++11-narrowing: the inline record accessors in core/db.hpp, which
+  # these sources include, narrow a uint64_t length as libvsearch.a's code does.
+  set_source_files_properties(
+    ${VSEARCH_SOURCES} PROPERTIES COMPILE_OPTIONS
+                                  "-msimd128;-Wno-c++11-narrowing")
+  # The one test source that includes core/db.hpp (through vsearch_serial.hpp).
+  set_source_files_properties(test/cpp/test_VsearchSerial.cpp
+                              PROPERTIES COMPILE_OPTIONS -Wno-c++11-narrowing)
 endif()
 list(
   APPEND

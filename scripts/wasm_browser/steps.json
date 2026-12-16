@@ -418,5 +418,63 @@
     "name": "hmmsearch_gap_error",
     "sql": "SELECT * FROM search_sequences_hmmsearch('hmmsearch_gap', 'hmmsearch_models')",
     "expect_error": "search_sequences_hmmsearch: sequence 'gap' has '-' at position 4, not a residue of alphabet amino"
+  },
+  {
+    "name": "setup_vsearch_ltp_refs",
+    "sql": "CREATE TABLE ltp_refs AS SELECT read_id, sequence1 FROM read_fastx('{DATA}/uchime/ltp_subset_500.fasta')"
+  },
+  {
+    "name": "setup_vsearch_ltp_queries",
+    "sql": "CREATE TABLE ltp_queries AS SELECT read_id, sequence1 FROM read_fastx('{DATA}/search/ltp_query_50.fasta')"
+  },
+  {
+    "name": "setup_vsearch_chim_refs",
+    "sql": "CREATE TABLE chim_refs AS SELECT read_id, sequence1 FROM read_fastx('{DATA}/uchime/chimera_ref.fasta')"
+  },
+  {
+    "name": "setup_vsearch_chim_queries",
+    "sql": "CREATE TABLE chim_queries AS SELECT read_id, sequence1 FROM read_fastx('{DATA}/uchime/chimera_queries.fasta')"
+  },
+  {
+    "name": "setup_vsearch_ltp_sorted",
+    "sql": "CREATE TABLE ltp_sorted AS SELECT read_id, sequence1 FROM read_fastx('{DATA}/cluster/ltp_200_sorted.fasta')"
+  },
+  {
+    "name": "setup_vsearch_denovo_seqs",
+    "sql": "CREATE TABLE denovo_seqs AS SELECT regexp_extract(read_id, '^([^;]+)', 1) AS read_id, sequence1, CAST(regexp_extract(read_id, 'size=(\\d+)', 1) AS INTEGER) AS size FROM read_fastx('{DATA}/uchime/denovo_input.fasta')"
+  },
+  {
+    "name": "setup_vsearch_pairs",
+    "sql": "CREATE TABLE vsearch_pairs AS SELECT r1.read_id, r1.sequence1 AS s1, r1.qual1 AS q1, r2.sequence1 AS s2, r2.qual1 AS q2 FROM read_fastx('{DATA}/merge/ltp_50_R1.fq') r1 JOIN read_fastx('{DATA}/merge/ltp_50_R2.fq') r2 USING (read_id)"
+  },
+  {
+    "name": "vsearch_search",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(read_id || ':' || target_id || ':' || round(identity, 2), ',' ORDER BY read_id, target_id)) FROM search_sequences_vsearch('ltp_queries', db := 'ltp_refs', id := 0.97)",
+    "expect": "50 rows, md5=202769e84631c131150a06a6d0324864"
+  },
+  {
+    "name": "vsearch_chimera_reference",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(read_id || ':' || flag || ':' || round(score, 4) || ':' || coalesce(parent_a_id, '-') || ':' || coalesce(parent_b_id, '-'), ',' ORDER BY read_id)) FROM detect_chimera_uchime('chim_queries', db := 'chim_refs')",
+    "expect": "8 rows, md5=9e0b6dc14e346535a22a7746e2f16cc3"
+  },
+  {
+    "name": "vsearch_chimera_denovo",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(read_id || ':' || flag || ':' || round(score, 4) || ':' || coalesce(parent_a_id, '-') || ':' || coalesce(parent_b_id, '-'), ',' ORDER BY read_id)) FROM detect_chimera_uchime_denovo('denovo_seqs')",
+    "expect": "6 rows, md5=ea8d413e56518e0f3a10ab3d9df678f5"
+  },
+  {
+    "name": "vsearch_cluster",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(read_id || ':' || cluster_id || ':' || centroid_id, ',' ORDER BY read_id)) FROM cluster_sequences_vsearch('ltp_sorted', id := 0.97)",
+    "expect": "200 rows, md5=cdd7b7212aa1caccfae268492f401d94"
+  },
+  {
+    "name": "vsearch_merge_pairs",
+    "sql": "SELECT count(*) FILTER (WHERE (m).merged) || ' merged, md5=' || md5(string_agg((m).sequence, ',' ORDER BY read_id)) FROM (SELECT read_id, merge_pairs_vsearch(s1, q1, s2, q2) AS m FROM vsearch_pairs)",
+    "expect": "50 merged, md5=87c96b49ea0da98ba72d6d11f71eada7"
+  },
+  {
+    "name": "vsearch_mask_dust",
+    "sql": "SELECT mask_dust(s) || ' ' || mask_dust(s, true) FROM (SELECT 'GCTGGCGGCAGGCCTAACACATGCAAGTCGAAC' || repeat('AT', 20) || 'GCTGGCGGCAGGCCTAACACATGCAAGTCGAAC' AS s)",
+    "expect": "GCTGGCGGCAGGCCTAACACATGCAAGTCGAACatatatatatatatatatatatatatatatatatatatatGCTGGCGGCAGGCCTAACACATGCAAGTCGAAC GCTGGCGGCAGGCCTAACACATGCAAGTCGAACNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNGCTGGCGGCAGGCCTAACACATGCAAGTCGAAC"
   }
 ]
