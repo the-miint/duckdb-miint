@@ -2,6 +2,7 @@
 
 #include "absquant.hpp"
 #include "alignment_functions_internal.hpp"
+#include "function_reference.hpp"
 #include "hypothesis_tests.hpp"
 #include "table_function_common.hpp"
 #include "duckdb/common/types/vector.hpp"
@@ -293,30 +294,31 @@ void HypothesisTestsFunctions::Register(ExtensionLoader &loader) {
 		set.AddFunction(two);
 		set.AddFunction(three);
 		set.SetFallible();
-		loader.RegisterFunction(set);
+		::miint::reference::Register(loader, std::move(set));
 	}
 
 	ScalarFunction linregress("linregress", {list_double, list_double}, LinregressType(), LinregressScalarFunction);
 	linregress.SetFallible();
-	loader.RegisterFunction(linregress);
+	::miint::reference::Register(loader, std::move(linregress));
 
 	ScalarFunction fdr_bh("fdr_bh", {list_double}, list_double, FdrBhScalarFunction);
 	fdr_bh.SetFallible();
-	loader.RegisterFunction(fdr_bh);
+	::miint::reference::Register(loader, std::move(fdr_bh));
 
-	loader.RegisterFunction(ScalarFunction("normal_quantile", {LogicalType::DOUBLE}, LogicalType::DOUBLE,
-	                                       [](DataChunk &args, ExpressionState &, Vector &result) {
-		                                       UnaryExecutor::Execute<double, double>(
-		                                           args.data[0], result, args.size(),
-		                                           [](double q) { return miint::stats::NormalQuantile(q); });
-	                                       }));
-	loader.RegisterFunction(
-	    ScalarFunction("student_t_quantile", {LogicalType::DOUBLE, LogicalType::DOUBLE}, LogicalType::DOUBLE,
-	                   [](DataChunk &args, ExpressionState &, Vector &result) {
-		                   BinaryExecutor::Execute<double, double, double>(
-		                       args.data[0], args.data[1], result, args.size(),
-		                       [](double q, double df) { return miint::stats::StudentTQuantile(q, df); });
-	                   }));
+	::miint::reference::Register(loader, ScalarFunction("normal_quantile", {LogicalType::DOUBLE}, LogicalType::DOUBLE,
+	                                                    [](DataChunk &args, ExpressionState &, Vector &result) {
+		                                                    UnaryExecutor::Execute<double, double>(
+		                                                        args.data[0], result, args.size(), [](double q) {
+			                                                        return miint::stats::NormalQuantile(q);
+		                                                        });
+	                                                    }));
+	::miint::reference::Register(
+	    loader, ScalarFunction("student_t_quantile", {LogicalType::DOUBLE, LogicalType::DOUBLE}, LogicalType::DOUBLE,
+	                           [](DataChunk &args, ExpressionState &, Vector &result) {
+		                           BinaryExecutor::Execute<double, double, double>(
+		                               args.data[0], args.data[1], result, args.size(),
+		                               [](double q, double df) { return miint::stats::StudentTQuantile(q, df); });
+	                           }));
 }
 
 } // namespace duckdb
