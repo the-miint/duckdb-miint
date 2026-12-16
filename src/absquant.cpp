@@ -102,7 +102,9 @@ double StirlingRemainder(double z) {
 // Below 20 in both parameters this is the plain lgamma form. Above, that
 // form subtracts lgamma values of order a log a, whose rounding (1e-10 at a = 5e5)
 // would pass straight into the result; the Stirling series lets the large terms
-// cancel algebraically instead, leaving only terms of the size of the answer.
+// cancel algebraically instead, leaving only terms of the size of the answer. (The
+// same rearrangement is DiDonato and Morris's, ACM TOMS 18, 1992; written here from
+// the Stirling series.)
 double LogBetaFront(double a, double b, double x, double y) {
 	constexpr double kStirlingCutoff = 20.0;
 	const double big = std::max(a, b), small = std::min(a, b);

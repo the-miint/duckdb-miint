@@ -66,7 +66,8 @@ SELECT spearman_r([1.0, 2.0, 3.0], [1.0, NULL, 'nan'::DOUBLE]);
 ----
 spearman_r: y contains NaN
 
-# the alternative is checked before the data, so a typo surfaces on a NULL row too
+# the alternative is checked before the data, so a typo surfaces on a row whose stored
+# data is NULL (a literal NULL argument folds the call to NULL before it runs)
 statement error
 SELECT mann_whitney_u(x, [1.0], 'two_sided') FROM (VALUES (NULL::DOUBLE[])) t(x);
 ----
@@ -78,17 +79,63 @@ SELECT mann_whitney_u([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], list_transform(r
 ----
 counts more than 2^127 arrangements
 
-# linregress: NULL without a line (constant x, one pair)
+# stored NULLs between valid rows, with the alternative changing from row to row
+statement ok
+CREATE TABLE stored AS SELECT * FROM (VALUES
+    (1, [1.0, 2.0, 3.0], [4.0, 5.0], 'less'),
+    (2, NULL, [1.0], 'less'),
+    (3, [9.0, 8.0], [1.0, 2.0, 3.0], NULL),
+    (4, [1.0, NULL, 2.0], [3.0], 'greater'),
+    (5, [9.0, 8.0], [1.0, 2.0, 3.0], 'two-sided')) t(id, x, y, alt);
+
+query II
+SELECT id, mann_whitney_u(x, y, alt) FROM stored ORDER BY id;
+----
+1	{'statistic': 0.0, 'pvalue': 0.1}
+2	NULL
+3	NULL
+4	{'statistic': 0.0, 'pvalue': 1.0}
+5	{'statistic': 6.0, 'pvalue': 0.2}
+
+# infinities: Pearson's r is NaN as in scipy; a pair of equal infinities has no difference
+query I
+SELECT isnan((pearson_r(['inf'::DOUBLE, 1, 2], [1.0, 2, 3])).statistic);
+----
+true
+
+statement error
+SELECT wilcoxon_signed_rank(['inf'::DOUBLE, 1, 2], ['inf'::DOUBLE, 3, 5]);
+----
+wilcoxon_signed_rank: x - y is NaN for a pair of equal infinities
+
+# linregress: NULL without a line (constant x, one pair); a constant y has a line
 query III
 SELECT (linregress([1.0, 2.0, 3.0], [2.0, 4.0, 6.0])).slope, linregress([1.0, 1.0], [2.0, 3.0]), linregress([1.0], [2.0]);
 ----
 2.0	NULL	NULL
+
+query III
+SELECT (linregress([1.0, 2, 3], [5.0, 5, 5])).slope, (linregress([1.0, 2, 3], [5.0, 5, 5])).intercept,
+       isnan((linregress([1.0, 2, 3], [5.0, 5, 5])).rvalue);
+----
+0.0	5.0	true
 
 # fdr_bh keeps order and NULL positions; out-of-range p is an error
 query II
 SELECT fdr_bh([0.04, NULL, 0.01, 0.03]), fdr_bh([]::DOUBLE[]);
 ----
 [0.04, NULL, 0.03, 0.04]	[]
+
+# rows of different lengths around a stored NULL row
+query II
+SELECT id, fdr_bh(p) FROM (VALUES (1, [0.01, 0.04]), (2, NULL), (3, [0.03, NULL, 0.01, 0.02]),
+                                  (4, []::DOUBLE[]), (5, [0.5])) t(id, p) ORDER BY id;
+----
+1	[0.02, 0.04]
+2	NULL
+3	[0.03, NULL, 0.03, 0.03]
+4	[]
+5	[0.5]
 
 query I
 SELECT fdr_bh(NULL);

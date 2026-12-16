@@ -2,28 +2,26 @@
 # description: mann_whitney_u, wilcoxon_signed_rank, ttest_ind, pearson_r, spearman_r, linregress, the quantiles and fdr_bh against scipy.stats 1.17.1
 # group: [sql]
 
-# The goldens under data/stats_tests/ come from test/scripts/gen_stats_tests_oracle.py,
-# which reproduces them byte for byte; its comments say which branch of scipy's method
-# choice each case reaches. None of these is random, so this is a numeric parity check.
-# Tolerances are relative, with measured worst errors of about 1e-13 (the t quantile at
-# df = 1e6 is the exception, at 5e-12, where the incomplete beta's continued fraction
-# converges slowly), and the strong_* correlations at 1e-10: there the p-value's relative
-# sensitivity to r is about (n/2)/(1 - |r|), 300 to 2000, so the 1e-16 by which this r
-# and scipy's differ (summation order) shows as up to 1e-11. NaN must meet NaN; the one
-# place this differs from scipy on purpose is fewer than two pairs for spearman_r, which
-# gives NULL (scipy: NaN).
+# The goldens under data/stats_tests/ come from test/scripts/gen_stats_tests_oracle.py
+# (see data/stats_tests/README.md); its comments say what each case is for. None of
+# these is random, so this is a numeric parity check. Tolerances are relative, with
+# measured worst errors of about 1e-13, except the strong_* correlations at 1e-10: there
+# the p-value's relative sensitivity to r is about (n/2)/(1 - |r|), 300 to 2000, so the
+# 1e-16 by which this r and scipy's differ (summation order) shows as up to 1e-11. NaN
+# must meet NaN. Within the goldens, the one difference from scipy is fewer than two
+# pairs for spearman_r, which gives NULL (scipy: NaN).
 
 require miint
 
 statement ok
 CREATE TABLE inputs AS
 SELECT kind, case_id, x::DOUBLE[] AS x, y::DOUBLE[] AS y
-FROM read_csv('data/stats_tests/inputs.csv', all_varchar = true);
+FROM read_csv('data/stats_tests/inputs.csv.gz', all_varchar = true);
 
 statement ok
 CREATE TABLE oracle AS
 SELECT test, kind, case_id, alternative, statistic::DOUBLE AS statistic, pvalue::DOUBLE AS pvalue
-FROM read_csv('data/stats_tests/tests.csv', all_varchar = true);
+FROM read_csv('data/stats_tests/tests.csv.gz', all_varchar = true);
 
 statement ok
 CREATE MACRO agrees(mine, want, tol) AS
@@ -56,7 +54,7 @@ query IIII
 SELECT test, case_id, alternative, r FROM mine
 WHERE NOT (test = 'spearman_r' AND case_id = 'n1')
   AND (r IS NULL OR NOT agrees((r).statistic, statistic, 1e-13)
-       OR NOT agrees((r).pvalue, pvalue, CASE WHEN case_id LIKE 'strong_%' THEN 1e-10 ELSE 1e-12 END));
+       OR NOT agrees((r).pvalue, pvalue, CASE WHEN case_id LIKE '%strong_%' THEN 1e-10 ELSE 1e-12 END));
 ----
 
 query I
@@ -64,47 +62,47 @@ SELECT count(*) FROM mine WHERE test = 'spearman_r' AND case_id = 'n1' AND r IS 
 ----
 3
 
-# linregress: all six fields. In the strong_* cases the intercept, mean(y) - slope * mean(x),
+# linregress: all six fields. In the line_strong_* cases the intercept, mean(y) - slope * mean(x),
 # is about 0.05 from 150 - 150, so rounding at the scale of 150 reaches 1.5e-12 of it.
 statement ok
 CREATE TABLE lin AS
 SELECT case_id, x::DOUBLE[] AS x, y::DOUBLE[] AS y, slope::DOUBLE AS slope, intercept::DOUBLE AS intercept,
        rvalue::DOUBLE AS rvalue, pvalue::DOUBLE AS pvalue, stderr::DOUBLE AS se, intercept_stderr::DOUBLE AS ise
-FROM read_csv('data/stats_tests/linregress.csv', all_varchar = true);
+FROM read_csv('data/stats_tests/linregress.csv.gz', all_varchar = true);
 
 query II
 SELECT count(*), count(*) FILTER (
     WHERE agrees((r).slope, slope, 1e-13)
-      AND agrees((r).intercept, intercept, CASE WHEN case_id LIKE 'strong_%' THEN 1e-10 ELSE 1e-13 END)
+      AND agrees((r).intercept, intercept, CASE WHEN case_id LIKE '%strong_%' THEN 1e-10 ELSE 1e-13 END)
       AND agrees((r).rvalue, rvalue, 1e-13)
-      AND agrees((r).pvalue, pvalue, CASE WHEN case_id LIKE 'strong_%' THEN 1e-10 ELSE 1e-12 END)
+      AND agrees((r).pvalue, pvalue, CASE WHEN case_id LIKE '%strong_%' THEN 1e-10 ELSE 1e-12 END)
       AND agrees((r).stderr, se, 1e-12) AND agrees((r).intercept_stderr, ise, 1e-12))
 FROM (SELECT *, linregress(x, y) AS r FROM lin);
 ----
-12	12
+13	13
 
 # quantiles
 statement ok
 CREATE TABLE quantiles AS
 SELECT distribution, df::DOUBLE AS df, q::DOUBLE AS q, value::DOUBLE AS value
-FROM read_csv('data/stats_tests/quantiles.csv', all_varchar = true);
+FROM read_csv('data/stats_tests/quantiles.csv.gz', all_varchar = true);
 
 query IIII
 SELECT distribution, df, q, mine FROM (
     SELECT *, CASE distribution WHEN 'normal' THEN normal_quantile(q) ELSE student_t_quantile(q, df) END AS mine
     FROM quantiles)
-WHERE NOT agrees(mine, value, CASE WHEN df >= 1e5 THEN 1e-11 ELSE 1e-13 END);
+WHERE mine IS NULL OR NOT agrees(mine, value, 1e-13);
 ----
 
 query I
 SELECT count(*) FROM quantiles;
 ----
-110
+247
 
 # fdr_bh: exactly scipy's arithmetic
 statement ok
 CREATE TABLE bh AS
-SELECT case_id, p::DOUBLE[] AS p, q::DOUBLE[] AS q FROM read_csv('data/stats_tests/fdr_bh.csv', all_varchar = true);
+SELECT case_id, p::DOUBLE[] AS p, q::DOUBLE[] AS q FROM read_csv('data/stats_tests/fdr_bh.csv.gz', all_varchar = true);
 
 query I
 SELECT case_id FROM bh WHERE fdr_bh(p) IS DISTINCT FROM q;

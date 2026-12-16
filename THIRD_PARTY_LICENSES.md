@@ -1805,7 +1805,13 @@ for the same reason as ks_2samp's. `src/hypothesis_tests.cpp` follows scipy's
 documented method rules (when each test is exact, permuted or asymptotic, and the
 corrections it applies) but is written from the definitions: the exact Mann-Whitney
 U count is a Gaussian-binomial recurrence and the Wilcoxon distributions a subset-sum
-count, neither of them scipy's.
+count, neither of them scipy's. Three pieces follow published methods and say so
+where they are used: the normal CDF's switch from erf to erfc at |x|/sqrt(2) =
+sqrt(1/2), as Cephes `ndtr` (vendored by scipy) does; the incomplete beta's front
+factor for large parameters and the t tail past df = 1000, after DiDonato and Morris
+(ACM TOMS 18, 1992; the latter is their BGRAT expansion at b = 1/2, derived here from
+Watson's lemma); and Brent's root finder (R. P. Brent, *Algorithms for Minimization
+without Derivatives*, 1973, ch. 4). Each is written from the published description.
 
 - Repository: https://github.com/scipy/scipy
 - Versions referenced: 1.18.0 (`data/simsurvey/`), 1.17.1 (`data/syndna/`, `data/stats_tests/`)

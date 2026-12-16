@@ -26,15 +26,15 @@ FROM measurements;
 
 #### Quantile and FDR behavior
 
-- `q = 0` and `q = 1` give -inf and +inf; a `q` outside [0, 1], or `df <= 0`, gives NaN, as in scipy. NULL gives NULL.
-- `student_t_quantile` matches scipy to about 1e-14 up to df = 1e4, and to about 1e-11 at df = 1e6.
-- Where a quantile passes about 1e153 (df below 1 with `q` near 0 or 1), it stops there rather than reach inf, as scipy's does; beyond df = 1e12 it is the normal quantile.
-- `fdr_bh` leaves NULL elements NULL and counts only the others; an empty list returns an empty list. A p-value outside [0, 1], or NaN, raises an error.
+- `q = 0` and `q = 1` give -inf and +inf; a `q` outside [0, 1], or `df <= 0`, gives NaN, as in scipy. NULL gives NULL, and `df = inf` is the normal.
+- Both match scipy to about 1e-13 on the committed grid (df from 1 to 1e13). They keep their relative precision near `q = 0.5`, where scipy's `t.ppf` loses digits (8e-6 at df = 1, `q = 0.5 + 1e-12`), and far into the tails, where it can return inf for a finite quantile (df = 3, `q = 1e-300`). A quantile past the largest double, which needs df below 2 and `q` within about 1e-300 of 0 or 1, is ±inf.
+- `fdr_bh` returns NULL for a NULL list, leaves NULL elements NULL and counts only the others; an empty list returns an empty list. A p-value outside [0, 1], or NaN, raises an error.
 
 #### Quantile and FDR examples
 
 ```sql
--- adjust one test per feature, keeping each feature beside its q-value
+-- adjust one test per feature, keeping each feature beside its q-value (the two lists
+-- line up because both are ordered by feature_id, which must be unique)
 WITH tests AS (
     SELECT feature_id, (mann_whitney_u(list(rel) FILTER (WHERE grp = 'a'),
                                        list(rel) FILTER (WHERE grp = 'b'))).pvalue AS p

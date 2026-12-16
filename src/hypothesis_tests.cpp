@@ -225,8 +225,8 @@ std::pair<double, double> SubsetSumTails(const std::vector<uint64_t> &weights, u
 // ---------------------------------------------------------------------------------
 // Root finding for the t quantile
 
-//! Brent's method: the root of f in [a, b], where f(a) and f(b) differ in sign, to a
-//! few ulps.
+//! Brent's method (R. P. Brent, Algorithms for Minimization without Derivatives, 1973,
+//! ch. 4): the root of f in [a, b], where f(a) and f(b) differ in sign, to a few ulps.
 template <class F>
 double Brent(F f, double a, double b) {
 	double fa = f(a), fb = f(b);

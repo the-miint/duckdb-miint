@@ -209,16 +209,62 @@ TEST_CASE("Benjamini-Hochberg keeps the input order", "[hypothesis_tests]") {
 	CHECK_THROWS_WITH(FdrBh({0.2, 1.5}), ContainsSubstring("[0, 1]"));
 }
 
+// The mpmath references below are 50-digit evaluations of the defining integrals:
+//   sf(t, df) = mpmath.betainc(df/2, 1/2, 0, df/(df + t^2), regularized=True) / 2
+//   t quantile: mpmath.findroot of sf(t, df) = p (near 1/2: of 1 - sf(t, df) = q)
+//   normal quantile: sqrt(2) * mpmath.erfinv(2q - 1), or findroot of log ncdf(x) = log q
+// at the double inputs shown (mpmath.mpf(q) of the double, not of its decimal).
+
 TEST_CASE("Student's t survival holds up at large degrees of freedom", "[hypothesis_tests]") {
-	// ttest_ind's df is n1 + n2 - 2. The incomplete beta behind StudentTSurvival used to
-	// lose digits as df grew (3e-12 at 1e4) and returned NaN from about 1e5, when its
-	// continued fraction ran out of iterations. Values from scipy.stats.t.sf 1.17.1.
+	// ttest_ind's df is n1 + n2 - 2. Values from scipy.stats.t.sf 1.17.1, then mpmath
+	// either side of df = 1000 (where StudentTSurvival changes method) and far out.
 	using miint::absquant::StudentTSurvival;
 	CHECK_THAT(StudentTSurvival(2.0, 1e3), WithinRel(0.022885173246625808, 1e-13));
-	CHECK_THAT(StudentTSurvival(2.576, 1e4), WithinRel(0.005004641744998717, 1e-12));
-	CHECK_THAT(StudentTSurvival(2.0, 1e5), WithinRel(0.022751481728753246, 1e-11));
-	CHECK_THAT(StudentTSurvival(2.576, 1e6), WithinRel(0.004997603389598539, 1e-10));
-	CHECK_THAT(StudentTSurvival(5.0, 1e6), WithinRel(2.8669989354453713e-07, 1e-10));
+	CHECK_THAT(StudentTSurvival(2.576, 1e4), WithinRel(0.005004641744998717, 1e-13));
+	CHECK_THAT(StudentTSurvival(2.0, 1e5), WithinRel(0.022751481728753246, 1e-13));
+	CHECK_THAT(StudentTSurvival(2.576, 1e6), WithinRel(0.004997603389598539, 1e-13));
+	CHECK_THAT(StudentTSurvival(5.0, 1e6), WithinRel(2.8669989354453713e-07, 1e-13));
+	CHECK_THAT(StudentTSurvival(2.0, 999.0), WithinRel(0.022885308486878501296, 1e-13));
+	CHECK_THAT(StudentTSurvival(2.0, 1001.0), WithinRel(0.022885038276710145793, 1e-13));
+	CHECK_THAT(StudentTSurvival(5.0, 1e10), WithinRel(2.8665157671103236737e-7, 1e-13));
+	CHECK_THAT(StudentTSurvival(30.0, 1e4), WithinRel(1.0221635237127853332e-189, 1e-12));
+	CHECK_THAT(StudentTSurvival(40.0, 2000.0), WithinRel(7.1393092667809852942e-258, 1e-12));
+	CHECK_THAT(StudentTSurvival(0.3, 1e30), WithinRel(0.38208857781104736693, 1e-14));
+	CHECK_THAT(StudentTSurvival(-0.3, 1e30), WithinRel(1.0 - 0.38208857781104736693, 1e-14));
+}
+
+TEST_CASE("Quantiles keep their relative precision near 1/2 and far out", "[hypothesis_tests]") {
+	// near 1/2 only an exact q - 1/2 keeps x's digits (scipy's t.ppf is off by 8e-6 at
+	// df = 1, q = 1/2 + 1e-12, so these are mpmath's)
+	CHECK_THAT(NormalQuantile(0.5 + 1e-12), WithinRel(2.5065728237018605e-12, 1e-14));
+	CHECK_THAT(NormalQuantile(0.5 + 1e-7), WithinRel(2.5066282733116483e-7, 1e-14));
+	CHECK_THAT(StudentTQuantile(0.5 + 1e-12, 10.0), WithinRel(2.5699211825956853e-12, 1e-14));
+	CHECK_THAT(StudentTQuantile(0.5 + 1e-7, 10.0), WithinRel(2.5699780335778006e-7, 1e-14));
+	CHECK_THAT(StudentTQuantile(0.5 + 1e-12, 1.0), WithinRel(3.1415231561563748e-12, 1e-14));
+	CHECK_THAT(StudentTQuantile(0.5 + 1e-9, 1e6), WithinRel(2.5066288303958407e-9, 1e-14));
+	// the smallest subnormal, where the pdf and cdf are subnormal too
+	CHECK_THAT(NormalQuantile(4.9e-324), WithinRel(-38.467405617144346, 1e-15));
+	// past t = 1e154, where t^2/df overflows (scipy gives inf at df = 3)
+	CHECK_THAT(StudentTQuantile(1e-300, 1.0), WithinRel(-1.0 / (3.14159265358979323846 * 1e-300), 1e-13));
+	CHECK_THAT(StudentTQuantile(1e-300, 1.5), WithinRel(-5.2194694273446363e+199, 1e-12));
+	CHECK_THAT(StudentTQuantile(1e-300, 3.0), WithinRel(-1.0331108360446529e+100, 1e-12));
+	// a quantile past the largest double is infinite
+	CHECK(StudentTQuantile(1e-300, 0.5) == -std::numeric_limits<double>::infinity());
+	CHECK(StudentTQuantile(1.0 - 1e-16, 0.05) == std::numeric_limits<double>::infinity());
+}
+
+TEST_CASE("Infinite inputs give NaN, or raise where the pair has no difference", "[hypothesis_tests]") {
+	const double inf = std::numeric_limits<double>::infinity();
+	// scipy's pearsonr gives NaN here; a NaN r must not clamp to a perfect correlation
+	auto r = PearsonR({inf, 1.0, 2.0}, {1.0, 2.0, 3.0}, Alternative::TwoSided);
+	CHECK(std::isnan(r.statistic));
+	CHECK(std::isnan(r.pvalue));
+	r = PearsonR({inf, 1.0}, {1.0, 2.0}, Alternative::TwoSided);
+	CHECK(std::isnan(r.pvalue));
+	CHECK_THROWS_WITH(WilcoxonSignedRank({inf, 1.0, 2.0}, {inf, 3.0, 5.0}, Alternative::TwoSided),
+	                  ContainsSubstring("equal infinities"));
+	// an infinity ranks like any other value in Mann-Whitney U
+	CHECK(MannWhitneyU({inf, 1.0, 2.0}, {3.0, 4.0}, Alternative::TwoSided).statistic == 2.0);
 }
 
 TEST_CASE("The incomplete beta keeps the far tail with both parameters large", "[hypothesis_tests]") {

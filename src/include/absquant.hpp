@@ -65,7 +65,8 @@ double RegularizedIncompleteBetaC(double a, double b, double x, double one_minus
 double StudentTSurvival(double t, double df);
 
 //! The standard normal survival function P(Z > z), as scipy.special.ndtr(-z): erf
-//! near 0 and erfc in the tails, so neither side loses relative precision.
+//! near 0 and erfc in the tails, so neither side loses relative precision (the switch
+//! at |z|/sqrt(2) = sqrt(1/2) is Cephes ndtr's).
 double NormalSurvival(double z);
 
 //! The six fields scipy.stats.linregress returns, in its order.

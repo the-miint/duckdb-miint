@@ -808,11 +808,11 @@ One-sided variants (`less` / `greater`) are not implemented; only the two-sided 
 ---
 
 <!-- BEGIN REFERENCE: two_sample_tests -->
-### Mann-Whitney U, Wilcoxon signed-rank and t-tests
+### Mann-Whitney U, Wilcoxon signed-rank and Student's t tests
 
 Compare two samples, or paired measurements, with the p-values scipy.stats gives.
 
-`mann_whitney_u(x, y, [alternative])`, `wilcoxon_signed_rank(x, y, [alternative])` and `ttest_ind(x, y, [alternative])` take two DOUBLE lists and return `STRUCT(statistic DOUBLE, pvalue DOUBLE)`, so they compose with `list()` aggregates. Each reproduces its scipy.stats namesake with scipy's defaults (1.17.1), including how it picks a method, to within rounding (about 1e-13 on the committed goldens).
+`mann_whitney_u(x, y, [alternative])`, `wilcoxon_signed_rank(x, y, [alternative])` and `ttest_ind(x, y, [alternative])` take two DOUBLE lists and return `STRUCT(statistic DOUBLE, pvalue DOUBLE)`, so they compose with `list()` aggregates. Each reproduces its scipy.stats namesake with scipy's defaults (1.17.1), including how it picks a method, to within rounding (about 1e-13 on the committed goldens), except that NaN raises an error instead of propagating.
 
 ```sql
 SELECT (mann_whitney_u(list(shannon) FILTER (WHERE arm = 'treated'),
@@ -820,7 +820,7 @@ SELECT (mann_whitney_u(list(shannon) FILTER (WHERE arm = 'treated'),
 FROM alpha_diversity;
 ```
 
-#### Two-sample test parameters
+#### Two-sample and paired test parameters
 
 | Parameter | Type and default | Description |
 | --- | --- | --- |
@@ -831,18 +831,19 @@ FROM alpha_diversity;
 
 #### Statistics and methods
 
-- `mann_whitney_u`: the statistic is U for `x`. Exact when one sample has at most 8 values and no value ties; otherwise the normal approximation with tie and continuity corrections. The exact count runs in 128-bit integers and raises an error past its bounds (8 values against about 250,000, or one value against about 8 million).
-- `wilcoxon_signed_rank`: tests the differences `x - y`. Zero differences are dropped and there is no continuity correction (scipy's `zero_method='wilcox'`, `correction=False`). The statistic is min(R+, R-) for two-sided and R+ otherwise. Exact for at most 50 pairs with no zero and no tied |difference|; for at most 13 pairs with zeros or ties, the exhaustive sign-flip permutation test scipy runs (deterministic); the tie-corrected normal approximation otherwise.
+- `mann_whitney_u`: the statistic is U for `x`. Exact when one sample has at most 8 values and no value ties; otherwise the normal approximation with tie and continuity corrections. The exact p-value raises an error where it cannot be counted: past 8 values against about 250,000, or, with a sample of millions, at a U far from both ends.
+- `wilcoxon_signed_rank`: tests the differences `x - y`. Zero differences are dropped and there is no continuity correction (scipy's `zero_method='wilcox'`, `correction=False`). With R+ and R- the rank sums of the positive and negative differences, the statistic is min(R+, R-) for two-sided and R+ otherwise. Exact for at most 50 pairs with no zero and no tied |difference|; for at most 13 pairs with zeros or ties, the exhaustive sign-flip permutation test scipy runs (deterministic); the tie-corrected normal approximation otherwise.
 - `ttest_ind`: Student's t with pooled variance (scipy's `equal_var=True`).
 
-#### Two-sample test behavior
+#### Two-sample and paired test behavior
 
 - A NULL list or NULL `alternative` returns NULL, as does an empty sample (no pairs left, for `wilcoxon_signed_rank`).
 - NULL elements are dropped; in `wilcoxon_signed_rank` a NULL drops its pair.
-- NaN anywhere raises an error, as does an unknown `alternative` (checked even on a NULL row) or paired lists of different lengths.
-- Where scipy returns NaN or an infinite statistic (constant samples in `ttest_ind`, every difference zero past 13 pairs), these do too.
+- NaN anywhere raises an error, as does an unknown `alternative` (checked on a row whose stored data is NULL too) or paired lists of different lengths.
+- Infinite values rank like any others; in `wilcoxon_signed_rank` a pair of equal infinities, whose difference is NaN, raises an error.
+- Where scipy returns NaN or an infinite statistic, these do too: constant samples, or one value on each side, in `ttest_ind`; every difference zero past 13 pairs in `wilcoxon_signed_rank` (at 13 pairs or fewer the statistic is 0 and the p-value 1).
 
-#### Two-sample test examples
+#### Two-sample and paired test examples
 
 ```sql
 -- one test per feature: relative abundance in two groups
@@ -861,7 +862,7 @@ FROM measurements;
 
 Pearson and Spearman correlations with their p-values, and least-squares regression, as scipy.stats gives them.
 
-`pearson_r(x, y, [alternative])` and `spearman_r(x, y, [alternative])` take two paired DOUBLE lists and return `STRUCT(statistic DOUBLE, pvalue DOUBLE)`: the correlation and the p-value for no association. `linregress(x, y)` returns scipy.stats.linregress's six fields. DuckDB's `corr()` and `regr_*` aggregates give the coefficients; these add the p-values, which need distributions DuckDB lacks. They reproduce scipy 1.17.1 to within rounding.
+`pearson_r(x, y, [alternative])` and `spearman_r(x, y, [alternative])` take two paired DOUBLE lists and return `STRUCT(statistic DOUBLE, pvalue DOUBLE)`: the correlation and the p-value for no association. `linregress(x, y)` returns scipy.stats.linregress's six fields. DuckDB's `corr()` and `regr_*` aggregates give the coefficients; these add the p-values, which need distributions DuckDB lacks. They reproduce scipy 1.17.1 to within rounding, except `linregress`'s `stderr` on near-perfect fits (below).
 
 ```sql
 SELECT (spearman_r(list(depth), list(richness))).* FROM samples;
@@ -880,13 +881,14 @@ SELECT (spearman_r(list(depth), list(richness))).* FROM samples;
 
 - `pearson_r`: r, with the p-value from r's exact null distribution for normal data (a beta distribution), as scipy.stats.pearsonr.
 - `spearman_r`: Pearson's r of the average ranks, with the p-value from Student's t on n - 2 degrees of freedom, as scipy.stats.spearmanr.
-- `linregress`: ordinary least squares, the p-value for slope zero (the same as `pearson_r`'s two-sided one, to rounding) and both standard errors, as scipy.stats.linregress.
+- `linregress`: ordinary least squares, the p-value for slope zero (the same as `pearson_r`'s two-sided one, to rounding) and both standard errors, as scipy.stats.linregress. `stderr` is computed from the residuals rather than from 1 - r^2, so on fits cleaner than about 1 - r = 1e-6 it is the accurate one of the two: scipy's is off by 1e-6 relative at 1 - r = 1e-10, and 0 at r = 1.
 
 #### Correlation behavior
 
-- A pair with a NULL on either side is dropped. Fewer than two pairs left returns NULL (scipy raises or returns NaN).
+- A NULL list or NULL `alternative` returns NULL. A pair with a NULL on either side is dropped; fewer than two pairs left returns NULL (scipy raises or returns NaN).
 - A constant input returns NaN for both fields of `pearson_r` and `spearman_r`; two pairs give r = ±1 with p-value 1 (`pearson_r`) or NaN (`spearman_r`), as in scipy.
-- `linregress` returns NULL when there is no line: a constant `x`, or fewer than two pairs.
+- `linregress` returns NULL when there is no line: a constant `x`, or fewer than two pairs. Otherwise its fields are scipy's, NaN included: a constant `y` gives slope 0 and a NaN r, p-value and standard errors.
+- An infinite value gives NaN, as in scipy.
 - NaN anywhere, lists of different lengths, or an unknown `alternative` raise an error.
 
 #### Correlation examples
@@ -926,15 +928,15 @@ FROM measurements;
 
 #### Quantile and FDR behavior
 
-- `q = 0` and `q = 1` give -inf and +inf; a `q` outside [0, 1], or `df <= 0`, gives NaN, as in scipy. NULL gives NULL.
-- `student_t_quantile` matches scipy to about 1e-14 up to df = 1e4, and to about 1e-11 at df = 1e6.
-- Where a quantile passes about 1e153 (df below 1 with `q` near 0 or 1), it stops there rather than reach inf, as scipy's does; beyond df = 1e12 it is the normal quantile.
-- `fdr_bh` leaves NULL elements NULL and counts only the others; an empty list returns an empty list. A p-value outside [0, 1], or NaN, raises an error.
+- `q = 0` and `q = 1` give -inf and +inf; a `q` outside [0, 1], or `df <= 0`, gives NaN, as in scipy. NULL gives NULL, and `df = inf` is the normal.
+- Both match scipy to about 1e-13 on the committed grid (df from 1 to 1e13). They keep their relative precision near `q = 0.5`, where scipy's `t.ppf` loses digits (8e-6 at df = 1, `q = 0.5 + 1e-12`), and far into the tails, where it can return inf for a finite quantile (df = 3, `q = 1e-300`). A quantile past the largest double, which needs df below 2 and `q` within about 1e-300 of 0 or 1, is ±inf.
+- `fdr_bh` returns NULL for a NULL list, leaves NULL elements NULL and counts only the others; an empty list returns an empty list. A p-value outside [0, 1], or NaN, raises an error.
 
 #### Quantile and FDR examples
 
 ```sql
--- adjust one test per feature, keeping each feature beside its q-value
+-- adjust one test per feature, keeping each feature beside its q-value (the two lists
+-- line up because both are ordered by feature_id, which must be unique)
 WITH tests AS (
     SELECT feature_id, (mann_whitney_u(list(rel) FILTER (WHERE grp = 'a'),
                                        list(rel) FILTER (WHERE grp = 'b'))).pvalue AS p
