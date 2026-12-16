@@ -42,7 +42,7 @@ jobs:
     if: github.event_name != 'schedule'
     uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
     with:
-      duckdb_version: v2.0.0
+      duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
       extension_name: miint
       extra_toolchains: 'rust;omp'
@@ -196,7 +196,7 @@ jobs:
         # is v2.0.0-devN even on the v2.0.0 tag, run_tests.sh cannot INSTALL httpfs for it, and
         # the tutorials skip. scripts/check-duckdb-version.sh holds it to the pinned tag.
         env:
-          DUCKDB_VERSION: v2.0.0
+          DUCKDB_VERSION: v2.0.1
         run: |
           VCPKG_BINARY_SOURCES="clear;files,${{ github.workspace }}/vcpkg_bincache,readwrite" \
             make release
@@ -338,7 +338,7 @@ jobs:
   #  steps:
   #    - uses: actions/download-artifact@v4
   #      with:
-  #        name: miint-v2.0.0-extension-${{ matrix.wasm_arch }}
+  #        name: miint-v2.0.1-extension-${{ matrix.wasm_arch }}
 
   #    - name: Find WASM file
   #      id: find-wasm
@@ -439,7 +439,7 @@ jobs:
     if: github.event_name != 'schedule'
     uses: duckdb/extension-ci-tools/.github/workflows/_extension_code_quality.yml@v2.0-cyanoptera
     with:
-      duckdb_version: v2.0.0
+      duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
       extension_name: miint
       format_checks: 'format;tidy'

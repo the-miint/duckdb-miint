@@ -7,7 +7,7 @@ name = "miint-cli"
 version = "0.1.0"
 description = "CLI for the miint DuckDB extension — bioinformatics SQL toolkit"
 requires-python = ">=3.9"
-dependencies = ["duckdb==2.0.0"]
+dependencies = ["duckdb==2.0.1"]
 
 [project.scripts]
 miint = "miint_cli.cli:main"
