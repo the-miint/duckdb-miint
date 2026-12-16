@@ -384,6 +384,8 @@ list(
   src/read_sra.cpp
   src/reference_table_reader.cpp
   src/remote_file_helper.cpp
+  src/rpca_core.cpp
+  src/rpca_function.cpp
   src/rype_classify.cpp
   src/rype_extract.cpp
   src/rype_filter.cpp
@@ -523,6 +525,7 @@ list(
   src/qc_algorithms.cpp
   src/QualScore.cpp
   src/remote_file_helper.cpp
+  src/rpca_core.cpp
   src/sam_style_tags.cpp
   src/SAMReader.cpp
   src/sc_coo_builder.cpp
@@ -613,6 +616,7 @@ list(
   test/cpp/test_RemoteFileHelper.cpp
   test/cpp/test_Reroot.cpp
   test/cpp/test_ResolveMultifurcations.cpp
+  test/cpp/test_Rpca.cpp
   test/cpp/test_sam_style_tags.cpp
   test/cpp/test_SAMReader.cpp
   test/cpp/test_ScCooBuilder.cpp

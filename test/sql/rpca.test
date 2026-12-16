@@ -1,0 +1,334 @@
+# name: test/sql/rpca.test
+# description: rpca, phylo_rpca and rpca_distances: parity with gemelli 0.0.13 (goldens SHA-pinned in data/rpca/goldens.sha256), schema, id types and errors
+# group: [sql]
+
+require miint
+
+# The goldens are committed. Every file the manifest lists is present and matches its
+# recorded sha256; after an intended change, regenerate with
+# test/scripts/gen_rpca_oracle.py, which rewrites the manifest.
+query III
+SELECT count(*), count(b.filename), count(*) FILTER (WHERE sha256(b.content) <> m.hash)
+FROM read_csv('data/rpca/goldens.sha256', delim = ' ', header = false,
+              columns = {'hash': 'VARCHAR', 'pad': 'VARCHAR', 'file': 'VARCHAR'}) m
+LEFT JOIN read_blob('data/rpca/*.csv') b ON parse_filename(b.filename) = m.file;
+----
+12	12	0
+
+statement ok
+CREATE TABLE small AS SELECT * FROM read_csv('data/rpca/rpca_small.table.csv');
+
+statement ok
+CREATE TABLE small_fit AS SELECT * FROM rpca('small', n_components := 2);
+
+# ── the schema ──
+query TT
+SELECT column_name, column_type FROM (DESCRIBE small_fit);
+----
+matrix	VARCHAR
+sample_id	VARCHAR
+feature_id	VARCHAR
+axis	INTEGER
+coordinate	DOUBLE
+eigenvalue	DOUBLE
+proportion_explained	DOUBLE
+
+# one row per sample and axis in 'samples' and 'sample_weights', per feature and
+# axis in 'features'; the other id is NULL, and sample_weights has no eigenvalues
+query TIIIII
+SELECT matrix, count(*), count(sample_id), count(feature_id), count(eigenvalue), max(axis)
+FROM small_fit GROUP BY matrix ORDER BY matrix;
+----
+features	24	0	24	24	1
+sample_weights	16	16	0	0	1
+samples	16	16	0	16	1
+
+# ── parity with gemelli (rpca_small: 8 samples x 12 features, 2 components) ──
+# Scores and loadings match up to one sign per axis, the same for both.
+statement ok
+CREATE TABLE small_sign AS
+SELECT axis, sign(sum(g.coordinate * e.coordinate)) AS s
+FROM small_fit g JOIN read_csv('data/rpca/rpca_small.samples.csv') e USING (sample_id, axis)
+WHERE g.matrix = 'samples' GROUP BY axis;
+
+query I
+SELECT count(*) FROM small_fit g
+JOIN read_csv('data/rpca/rpca_small.samples.csv') e USING (sample_id, axis)
+JOIN small_sign USING (axis)
+WHERE g.matrix = 'samples' AND abs(g.coordinate * s - e.coordinate) < 1e-8;
+----
+16
+
+query I
+SELECT count(*) FROM small_fit g
+JOIN read_csv('data/rpca/rpca_small.features.csv') e USING (feature_id, axis)
+JOIN small_sign USING (axis)
+WHERE g.matrix = 'features' AND abs(g.coordinate * s - e.coordinate) < 1e-8;
+----
+24
+
+query I
+SELECT count(*) FROM (SELECT DISTINCT axis, eigenvalue, proportion_explained FROM small_fit WHERE matrix = 'samples') g
+JOIN read_csv('data/rpca/rpca_small.eigen.csv') e USING (axis)
+WHERE abs(g.eigenvalue - e.eigenvalue) < 1e-8 * e.eigenvalue
+  AND abs(g.proportion_explained - e.proportion_explained) < 1e-8;
+----
+2
+
+# rpca_distances: gemelli's distances, each pair once
+query II
+SELECT count(*), count(*) FILTER (WHERE abs(g.distance - e.distance) < 1e-8)
+FROM rpca_distances('small_fit') g
+JOIN read_csv('data/rpca/rpca_small.distances.csv') e
+  ON (g.sample_a = e.sample_a AND g.sample_b = e.sample_b) OR (g.sample_a = e.sample_b AND g.sample_b = e.sample_a);
+----
+28	28
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM rpca_distances('small_fit'));
+----
+sample_a	VARCHAR
+sample_b	VARCHAR
+distance	DOUBLE
+
+# the distances feed pcoa and permanova like any other
+statement ok
+CREATE TABLE small_dist AS SELECT * FROM rpca_distances('small_fit');
+
+query I
+SELECT count(DISTINCT sample_id) FROM pcoa('small_dist', n_dims := 2);
+----
+8
+
+# a fit is deterministic
+query I
+SELECT count(*) FROM rpca('small', n_components := 2) a JOIN small_fit b
+  USING (matrix, axis) WHERE a.sample_id IS NOT DISTINCT FROM b.sample_id
+  AND a.feature_id IS NOT DISTINCT FROM b.feature_id AND a.coordinate = b.coordinate;
+----
+56
+
+# ── rpca_medium: 30 samples x 80 features, the default 3 components ──
+statement ok
+CREATE TABLE medium AS SELECT * FROM read_csv('data/rpca/rpca_medium.table.csv');
+
+statement ok
+CREATE TABLE medium_fit AS SELECT * FROM rpca('medium');
+
+statement ok
+CREATE TABLE medium_sign AS
+SELECT axis, sign(sum(g.coordinate * e.coordinate)) AS s
+FROM medium_fit g JOIN read_csv('data/rpca/rpca_medium.samples.csv') e USING (sample_id, axis)
+WHERE g.matrix = 'samples' GROUP BY axis;
+
+query I
+SELECT count(*) FROM medium_fit g
+JOIN read_csv('data/rpca/rpca_medium.samples.csv') e USING (sample_id, axis)
+JOIN medium_sign USING (axis)
+WHERE g.matrix = 'samples' AND abs(g.coordinate * s - e.coordinate) < 1e-7;
+----
+90
+
+query I
+SELECT count(*) FROM medium_fit g
+JOIN read_csv('data/rpca/rpca_medium.features.csv') e USING (feature_id, axis)
+JOIN medium_sign USING (axis)
+WHERE g.matrix = 'features' AND abs(g.coordinate * s - e.coordinate) < 1e-7;
+----
+240
+
+query II
+SELECT count(*), count(*) FILTER (WHERE abs(g.distance - e.distance) < 1e-7)
+FROM rpca_distances('medium_fit') g
+JOIN read_csv('data/rpca/rpca_medium.distances.csv') e
+  ON (g.sample_a = e.sample_a AND g.sample_b = e.sample_b) OR (g.sample_a = e.sample_b AND g.sample_b = e.sample_a);
+----
+435	435
+
+# ── phylo_rpca (phylo_small: 10 samples, 12 tips of a 16-tip tree) ──
+statement ok
+CREATE TABLE ph AS SELECT * FROM read_csv('data/rpca/phylo_small.table.csv');
+
+statement ok
+CREATE TABLE ph_tree AS SELECT * FROM read_newick('data/rpca/phylo_small.nwk');
+
+statement ok
+CREATE TABLE ph_fit AS SELECT * FROM phylo_rpca('ph', 'ph_tree');
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE ph_fit);
+----
+matrix	VARCHAR
+sample_id	VARCHAR
+feature_id	VARCHAR
+node_index	BIGINT
+axis	INTEGER
+coordinate	DOUBLE
+eigenvalue	DOUBLE
+proportion_explained	DOUBLE
+
+# a feature is a node: tips carry their table id, internal nodes only node_index.
+# 22 nodes: 12 tips and 10 internal nodes (single-child nodes collapsed, and the
+# zero-length node i2 dropped)
+query III
+SELECT count(DISTINCT node_index), count(DISTINCT feature_id), count(DISTINCT node_index) FILTER (WHERE feature_id IS NULL)
+FROM ph_fit WHERE matrix = 'features';
+----
+22	12	10
+
+query I
+SELECT count(*) FROM ph_fit WHERE matrix <> 'features' AND node_index IS NOT NULL;
+----
+0
+
+statement ok
+CREATE TABLE ph_sign AS
+SELECT axis, sign(sum(g.coordinate * e.coordinate)) AS s
+FROM ph_fit g JOIN read_csv('data/rpca/phylo_small.samples.csv') e USING (sample_id, axis)
+WHERE g.matrix = 'samples' GROUP BY axis;
+
+query I
+SELECT count(*) FROM ph_fit g
+JOIN read_csv('data/rpca/phylo_small.samples.csv') e USING (sample_id, axis)
+JOIN ph_sign USING (axis)
+WHERE g.matrix = 'samples' AND abs(g.coordinate * s - e.coordinate) < 1e-7;
+----
+30
+
+# the oracle names every node, so loadings join on the tree's names
+query I
+SELECT count(*) FROM ph_fit g
+JOIN ph_tree t ON t.node_index = g.node_index
+JOIN read_csv('data/rpca/phylo_small.features.csv') e ON e.feature_id = t.name AND e.axis = g.axis
+JOIN ph_sign s ON s.axis = g.axis
+WHERE g.matrix = 'features' AND abs(g.coordinate * s.s - e.coordinate) < 1e-7
+  AND (g.feature_id IS NULL OR g.feature_id = t.name);
+----
+66
+
+query II
+SELECT count(*), count(*) FILTER (WHERE abs(g.distance - e.distance) < 1e-7)
+FROM rpca_distances('ph_fit') g
+JOIN read_csv('data/rpca/phylo_small.distances.csv') e
+  ON (g.sample_a = e.sample_a AND g.sample_b = e.sample_b) OR (g.sample_a = e.sample_b AND g.sample_b = e.sample_a);
+----
+45	45
+
+# ── id types are mirrored ──
+statement ok
+CREATE TABLE typed AS
+SELECT substr(sample_id, 2)::BIGINT AS sample_id, substr(feature_id, 2)::BIGINT AS feature_id, value FROM small;
+
+statement ok
+CREATE TABLE typed_fit AS SELECT * FROM rpca('typed', n_components := 2);
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE typed_fit) WHERE column_name LIKE '%_id';
+----
+sample_id	BIGINT
+feature_id	BIGINT
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM rpca_distances('typed_fit')) WHERE column_name LIKE 'sample_%';
+----
+sample_a	BIGINT
+sample_b	BIGINT
+
+# the same fit, whatever the ids' type
+query I
+SELECT count(*) FROM rpca_distances('typed_fit') g JOIN rpca_distances('small_fit') e
+  ON 'S' || lpad(g.sample_a::VARCHAR, 3, '0') = e.sample_a AND 'S' || lpad(g.sample_b::VARCHAR, 3, '0') = e.sample_b
+WHERE abs(g.distance - e.distance) < 1e-12;
+----
+28
+
+# ── input handling ──
+# zeros and NULLs are absent cells; duplicate cells are summed
+statement ok
+CREATE TABLE padded AS
+SELECT * FROM small
+UNION ALL SELECT 'S000', 'F000', 0
+UNION ALL SELECT 'S999', 'F001', 0
+UNION ALL SELECT 'S001', NULL, 5;
+
+query I
+SELECT count(*) FROM rpca('padded', n_components := 2) a JOIN small_fit b
+  USING (matrix, axis) WHERE a.sample_id IS NOT DISTINCT FROM b.sample_id
+  AND a.feature_id IS NOT DISTINCT FROM b.feature_id AND abs(a.coordinate - b.coordinate) < 1e-12;
+----
+56
+
+# relative abundances give the counts' fit: rclr is scale-invariant per sample
+statement ok
+CREATE TABLE small_rel AS SELECT sample_id, feature_id, value / sum(value) OVER (PARTITION BY sample_id) AS value FROM small;
+
+statement ok
+CREATE TABLE small_rel_fit AS SELECT * FROM rpca('small_rel', n_components := 2);
+
+query I
+SELECT count(*) FROM rpca_distances('small_fit') a JOIN (
+  SELECT * FROM rpca_distances('small_rel_fit')
+) b USING (sample_a, sample_b) WHERE abs(a.distance - b.distance) < 1e-9;
+----
+28
+
+# ── errors ──
+statement error
+SELECT * FROM rpca('small', n_components := 1);
+----
+rpca: n_components must be at least 2
+
+# 8 samples: at most 7 components
+statement error
+SELECT * FROM rpca('small', n_components := 8);
+----
+must be at most 1 less than
+
+statement ok
+SELECT * FROM rpca('small', n_components := 7);
+
+statement error
+SELECT * FROM rpca('small', max_iterations := 0);
+----
+rpca: max_iterations must be at least 1
+
+statement ok
+CREATE TABLE negative AS SELECT * FROM small UNION ALL SELECT 'S000', 'F003', -1;
+
+statement error
+SELECT * FROM rpca('negative');
+----
+rpca: values must be non-negative
+
+statement error
+SELECT * FROM rpca('no_such_table');
+----
+no_such_table
+
+# a feature that names no tip
+statement ok
+CREATE TABLE ph_extra AS SELECT * FROM ph UNION ALL SELECT 'S000', 'nope', 3;
+
+statement error
+SELECT * FROM phylo_rpca('ph_extra', 'ph_tree');
+----
+phylo_rpca: feature 'nope' is not a tip of the tree 'ph_tree'
+
+# a feature that names an internal node
+statement ok
+CREATE TABLE ph_internal AS SELECT * FROM ph UNION ALL SELECT 'S000', 'i3', 3;
+
+statement error
+SELECT * FROM phylo_rpca('ph_internal', 'ph_tree');
+----
+phylo_rpca: feature 'i3' is not a tip of the tree 'ph_tree'
+
+statement error
+SELECT * FROM phylo_rpca('ph', 'no_such_tree');
+----
+no_such_tree
+
+statement error
+SELECT * FROM rpca_distances('small');
+----
+rpca_distances

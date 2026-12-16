@@ -1,0 +1,4 @@
+# gemelli 0.0.13, scikit-bio 0.7.4, numpy 2.4.3, scipy 1.17.1, biom-format 2.1.17, iow 1.0.8
+rpca_small: 8 samples x 12 features, density 0.5, 2 components
+rpca_medium: 30 samples x 80 features, density 0.3, 3 components
+phylo_small: 10 samples, 12 of a 16-tip tree's tips, density 0.5, 3 components; single-child chain at the root, a zero-length tip and internal branch, every internal node named; zero-length nodes dropped (see phylo_case)
