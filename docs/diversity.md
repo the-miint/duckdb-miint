@@ -22,6 +22,9 @@ Methods to estimate alpha and beta diversity, and supporting statistics.
 - [PERMANOVA (from a distance table)](#permanova-from-a-distance-table) - metric-agnostic PERMANOVA over any condensed distance table
 - [Mantel test](scikit_bio.md#skb_mantel) - `skb_mantel`: correlate two condensed distance tables, with a permutation p-value (computed by scikit-bio)
 - [Two-sample Kolmogorov-Smirnov test](#two-sample-kolmogorov-smirnov-test) - `ks_2samp` over two numeric lists, with SciPy-exact p-values
+- [Mann-Whitney U, Wilcoxon signed-rank and t-tests](#mann-whitney-u-wilcoxon-signed-rank-and-t-tests) - two-sample and paired tests over numeric lists, with scipy's p-values
+- [Correlation tests and linear regression](#correlation-tests-and-linear-regression) - Pearson and Spearman with p-values, and `linregress`
+- [Quantiles and false discovery rate](#quantiles-and-false-discovery-rate) - normal and t quantiles, Benjamini-Hochberg adjusted p-values
 - [Sample clustering (k-means and UPGMA)](#sample-clustering-k-means-and-upgma) - group samples from ordination coordinates or a distance table
 - [UniFrac PCoA](#unifrac-pcoa) - UniFrac distance + Principal Coordinates Analysis
 - [UniFrac PERMANOVA](#unifrac-permanova) - UniFrac distance + PERMANOVA pseudo-F + p-value
@@ -803,6 +806,142 @@ The generator is committed at `test/scripts/generate_ks2samp_oracle.py` and repr
 One-sided variants (`less` / `greater`) are not implemented; only the two-sided form is.
 
 ---
+
+<!-- BEGIN REFERENCE: two_sample_tests -->
+### Mann-Whitney U, Wilcoxon signed-rank and t-tests
+
+Compare two samples, or paired measurements, with the p-values scipy.stats gives.
+
+`mann_whitney_u(x, y, [alternative])`, `wilcoxon_signed_rank(x, y, [alternative])` and `ttest_ind(x, y, [alternative])` take two DOUBLE lists and return `STRUCT(statistic DOUBLE, pvalue DOUBLE)`, so they compose with `list()` aggregates. Each reproduces its scipy.stats namesake with scipy's defaults (1.17.1), including how it picks a method, to within rounding (about 1e-13 on the committed goldens).
+
+```sql
+SELECT (mann_whitney_u(list(shannon) FILTER (WHERE arm = 'treated'),
+                       list(shannon) FILTER (WHERE arm = 'control'))).pvalue
+FROM alpha_diversity;
+```
+
+#### Two-sample test parameters
+
+| Parameter | Type and default | Description |
+| --- | --- | --- |
+| `x`, `y` | DOUBLE[] | The two samples; for `wilcoxon_signed_rank`, the paired measurements, the same length. |
+| `alternative` | VARCHAR, default `'two-sided'` | `'two-sided'`, `'less'` (x tends below y) or `'greater'`. |
+
+**Returns:** `STRUCT(statistic DOUBLE, pvalue DOUBLE)`.
+
+#### Statistics and methods
+
+- `mann_whitney_u`: the statistic is U for `x`. Exact when one sample has at most 8 values and no value ties; otherwise the normal approximation with tie and continuity corrections. The exact count runs in 128-bit integers and raises past their range (8 values against about 250,000).
+- `wilcoxon_signed_rank`: tests the differences `x - y`. Zero differences are dropped and there is no continuity correction (scipy's `zero_method='wilcox'`, `correction=False`). The statistic is min(R+, R-) for two-sided and R+ otherwise. Exact for at most 50 pairs with no zero and no tied |difference|; for at most 13 pairs with zeros or ties, the exhaustive sign-flip permutation test scipy runs (deterministic); the tie-corrected normal approximation otherwise.
+- `ttest_ind`: Student's t with pooled variance (scipy's `equal_var=True`).
+
+#### Two-sample test behavior
+
+- A NULL list or NULL `alternative` returns NULL, as does an empty sample (no pairs left, for `wilcoxon_signed_rank`).
+- NULL elements are dropped; in `wilcoxon_signed_rank` a NULL drops its pair.
+- NaN anywhere raises an error, as does an unknown `alternative` (checked even on a NULL row) or paired lists of different lengths.
+- Where scipy returns NaN or an infinite statistic (constant samples in `ttest_ind`, every difference zero past 13 pairs), these do too.
+
+#### Two-sample test examples
+
+```sql
+-- one test per feature: relative abundance in two groups
+SELECT feature_id, (mann_whitney_u(list(rel) FILTER (WHERE grp = 'a'),
+                                   list(rel) FILTER (WHERE grp = 'b'))).*
+FROM abundance GROUP BY feature_id;
+
+-- paired samples: before and after, matched by subject
+SELECT wilcoxon_signed_rank(list(before ORDER BY subject), list(after ORDER BY subject), 'greater')
+FROM measurements;
+```
+<!-- END REFERENCE: two_sample_tests -->
+
+<!-- BEGIN REFERENCE: correlation_tests -->
+### Correlation tests and linear regression
+
+Pearson and Spearman correlations with their p-values, and least-squares regression, as scipy.stats gives them.
+
+`pearson_r(x, y, [alternative])` and `spearman_r(x, y, [alternative])` take two paired DOUBLE lists and return `STRUCT(statistic DOUBLE, pvalue DOUBLE)`: the correlation and the p-value for no association. `linregress(x, y)` returns scipy.stats.linregress's six fields. DuckDB's `corr()` and `regr_*` aggregates give the coefficients; these add the p-values, which need distributions DuckDB lacks. They reproduce scipy 1.17.1 to within rounding.
+
+```sql
+SELECT (spearman_r(list(depth), list(richness))).* FROM samples;
+```
+
+#### Correlation parameters
+
+| Parameter | Type and default | Description |
+| --- | --- | --- |
+| `x`, `y` | DOUBLE[] | Paired values, the same length. |
+| `alternative` | VARCHAR, default `'two-sided'` | `'two-sided'`, `'less'` (negative association) or `'greater'`; not taken by `linregress`. |
+
+**Returns:** `pearson_r` and `spearman_r` return `STRUCT(statistic DOUBLE, pvalue DOUBLE)`. `linregress` returns `STRUCT(slope, intercept, rvalue, pvalue, stderr, intercept_stderr)`, all DOUBLE.
+
+#### Correlation methods
+
+- `pearson_r`: r, with the p-value from r's exact null distribution for normal data (a beta distribution), as scipy.stats.pearsonr.
+- `spearman_r`: Pearson's r of the average ranks, with the p-value from Student's t on n - 2 degrees of freedom, as scipy.stats.spearmanr.
+- `linregress`: ordinary least squares, the p-value for slope zero (the same as `pearson_r`'s two-sided one, to rounding) and both standard errors, as scipy.stats.linregress.
+
+#### Correlation behavior
+
+- A pair with a NULL on either side is dropped. Fewer than two pairs left returns NULL (scipy raises or returns NaN).
+- A constant input returns NaN for both fields of `pearson_r` and `spearman_r`; two pairs give r = ±1 with p-value 1 (`pearson_r`) or NaN (`spearman_r`), as in scipy.
+- `linregress` returns NULL when there is no line: a constant `x`, or fewer than two pairs.
+- NaN anywhere, lists of different lengths, or an unknown `alternative` raise an error.
+
+#### Correlation examples
+
+```sql
+-- correlate each feature with a covariate
+SELECT feature_id, (pearson_r(list(log_abundance), list(ph))).*
+FROM abundance JOIN metadata USING (sample_id) GROUP BY feature_id;
+
+-- a Bland-Altman proportional-bias check: regress the difference on the mean
+SELECT (linregress(list((a + b) / 2), list(a - b))).pvalue FROM paired;
+```
+<!-- END REFERENCE: correlation_tests -->
+
+<!-- BEGIN REFERENCE: quantiles_and_fdr -->
+### Quantiles and false discovery rate
+
+Normal and Student's t quantiles for confidence intervals, and Benjamini-Hochberg adjusted p-values.
+
+`normal_quantile(q)` and `student_t_quantile(q, df)` return the value below which a fraction `q` of the distribution lies, as scipy.stats.norm.ppf and scipy.stats.t.ppf do. `fdr_bh(p)` adjusts a list of p-values for multiple testing by Benjamini-Hochberg, as scipy.stats.false_discovery_control, and returns them in the input's order.
+
+```sql
+-- a 95% confidence interval for a mean
+SELECT avg(x) + student_t_quantile(0.975, count(x) - 1) * stddev_samp(x) / sqrt(count(x)) AS upper
+FROM measurements;
+```
+
+#### Quantile and FDR parameters
+
+| Parameter | Type and default | Description |
+| --- | --- | --- |
+| `q` | DOUBLE | The probability, in [0, 1]. |
+| `df` | DOUBLE | Degrees of freedom, above 0. |
+| `p` | DOUBLE[] | P-values, each in [0, 1]. |
+
+**Returns:** the quantiles return DOUBLE. `fdr_bh` returns DOUBLE[], one adjusted p-value per input.
+
+#### Quantile and FDR behavior
+
+- `q = 0` and `q = 1` give -inf and +inf; a `q` outside [0, 1], or `df <= 0`, gives NaN, as in scipy. NULL gives NULL.
+- `student_t_quantile` matches scipy to about 1e-14 up to df = 1e4, and to about 1e-11 at df = 1e6.
+- `fdr_bh` leaves NULL elements NULL and counts only the others; an empty list returns an empty list. A p-value outside [0, 1], or NaN, raises an error.
+
+#### Quantile and FDR examples
+
+```sql
+-- adjust one test per feature, keeping each feature beside its q-value
+WITH tests AS (
+    SELECT feature_id, (mann_whitney_u(list(rel) FILTER (WHERE grp = 'a'),
+                                       list(rel) FILTER (WHERE grp = 'b'))).pvalue AS p
+    FROM abundance GROUP BY feature_id),
+adjusted AS (SELECT list(feature_id ORDER BY feature_id) AS f, fdr_bh(list(p ORDER BY feature_id)) AS q FROM tests)
+SELECT unnest(f) AS feature_id, unnest(q) AS q FROM adjusted;
+```
+<!-- END REFERENCE: quantiles_and_fdr -->
 
 ### Sample clustering (k-means and UPGMA)
 

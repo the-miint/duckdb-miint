@@ -418,5 +418,20 @@
     "name": "hmmsearch_gap_error",
     "sql": "SELECT * FROM search_sequences_hmmsearch('hmmsearch_gap', 'hmmsearch_models')",
     "expect_error": "search_sequences_hmmsearch: sequence 'gap' has '-' at position 4, not a residue of alphabet amino"
+  },
+  {
+    "name": "hypothesis_tests",
+    "sql": "SELECT list_transform([mann_whitney_u([1.5, 2.0, 3.25, 0.5], [2.5, 4.0, 5.5, 6.0, 7.5]), wilcoxon_signed_rank([1.0, 2.5, 3.0, 4.5, 6.0], [0.5, 2.5, 1.0, 5.0, 3.0]), ttest_ind([1.0, 2.0, 3.5], [2.0, 4.5, 5.0, 7.0], 'less'), pearson_r([1.0, 2.0, 3.5, 4.0, 6.0], [2.0, 1.5, 4.0, 5.5, 5.0]), spearman_r([1.0, 2.0, 3.5, 4.0, 6.0], [2.0, 1.5, 4.0, 5.5, 5.0])], lambda r: [round(r.statistic, 12), round(r.pvalue, 12)])::VARCHAR",
+    "expect": "[[1.0, 0.031746031746], [1.5, 0.375], [-1.807572250135, 0.065239744066], [0.846106966856, 0.07077406086], [0.8, 0.104088038662]]"
+  },
+  {
+    "name": "linregress",
+    "sql": "SELECT [round(r.slope, 12), round(r.intercept, 12), round(r.pvalue, 12), round(r.stderr, 12), round(r.intercept_stderr, 12)]::VARCHAR FROM (SELECT linregress([1.0, 2.0, 3.5, 4.0, 6.0], [2.0, 1.5, 4.0, 5.5, 5.0]) AS r)",
+    "expect": "[0.783783783784, 1.013513513514, 0.07077406086, 0.285067879861, 1.060896880654]"
+  },
+  {
+    "name": "quantiles_and_fdr_bh",
+    "sql": "SELECT [round(normal_quantile(0.975), 12), round(student_t_quantile(0.975, 7.0), 12)]::VARCHAR || ' ' || fdr_bh([0.04, NULL, 0.01, 0.03])::VARCHAR",
+    "expect": "[1.95996398454, 2.364624251593] [0.04, NULL, 0.03, 0.04]"
   }
 ]

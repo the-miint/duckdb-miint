@@ -1795,8 +1795,20 @@ SciPy is the oracle the result is checked against, not its source. `method :=
 selection is reproduced either. The same statement appears next to the algorithm,
 in `src/include/KsTwoSample.hpp`.
 
+scipy.stats 1.17.1 (`mannwhitneyu`, `wilcoxon`, `ttest_ind`, `pearsonr`,
+`spearmanr`, `linregress`, `norm.ppf`, `t.ppf`, `false_discovery_control`) generated
+the goldens under `data/stats_tests/`, which `test/sql/stats_tests_parity.test`
+checks `mann_whitney_u`, `wilcoxon_signed_rank`, `ttest_ind`, `pearson_r`,
+`spearman_r`, `linregress`, `normal_quantile`, `student_t_quantile` and `fdr_bh`
+against; the generator is committed, at `test/scripts/gen_stats_tests_oracle.py`,
+for the same reason as ks_2samp's. `src/hypothesis_tests.cpp` follows scipy's
+documented method rules (when each test is exact, permuted or asymptotic, and the
+corrections it applies) but is written from the definitions: the exact Mann-Whitney
+U count is a Gaussian-binomial recurrence and the Wilcoxon distributions a subset-sum
+count, neither of them scipy's.
+
 - Repository: https://github.com/scipy/scipy
-- Versions referenced: 1.18.0 (`data/simsurvey/`), 1.17.1 (`data/syndna/`)
+- Versions referenced: 1.18.0 (`data/simsurvey/`), 1.17.1 (`data/syndna/`, `data/stats_tests/`)
 - License: `BSD-3-Clause` — Copyright (c) 2001-2002 Enthought, Inc.; 2003-, SciPy Developers
 
 #### Citation
