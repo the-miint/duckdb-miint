@@ -111,7 +111,7 @@ private:
 // HMMER's p7_hmm_Validate() at the tolerance HMMER's tests give it, 0.0001, and
 // those that a file's layout makes for HMMER's reader:
 // - Each column ModelRow requires is non-NULL, and no list holds a NULL.
-// - hmm_length is in 1..100000, HMMER's limit; alphabet is one HMMER reads
+// - hmm_length is in 1..1000000, HMMER's limit (p7_MAXM); alphabet is one HMMER reads
 //   (amino, DNA, RNA, coins or dice, in any case, as HMMER reads ALPH).
 // - Each list of nodes has hmm_length nodes, and each emission list (and
 //   composition) one value per residue of the alphabet; consensus and

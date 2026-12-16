@@ -548,7 +548,7 @@ TEST_CASE("HMMER profile - an Easel exception is recorded for the thread, not fa
 	TakeExceptionMessage(); // anything an earlier test left
 	// Without a handler that returns, this call aborts the process.
 	REQUIRE(RaiseModelLengthException(0) == eslEINVAL);
-	CHECK(TakeExceptionMessage() == "model length M=0 out of range 1..100000");
+	CHECK(TakeExceptionMessage() == "model length M=0 out of range 1..1000000");
 	// Taking the message clears it.
 	CHECK(TakeExceptionMessage().empty());
 }
@@ -562,14 +562,14 @@ TEST_CASE("HMMER profile - each thread sees only its own exception", "[hmmer]") 
 	std::string seen_before, seen_after;
 	std::thread other([&] {
 		seen_before = TakeExceptionMessage();
-		RaiseModelLengthException(100001);
+		RaiseModelLengthException(1000001);
 		seen_after = TakeExceptionMessage();
 	});
 	other.join();
 
 	CHECK(seen_before.empty());
-	CHECK(seen_after == "model length M=100001 out of range 1..100000");
-	CHECK(TakeExceptionMessage() == "model length M=0 out of range 1..100000");
+	CHECK(seen_after == "model length M=1000001 out of range 1..1000000");
+	CHECK(TakeExceptionMessage() == "model length M=0 out of range 1..1000000");
 }
 #endif
 
@@ -956,8 +956,8 @@ TEST_CASE("HMMER profile - how a read's outcome becomes an error", "[hmmer]") {
 	}
 	SECTION("with nothing in the error buffer, the exception's message is") {
 		REQUIRE(RaiseModelLengthException(0) == eslEINVAL);
-		ExpectParseError([] { ThrowIfReadFailed(eslEINVAL, false, "", 16); }, "model length M=0 out of range 1..100000",
-		                 16);
+		ExpectParseError([] { ThrowIfReadFailed(eslEINVAL, false, "", 16); },
+		                 "model length M=0 out of range 1..1000000", 16);
 	}
 	SECTION("the error buffer comes first, and the exception is taken all the same") {
 		REQUIRE(RaiseModelLengthException(0) == eslEINVAL);
@@ -977,7 +977,8 @@ TEST_CASE("HMMER profile - how a read's outcome becomes an error", "[hmmer]") {
 	// exception raised during the read says so.
 	SECTION("success, with an exception raised during the read") {
 		REQUIRE(RaiseModelLengthException(0) == eslEINVAL);
-		ExpectParseError([] { ThrowIfReadFailed(eslOK, true, "", 24); }, "model length M=0 out of range 1..100000", 24);
+		ExpectParseError([] { ThrowIfReadFailed(eslOK, true, "", 24); }, "model length M=0 out of range 1..1000000",
+		                 24);
 		CHECK(TakeExceptionMessage().empty());
 	}
 	SECTION("success, with an allocation failure raised during the read") {

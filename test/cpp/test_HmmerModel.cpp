@@ -431,12 +431,12 @@ TEST_CASE("HMMER model - a NULL inside a list is an error naming its place", "[h
 
 TEST_CASE("HMMER model - hmm_length outside 1 to HMMER's limit is an error", "[hmmer]") {
 	Initialize();
-	ExpectRowError(Changed([](ModelRow &r) { r.hmm_length = 0; }), "Model 'toy': hmm_length is 0, not in 1..100000");
-	ExpectRowError(Changed([](ModelRow &r) { r.hmm_length = -3; }), "Model 'toy': hmm_length is -3, not in 1..100000");
-	ExpectRowError(Changed([](ModelRow &r) { r.hmm_length = 100001; }),
-	               "Model 'toy': hmm_length is 100001, not in 1..100000");
+	ExpectRowError(Changed([](ModelRow &r) { r.hmm_length = 0; }), "Model 'toy': hmm_length is 0, not in 1..1000000");
+	ExpectRowError(Changed([](ModelRow &r) { r.hmm_length = -3; }), "Model 'toy': hmm_length is -3, not in 1..1000000");
+	ExpectRowError(Changed([](ModelRow &r) { r.hmm_length = 1000001; }),
+	               "Model 'toy': hmm_length is 1000001, not in 1..1000000");
 	ExpectRowError(Changed([](ModelRow &r) { r.hmm_length = int64_t(1) << 32; }),
-	               "Model 'toy': hmm_length is 4294967296, not in 1..100000");
+	               "Model 'toy': hmm_length is 4294967296, not in 1..1000000");
 }
 
 TEST_CASE("HMMER model - a list of the wrong length is an error naming it", "[hmmer]") {

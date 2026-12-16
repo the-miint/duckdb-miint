@@ -50,9 +50,9 @@
 #error "x86-64 and wasm builds use HMMER's SSE implementation"
 #endif
 
-// The fork's limit on model length (upstream #350): the parsers reject a larger
-// LENG before allocating the model's body.
-static_assert(p7_MAXM == 100000, "p7_MAXM comes from the fork's p7_config.h.in");
+// The fork's limit on model length (upstream #350, raised to 1M by upstream
+// 53e54b1e): the parsers reject a larger LENG before allocating the model's body.
+static_assert(p7_MAXM == 1000000, "p7_MAXM comes from the fork's p7_config.h.in");
 
 TEST_CASE("HMMER config - versions of the vendored sources", "[hmmer]") {
 	REQUIRE(std::string(HMMER_VERSION) == "3.4");
