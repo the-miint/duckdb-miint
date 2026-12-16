@@ -615,7 +615,7 @@ SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
 statement error
 COPY null_cigar_aln TO '{TEST_DIR}/null_cigar.sam' (FORMAT SAM, REFERENCE_LENGTHS 'null_id_refs');
 ----
-Column 'cigar' is NULL for read: r1
+NULL value in cigar column (read_id 'r1')
 
 # --- Every required fixed-width column rejects NULL (issue #197, same defect class) ---
 #
@@ -632,7 +632,16 @@ COPY (SELECT 'r1' AS read_id, NULL::USMALLINT AS flags, 'ctg1' AS reference,
              '*' AS mate_reference, 0::BIGINT AS mate_position, 0::BIGINT AS template_length)
 TO '{TEST_DIR}/null_flags.sam' (FORMAT SAM, REFERENCE_LENGTHS 'null_id_refs');
 ----
-Column 'flags' is NULL for read: r1
+NULL value in flags column (read_id 'r1')
+
+# A NULL read_id is written as '*', but an error names it as NULL: '*' is also a read_id a user can write.
+statement error
+COPY (SELECT NULL::VARCHAR AS read_id, NULL::USMALLINT AS flags, 'ctg1' AS reference,
+             1::BIGINT AS position, 60::UTINYINT AS mapq, '1M' AS cigar,
+             '*' AS mate_reference, 0::BIGINT AS mate_position, 0::BIGINT AS template_length)
+TO '{TEST_DIR}/null_flags_null_id.sam' (FORMAT SAM, REFERENCE_LENGTHS 'null_id_refs');
+----
+NULL value in flags column (read_id NULL)
 
 statement error
 COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
@@ -640,7 +649,7 @@ COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
              '*' AS mate_reference, 0::BIGINT AS mate_position, 0::BIGINT AS template_length)
 TO '{TEST_DIR}/null_position.sam' (FORMAT SAM, REFERENCE_LENGTHS 'null_id_refs');
 ----
-Column 'position' is NULL for read: r1
+NULL value in position column (read_id 'r1')
 
 statement error
 COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
@@ -648,7 +657,7 @@ COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
              '*' AS mate_reference, 0::BIGINT AS mate_position, 0::BIGINT AS template_length)
 TO '{TEST_DIR}/null_mapq.sam' (FORMAT SAM, REFERENCE_LENGTHS 'null_id_refs');
 ----
-Column 'mapq' is NULL for read: r1
+NULL value in mapq column (read_id 'r1')
 
 statement error
 COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
@@ -656,7 +665,7 @@ COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
              '*' AS mate_reference, NULL::BIGINT AS mate_position, 0::BIGINT AS template_length)
 TO '{TEST_DIR}/null_mate_position.sam' (FORMAT SAM, REFERENCE_LENGTHS 'null_id_refs');
 ----
-Column 'mate_position' is NULL for read: r1
+NULL value in mate_position column (read_id 'r1')
 
 statement error
 COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
@@ -664,7 +673,7 @@ COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
              '*' AS mate_reference, 0::BIGINT AS mate_position, NULL::BIGINT AS template_length)
 TO '{TEST_DIR}/null_tlen.sam' (FORMAT SAM, REFERENCE_LENGTHS 'null_id_refs');
 ----
-Column 'template_length' is NULL for read: r1
+NULL value in template_length column (read_id 'r1')
 
 # Both spellings of the same NULL are pinned. Reading a string_t out of an invalid slot is
 # undefined, and the two differed in practice: a NULL materialized in a TABLE yielded "" and was
@@ -677,7 +686,7 @@ COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
              '*' AS mate_reference, 0::BIGINT AS mate_position, 0::BIGINT AS template_length)
 TO '{TEST_DIR}/null_cigar_inline.sam' (FORMAT SAM, REFERENCE_LENGTHS 'null_id_refs');
 ----
-Column 'cigar' is NULL for read: r1
+NULL value in cigar column (read_id 'r1')
 
 # On an UNMAPPED record (FLAG 0x4) a NULL cigar/position/mapq is accepted and written as the SAM
 # sentinels, because there is no alignment that substituting them could discard -- the hazard the
@@ -704,7 +713,7 @@ COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
              '*' AS mate_reference, 0::BIGINT AS mate_position, 0::BIGINT AS template_length)
 TO '{TEST_DIR}/empty_cigar.sam' (FORMAT SAM, REFERENCE_LENGTHS 'null_id_refs');
 ----
-Mapped read 'r1' has no CIGAR (flags=0)
+Mapped record read_id 'r1' has no CIGAR (flags=0)
 
 statement error
 COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
@@ -712,7 +721,7 @@ COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg1' AS reference,
              '*' AS mate_reference, 0::BIGINT AS mate_position, 0::BIGINT AS template_length)
 TO '{TEST_DIR}/star_cigar_mapped.sam' (FORMAT SAM, REFERENCE_LENGTHS 'null_id_refs');
 ----
-Mapped read 'r1' has no CIGAR (flags=0)
+Mapped record read_id 'r1' has no CIGAR (flags=0)
 
 # Unmapped (0x4 set) + no CIGAR is legitimate and must keep working, in both spellings. This is
 # the read_alignments round trip: the reader hands back '' for an on-disk '*'.
@@ -765,7 +774,7 @@ FROM range(1, 4) t(i);
 statement error
 COPY gap_aln TO '{TEST_DIR}/gap.bam' (FORMAT BAM, REFERENCE_LENGTHS 'gap_refs');
 ----
-Column 'reference' is 'ctg000002' for read 'r2', which is not in the REFERENCE_LENGTHS table
+Column 'reference' is 'ctg000002' for read_id 'r2', which is not in the REFERENCE_LENGTHS table
 
 statement error
 COPY gap_aln TO '{TEST_DIR}/gap.sam' (FORMAT SAM, REFERENCE_LENGTHS 'gap_refs');
@@ -779,7 +788,7 @@ COPY (SELECT 'r1' AS read_id, 0::USMALLINT AS flags, 'ctg000001' AS reference,
              'ctg000002' AS mate_reference, 1::BIGINT AS mate_position, 0::BIGINT AS template_length)
 TO '{TEST_DIR}/gap_mate.bam' (FORMAT BAM, REFERENCE_LENGTHS 'gap_refs');
 ----
-Column 'mate_reference' is 'ctg000002' for read 'r1', which is not in the REFERENCE_LENGTHS table
+Column 'mate_reference' is 'ctg000002' for read_id 'r1', which is not in the REFERENCE_LENGTHS table
 
 # Headerless SAM keeps the dynamic-append behaviour: with no @SQ lines on disk there is no
 # on-disk header to diverge from, and every RNAME is written verbatim. Losing this would break

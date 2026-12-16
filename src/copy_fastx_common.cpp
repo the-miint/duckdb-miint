@@ -45,13 +45,7 @@ void WriteSequenceStream(SequenceCopyGlobalState &gstate, SequenceStream stream,
 }
 
 string SubstituteOrientation(const string &path, const string &orientation) {
-	size_t pos = path.find("{ORIENTATION}");
-	if (pos == string::npos) {
-		return path;
-	}
-	string result = path;
-	result.replace(pos, 13, orientation);
-	return result;
+	return StringUtil::Replace(path, "{ORIENTATION}", orientation);
 }
 
 bool HasOrientationPlaceholder(const string &path) {
@@ -119,13 +113,20 @@ void DeclareSequenceCopyOptions(CopyOptionsInput &input) {
 //===--------------------------------------------------------------------===//
 // Common Validation Functions
 //===--------------------------------------------------------------------===//
-void ValidateRequiredColumns(bool has_read_id, bool has_sequence1, const string &format_name) {
-	if (!has_read_id) {
+LogicalType BindRequiredColumns(const ColumnIndices &indices, const vector<LogicalType> &sql_types,
+                                bool id_as_sequence_index, const string &format_name) {
+	const bool has_read_id = indices.read_id_idx != DConstants::INVALID_INDEX;
+	if (!has_read_id && !id_as_sequence_index) {
 		throw BinderException("COPY FORMAT %s requires 'read_id' column", format_name);
 	}
-	if (!has_sequence1) {
+	if (indices.sequence1_idx == DConstants::INVALID_INDEX) {
 		throw BinderException("COPY FORMAT %s requires 'sequence1' column", format_name);
 	}
+	if (!has_read_id) {
+		return LogicalType();
+	}
+	CheckReadIdType(sql_types[indices.read_id_idx]);
+	return sql_types[indices.read_id_idx];
 }
 
 // Local helpers keep the per-column checks to one line each at the call site below, so
@@ -244,20 +245,19 @@ void SequenceCopyFinalize(ClientContext &context, FunctionData &bind_data, Globa
 	}
 }
 
-string SequenceChunkReader::ReadId(idx_t row) const {
-	string buf;
-	const char *ptr;
-	idx_t size;
-	ResolveSequenceRecordId(read_id_data, row, fdata.read_id_type, buf, ptr, size);
-	return string(ptr, size);
-}
-
-CopyFunction SequenceCopyFormatFunction(const char *name, copy_options_t options, copy_to_plan_t plan) {
-	CopyFunction func(name);
-	func.copy_options = options;
-	func.plan = plan;
-	func.extension = name;
-	return func;
+string SequenceChunkReader::RecordName(idx_t row) const {
+	if (HasReadId(row)) {
+		string buf;
+		const char *ptr;
+		idx_t size;
+		ResolveSequenceRecordId(read_id_data, row, fdata.read_id_type, buf, ptr, size);
+		return ReadIdName(string(ptr, size));
+	}
+	int64_t sequence_index;
+	if (fdata.id_as_sequence_index && SequenceIndex(row, sequence_index)) {
+		return "sequence_index " + to_string(sequence_index);
+	}
+	return NULL_READ_ID_NAME;
 }
 
 } // namespace duckdb

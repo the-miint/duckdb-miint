@@ -61,25 +61,14 @@ static unique_ptr<FunctionData> FastqCopyBind(ClientContext &context, CopyFuncti
 	// Detect and store column indices (computed once at bind time)
 	result->indices.FindIndices(IdentifiersToStrings(names));
 
-	bool has_sequence1 = result->indices.sequence1_idx != DConstants::INVALID_INDEX;
 	bool has_sequence2 = result->indices.sequence2_idx != DConstants::INVALID_INDEX;
-	bool has_read_id = result->indices.read_id_idx != DConstants::INVALID_INDEX;
 	bool has_qual1 = result->indices.qual1_idx != DConstants::INVALID_INDEX;
 	bool has_qual2 = result->indices.qual2_idx != DConstants::INVALID_INDEX;
 	bool has_sequence_index = result->indices.sequence_index_idx != DConstants::INVALID_INDEX;
 
-	// Validate required columns
-	ValidateRequiredColumns(has_read_id, has_sequence1, "FASTQ");
 	if (!has_qual1) {
 		throw BinderException("COPY FORMAT FASTQ requires 'qual1' column");
 	}
-
-	// read_id may be VARCHAR, BIGINT, or UUID (mirrors COPY FORMAT SAM); ValidateSequenceColumnTypes says why types are
-	// checked at bind.
-	if (!IsAllowedIdType(sql_types[result->indices.read_id_idx])) {
-		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
-	}
-	result->read_id_type = sql_types[result->indices.read_id_idx];
 
 	// Column presence only; whether each record is actually paired is decided per-row at write
 	// time from R2 NULL-ness (read_fastx always emits sequence2/qual2, NULL for single-end).
@@ -104,6 +93,8 @@ static unique_ptr<FunctionData> FastqCopyBind(ClientContext &context, CopyFuncti
 	result->compression = common_params.compression;
 	AddGzipFileExtension(input, result->compression);
 	result->compression_level = common_params.compression_level;
+
+	result->read_id_type = BindRequiredColumns(result->indices, sql_types, result->id_as_sequence_index, "FASTQ");
 
 	// {ORIENTATION} in the path => split R1/R2 files; otherwise a single (optionally interleaved) file.
 	ResolveOutputMode(result->file_path, result->interleave, result->split_output);
@@ -181,8 +172,8 @@ public:
 				auto qual2_row = qual2.data.sel->get_index(row);
 				if (paired != qual2.data.validity.RowIsValid(qual2_row)) {
 					throw InvalidInputException(
-					    "read_id '%s': sequence2 and qual2 must both be set (paired-end) or both be NULL (single-end)",
-					    reader.ReadId(row));
+					    "%s: sequence2 and qual2 must both be set (paired-end) or both be NULL (single-end)",
+					    reader.RecordName(row));
 				}
 				if (paired) {
 					SetRead(record, reader.Sequence2(row), qual2, qual2_row, reader, row, true);
@@ -222,20 +213,20 @@ private:
 		} catch (const Exception &) {
 			throw; // DuckDB's own, such as a full stream: not about the data
 		} catch (const std::runtime_error &e) {
-			throw InvalidInputException("%s for read_id '%s'%s", e.what(), record.reader->ReadId(record.row),
+			throw InvalidInputException("%s for %s%s", e.what(), record.reader->RecordName(record.row),
 			                            record.r2 ? " (R2)" : "");
 		}
 	}
 
 	// Points the record at a read's sequence (a string_t in the vector, which must outlive the record) and its
 	// qualities (one row of a UTINYINT[] column), and checks them: one score per base and no NULL score. Errors name
-	// the row's read_id, and R2 for the mate.
+	// the row's record (RecordName), and R2 for the mate.
 	void SetRead(FastqRecord &record, const string_t &seq, const QualColumn &quals, idx_t qual_row,
 	             const SequenceChunkReader &reader, idx_t row, bool r2) const {
 		record.seq = seq.GetData();
 		record.seq_size = seq.GetSize();
 		auto &entry = quals.Check(qual_row, record.seq_size, r2 ? "qual2" : "qual1", r2 ? " (R2)" : "",
-		                          [&]() { return reader.ReadId(row); });
+		                          [&]() { return reader.RecordName(row); });
 		record.qual = quals.scores + entry.offset;
 		record.qual_size = entry.length;
 		record.reader = &reader;
@@ -262,7 +253,7 @@ static BoundStatement FastqCopyPlan(Binder &binder, CopyStatement &stmt) {
 }
 
 CopyFunction CopyFastqFunction::GetFunction() {
-	return SequenceCopyFormatFunction("fastq", FastqCopyOptions, FastqCopyPlan);
+	return SequenceCopyFormatFunction("fastq", "fastq", FastqCopyOptions, FastqCopyPlan);
 }
 
 void CopyFastqFunction::Register(ExtensionLoader &loader) {

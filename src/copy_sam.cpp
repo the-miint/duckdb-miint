@@ -233,9 +233,7 @@ static unique_ptr<FunctionData> SAMCopyBindInternal(ClientContext &context, Copy
 	}
 
 	// Validate column types
-	if (!IsAllowedIdType(sql_types[indices.read_id_idx])) {
-		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
-	}
+	CheckReadIdType(sql_types[indices.read_id_idx]);
 	if (sql_types[indices.flags_idx].id() != LogicalTypeId::USMALLINT) {
 		throw BinderException("Column 'flags' must be USMALLINT");
 	}
@@ -571,11 +569,15 @@ static bool ParseCIGAR(const string &cigar_str, std::vector<uint32_t> &cigar_buf
 
 // Prepare SEQ and QUAL for a single alignment record by looking up the original
 // FASTQ sequence, applying hard clipping and reverse complement as needed.
-static void PrepareSeqQual(const SequenceDataMap &seq_data, const std::string &read_id, uint16_t flags,
-                           const std::vector<uint32_t> &cigar, std::string &out_seq, std::vector<uint8_t> &out_qual) {
-	auto it = seq_data.find(read_id);
+// A NULL read_id (`read_id_null`; `read_id` is then '*', a name a read can have) is in no SEQUENCE_DATA table, which
+// refuses a NULL read_id. Errors name the record as `record()` does, called only for an error.
+template <class RECORD>
+static void PrepareSeqQual(const SequenceDataMap &seq_data, const std::string &read_id, bool read_id_null,
+                           uint16_t flags, const std::vector<uint32_t> &cigar, std::string &out_seq,
+                           std::vector<uint8_t> &out_qual, const RECORD &record) {
+	auto it = read_id_null ? seq_data.end() : seq_data.find(read_id);
 	if (it == seq_data.end()) {
-		throw InvalidInputException("Read '%s' not found in SEQUENCE_DATA table", read_id);
+		throw InvalidInputException("Record %s not found in SEQUENCE_DATA table", record());
 	}
 
 	const auto &entry = it->second;
@@ -586,16 +588,16 @@ static void PrepareSeqQual(const SequenceDataMap &seq_data, const std::string &r
 	const std::vector<uint8_t> &raw_qual = is_read2 ? entry.qual2 : entry.qual1;
 
 	if (raw_seq.empty()) {
-		throw InvalidInputException("Read '%s' has no %s sequence in SEQUENCE_DATA table", read_id,
+		throw InvalidInputException("Record %s has no %s sequence in SEQUENCE_DATA table", record(),
 		                            is_read2 ? "sequence2" : "sequence1");
 	}
 
 	// Validate sequence and quality lengths match (when quality is present)
 	if (!raw_qual.empty() && raw_qual.size() != raw_seq.size()) {
-		throw InvalidInputException("Quality score length (%llu) does not match sequence length (%llu) for read_id "
-		                            "'%s'%s in the SEQUENCE_DATA table",
+		throw InvalidInputException("Quality score length (%llu) does not match sequence length (%llu) for %s%s in the "
+		                            "SEQUENCE_DATA table",
 		                            static_cast<uint64_t>(raw_qual.size()), static_cast<uint64_t>(raw_seq.size()),
-		                            read_id, is_read2 ? " (R2)" : "");
+		                            record(), is_read2 ? " (R2)" : "");
 	}
 
 	// Determine hard clipping from CIGAR
@@ -614,8 +616,8 @@ static void PrepareSeqQual(const SequenceDataMap &seq_data, const std::string &r
 	int64_t clipped_len = full_len - leading_clip - trailing_clip;
 
 	if (clipped_len <= 0) {
-		throw InvalidInputException("Hard clipping (%lld + %lld) exceeds sequence length (%lld) for read '%s'",
-		                            leading_clip, trailing_clip, full_len, read_id);
+		throw InvalidInputException("Hard clipping (%lld + %lld) exceeds sequence length (%lld) for %s", leading_clip,
+		                            trailing_clip, full_len, record());
 	}
 
 	out_seq = raw_seq.substr(leading_clip, clipped_len);
@@ -643,8 +645,8 @@ static void PrepareSeqQual(const SequenceDataMap &seq_data, const std::string &r
 		}
 		if (static_cast<int64_t>(out_seq.size()) != expected_len) {
 			throw InvalidInputException(
-			    "After hard clipping, sequence length (%lld) does not match CIGAR query length (%lld) for read '%s'",
-			    static_cast<int64_t>(out_seq.size()), expected_len, read_id);
+			    "After hard clipping, sequence length (%lld) does not match CIGAR query length (%lld) for %s",
+			    static_cast<int64_t>(out_seq.size()), expected_len, record());
 		}
 	}
 }
@@ -679,9 +681,9 @@ static inline string ExtractSamIdField(const UnifiedVectorFormat &fmt, idx_t row
 //
 // null_means_zero is set by the caller for the columns where SAM itself defines 0 as "absent" AND
 // the record is unmapped, so nothing can be lost by substituting it.
-template <class T>
+template <class T, class RECORD>
 static inline T RequiredScalar(const T *data, const UnifiedVectorFormat &fmt, idx_t row_idx, const char *column,
-                               const string &read_id, bool null_means_zero = false) {
+                               const RECORD &record, bool null_means_zero = false) {
 	auto idx = fmt.sel->get_index(row_idx);
 	if (fmt.validity.RowIsValid(idx)) {
 		return data[idx];
@@ -689,7 +691,7 @@ static inline T RequiredScalar(const T *data, const UnifiedVectorFormat &fmt, id
 	if (null_means_zero) {
 		return static_cast<T>(0);
 	}
-	throw InvalidInputException("Column '%s' is NULL for read: %s", column, read_id);
+	ThrowNullColumn(column, record());
 }
 
 //===--------------------------------------------------------------------===//
@@ -840,6 +842,10 @@ private:
 	int32_t ReferenceTID(const string &reference, const char *column);
 	void AppendTags(idx_t i);
 	void CheckBAMLimits() const;
+	// How a data error names the row's record: ReadIdName, or NULL_READ_ID_NAME for a NULL read_id (written as '*').
+	string RecordName() const {
+		return read_id_null ? NULL_READ_ID_NAME : ReadIdName(read_id);
+	}
 
 	struct Tag {
 		const SAMTagColumn *column;
@@ -855,7 +861,8 @@ private:
 	std::vector<uint32_t> cigar_buffer;
 	std::string seq_buffer;
 	std::vector<uint8_t> qual_buffer;
-	string read_id;
+	string read_id;            // the row's QNAME: its read_id, or '*' for a NULL one
+	bool read_id_null = false; // whether the row's read_id is NULL
 	UnifiedVectorFormat read_id_data, flags_data, reference_data, position_data, mapq_data;
 	UnifiedVectorFormat cigar_data, mate_reference_data, mate_position_data, template_length_data;
 	vector<Tag> tags;               // the tag columns the input has, in SAM_TAG_COLUMNS' order
@@ -878,11 +885,11 @@ int32_t SAMRecordEncoder::ReferenceTID(const string &reference, const char *colu
 	auto entry = relations->reference_tids.find(reference);
 	if (entry == relations->reference_tids.end()) {
 		throw InvalidInputException(
-		    "Column '%s' is '%s' for read '%s', which is not in the REFERENCE_LENGTHS table. The header has "
+		    "Column '%s' is '%s' for %s, which is not in the REFERENCE_LENGTHS table. The header has "
 		    "already been written and cannot gain new @SQ lines, so this record could not be represented. "
 		    "REFERENCE_LENGTHS must cover every reference the records use (or use INCLUDE_HEADER=false to write "
 		    "headerless SAM).",
-		    column, reference, read_id);
+		    column, reference, RecordName());
 	}
 	return entry->second;
 }
@@ -900,8 +907,8 @@ void SAMRecordEncoder::AppendTags(idx_t i) {
 			auto value = UnifiedVectorFormat::GetData<int64_t>(tag.data)[data_idx];
 			if (value < NumericLimits<int32_t>::Minimum() || value > NumericLimits<int32_t>::Maximum()) {
 				throw InvalidInputException(
-				    "Column '%s' is %lld for read '%s', outside the 32-bit signed range of a SAM integer tag",
-				    tag.column->column, static_cast<long long>(value), read_id);
+				    "Column '%s' is %lld for %s, outside the 32-bit signed range of a SAM integer tag",
+				    tag.column->column, static_cast<long long>(value), RecordName());
 			}
 			auto value32 = static_cast<int32_t>(value);
 			appended = bam_aux_append(record.get(), tag.column->tag, 'i', sizeof(int32_t),
@@ -912,7 +919,7 @@ void SAMRecordEncoder::AppendTags(idx_t i) {
 			                          reinterpret_cast<const uint8_t *>(value.c_str()));
 		}
 		if (appended < 0) {
-			throw IOException("Failed to append %s tag to BAM record for read: %s", tag.column->tag, read_id);
+			throw IOException("Failed to append %s tag to BAM record for %s", tag.column->tag, RecordName());
 		}
 	}
 }
@@ -926,26 +933,26 @@ void SAMRecordEncoder::CheckBAMLimits() const {
 	const auto check_position = [&](const char *column, hts_pos_t pos) {
 		if (pos > NumericLimits<int32_t>::Maximum()) {
 			throw InvalidInputException(
-			    "Column '%s' is %lld for read '%s', past %lld, the largest a BAM record holds (SAM text holds it)",
-			    column, static_cast<long long>(pos + 1), read_id,
+			    "Column '%s' is %lld for %s, past %lld, the largest a BAM record holds (SAM text holds it)", column,
+			    static_cast<long long>(pos + 1), RecordName(),
 			    static_cast<long long>(NumericLimits<int32_t>::Maximum()) + 1);
 		}
 	};
 	check_position("position", c.pos);
 	check_position("mate_position", c.mpos);
 	if (c.isize < NumericLimits<int32_t>::Minimum() || c.isize > NumericLimits<int32_t>::Maximum()) {
-		throw InvalidInputException("Column 'template_length' is %lld for read '%s', outside the 32-bit signed range a "
-		                            "BAM record holds (SAM text holds it)",
-		                            static_cast<long long>(c.isize), read_id);
+		throw InvalidInputException("Column 'template_length' is %lld for %s, outside the 32-bit signed range a BAM "
+		                            "record holds (SAM text holds it)",
+		                            static_cast<long long>(c.isize), RecordName());
 	}
 	constexpr hts_pos_t LONG_CIGAR_SPAN = 1 << 28;
 	if (c.n_cigar > 0xffff) {
 		const auto span = bam_cigar2rlen(c.n_cigar, bam_get_cigar(record.get()));
 		if (span >= LONG_CIGAR_SPAN) {
-			throw InvalidInputException("Column 'cigar' of read '%s' has %lld operations spanning %lld reference "
-			                            "bases: a BAM record holds more than 65535 only if they span fewer than %lld "
-			                            "(SAM text holds it)",
-			                            read_id, static_cast<long long>(c.n_cigar), static_cast<long long>(span),
+			throw InvalidInputException("Column 'cigar' of %s has %lld operations spanning %lld reference bases: a BAM "
+			                            "record holds more than 65535 only if they span fewer than %lld (SAM text "
+			                            "holds it)",
+			                            RecordName(), static_cast<long long>(c.n_cigar), static_cast<long long>(span),
 			                            static_cast<long long>(LONG_CIGAR_SPAN));
 		}
 	}
@@ -962,11 +969,15 @@ void SAMRecordEncoder::Build(idx_t i) {
 	auto cigar_idx = cigar_data.sel->get_index(i);
 
 	read_id = ExtractSamIdField(read_id_data, i, fdata.read_id_type);
+	read_id_null = !read_id_data.validity.RowIsValid(read_id_data.sel->get_index(i));
 	CheckBAMReadName(read_id.data(), read_id.size());
+	const auto record_name = [this]() {
+		return RecordName();
+	};
 
 	// flags must be present: it is what tells us whether the record even claims to be aligned,
 	// so every leniency below depends on it. A NULL here has no defensible reading.
-	uint16_t flags = RequiredScalar(flags_ptr, flags_data, i, "flags", read_id);
+	uint16_t flags = RequiredScalar(flags_ptr, flags_data, i, "flags", record_name);
 	const bool row_unmapped = (flags & BAM_FUNMAP) != 0;
 
 	string reference = ExtractSamIdField(reference_data, i, fdata.reference_type);
@@ -976,8 +987,8 @@ void SAMRecordEncoder::Build(idx_t i) {
 	// NULL is tolerated there and rejected on a mapped record. This is what lets
 	// align_minimap2's include_unmapped output be written straight out; those rows carry NULL
 	// position/mapq/cigar by design.
-	int64_t position = RequiredScalar(position_ptr, position_data, i, "position", read_id, row_unmapped);
-	uint8_t mapq = RequiredScalar(mapq_ptr, mapq_data, i, "mapq", read_id, row_unmapped);
+	int64_t position = RequiredScalar(position_ptr, position_data, i, "position", record_name, row_unmapped);
+	uint8_t mapq = RequiredScalar(mapq_ptr, mapq_data, i, "mapq", record_name, row_unmapped);
 
 	// Same rule for cigar, with '*' as the sentinel instead of 0. Note this must consult
 	// validity rather than reading the slot: GetString() on an invalid slot is undefined and
@@ -988,18 +999,19 @@ void SAMRecordEncoder::Build(idx_t i) {
 	} else if (row_unmapped) {
 		cigar_str = "*";
 	} else {
-		throw InvalidInputException("Column 'cigar' is NULL for read: %s (only an unmapped record, FLAG 0x4, may "
-		                            "omit it -- otherwise supply a CIGAR, or '*' plus the 0x4 flag)",
-		                            read_id);
+		ThrowNullColumn("cigar", RecordName(),
+		                ": only an unmapped record, FLAG 0x4, may omit it -- otherwise supply a CIGAR, or '*' plus the "
+		                "0x4 flag");
 	}
 
 	string mate_reference = ExtractSamIdField(mate_reference_data, i, fdata.mate_reference_type);
-	int64_t mate_position = RequiredScalar(mate_position_ptr, mate_position_data, i, "mate_position", read_id);
-	int64_t template_length = RequiredScalar(template_length_ptr, template_length_data, i, "template_length", read_id);
+	int64_t mate_position = RequiredScalar(mate_position_ptr, mate_position_data, i, "mate_position", record_name);
+	int64_t template_length =
+	    RequiredScalar(template_length_ptr, template_length_data, i, "template_length", record_name);
 
 	// Parse CIGAR
 	if (!ParseCIGAR(cigar_str, cigar_buffer)) {
-		throw InvalidInputException("Failed to parse CIGAR string '%s' for read: %s", cigar_str, read_id);
+		throw InvalidInputException("Failed to parse CIGAR string '%s' for %s", cigar_str, RecordName());
 	}
 
 	// A record that claims to be mapped must carry a CIGAR. samtools accepts this on read but
@@ -1008,27 +1020,27 @@ void SAMRecordEncoder::Build(idx_t i) {
 	// for it. Rewriting the caller's flags would be worse than refusing, so fail loud.
 	// Unmapped records legitimately have no CIGAR -- that is the read_alignments round trip.
 	if (cigar_buffer.empty() && (flags & BAM_FUNMAP) == 0) {
-		throw InvalidInputException("Mapped read '%s' has no CIGAR (flags=%d): set the unmapped flag (0x4) or "
-		                            "supply a CIGAR",
-		                            read_id, flags);
+		throw InvalidInputException("Mapped record %s has no CIGAR (flags=%d): set the unmapped flag (0x4) or supply "
+		                            "a CIGAR",
+		                            RecordName(), flags);
 	}
 
 	// Validate position values before casting
 	if (position < 0) {
-		throw InvalidInputException("Invalid position value %lld for read: %s (must be non-negative)", position,
-		                            read_id);
+		throw InvalidInputException("Invalid position value %lld for %s (must be non-negative)", position,
+		                            RecordName());
 	}
 	if (position > 0 && (position - 1) > HTS_POS_MAX) {
-		throw InvalidInputException("Position value %lld exceeds maximum allowed position for read: %s", position,
-		                            read_id);
+		throw InvalidInputException("Position value %lld exceeds maximum allowed position for %s", position,
+		                            RecordName());
 	}
 	if (mate_position < 0) {
-		throw InvalidInputException("Invalid mate_position value %lld for read: %s (must be non-negative)",
-		                            mate_position, read_id);
+		throw InvalidInputException("Invalid mate_position value %lld for %s (must be non-negative)", mate_position,
+		                            RecordName());
 	}
 	if (mate_position > 0 && (mate_position - 1) > HTS_POS_MAX) {
-		throw InvalidInputException("Mate position value %lld exceeds maximum allowed position for read: %s",
-		                            mate_position, read_id);
+		throw InvalidInputException("Mate position value %lld exceeds maximum allowed position for %s", mate_position,
+		                            RecordName());
 	}
 
 	// Prepare SEQ and QUAL
@@ -1037,7 +1049,8 @@ void SAMRecordEncoder::Build(idx_t i) {
 	const char *final_qual = nullptr;
 
 	if (relations && relations->sequence_data.has_value()) {
-		PrepareSeqQual(relations->sequence_data.value(), read_id, flags, cigar_buffer, seq_buffer, qual_buffer);
+		PrepareSeqQual(relations->sequence_data.value(), read_id, read_id_null, flags, cigar_buffer, seq_buffer,
+		               qual_buffer, record_name);
 		l_seq = seq_buffer.size();
 		final_seq = seq_buffer.c_str();
 		final_qual = qual_buffer.empty() ? nullptr : reinterpret_cast<const char *>(qual_buffer.data());
@@ -1053,7 +1066,7 @@ void SAMRecordEncoder::Build(idx_t i) {
 	             mapq, cigar_buffer.size(), cigar_buffer.data(), mtid,
 	             static_cast<hts_pos_t>(mate_position - 1), // Convert to 0-based
 	             static_cast<hts_pos_t>(template_length), l_seq, final_seq, final_qual, 0) < 0) {
-		throw IOException("Failed to build BAM record for read: " + read_id);
+		throw IOException("Failed to build BAM record for " + RecordName());
 	}
 
 	AppendTags(i);
@@ -1072,7 +1085,7 @@ void SAMRecordEncoder::Encode(idx_t row, RecordBuffer &out) {
 	// Headered output's header, or this encoder's own references for headerless SAM
 	const auto &header = shared_header ? *shared_header : references->Header();
 	if (sam_format1(&header, record.get(), &line) < 0) {
-		throw IOException("Failed to write SAM record for read: " + read_id);
+		throw IOException("Failed to write SAM record for " + RecordName());
 	}
 	auto data = out.Reserve(line.l + 1);
 	memcpy(data, line.s, line.l);
@@ -1137,8 +1150,8 @@ static void SAMCopyFinalize(ClientContext &context, FunctionData &bind_data, Glo
 //===--------------------------------------------------------------------===//
 // Function Definition
 //===--------------------------------------------------------------------===//
-// FORMAT SAM and BAM are two registrations each: the public one ("sam") declares the options, the extension and a plan
-// callback, which rebinds the statement as the writer ("_miint_sam"). See SequenceCopyPlan.
+// FORMAT SAM and BAM are two registrations each: the public one ("sam"), built by SequenceCopyFormatFunction, and the
+// writer ("_miint_sam") its plan callback rebinds the statement as.
 static constexpr const char *SAM_WRITER_FORMAT = "_miint_sam";
 static constexpr const char *BAM_WRITER_FORMAT = "_miint_bam";
 
@@ -1159,19 +1172,11 @@ static BoundStatement BAMCopyPlan(Binder &binder, CopyStatement &stmt) {
 }
 
 CopyFunction CopySAMFunction::GetFunction() {
-	CopyFunction function("sam");
-	function.copy_options = SAMCopyOptions;
-	function.plan = SAMCopyPlan;
-	function.extension = "sam";
-	return function;
+	return SequenceCopyFormatFunction("sam", "sam", SAMCopyOptions, SAMCopyPlan);
 }
 
 CopyFunction CopySAMFunction::GetBAMFunction() {
-	CopyFunction function("bam");
-	function.copy_options = SAMCopyOptions;
-	function.plan = BAMCopyPlan;
-	function.extension = "bam";
-	return function;
+	return SequenceCopyFormatFunction("bam", "bam", SAMCopyOptions, BAMCopyPlan);
 }
 
 // FORMAT _miint_sam / _miint_bam: the writers. Named directly, they write without the default batch cap.

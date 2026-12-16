@@ -236,7 +236,7 @@ SELECT * REPLACE (CASE WHEN read_id = 'H48' THEN '999999M' ELSE cigar END AS cig
 statement error
 COPY huge_bad TO '{TEST_DIR}/err_deferred.sam' (FORMAT SAM, REFERENCE_LENGTHS 'ref_lens', SEQUENCE_DATA 'huge_seq');
 ----
-After hard clipping, sequence length (1000000) does not match CIGAR query length (999999) for read 'H48'
+After hard clipping, sequence length (1000000) does not match CIGAR query length (999999) for read_id 'H48'
 
 query I
 SELECT count(*) FROM batches('err_deferred.sam');
@@ -246,7 +246,7 @@ SELECT count(*) FROM batches('err_deferred.sam');
 statement error
 COPY huge_bad TO '{TEST_DIR}/err_deferred.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens', SEQUENCE_DATA 'huge_seq');
 ----
-After hard clipping, sequence length (1000000) does not match CIGAR query length (999999) for read 'H48'
+After hard clipping, sequence length (1000000) does not match CIGAR query length (999999) for read_id 'H48'
 
 query I
 SELECT count(*) FROM batches('err_deferred.bam');
@@ -270,7 +270,7 @@ FROM aln WHERE i < 3000;
 statement error
 COPY (FROM far WHERE read_id NOT IN ('r6', 'r7', 'r8')) TO '{TEST_DIR}/err_far_pos.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens');
 ----
-Column 'position' is 2147483649 for read 'r5', past 2147483648, the largest a BAM record holds
+Column 'position' is 2147483649 for read_id 'r5', past 2147483648, the largest a BAM record holds
 
 query I
 SELECT count(*) FROM batches('err_far_pos.bam');
@@ -280,17 +280,17 @@ SELECT count(*) FROM batches('err_far_pos.bam');
 statement error
 COPY (FROM far WHERE read_id NOT IN ('r5', 'r7', 'r8')) TO '{TEST_DIR}/err_far_tlen.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens');
 ----
-Column 'template_length' is 2147483648 for read 'r6', outside the 32-bit signed range a BAM record holds
+Column 'template_length' is 2147483648 for read_id 'r6', outside the 32-bit signed range a BAM record holds
 
 statement error
 COPY (FROM far WHERE read_id NOT IN ('r5', 'r6', 'r8')) TO '{TEST_DIR}/err_far_mpos.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens');
 ----
-Column 'mate_position' is 2147483649 for read 'r7', past 2147483648, the largest a BAM record holds
+Column 'mate_position' is 2147483649 for read_id 'r7', past 2147483648, the largest a BAM record holds
 
 statement error
 COPY (FROM far WHERE read_id NOT IN ('r5', 'r6', 'r7')) TO '{TEST_DIR}/err_far_cigar.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens');
 ----
-Column 'cigar' of read 'r8' has 131072 operations spanning 268435456 reference bases: a BAM record holds more than 65535 only if they span fewer than 268435456
+Column 'cigar' of read_id 'r8' has 131072 operations spanning 268435456 reference bases: a BAM record holds more than 65535 only if they span fewer than 268435456
 
 statement ok
 COPY far TO '{TEST_DIR}/far.sam' (FORMAT SAM, INCLUDE_HEADER false);
@@ -326,12 +326,12 @@ FROM aln WHERE i < 3000;
 statement error
 COPY long_name TO '{TEST_DIR}/err_name.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens');
 ----
-<REGEX>:.*Column 'read_id' is 255 bytes for read 'long_x{250}', past 254, the longest a BAM record holds.*
+<REGEX>:.*Column 'read_id' is 255 bytes for read_id 'long_x{250}', past 254, the longest a BAM record holds.*
 
 statement error
 COPY long_name TO '{TEST_DIR}/err_name.sam' (FORMAT SAM, INCLUDE_HEADER false);
 ----
-<REGEX>:.*Column 'read_id' is 255 bytes for read 'long_x{250}', past 254, the longest a BAM record holds.*
+<REGEX>:.*Column 'read_id' is 255 bytes for read_id 'long_x{250}', past 254, the longest a BAM record holds.*
 
 statement ok
 COPY (SELECT * EXCLUDE (i) REPLACE ('long_' || repeat('x', 249) AS read_id) FROM aln WHERE i = 0)
@@ -395,7 +395,7 @@ CREATE TABLE existing_before AS SELECT md5(content) AS digest FROM read_blob('{T
 statement error
 COPY (SELECT * EXCLUDE (bucket) FROM bad_last) TO '{TEST_DIR}/existing.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens', PRESERVE_ORDER true);
 ----
-Column 'tag_as' is 3000000000 for read 'r2999'
+Column 'tag_as' is 3000000000 for read_id 'r2999'
 
 query III
 SELECT (SELECT count(*) FROM batches('tmp_existing.bam')),
@@ -407,7 +407,7 @@ SELECT (SELECT count(*) FROM batches('tmp_existing.bam')),
 statement error
 COPY bad_last TO '{TEST_DIR}/failed_parts' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens', PARTITION_BY (bucket));
 ----
-Column 'tag_as' is 3000000000 for read 'r2999'
+Column 'tag_as' is 3000000000 for read_id 'r2999'
 
 query II
 SELECT (SELECT count(*) FROM duckdb_logs_parsed('PhysicalOperator')
