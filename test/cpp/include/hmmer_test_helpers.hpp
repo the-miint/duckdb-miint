@@ -4,10 +4,16 @@
 // test_HmmerSearch.cpp and test_HmmerLongTarget.cpp.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <functional>
+#include <map>
 #include <optional>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -154,6 +160,38 @@ void ExpectThrows(const std::function<void()> &call, const std::string &message)
 	FAIL_CHECK("nothing was thrown; expected \"" << message << "\"");
 }
 
+// What a search's check throws to end it, as DuckDB's interrupt check throws
+// when a query is cancelled or past its deadline.
+struct Stop : std::runtime_error {
+	Stop() : std::runtime_error("stop") {
+	}
+};
+
+// Whether this is arm64, where the compiler fuses multiply-adds in HMMER's code.
+#if defined(__aarch64__) || defined(__arm64__)
+inline constexpr bool kArm64 = true;
+#else
+inline constexpr bool kArm64 = false;
+#endif
+
+inline bool NearWithin(double actual, double expected, double arm64_tolerance) {
+	return std::fabs(actual - expected) <= (kArm64 ? arm64_tolerance : 5e-7 * std::max(std::fabs(expected), 1.0));
+}
+// A score or a bias, in bits, or the natural log of a P-value or an E-value.
+inline bool Near(double actual, double expected) {
+	return NearWithin(actual, expected, 0.05);
+}
+// A mean posterior probability.
+inline bool NearPosterior(double actual, double expected) {
+	return NearWithin(actual, expected, 1e-5);
+}
+inline bool NearLog(double actual, double expected) {
+	if (expected == 0) {
+		return actual == 0;
+	}
+	return actual > 0 && expected > 0 && Near(std::log(actual), std::log(expected));
+}
+
 #ifndef __EMSCRIPTEN__
 // The whole of a file, gzipped or not: zlib reads both. gzread returns what it
 // could of a file cut short, and gzclose then fails, so its result is checked.
@@ -193,6 +231,76 @@ inline std::vector<std::string> Records(const std::string &text) {
 // The one model in a model file of data/hmmer/, built from read_hmm's values.
 inline miint::hmmer::Model FixtureModel(const std::string &name) {
 	return miint::hmmer::BuildModel(RowOf(miint::hmmer::ParseProfile(ReadFile("data/hmmer/" + name + ".hmm.gz"))));
+}
+
+inline std::vector<std::string> Lines(const std::string &text) {
+	std::vector<std::string> lines;
+	std::istringstream in(text);
+	std::string line;
+	while (std::getline(in, line)) {
+		lines.push_back(line);
+	}
+	return lines;
+}
+
+struct Sequence {
+	std::string name;
+	std::string residues;
+};
+
+// A FASTA file's records: each name is its header's first word, as HMMER and
+// read_fastx take it.
+inline std::vector<Sequence> ReadFasta(const std::string &path) {
+	std::vector<Sequence> sequences;
+	for (const auto &line : Lines(ReadFile(path))) {
+		if (!line.empty() && line[0] == '>') {
+			sequences.push_back({line.substr(1, line.find_first_of(" \t") - 1), ""});
+		} else {
+			REQUIRE(!sequences.empty());
+			sequences.back().residues += line;
+		}
+	}
+	return sequences;
+}
+
+// One row of the oracle's file, field by name.
+using OracleRow = std::map<std::string, std::string>;
+
+// The rows of an oracle's file (a header line, then tab-separated rows), each
+// field by its header's name.
+inline std::vector<OracleRow> ReadOracle(const std::string &path) {
+	std::vector<OracleRow> all;
+	const std::vector<std::string> lines = Lines(ReadFile(path));
+	const auto split = [](const std::string &line) {
+		std::vector<std::string> fields;
+		size_t start = 0;
+		while (true) {
+			const size_t tab = line.find('\t', start);
+			fields.push_back(line.substr(start, tab == std::string::npos ? std::string::npos : tab - start));
+			if (tab == std::string::npos) {
+				return fields;
+			}
+			start = tab + 1;
+		}
+	};
+	const std::vector<std::string> header = split(lines.at(0));
+	for (size_t i = 1; i < lines.size(); i++) {
+		const std::vector<std::string> fields = split(lines[i]);
+		REQUIRE(fields.size() == header.size());
+		OracleRow row;
+		for (size_t f = 0; f < fields.size(); f++) {
+			row[header[f]] = fields[f];
+		}
+		all.push_back(std::move(row));
+	}
+	return all;
+}
+
+inline double Real(const OracleRow &row, const char *field) {
+	return std::stod(row.at(field));
+}
+inline int64_t Integer(const OracleRow &row, const char *field) {
+	return std::stoll(row.at(field));
 }
 #endif
 

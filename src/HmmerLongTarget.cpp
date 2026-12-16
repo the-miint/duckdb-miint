@@ -35,9 +35,10 @@ void CheckModels(const std::vector<Model> &models) {
 
 struct LongTargetModels::Parts {
 	std::vector<Model> models;
+	LongTargetOptions options;
 };
 
-LongTargetModels::LongTargetModels(std::vector<Model> models) {
+LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOptions &options) {
 	CheckModels(models);
 	// Anything an earlier call on this thread left must not be taken as this
 	// setup's.
@@ -52,7 +53,7 @@ LongTargetModels::LongTargetModels(std::vector<Model> models) {
 			ThrowOutOfMemory();
 		}
 	}
-	parts.reset(new Parts {std::move(models)});
+	parts.reset(new Parts {std::move(models), options});
 }
 
 LongTargetModels::LongTargetModels(LongTargetModels &&other) noexcept = default;
@@ -63,8 +64,38 @@ size_t LongTargetModels::Size() const {
 	return parts->models.size();
 }
 
+const char *LongTargetModels::Name(size_t model) const {
+	return parts->models[model].Hmm().name;
+}
+
+const char *LongTargetModels::Accession(size_t model) const {
+	return parts->models[model].Hmm().acc;
+}
+
 int64_t LongTargetModels::MaxLength(size_t model) const {
 	return parts->models[model].Hmm().max_length;
+}
+
+size_t LongTargetModels::Blocks(int64_t length) const {
+	return 0;
+}
+
+void LongTargetModels::Finish(uint64_t residues, std::vector<LongTargetHit> &hits) const {
+}
+
+struct LongTargetSearcher::Parts {
+	const LongTargetModels *models;
+};
+
+LongTargetSearcher::LongTargetSearcher(const LongTargetModels &models) : parts(new Parts {&models}) {
+}
+
+LongTargetSearcher::LongTargetSearcher(LongTargetSearcher &&other) noexcept = default;
+LongTargetSearcher &LongTargetSearcher::operator=(LongTargetSearcher &&other) noexcept = default;
+LongTargetSearcher::~LongTargetSearcher() = default;
+
+void LongTargetSearcher::Search(std::string_view sequence, uint64_t index, size_t block,
+                                std::vector<LongTargetHit> &hits, const std::function<void()> &check) {
 }
 
 } // namespace hmmer
