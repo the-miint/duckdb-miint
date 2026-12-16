@@ -1,0 +1,120 @@
+# name: test/sql/stats_tests.test
+# description: NULLs, lengths, NaN and alternatives for the scipy.stats parity functions
+# group: [sql]
+
+# The numbers are pinned by stats_tests_parity.test; this file pins the SQL contract.
+
+require miint
+
+# struct shape and the default alternative (two-sided)
+query II
+SELECT (mann_whitney_u([1.0, 2.0, 3.0], [4.0, 5.0])).statistic,
+       mann_whitney_u([1.0, 2.0, 3.0], [4.0, 5.0]) = mann_whitney_u([1.0, 2.0, 3.0], [4.0, 5.0], 'two-sided');
+----
+0.0	true
+
+query I
+SELECT (wilcoxon_signed_rank([1.0, 2.0, 3.0], [0.0, 0.0, 0.0], 'greater')).pvalue;
+----
+0.125
+
+# integer and decimal lists cast to DOUBLE[]
+query I
+SELECT (ttest_ind([1, 2, 3], [4, 5, 6])).statistic < 0;
+----
+true
+
+# a NULL list or alternative gives NULL; so does an empty sample
+query IIIII
+SELECT mann_whitney_u(NULL, [1.0]), mann_whitney_u([1.0], [2.0], NULL), ttest_ind([], [1.0, 2.0]),
+       wilcoxon_signed_rank([], []), pearson_r([1.0], [2.0]);
+----
+NULL	NULL	NULL	NULL	NULL
+
+# NULL elements are dropped, from a paired list with their partner
+query II
+SELECT mann_whitney_u([1.0, NULL, 3.0], [4.0]) = mann_whitney_u([1.0, 3.0], [4.0]),
+       pearson_r([1.0, 2.0, NULL, 4.0, 5.0], [2.0, 1.0, 7.0, 4.0, 6.0]) = pearson_r([1.0, 2.0, 4.0, 5.0], [2.0, 1.0, 4.0, 6.0]);
+----
+true	true
+
+# fewer than two complete pairs: NULL
+query I
+SELECT spearman_r([1.0, NULL], [NULL, 2.0]);
+----
+NULL
+
+# paired lists must be the same length
+statement error
+SELECT wilcoxon_signed_rank([1.0, 2.0], [1.0]);
+----
+wilcoxon_signed_rank: x and y must be the same length, got 2 and 1
+
+statement error
+SELECT linregress([1.0, 2.0, 3.0], [1.0, 2.0]);
+----
+linregress: x and y must be the same length, got 3 and 2
+
+# NaN is an error, even beside a NULL partner
+statement error
+SELECT ttest_ind([1.0, 'nan'::DOUBLE], [2.0]);
+----
+ttest_ind: x contains NaN
+
+statement error
+SELECT spearman_r([1.0, 2.0, 3.0], [1.0, NULL, 'nan'::DOUBLE]);
+----
+spearman_r: y contains NaN
+
+# the alternative is checked before the data, so a typo surfaces on a NULL row too
+statement error
+SELECT mann_whitney_u(x, [1.0], 'two_sided') FROM (VALUES (NULL::DOUBLE[])) t(x);
+----
+mann_whitney_u: alternative must be 'two-sided', 'less' or 'greater', got 'two_sided'
+
+# the exact Mann-Whitney U count is bounded; ties take the asymptotic path instead
+statement error
+SELECT mann_whitney_u([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], list_transform(range(400000)::DOUBLE[], lambda v: v + 10.0));
+----
+needs counts beyond 128 bits
+
+# linregress: NULL without a line (constant x, one pair)
+query III
+SELECT (linregress([1.0, 2.0, 3.0], [2.0, 4.0, 6.0])).slope, linregress([1.0, 1.0], [2.0, 3.0]), linregress([1.0], [2.0]);
+----
+2.0	NULL	NULL
+
+# fdr_bh keeps order and NULL positions; out-of-range p is an error
+query II
+SELECT fdr_bh([0.04, NULL, 0.01, 0.03]), fdr_bh([]::DOUBLE[]);
+----
+[0.04, NULL, 0.03, 0.04]	[]
+
+query I
+SELECT fdr_bh(NULL);
+----
+NULL
+
+statement error
+SELECT fdr_bh([0.2, 1.5]);
+----
+fdr_bh: every p-value must be in [0, 1]
+
+# quantiles: ends, out of range, NULL
+query IIIIII
+SELECT normal_quantile(0.5), normal_quantile(0), normal_quantile(1), isnan(normal_quantile(2)),
+       student_t_quantile(0.5, 4), normal_quantile(NULL);
+----
+0.0	-inf	inf	true	0.0	NULL
+
+query II
+SELECT round(normal_quantile(0.975), 6), round(student_t_quantile(0.975, 10), 6);
+----
+1.959964	2.228139
+
+# row by row across several chunks: x = [i % 11] sits above i % 11 of the ten y values
+query I
+SELECT count(*) FILTER (WHERE (mann_whitney_u([(i % 11)::DOUBLE], [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5])).statistic = i % 11)
+FROM range(5000) t(i);
+----
+5000

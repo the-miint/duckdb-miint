@@ -8,6 +8,7 @@
 #include <alignment_functions.hpp>
 #include <compress_intervals.hpp>
 #include <cumulative_coverage.hpp>
+#include <hypothesis_tests_function.hpp>
 #include <ks_2samp.hpp>
 #include <compute_coverage_depth.hpp>
 #include <copy_fasta.hpp>
@@ -506,6 +507,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	CompressIntervalsFunction::Register(loader);
 	CumulativeCoverageFunction::Register(loader);
 	KsTwoSampleFunction::Register(loader);
+	HypothesisTestsFunctions::Register(loader);
 	ComputeCoverageDepthFunction::Register(loader);
 	AlignmentSliceTableFunction::Register(loader);
 	SequenceFunctions::Register(loader);

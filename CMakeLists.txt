@@ -307,6 +307,8 @@ list(
   src/GtdbFiles.cpp
   src/hfile_duckdb.cpp
   src/http_client_common.cpp
+  src/hypothesis_tests.cpp
+  src/hypothesis_tests_function.cpp
   src/id_column_codec.cpp
   src/IntervalCompressor.cpp
   src/ks_2samp.cpp
@@ -495,6 +497,7 @@ list(
   src/formula_parser.cpp
   src/gfa_parser.cpp
   src/GtdbFiles.cpp
+  src/hypothesis_tests.cpp
   src/id_column_codec.cpp
   src/IntervalCompressor.cpp
   src/KsTwoSample.cpp
@@ -589,6 +592,7 @@ list(
   test/cpp/test_InsertFullyResolved.cpp
   test/cpp/test_InterruptibleSleep.cpp
   test/cpp/test_IntervalCompressor.cpp
+  test/cpp/test_HypothesisTests.cpp
   test/cpp/test_KsTwoSample.cpp
   test/cpp/test_KSW2Aligner.cpp
   test/cpp/test_line_splitter.cpp

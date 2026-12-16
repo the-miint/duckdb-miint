@@ -28,7 +28,9 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 // convergence target; at 3e-16 the result sits at the limit of double
 // precision, far tighter than the ~6 significant figures a pvalue needs.
 double BetaContinuedFraction(double a, double b, double x) {
-	constexpr int kMaxIter = 300;
+	// The fraction needs O(sqrt(max(a, b))) terms near the reflection point, so a fixed
+	// cap of 300 left a = df/2 past about 5e4 unconverged (NaN).
+	const int kMaxIter = 300 + static_cast<int>(10.0 * std::sqrt(std::max(a, b)));
 	constexpr double kEps = 3.0e-16;
 	constexpr double kFpMin = 1.0e-300;
 
@@ -86,6 +88,44 @@ double BetaContinuedFraction(double a, double b, double x) {
 	return kNaN;
 }
 
+// The Stirling-series remainder of log Gamma: lgamma(z) - ((z - 0.5) log z - z +
+// log(2 pi)/2). For z >= 20 the terms kept leave an error below 1e-17.
+double StirlingRemainder(double z) {
+	const double r = 1.0 / z, r2 = r * r;
+	return r * (1.0 / 12.0 - r2 * (1.0 / 360.0 - r2 * (1.0 / 1260.0 - r2 * (1.0 / 1680.0 - r2 / 1188.0))));
+}
+
+// log of the incomplete beta's front factor, x^a (1-x)^b / B(a, b), with x and its
+// complement y supplied.
+//
+// Below 20 in both parameters this is the plain lgamma form, unchanged. Above, that
+// form subtracts lgamma values of order a log a, whose rounding (1e-10 at a = 5e5)
+// would pass straight into the result; the Stirling series lets the large terms
+// cancel algebraically instead, leaving only terms of the size of the answer.
+double LogBetaFront(double a, double b, double x, double y) {
+	constexpr double kStirlingCutoff = 20.0;
+	const double big = std::max(a, b), small = std::min(a, b);
+	if (big < kStirlingCutoff) {
+		return std::lgamma(a + b) - std::lgamma(a) - std::lgamma(b) + a * std::log(x) + b * std::log(y);
+	}
+	// a log x is large here; take log x from the complement when x is near 1
+	const double log_x = x > 0.5 ? std::log1p(-y) : std::log(x);
+	const double log_y = y > 0.5 ? std::log1p(-x) : std::log(y);
+	const double sum = a + b;
+	if (small < kStirlingCutoff) {
+		// log B = lgamma(small) + lgamma(big) - lgamma(sum), with the last two by Stirling
+		const double log_beta = std::lgamma(small) - (big - 0.5) * std::log1p(small / big) - small * std::log(sum) +
+		                        small + StirlingRemainder(big) - StirlingRemainder(sum);
+		return a * log_x + b * log_y - log_beta;
+	}
+	// x^a y^b / B(a, b) = sqrt(ab / (2 pi (a + b))) (x (a+b)/a)^a (y (a+b)/b)^b
+	//                    * exp(S(a + b) - S(a) - S(b)),
+	// with x (a+b)/a = 1 + (x b - y a)/a, since x + y = 1
+	const double d = x * b - y * a;
+	return 0.5 * std::log(a * b / (6.283185307179586477 * sum)) + a * std::log1p(d / a) + b * std::log1p(-d / b) +
+	       StirlingRemainder(sum) - StirlingRemainder(a) - StirlingRemainder(b);
+}
+
 } // namespace
 
 double RegularizedIncompleteBetaC(double a, double b, double x, double one_minus_x) {
@@ -110,9 +150,7 @@ double RegularizedIncompleteBetaC(double a, double b, double x, double one_minus
 	// terms take x and its complement separately -- that is the whole point of
 	// this entry point, since log(x) is harmless when x has rounded to 1.0 but
 	// log(1-x) computed from that same rounded x would be log(0).
-	const double log_front =
-	    std::lgamma(a + b) - std::lgamma(a) - std::lgamma(b) + a * std::log(x) + b * std::log(one_minus_x);
-	const double front = std::exp(log_front);
+	const double front = std::exp(LogBetaFront(a, b, x, one_minus_x));
 
 	// Reflect when x is past the continued fraction's fast-convergence region,
 	// using I_x(a,b) = 1 - I_{1-x}(b,a). The subtraction is safe here precisely

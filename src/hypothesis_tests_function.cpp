@@ -1,0 +1,322 @@
+#include "hypothesis_tests_function.hpp"
+
+#include "absquant.hpp"
+#include "alignment_functions_internal.hpp"
+#include "hypothesis_tests.hpp"
+#include "table_function_common.hpp"
+#include "duckdb/common/types/vector.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
+
+#include <cmath>
+
+namespace duckdb {
+
+// Scalar functions over DOUBLE lists, reproducing scipy.stats; the statistics live in
+// miint::stats (src/hypothesis_tests.cpp), and this is the DuckDB glue.
+//
+// NULLs follow ks_2samp. A NULL list or a NULL alternative gives NULL. NULL elements
+// are dropped: from a sample in the two-sample tests, and with their partner in the
+// paired ones (wilcoxon_signed_rank, the correlations, linregress), whose lists must
+// be the same length. Too few values left -- an empty sample, or fewer than two pairs
+// for a correlation -- also gives NULL, since the test is undefined rather than
+// insignificant. NaN is an error: it has no rank, and dropping it silently would change
+// the n a p-value is computed against. The alternative is validated before the NULL
+// checks, so a typo is reported even on a row whose data is NULL.
+
+namespace {
+
+using miint::stats::Alternative;
+using miint::stats::TestResult;
+
+LogicalType TestResultType() {
+	return LogicalType::STRUCT({{"statistic", LogicalType::DOUBLE}, {"pvalue", LogicalType::DOUBLE}});
+}
+
+struct ListInput {
+	UnifiedVectorFormat list;
+	UnifiedVectorFormat child;
+	const list_entry_t *entries;
+	const double *values;
+
+	explicit ListInput(Vector &vector) {
+		vector.ToUnifiedFormat(list);
+		ListVector::GetChildMutable(vector).ToUnifiedFormat(child);
+		entries = UnifiedVectorFormat::GetData<list_entry_t>(list);
+		values = UnifiedVectorFormat::GetData<double>(child);
+	}
+	bool IsNull(idx_t row) const {
+		return !list.validity.RowIsValid(list.sel->get_index(row));
+	}
+	const list_entry_t &Entry(idx_t row) const {
+		return entries[list.sel->get_index(row)];
+	}
+	//! The element, or false if it is NULL.
+	bool Get(idx_t offset, double &out) const {
+		const auto ci = child.sel->get_index(offset);
+		if (!child.validity.RowIsValid(ci)) {
+			return false;
+		}
+		out = values[ci];
+		return true;
+	}
+};
+
+void RejectNaN(double value, const char *function, const char *argument) {
+	if (std::isnan(value)) {
+		throw InvalidInputException("%s: %s contains NaN", function, argument);
+	}
+}
+
+//! The non-NULL elements of one list.
+void CollectSample(const ListInput &input, idx_t row, const char *function, const char *argument,
+                   std::vector<double> &out) {
+	out.clear();
+	const auto &entry = input.Entry(row);
+	double value;
+	for (idx_t k = 0; k < entry.length; k++) {
+		if (input.Get(entry.offset + k, value)) {
+			RejectNaN(value, function, argument);
+			out.push_back(value);
+		}
+	}
+}
+
+//! The pairs of two equal-length lists in which neither element is NULL.
+void CollectPairs(const ListInput &x_input, const ListInput &y_input, idx_t row, const char *function,
+                  std::vector<double> &x, std::vector<double> &y) {
+	x.clear();
+	y.clear();
+	const auto &xe = x_input.Entry(row);
+	const auto &ye = y_input.Entry(row);
+	if (xe.length != ye.length) {
+		throw InvalidInputException("%s: x and y must be the same length, got %llu and %llu", function,
+		                            static_cast<unsigned long long>(xe.length),
+		                            static_cast<unsigned long long>(ye.length));
+	}
+	double xv, yv;
+	for (idx_t k = 0; k < xe.length; k++) {
+		const bool x_valid = x_input.Get(xe.offset + k, xv);
+		const bool y_valid = y_input.Get(ye.offset + k, yv);
+		if (x_valid) {
+			RejectNaN(xv, function, "x");
+		}
+		if (y_valid) {
+			RejectNaN(yv, function, "y");
+		}
+		if (x_valid && y_valid) {
+			x.push_back(xv);
+			y.push_back(yv);
+		}
+	}
+}
+
+struct TestSpec {
+	const char *name;
+	bool paired;
+	idx_t min_n; // fewer values (per sample, or pairs) than this gives NULL
+	TestResult (*run)(const std::vector<double> &, const std::vector<double> &, Alternative);
+};
+
+const TestSpec kTests[] = {
+    {"mann_whitney_u", false, 1, miint::stats::MannWhitneyU},
+    {"ttest_ind", false, 1, miint::stats::TTestInd},
+    {"wilcoxon_signed_rank", true, 1, miint::stats::WilcoxonSignedRank},
+    {"pearson_r", true, 2, miint::stats::PearsonR},
+    {"spearman_r", true, 2, miint::stats::SpearmanR},
+};
+
+void RunTest(const TestSpec &spec, DataChunk &args, Vector &result) {
+	const idx_t count = args.size();
+	const ListInput x_input(args.data[0]);
+	const ListInput y_input(args.data[1]);
+	const bool has_alternative = args.ColumnCount() >= 3;
+	UnifiedVectorFormat alt_fmt;
+	if (has_alternative) {
+		args.data[2].ToUnifiedFormat(alt_fmt);
+	}
+	const auto alt_values = has_alternative ? UnifiedVectorFormat::GetData<string_t>(alt_fmt) : nullptr;
+
+	auto &entries = StructVector::GetEntries(result);
+	auto statistic_data = FlatVector::GetDataMutable<double>(entries[0]);
+	auto pvalue_data = FlatVector::GetDataMutable<double>(entries[1]);
+
+	std::vector<double> x, y;
+	try {
+		for (idx_t i = 0; i < count; i++) {
+			Alternative alternative = Alternative::TwoSided;
+			bool alternative_null = false;
+			if (has_alternative) {
+				const auto ai = alt_fmt.sel->get_index(i);
+				if (alt_fmt.validity.RowIsValid(ai)) {
+					alternative = miint::stats::ParseAlternative(alt_values[ai].GetString(), spec.name);
+				} else {
+					alternative_null = true;
+				}
+			}
+			if (alternative_null || x_input.IsNull(i) || y_input.IsNull(i)) {
+				SetStructRowNull(result, i);
+				continue;
+			}
+			if (spec.paired) {
+				CollectPairs(x_input, y_input, i, spec.name, x, y);
+			} else {
+				CollectSample(x_input, i, spec.name, "x", x);
+				CollectSample(y_input, i, spec.name, "y", y);
+			}
+			if (x.size() < spec.min_n || y.size() < spec.min_n) {
+				SetStructRowNull(result, i);
+				continue;
+			}
+			const auto r = spec.run(x, y, alternative);
+			statistic_data[i] = r.statistic;
+			pvalue_data[i] = r.pvalue;
+		}
+	} catch (const miint::InvalidInputException &e) {
+		throw InvalidInputException("%s", e.what());
+	}
+}
+
+template <size_t I>
+void TestScalarFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	RunTest(kTests[I], args, result);
+}
+
+const scalar_function_t kTestFunctions[] = {TestScalarFunction<0>, TestScalarFunction<1>, TestScalarFunction<2>,
+                                            TestScalarFunction<3>, TestScalarFunction<4>};
+static_assert(sizeof(kTestFunctions) / sizeof(kTestFunctions[0]) == sizeof(kTests) / sizeof(kTests[0]),
+              "one function per test");
+
+// linregress(x, y) -> the six fields scipy.stats.linregress returns
+
+LogicalType LinregressType() {
+	return LogicalType::STRUCT({{"slope", LogicalType::DOUBLE},
+	                            {"intercept", LogicalType::DOUBLE},
+	                            {"rvalue", LogicalType::DOUBLE},
+	                            {"pvalue", LogicalType::DOUBLE},
+	                            {"stderr", LogicalType::DOUBLE},
+	                            {"intercept_stderr", LogicalType::DOUBLE}});
+}
+
+void LinregressScalarFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	const ListInput x_input(args.data[0]);
+	const ListInput y_input(args.data[1]);
+	auto &entries = StructVector::GetEntries(result);
+	double *fields[6];
+	for (idx_t f = 0; f < 6; f++) {
+		fields[f] = FlatVector::GetDataMutable<double>(entries[f]);
+	}
+	std::vector<double> x, y;
+	for (idx_t i = 0; i < args.size(); i++) {
+		if (x_input.IsNull(i) || y_input.IsNull(i)) {
+			SetStructRowNull(result, i);
+			continue;
+		}
+		CollectPairs(x_input, y_input, i, "linregress", x, y);
+		// fewer than two pairs, or a constant x (scipy raises), has no fitted line
+		const auto fit = miint::absquant::Linregress(x, y);
+		if (!fit.ok) {
+			SetStructRowNull(result, i);
+			continue;
+		}
+		const double values[6] = {fit.slope, fit.intercept, fit.rvalue, fit.pvalue, fit.stderr_, fit.intercept_stderr};
+		for (idx_t f = 0; f < 6; f++) {
+			fields[f][i] = values[f];
+		}
+	}
+}
+
+// fdr_bh(p) -> the Benjamini-Hochberg adjusted p-values, in order; NULLs stay NULL
+
+void FdrBhScalarFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	const ListInput input(args.data[0]);
+	const idx_t count = args.size();
+	auto list_entries = FlatVector::GetDataMutable<list_entry_t>(result);
+	std::vector<double> child_values;
+	std::vector<bool> child_valid;
+	std::vector<double> p;
+	std::vector<idx_t> position;
+	try {
+		for (idx_t i = 0; i < count; i++) {
+			list_entries[i].offset = child_values.size();
+			list_entries[i].length = 0;
+			if (input.IsNull(i)) {
+				FlatVector::SetNull(result, i, true);
+				continue;
+			}
+			const auto &entry = input.Entry(i);
+			p.clear();
+			position.clear();
+			double value;
+			for (idx_t k = 0; k < entry.length; k++) {
+				if (input.Get(entry.offset + k, value)) {
+					p.push_back(value);
+					position.push_back(k);
+				}
+			}
+			const auto q = miint::stats::FdrBh(p);
+			const idx_t base = child_values.size();
+			child_values.resize(base + entry.length, 0.0);
+			child_valid.resize(base + entry.length, false);
+			for (idx_t j = 0; j < q.size(); j++) {
+				child_values[base + position[j]] = q[j];
+				child_valid[base + position[j]] = true;
+			}
+			list_entries[i].length = entry.length;
+		}
+	} catch (const miint::InvalidInputException &e) {
+		throw InvalidInputException("%s", e.what());
+	}
+	ListVector::Reserve(result, child_values.size());
+	ListVector::SetListSize(result, child_values.size());
+	auto &child = ListVector::GetChildMutable(result);
+	auto child_data = FlatVector::GetDataMutable<double>(child);
+	auto &child_validity = FlatVector::ValidityMutable(child);
+	for (idx_t j = 0; j < child_values.size(); j++) {
+		child_data[j] = child_values[j];
+		child_validity.Set(j, child_valid[j]);
+	}
+}
+
+} // namespace
+
+void HypothesisTestsFunctions::Register(ExtensionLoader &loader) {
+	const auto list_double = LogicalType::LIST(LogicalType::DOUBLE);
+
+	for (size_t t = 0; t < sizeof(kTests) / sizeof(kTests[0]); t++) {
+		const char *name = kTests[t].name;
+		ScalarFunctionSet set(name);
+		ScalarFunction two(name, {list_double, list_double}, TestResultType(), kTestFunctions[t]);
+		ScalarFunction three(name, {list_double, list_double, LogicalType::VARCHAR}, TestResultType(),
+		                     kTestFunctions[t]);
+		set.AddFunction(two);
+		set.AddFunction(three);
+		set.SetFallible();
+		loader.RegisterFunction(set);
+	}
+
+	ScalarFunction linregress("linregress", {list_double, list_double}, LinregressType(), LinregressScalarFunction);
+	linregress.SetFallible();
+	loader.RegisterFunction(linregress);
+
+	ScalarFunction fdr_bh("fdr_bh", {list_double}, list_double, FdrBhScalarFunction);
+	fdr_bh.SetFallible();
+	loader.RegisterFunction(fdr_bh);
+
+	loader.RegisterFunction(ScalarFunction("normal_quantile", {LogicalType::DOUBLE}, LogicalType::DOUBLE,
+	                                       [](DataChunk &args, ExpressionState &, Vector &result) {
+		                                       UnaryExecutor::Execute<double, double>(
+		                                           args.data[0], result, args.size(),
+		                                           [](double q) { return miint::stats::NormalQuantile(q); });
+	                                       }));
+	loader.RegisterFunction(
+	    ScalarFunction("student_t_quantile", {LogicalType::DOUBLE, LogicalType::DOUBLE}, LogicalType::DOUBLE,
+	                   [](DataChunk &args, ExpressionState &, Vector &result) {
+		                   BinaryExecutor::Execute<double, double, double>(
+		                       args.data[0], args.data[1], result, args.size(),
+		                       [](double q, double df) { return miint::stats::StudentTQuantile(q, df); });
+	                   }));
+}
+
+} // namespace duckdb

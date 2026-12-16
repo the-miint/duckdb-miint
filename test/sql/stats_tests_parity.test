@@ -1,0 +1,104 @@
+# name: test/sql/stats_tests_parity.test
+# description: mann_whitney_u, wilcoxon_signed_rank, ttest_ind, pearson_r, spearman_r, linregress, the quantiles and fdr_bh against scipy.stats 1.17.1
+# group: [sql]
+
+# The goldens under data/stats_tests/ come from test/scripts/gen_stats_tests_oracle.py,
+# which reproduces them byte for byte; its comments say which branch of scipy's method
+# choice each case reaches. None of these is random, so this is a numeric parity check.
+# Tolerances are relative, with measured worst errors of about 1e-13 (the t quantile at
+# df = 1e6 is the exception, at 5e-12, where the incomplete beta's continued fraction
+# converges slowly). NaN must meet NaN; the one place this differs from scipy on
+# purpose is fewer than two pairs for spearman_r, which gives NULL (scipy: NaN).
+
+require miint
+
+statement ok
+CREATE TABLE inputs AS
+SELECT kind, case_id, x::DOUBLE[] AS x, y::DOUBLE[] AS y
+FROM read_csv('data/stats_tests/inputs.csv', all_varchar = true);
+
+statement ok
+CREATE TABLE oracle AS
+SELECT test, kind, case_id, alternative, statistic::DOUBLE AS statistic, pvalue::DOUBLE AS pvalue
+FROM read_csv('data/stats_tests/tests.csv', all_varchar = true);
+
+statement ok
+CREATE MACRO agrees(mine, want, tol) AS
+    (isnan(mine) AND isnan(want)) OR mine = want
+    OR abs(mine - want) <= tol * greatest(abs(want), 1e-300);
+
+statement ok
+CREATE TABLE mine AS
+SELECT o.*, CASE o.test
+    WHEN 'mann_whitney_u' THEN mann_whitney_u(x, y, alternative)
+    WHEN 'ttest_ind' THEN ttest_ind(x, y, alternative)
+    WHEN 'wilcoxon_signed_rank' THEN wilcoxon_signed_rank(x, y, alternative)
+    WHEN 'pearson_r' THEN pearson_r(x, y, alternative)
+    WHEN 'spearman_r' THEN spearman_r(x, y, alternative) END AS r
+FROM oracle o JOIN inputs USING (kind, case_id);
+
+# every golden row found its input
+query I
+SELECT (SELECT count(*) FROM mine) = (SELECT count(*) FROM oracle);
+----
+true
+
+# the grid reaches a tiny exact p-value, so a relative tolerance means something
+query I
+SELECT min(pvalue) < 1e-12 FROM oracle WHERE test = 'mann_whitney_u';
+----
+true
+
+query IIII
+SELECT test, case_id, alternative, r FROM mine
+WHERE NOT (test = 'spearman_r' AND case_id = 'n1')
+  AND (r IS NULL OR NOT agrees((r).statistic, statistic, 1e-13) OR NOT agrees((r).pvalue, pvalue, 1e-12));
+----
+
+query I
+SELECT count(*) FROM mine WHERE test = 'spearman_r' AND case_id = 'n1' AND r IS NULL;
+----
+3
+
+# linregress: all six fields
+statement ok
+CREATE TABLE lin AS
+SELECT case_id, x::DOUBLE[] AS x, y::DOUBLE[] AS y, slope::DOUBLE AS slope, intercept::DOUBLE AS intercept,
+       rvalue::DOUBLE AS rvalue, pvalue::DOUBLE AS pvalue, stderr::DOUBLE AS se, intercept_stderr::DOUBLE AS ise
+FROM read_csv('data/stats_tests/linregress.csv', all_varchar = true);
+
+query II
+SELECT count(*), count(*) FILTER (
+    WHERE agrees((r).slope, slope, 1e-13) AND agrees((r).intercept, intercept, 1e-13)
+      AND agrees((r).rvalue, rvalue, 1e-13) AND agrees((r).pvalue, pvalue, 1e-12)
+      AND agrees((r).stderr, se, 1e-12) AND agrees((r).intercept_stderr, ise, 1e-12))
+FROM (SELECT *, linregress(x, y) AS r FROM lin);
+----
+10	10
+
+# quantiles
+statement ok
+CREATE TABLE quantiles AS
+SELECT distribution, df::DOUBLE AS df, q::DOUBLE AS q, value::DOUBLE AS value
+FROM read_csv('data/stats_tests/quantiles.csv', all_varchar = true);
+
+query IIII
+SELECT distribution, df, q, mine FROM (
+    SELECT *, CASE distribution WHEN 'normal' THEN normal_quantile(q) ELSE student_t_quantile(q, df) END AS mine
+    FROM quantiles)
+WHERE NOT agrees(mine, value, CASE WHEN df >= 1e5 THEN 1e-11 ELSE 1e-13 END);
+----
+
+query I
+SELECT count(*) FROM quantiles;
+----
+110
+
+# fdr_bh: exactly scipy's arithmetic
+statement ok
+CREATE TABLE bh AS
+SELECT case_id, p::DOUBLE[] AS p, q::DOUBLE[] AS q FROM read_csv('data/stats_tests/fdr_bh.csv', all_varchar = true);
+
+query I
+SELECT case_id FROM bh WHERE fdr_bh(p) IS DISTINCT FROM q;
+----
