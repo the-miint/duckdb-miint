@@ -312,6 +312,42 @@ TO '{TEST_DIR}/err_seqindex.fastq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true);
 ----
 NULL value in sequence_index column (read_id 'bad')
 
+# With ID_AS_SEQUENCE_INDEX an error still names the read_id, as it does without the option...
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'ACGT'), (7::BIGINT, 'bad', NULL)) v(sequence_index, read_id, sequence1))
+TO '{TEST_DIR}/err_si_named.fasta' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+----
+NULL value in sequence1 column (read_id 'bad')
+
+# ...unless the read_id is NULL, which the option allows since the read_id is not written: the error then names the
+# sequence_index, the id the record is written under. Each kind of error below builds its message differently.
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'ACGT'), (7::BIGINT, NULL, NULL)) v(sequence_index, read_id, sequence1))
+TO '{TEST_DIR}/err_si_null_id.fasta' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+----
+NULL value in sequence1 column (sequence_index 7)
+
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'AC', [30, 30]::UTINYINT[]), (7::BIGINT, NULL, 'ACG', [30, 30]::UTINYINT[]))
+           v(sequence_index, read_id, sequence1, qual1))
+TO '{TEST_DIR}/err_si_null_id_len.fastq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true);
+----
+Quality score length (2) does not match sequence length (3) for sequence_index 7
+
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'AC', [30, 30]::UTINYINT[]), (7::BIGINT, NULL, 'AC', [30, 100]::UTINYINT[]))
+           v(sequence_index, read_id, sequence1, qual1))
+TO '{TEST_DIR}/err_si_null_id_overflow.fastq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true);
+----
+Quality score overflow: 100 + 33 = 133 exceeds valid ASCII range (max 126) for sequence_index 7
+
+# With both NULL the record has no id to name.
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'ACGT'), (NULL, NULL, 'GG')) v(sequence_index, read_id, sequence1))
+TO '{TEST_DIR}/err_si_both_null.fasta' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+----
+NULL value in sequence_index column (read_id NULL)
+
 # A paired record with nowhere to put R2 (single-file output). The first record is single-end, so the COPY gets as far
 # as the second row before failing.
 statement error

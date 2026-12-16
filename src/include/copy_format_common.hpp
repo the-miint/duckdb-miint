@@ -158,9 +158,15 @@ CopyFunctionExecutionMode SequenceCopyExecutionMode(bool preserve_insertion_orde
 // PRESERVE_ORDER.
 BoundStatement SequenceCopyPlan(Binder &binder, CopyStatement &stmt, const string &writer_format);
 
-// The data error for a NULL in `column`, naming the row's read_id.
-[[noreturn]] inline void ThrowNullColumn(const char *column, const string &read_id) {
-	throw InvalidInputException("NULL value in %s column (read_id '%s')", column, read_id);
+// How a data error names a record by its read_id: "read_id '<id>'".
+inline string ReadIdName(const string &read_id) {
+	return "read_id '" + read_id + "'";
+}
+
+// The data error for a NULL in `column`, naming the record as `record` (ReadIdName, unless the writer names it by
+// another id).
+[[noreturn]] inline void ThrowNullColumn(const char *column, const string &record) {
+	throw InvalidInputException("NULL value in %s column (%s)", column, record);
 }
 
 // A UTINYINT[] quality column of one chunk: raw Phred scores, one per base, none NULL.
@@ -180,21 +186,20 @@ struct QualColumn {
 	}
 
 	// The scores of row `qual_row` (a list cell that is not NULL), checked against a sequence of `seq_size` bases: one
-	// score per base, and none NULL. Errors name `column` and the read, `read_id()`, called only for an error; `suffix`
-	// follows the read in the length error (" (R2)" for FASTQ's mate).
-	template <class READ_ID>
+	// score per base, and none NULL. Errors name `column` and the read, `record()` (as ThrowNullColumn's `record`),
+	// called only for an error; `suffix` follows the read in the length error (" (R2)" for FASTQ's mate).
+	template <class RECORD>
 	const list_entry_t &Check(idx_t qual_row, idx_t seq_size, const char *column, const char *suffix,
-	                          READ_ID &&read_id) const {
+	                          RECORD &&record) const {
 		auto &entry = UnifiedVectorFormat::GetData<list_entry_t>(data)[qual_row];
 		if (entry.length != seq_size) {
-			throw InvalidInputException(
-			    "Quality score length (%llu) does not match sequence length (%llu) for read_id '%s'%s", entry.length,
-			    seq_size, read_id(), suffix);
+			throw InvalidInputException("Quality score length (%llu) does not match sequence length (%llu) for %s%s",
+			                            entry.length, seq_size, record(), suffix);
 		}
 		if (has_null_score) {
 			for (idx_t k = 0; k < entry.length; k++) {
 				if (!score_validity->RowIsValid(entry.offset + k)) {
-					throw InvalidInputException("NULL quality score in %s (read_id '%s')", column, read_id());
+					throw InvalidInputException("NULL quality score in %s (%s)", column, record());
 				}
 			}
 		}

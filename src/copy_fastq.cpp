@@ -181,8 +181,8 @@ public:
 				auto qual2_row = qual2.data.sel->get_index(row);
 				if (paired != qual2.data.validity.RowIsValid(qual2_row)) {
 					throw InvalidInputException(
-					    "read_id '%s': sequence2 and qual2 must both be set (paired-end) or both be NULL (single-end)",
-					    reader.ReadId(row));
+					    "%s: sequence2 and qual2 must both be set (paired-end) or both be NULL (single-end)",
+					    reader.RecordName(row));
 				}
 				if (paired) {
 					SetRead(record, reader.Sequence2(row), qual2, qual2_row, reader, row, true);
@@ -222,20 +222,20 @@ private:
 		} catch (const Exception &) {
 			throw; // DuckDB's own, such as a full stream: not about the data
 		} catch (const std::runtime_error &e) {
-			throw InvalidInputException("%s for read_id '%s'%s", e.what(), record.reader->ReadId(record.row),
+			throw InvalidInputException("%s for %s%s", e.what(), record.reader->RecordName(record.row),
 			                            record.r2 ? " (R2)" : "");
 		}
 	}
 
 	// Points the record at a read's sequence (a string_t in the vector, which must outlive the record) and its
 	// qualities (one row of a UTINYINT[] column), and checks them: one score per base and no NULL score. Errors name
-	// the row's read_id, and R2 for the mate.
+	// the row's record (RecordName), and R2 for the mate.
 	void SetRead(FastqRecord &record, const string_t &seq, const QualColumn &quals, idx_t qual_row,
 	             const SequenceChunkReader &reader, idx_t row, bool r2) const {
 		record.seq = seq.GetData();
 		record.seq_size = seq.GetSize();
 		auto &entry = quals.Check(qual_row, record.seq_size, r2 ? "qual2" : "qual1", r2 ? " (R2)" : "",
-		                          [&]() { return reader.ReadId(row); });
+		                          [&]() { return reader.RecordName(row); });
 		record.qual = quals.scores + entry.offset;
 		record.qual_size = entry.length;
 		record.reader = &reader;

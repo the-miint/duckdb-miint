@@ -194,20 +194,21 @@ public:
 	}
 
 	// The row's header: the id written for it and its comment (none when there is no comment, or it is NULL). The id
-	// stays valid until the next call. A NULL read_id, or a NULL sequence_index when that is the id, is an error.
+	// stays valid until the next call. A NULL id is an error: the read_id, or the sequence_index with
+	// ID_AS_SEQUENCE_INDEX, where the read_id, not written, may be NULL.
 	void Header(idx_t row, const char *&id, idx_t &id_size, const char *&comment, idx_t &comment_size) {
-		if (!read_id_data.validity.RowIsValid(read_id_data.sel->get_index(row))) {
-			throw InvalidInputException("NULL value in read_id column");
-		}
 		if (fdata.id_as_sequence_index) {
-			auto seq_idx_row = sequence_index_data.sel->get_index(row);
-			if (!sequence_index_data.validity.RowIsValid(seq_idx_row)) {
+			int64_t sequence_index;
+			if (!SequenceIndex(row, sequence_index)) {
 				ThrowNull("sequence_index", row);
 			}
-			id_buf = to_string(UnifiedVectorFormat::GetData<int64_t>(sequence_index_data)[seq_idx_row]);
+			id_buf = to_string(sequence_index);
 			id = id_buf.data();
 			id_size = id_buf.size();
 		} else {
+			if (!HasReadId(row)) {
+				throw InvalidInputException("NULL value in read_id column");
+			}
 			ResolveSequenceRecordId(read_id_data, row, fdata.read_id_type, id_buf, id, id_size);
 		}
 		comment = nullptr;
@@ -258,24 +259,39 @@ public:
 		batch.saw_paired = true;
 		if (!fdata.split_output && !fdata.interleave) {
 			throw InvalidInputException(
-			    "Record read_id '%s' has paired-end data (sequence2 is set) but the output is a single file. Use the "
+			    "Record %s has paired-end data (sequence2 is set) but the output is a single file. Use the "
 			    "{ORIENTATION} placeholder in the output path to write split R1/R2 files, or set INTERLEAVE=true to "
 			    "interleave R1/R2 into one file.",
-			    ReadId(row));
+			    RecordName(row));
 		}
 		stream = fdata.split_output ? SequenceStream::R2 : SequenceStream::R1;
 		return true;
 	}
 
-	// The row's read_id as text, for a data error to name.
-	string ReadId(idx_t row) const;
+	// How a data error names the row's record: ReadIdName of its read_id; with ID_AS_SEQUENCE_INDEX and a NULL
+	// read_id, "sequence_index <n>", the id the record is written under; "read_id NULL" when it has neither.
+	string RecordName(idx_t row) const;
 
-	// The data error for a NULL in `column`, naming the row's read_id.
+	// The data error for a NULL in `column`, naming the row's record.
 	[[noreturn]] void ThrowNull(const char *column, idx_t row) const {
-		ThrowNullColumn(column, ReadId(row));
+		ThrowNullColumn(column, RecordName(row));
 	}
 
 private:
+	bool HasReadId(idx_t row) const {
+		return read_id_data.validity.RowIsValid(read_id_data.sel->get_index(row));
+	}
+
+	// The row's sequence_index (with ID_AS_SEQUENCE_INDEX only); false when it is NULL.
+	bool SequenceIndex(idx_t row, int64_t &value) const {
+		auto seq_idx_row = sequence_index_data.sel->get_index(row);
+		if (!sequence_index_data.validity.RowIsValid(seq_idx_row)) {
+			return false;
+		}
+		value = UnifiedVectorFormat::GetData<int64_t>(sequence_index_data)[seq_idx_row];
+		return true;
+	}
+
 	const SequenceCopyBindData &fdata;
 	UnifiedVectorFormat read_id_data, sequence_index_data, comment_data, seq1_data, seq2_data;
 	bool has_comment;

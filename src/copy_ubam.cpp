@@ -413,7 +413,7 @@ void UBAMRecordEncoder::Read(idx_t row) {
 
 	auto seq_row = seq1_data.sel->get_index(row);
 	if (!seq1_data.validity.RowIsValid(seq_row)) {
-		ThrowNullColumn("sequence1", ReadId());
+		ThrowNullColumn("sequence1", ReadIdName(ReadId()));
 	}
 	auto &seq = UnifiedVectorFormat::GetData<string_t>(seq1_data)[seq_row];
 	seq_ptr = seq.GetData();
@@ -427,9 +427,9 @@ void UBAMRecordEncoder::Read(idx_t row) {
 	// qual1: raw Phred scores, one per base, none NULL.
 	auto qual_row = qual1.data.sel->get_index(row);
 	if (!qual1.data.validity.RowIsValid(qual_row)) {
-		ThrowNullColumn("qual1", ReadId());
+		ThrowNullColumn("qual1", ReadIdName(ReadId()));
 	}
-	auto &entry = qual1.Check(qual_row, seq_size, "qual1", "", [&]() { return ReadId(); });
+	auto &entry = qual1.Check(qual_row, seq_size, "qual1", "", [&]() { return ReadIdName(ReadId()); });
 	qual_ptr = qual1.scores + entry.offset;
 	uint8_t max_score = 0;
 	for (idx_t k = 0; k < seq_size; k++) {

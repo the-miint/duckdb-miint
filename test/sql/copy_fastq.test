@@ -27,6 +27,18 @@ SELECT sequence_index, read_id, sequence1, qual1, comment FROM read_fastx('{TEST
 1	1	AAAA	[40, 40, 40, 40]	NULL
 2	2	TTTT	[39, 39, 39, 39]	NULL
 
+# Test 2b: with ID_AS_SEQUENCE_INDEX the read_id is not written, so a NULL read_id is no error.
+statement ok
+COPY (FROM (VALUES (7::BIGINT, 'r7', 'AC', [30, 30]::UTINYINT[]), (8::BIGINT, NULL, 'GG', [31, 31]::UTINYINT[]))
+           v(sequence_index, read_id, sequence1, qual1))
+TO '{TEST_DIR}/output2b.fq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true);
+
+query III
+SELECT read_id, sequence1, qual1 FROM read_fastx('{TEST_DIR}/output2b.fq') ORDER BY sequence_index;
+----
+7	AC	[30, 30]
+8	GG	[31, 31]
+
 # Test 3: Single-end with QUAL_OFFSET 64
 statement ok
 COPY (SELECT read_id, comment, sequence1, qual1 FROM test_single ORDER BY sequence_index) TO '{TEST_DIR}/output3.fq' (FORMAT FASTQ, QUAL_OFFSET 64);

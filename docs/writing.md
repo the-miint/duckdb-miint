@@ -50,7 +50,7 @@ The writer treats the NULL mate columns from a single-end read as single-end inp
 **Optional columns:**
 
 - `comment` (VARCHAR): Comment line (only included if `INCLUDE_COMMENT=true`). Note this defaults to **false**, so a `read_fastx` → `COPY` round trip drops the comment unless you pass `INCLUDE_COMMENT true`. For Illumina data the comment carries the read number, filter flag and index (`1:N:0:ATCACG`), so pass it when a faithful round trip matters.
-- `sequence_index` (BIGINT): Used as identifier if `ID_AS_SEQUENCE_INDEX=true`
+- `sequence_index` (BIGINT): Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id`, not written, may then be NULL
 - `sequence2` (VARCHAR): Second read for paired-end data
 - `qual2` (`UTINYINT[]`): Decoded Phred scores for R2
 
@@ -86,7 +86,7 @@ The writer fails loud (rather than guessing or silently dropping data) when:
 - `sequence2` and `qual2` disagree on NULL-ness within a record, or
 - the input mixes single-end and paired-end records.
 
-An error about a record's data names its `read_id`: a NULL `sequence1`, `qual1` or (with `ID_AS_SEQUENCE_INDEX`) `sequence_index`; a NULL quality score; a score that would encode past `~` (126); a quality length that does not match the sequence; `sequence2` and `qual2` disagreeing on NULL; a paired record with nowhere to put R2.
+An error about a record's data names its `read_id` (with `ID_AS_SEQUENCE_INDEX` and a NULL `read_id`, its `sequence_index`): a NULL `sequence1`, `qual1` or (with `ID_AS_SEQUENCE_INDEX`) `sequence_index`; a NULL quality score; a score that would encode past `~` (126); a quality length that does not match the sequence; `sequence2` and `qual2` disagreeing on NULL; a paired record with nowhere to put R2.
 
 **Threads, order and memory:**
 
@@ -157,7 +157,7 @@ TO 'output.fasta' (FORMAT FASTA);
 | Column | Type | Description |
 | --- | --- | --- |
 | `comment` | VARCHAR | Comment line (only included if `INCLUDE_COMMENT=true`) |
-| `sequence_index` | BIGINT | Used as identifier if `ID_AS_SEQUENCE_INDEX=true` |
+| `sequence_index` | BIGINT | Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id`, not written, may then be NULL |
 | `sequence2` | VARCHAR | Second read for paired-end data |
 
 **COPY options**
@@ -187,7 +187,7 @@ FASTA paired-end output works the same way as FASTQ (a record is paired when `se
 - **No `{ORIENTATION}`** writes a single file; paired data is interleaved only if `INTERLEAVE=true`.
 - The writer fails loud when paired data is sent to a single-file path without `INTERLEAVE=true`, when `{ORIENTATION}` is combined with `INTERLEAVE=true`, or when the input mixes single-end and paired-end records.
 
-An error about a record's data (a NULL `sequence1`, or with `ID_AS_SEQUENCE_INDEX` a NULL `sequence_index`; a paired record with nowhere to put R2) names its `read_id`.
+An error about a record's data (a NULL `sequence1`, or with `ID_AS_SEQUENCE_INDEX` a NULL `sequence_index`; a paired record with nowhere to put R2) names its `read_id`, or with `ID_AS_SEQUENCE_INDEX` and a NULL `read_id` its `sequence_index`.
 
 **Threads, order and memory:** as for [FASTQ](#fastq), with files named `data_0.fasta` (`data_0.fasta.gz` with gzip), and `FORMAT _miint_fasta` as the writer behind `FORMAT FASTA`.
 
