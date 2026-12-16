@@ -1775,7 +1775,8 @@ the doc comment on `Linregress` and in `docs/absolute_quantification.md`.
 `StudentTSurvival` is checked against. The regularized incomplete beta underneath
 it is written from the standard continued fraction (DLMF 8.17.22) evaluated by
 Lentz's method — **not** transcribed from scipy's vendored Cephes `incbet.c`,
-which carries its own separate provenance.
+which carries its own separate provenance. Past df = 1000, and once t²/df passes
+1e300, `StudentTSurvival` uses asymptotic forms instead (see `src/absquant.cpp`).
 `scipy.stats.ks_2samp` generated the committed parity goldens
 `data/ks2samp/ks_2samp_oracle.csv` (32 cases x 2 methods = 64 rows) and
 `data/ks2samp/ks_2samp_large_oracle.csv` (5 cases at n = 5000-10000, 10 rows),
@@ -1805,13 +1806,11 @@ for the same reason as ks_2samp's. `src/hypothesis_tests.cpp` follows scipy's
 documented method rules (when each test is exact, permuted or asymptotic, and the
 corrections it applies) but is written from the definitions: the exact Mann-Whitney
 U count is a Gaussian-binomial recurrence and the Wilcoxon distributions a subset-sum
-count, neither of them scipy's. Three pieces follow published methods and say so
-where they are used: the normal CDF's switch from erf to erfc at |x|/sqrt(2) =
-sqrt(1/2), as Cephes `ndtr` (vendored by scipy) does; the incomplete beta's front
-factor for large parameters and the t tail past df = 1000, after DiDonato and Morris
-(ACM TOMS 18, 1992; the latter is their BGRAT expansion at b = 1/2, derived here from
-Watson's lemma); and Brent's root finder (R. P. Brent, *Algorithms for Minimization
-without Derivatives*, 1973, ch. 4). Each is written from the published description.
+count, neither of them scipy's. Where this code and `src/absquant.cpp` follow a
+published method, the comment at that code names it (for example the original Cephes
+`ndtr`'s erf/erfc switch, Abramowitz and Stegun 26.2.23's starting values, DiDonato
+and Morris's large-parameter forms, ACM TOMS 18, 1992, and Brent's `zero`, 1973); each
+is written from the published description.
 
 - Repository: https://github.com/scipy/scipy
 - Versions referenced: 1.18.0 (`data/simsurvey/`), 1.17.1 (`data/syndna/`, `data/stats_tests/`)

@@ -161,19 +161,21 @@ double MannWhitneyExactCdf(size_t n1, size_t n2, size_t k) {
 		k = pairs - k - 1;
 	}
 	const size_t m = std::min(n1, n2), n = std::max(n1, n2);
-	const std::string sizes = "samples of " + std::to_string(n1) + " and " + std::to_string(n2) + " untied values";
+	const auto sizes = [&] {
+		return "samples of " + std::to_string(n1) + " and " + std::to_string(n2) + " untied values";
+	};
 	// C(m + n, m) arrangements, which also bounds every count
 	double total = 1.0;
 	for (size_t j = 1; j <= m; ++j) {
 		total *= static_cast<double>(n + j) / static_cast<double>(j);
 	}
 	if (!(total < 0x1p127)) {
-		throw InvalidInputException("mann_whitney_u: the exact p-value scipy uses for " + sizes +
-		                            " counts more than 2^127 arrangements, beyond its 128-bit counts");
+		throw InvalidInputException("mann_whitney_u: the exact p-value scipy uses for " + sizes() +
+		                            " counts more than 2^127 arrangements, more than miint's 128-bit counter holds");
 	}
 	if (k >= kMaxExactCounts) {
-		throw InvalidInputException("mann_whitney_u: the exact p-value scipy uses for " + sizes +
-		                            " needs more than 2^22 counts at this U");
+		throw InvalidInputException("mann_whitney_u: the exact p-value scipy uses for " + sizes() +
+		                            " needs more than 4,194,304 terms (64 MiB) of the exact distribution at this U");
 	}
 	std::vector<U128> coef(k + 1);
 	coef[0].lo = 1;
@@ -225,53 +227,64 @@ std::pair<double, double> SubsetSumTails(const std::vector<uint64_t> &weights, u
 // ---------------------------------------------------------------------------------
 // Root finding for the t quantile
 
-//! Brent's method (R. P. Brent, Algorithms for Minimization without Derivatives, 1973,
-//! ch. 4): the root of f in [a, b], where f(a) and f(b) differ in sign, to a few ulps.
+//! The root of f in [a, b], where f(a) and f(b) differ in sign, to a few ulps: Brent's
+//! procedure `zero` (R. P. Brent, Algorithms for Minimization without Derivatives,
+//! 1973, ch. 4), which keeps a bracket [b, c] with b the best estimate and takes an
+//! inverse quadratic or secant step when it stays well inside the bracket and shrinks
+//! fast enough, and a bisection otherwise.
 template <class F>
 double Brent(F f, double a, double b) {
 	double fa = f(a), fb = f(b);
-	if (std::fabs(fa) < std::fabs(fb)) {
-		std::swap(a, b);
-		std::swap(fa, fb);
-	}
-	double c = a, fc = fa, d = b - a;
-	bool bisected = true;
-	for (int iteration = 0; iteration < 500 && fb != 0.0; ++iteration) {
-		const double tol = 4.0 * std::numeric_limits<double>::epsilon() * std::fabs(b);
-		if (std::fabs(b - a) <= tol) {
+	double c = a, fc = fa, d = b - a, e = d;
+	for (int iteration = 0; iteration < 500; ++iteration) {
+		if ((fb > 0.0) == (fc > 0.0)) { // the root left [b, c]: c takes a's side again
+			c = a;
+			fc = fa;
+			d = e = b - a;
+		}
+		if (std::fabs(fc) < std::fabs(fb)) { // b is the better end
+			a = b;
+			b = c;
+			c = a;
+			fa = fb;
+			fb = fc;
+			fc = fa;
+		}
+		const double tol = 2.0 * std::numeric_limits<double>::epsilon() * std::fabs(b) + 1e-300;
+		const double m = 0.5 * (c - b);
+		if (std::fabs(m) <= tol || fb == 0.0) {
 			break;
 		}
-		double s;
-		if (fa != fc && fb != fc) {
-			s = a * fb * fc / ((fa - fb) * (fa - fc)) + b * fa * fc / ((fb - fa) * (fb - fc)) +
-			    c * fa * fb / ((fc - fa) * (fc - fb));
+		if (std::fabs(e) < tol || std::fabs(fa) <= std::fabs(fb)) {
+			d = e = m; // bisection
 		} else {
-			s = b - fb * (b - a) / (fb - fa);
+			double p, q;
+			const double sb = fb / fa;
+			if (a == c) { // secant
+				p = 2.0 * m * sb;
+				q = 1.0 - sb;
+			} else { // inverse quadratic interpolation
+				const double qa = fa / fc, rb = fb / fc;
+				p = sb * (2.0 * m * qa * (qa - rb) - (b - a) * (rb - 1.0));
+				q = (qa - 1.0) * (rb - 1.0) * (sb - 1.0);
+			}
+			if (p > 0.0) {
+				q = -q;
+			} else {
+				p = -p;
+			}
+			const double previous = e;
+			e = d;
+			if (2.0 * p < 3.0 * m * q - std::fabs(tol * q) && p < std::fabs(0.5 * previous * q)) {
+				d = p / q;
+			} else {
+				d = e = m;
+			}
 		}
-		const double lo = std::min((3.0 * a + b) / 4.0, b), hi = std::max((3.0 * a + b) / 4.0, b);
-		if (!(s > lo && s < hi) || (bisected && std::fabs(s - b) >= std::fabs(b - c) / 2.0) ||
-		    (!bisected && std::fabs(s - b) >= std::fabs(c - d) / 2.0) || (bisected && std::fabs(b - c) < tol) ||
-		    (!bisected && std::fabs(c - d) < tol)) {
-			s = (a + b) / 2.0;
-			bisected = true;
-		} else {
-			bisected = false;
-		}
-		const double fs = f(s);
-		d = c;
-		c = b;
-		fc = fb;
-		if ((fa < 0) != (fs < 0)) {
-			b = s;
-			fb = fs;
-		} else {
-			a = s;
-			fa = fs;
-		}
-		if (std::fabs(fa) < std::fabs(fb)) {
-			std::swap(a, b);
-			std::swap(fa, fb);
-		}
+		a = b;
+		fa = fb;
+		b += std::fabs(d) > tol ? d : (m > 0.0 ? tol : -tol);
+		fb = f(b);
 	}
 	return b;
 }
@@ -475,13 +488,18 @@ double NormalQuantile(double q) {
 	if (q == 0.5) {
 		return 0.0;
 	}
-	const auto pdf = [](double x) {
-		return kInvSqrtTwoPi * std::exp(-0.5 * x * x);
-	};
-	// Halley's step for a residual over the pdf; the residual's second derivative over
-	// its first is -x for every form below, so the step is the same
-	const auto halley = [](double x, double newton) {
-		return newton / (1.0 + 0.5 * x * newton);
+	// Halley steps from x on a residual whose derivative is the normal pdf (so its second
+	// derivative over its first is -x), to the last bit
+	const auto halley = [](double x, auto residual) {
+		for (int iteration = 0; iteration < 8; ++iteration) {
+			const double newton = residual(x) / (kInvSqrtTwoPi * std::exp(-0.5 * x * x));
+			const double step = newton / (1.0 + 0.5 * x * newton);
+			x -= step;
+			if (std::fabs(step) <= 1e-17 * std::fabs(x)) {
+				break;
+			}
+		}
+		return x;
 	};
 	if (q > 0.25 && q < 0.75) {
 		// Central: solve erf(x/sqrt 2)/2 = q - 1/2, exact here (Sterbenz), so x keeps
@@ -489,33 +507,19 @@ double NormalQuantile(double q) {
 		// series of the inverse, then Halley steps converge in two or three.
 		const double d = q - 0.5;
 		const double s = 2.506628274631000502 * d; // sqrt(2 pi) d
-		double x = s + s * s * s / 6.0;
-		for (int iteration = 0; iteration < 8; ++iteration) {
-			const double step = halley(x, (0.5 * std::erf(x * kSqrtHalf) - d) / pdf(x));
-			x -= step;
-			if (std::fabs(step) <= 1e-17 * std::fabs(x)) {
-				break;
-			}
-		}
-		return x;
+		return halley(s + s * s * s / 6.0, [d](double x) { return 0.5 * std::erf(x * kSqrtHalf) - d; });
 	}
 	// a tail: solve in the lower one, where p keeps its relative precision; 1 - q is
 	// exact for q >= 0.5 (Sterbenz)
 	const bool upper = q > 0.5;
 	const double p = upper ? 1.0 - q : q;
-	// Abramowitz and Stegun 26.2.23 to start (error below 4.5e-4)
+	// Abramowitz and Stegun 26.2.23 (Hastings' rational approximation) to start, error
+	// below 4.5e-4
 	const double t = std::sqrt(-2.0 * std::log(p));
 	double x = -(t - (2.515517 + 0.802853 * t + 0.010328 * t * t) /
 	                     (1.0 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t));
 	if (p >= 1e-290) {
-		// Halley steps on NormalCdf(x) = p
-		for (int iteration = 0; iteration < 8; ++iteration) {
-			const double step = halley(x, (NormalCdf(x) - p) / pdf(x));
-			x -= step;
-			if (std::fabs(step) <= 1e-17 * std::fabs(x)) {
-				break;
-			}
-		}
+		x = halley(x, [p](double v) { return NormalCdf(v) - p; });
 	} else {
 		// Far enough out that the pdf and the cdf reach subnormals, where neither is
 		// precise: Newton on log cdf(x) = log p instead, with log cdf from the
@@ -556,16 +560,28 @@ double StudentTQuantile(double q, double df) {
 	if (q > 0.25 && q < 0.75) {
 		// Central: P(0 < T < t) = I_{t^2/(df + t^2)}(1/2, df/2) / 2 = |q - 1/2|, both sides
 		// exact (Sterbenz), so t keeps its relative precision near q = 1/2 where the
-		// survival function, near 1/2 itself, could not. The root lies below the
-		// quartile, at most 1 for df >= 1 and below 2^(2/df) otherwise.
+		// survival function, near 1/2 itself, could not. The root is at most 1 for
+		// df >= 1, and about (1 - 2|q - 1/2|)^(-1/df) below.
 		const double d = std::fabs(q - 0.5);
 		const auto g = [&](double t) {
+			// t^2/(df + t^2) and its complement, from whichever of t^2/df and df/t^2 is
+			// below 1. Once df/t^2 underflows, the root is so far out that the tail is far
+			// from 1/2, and 1/2 - P(T > t) loses nothing (P(T > t) keeps its leading term)
 			const double w = (t / df) * t;
-			return 0.5 * RegularizedIncompleteBetaC(0.5, 0.5 * df, w / (1.0 + w), 1.0 / (1.0 + w)) - d;
+			const double r = (df / t) / t;
+			if (w > 1.0 && r < 1e-300) {
+				return (0.5 - StudentTSurvival(t, df)) - d;
+			}
+			const double above = w <= 1.0 ? w / (1.0 + w) : 1.0 / (1.0 + r);
+			const double below = w <= 1.0 ? 1.0 / (1.0 + w) : r / (1.0 + r);
+			return 0.5 * RegularizedIncompleteBetaC(0.5, 0.5 * df, above, below) - d;
 		};
 		double hi = 1.0;
-		while (g(hi) < 0.0) {
+		while (g(hi) < 0.0 && std::isfinite(hi)) {
 			hi *= 2.0;
+		}
+		if (std::isinf(hi)) { // the quantile is past the largest double (df below ~0.002)
+			return upper ? kInf : -kInf;
 		}
 		const double t = Brent(g, 0.0, hi);
 		return upper ? t : -t;

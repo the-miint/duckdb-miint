@@ -24,6 +24,7 @@ Rerunning it reproduces these files byte for byte. Many inputs are seeded draws,
 so the generator is kept: its comments say which branch of scipy's method choice
 each case reaches. Never edit an expected value by hand.
 
-Values that scipy itself gets wrong are checked against 50-digit mpmath in
-`test/cpp/test_HypothesisTests.cpp` instead: `t.ppf` near `q = 0.5` and in the far
-tails, and the large-df t survival function.
+Where scipy itself is off, or a value is beyond the grid, `test/cpp/test_HypothesisTests.cpp`
+checks against 50-digit mpmath instead: `t.ppf` near `q = 0.5`, at df below 1 and
+in the far tails (scipy gives inf at df = 3, `q = 1e-300`), and the t survival
+function either side of df = 1000 and up to df = 1e30.

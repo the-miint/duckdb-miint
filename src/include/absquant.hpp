@@ -59,14 +59,18 @@ double RegularizedIncompleteBetaC(double a, double b, double x, double one_minus
 //! (data/syndna/studentt_sf_oracle.csv, generated from scipy 1.17.1). scipy is
 //! BSD-3-Clause and is credited as the reference implementation; the continued
 //! fraction here is written from the standard definition rather than
-//! transcribed from scipy's vendored Cephes.
+//! transcribed from scipy's vendored Cephes. Two regimes go another way: past
+//! df = 1000 an expansion in 1/df (the continued fraction converges slowly there),
+//! and once t^2/df passes 1e300 the tail's leading term (x itself underflows);
+//! df = inf is the normal.
 //!
 //! `df` must be > 0. Returns NaN otherwise, and for NaN `t`.
 double StudentTSurvival(double t, double df);
 
 //! The standard normal survival function P(Z > z), as scipy.special.ndtr(-z): erf
-//! near 0 and erfc in the tails, so neither side loses relative precision (the switch
-//! at |z|/sqrt(2) = sqrt(1/2) is Cephes ndtr's).
+//! near 0 and erfc in the tails, so neither side loses relative precision. The switch,
+//! at |z|/sqrt(2) = sqrt(1/2), is the original Cephes ndtr's (scipy's vendored copy
+//! switches at |z| = sqrt(2); the values agree to rounding).
 double NormalSurvival(double z);
 
 //! The six fields scipy.stats.linregress returns, in its order.
@@ -83,6 +87,10 @@ struct LinregressResult {
 	double pvalue = 0.0;
 	double stderr_ = 0.0;
 	double intercept_stderr = 0.0;
+	//! False where scipy raises: no pairs, or a constant x (n > 1). The fields are
+	//! then unset.
+	bool line = false;
+	//! line, and no field NaN (pysyndna's rule for keeping a sample).
 	bool ok = false;
 };
 

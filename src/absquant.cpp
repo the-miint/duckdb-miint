@@ -28,9 +28,9 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 // convergence target; at 3e-16 the result sits at the limit of double
 // precision, far tighter than the ~6 significant figures a pvalue needs.
 double BetaContinuedFraction(double a, double b, double x) {
-	// The fraction needs O(sqrt(max(a, b))) terms near the reflection point. The cap is
-	// formed in double and clamped at 1e7 terms, which PearsonR's a = b = n/2 - 1 reaches
-	// only past 2e12 pairs (StudentTSurvival stops calling it past df = 1000).
+	// The fraction needs O(sqrt(max(a, b))) terms near the reflection point, and far
+	// fewer away from it. The cap allows for that, formed in double and clamped at 1e7
+	// terms (reached from max(a, b) = 1e12).
 	const int kMaxIter = static_cast<int>(std::min(300.0 + 10.0 * std::sqrt(std::max(a, b)), 1.0e7));
 	constexpr double kEps = 3.0e-16;
 	constexpr double kFpMin = 1.0e-300;
@@ -153,7 +153,7 @@ double RegularizedIncompleteBetaC(double a, double b, double x, double one_minus
 	}
 
 	// Front factor x^a (1-x)^b / B(a,b), in log space so the large-df cases
-	// (a = df/2, up to 500 on the committed grid) cannot overflow. The two log
+	// cannot overflow. The two log
 	// terms take x and its complement separately -- that is the whole point of
 	// this entry point, since log(x) is harmless when x has rounded to 1.0 but
 	// log(1-x) computed from that same rounded x would be log(0).
@@ -212,12 +212,17 @@ constexpr double kTailSeries[] = {1.0,
 // case of DiDonato and Morris's BGRAT, ACM TOMS 18, 1992),
 //     I_x(a, 1/2) = R(a) sum_k c_k a^-k Gamma(k + 1/2, z) / sqrt(pi),
 // where z = a log(1 + t^2/df), c_k are kTailSeries, and R(a) = Gamma(a + 1/2) /
-// (Gamma(a) sqrt(a)), itself a series in 1/a. Each term is about z/(2 pi a) of the one
-// before. Within 1e-13 of 50-digit mpmath from df = 200 up; the error left comes from
-// rounding z, multiplied by z in exp(-z).
+// (Gamma(a) sqrt(a)), itself a series in 1/a. Each term is about log(1 + t^2/df)/(2 pi)
+// of the one before. Past z = 750 the tail underflows, so with df > 1000 every tail
+// that does not has log(1 + t^2/df) < 1.5, each term is below a quarter of the last,
+// and 22 terms leave about 1e-15. Measured within 1e-13 of 50-digit mpmath (df 1000 to
+// 1e30, |t| to 40); what is left comes from rounding z, multiplied by z in exp(-z).
 double StudentTailLargeDf(double abs_t, double df) {
 	const double a = 0.5 * df;
 	const double z = a * std::log1p((abs_t / df) * abs_t);
+	if (z > 750.0) { // the tail is below the smallest double (and t^2/df may be inf)
+		return 0.0;
+	}
 	const double inv_a = 1.0 / a;
 	const double ratio =
 	    1.0 +
@@ -260,6 +265,9 @@ double StudentTSurvival(double t, double df) {
 	}
 	// Past 1000 degrees of freedom the continued fraction converges slowly (it needs
 	// O(sqrt(df)) terms and loses digits as it goes); an expansion in 1/df takes over.
+	if (std::isinf(df)) {
+		return NormalSurvival(t);
+	}
 	if (df > kLargeDf) {
 		const double tail = StudentTailLargeDf(std::fabs(t), df);
 		return t > 0.0 ? tail : 1.0 - tail;
@@ -923,6 +931,7 @@ LinregressResult Linregress(const std::vector<double> &x, const std::vector<doub
 		out.rvalue = r;
 	}
 
+	out.line = true;
 	out.slope = ssxym / ssxm;
 	out.intercept = ymean - out.slope * xmean;
 

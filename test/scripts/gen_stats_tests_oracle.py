@@ -209,8 +209,9 @@ def main():
     for q in qs + near_half:
         quantiles.append(["normal", "", repr(q), num(stats.norm.ppf(q))])
     # scipy's t.ppf is itself off near 1/2 (8e-6 at df = 1, q = 1/2 + 1e-12), so those
-    # are checked against mpmath in test_HypothesisTests.cpp instead. df = 1e3 and 1e4
-    # sit either side of where StudentTSurvival changes method; inf is the normal.
+    # are checked against mpmath in test_HypothesisTests.cpp instead. df = 999 and 1e4
+    # sit either side of where StudentTSurvival changes method (df > 1000); inf is the
+    # normal.
     for df in [1.0, 2.0, 3.0, 4.5, 10.0, 29.0, 100.0, 999.0, 1e4, 1e6, 1e8, 1e10, 1e13, float("inf")]:
         for q in qs[2:]:
             quantiles.append(["t", repr(df), repr(q), num(stats.t.ppf(q, df))])

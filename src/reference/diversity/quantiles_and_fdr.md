@@ -27,7 +27,7 @@ FROM measurements;
 #### Quantile and FDR behavior
 
 - `q = 0` and `q = 1` give -inf and +inf; a `q` outside [0, 1], or `df <= 0`, gives NaN, as in scipy. NULL gives NULL, and `df = inf` is the normal.
-- Both match scipy to about 1e-13 on the committed grid (df from 1 to 1e13). They keep their relative precision near `q = 0.5`, where scipy's `t.ppf` loses digits (8e-6 at df = 1, `q = 0.5 + 1e-12`), and far into the tails, where it can return inf for a finite quantile (df = 3, `q = 1e-300`). A quantile past the largest double, which needs df below 2 and `q` within about 1e-300 of 0 or 1, is ±inf.
+- Both match scipy to about 1e-13 on the committed grid (df from 1 to 1e13). They keep their relative precision near `q = 0.5`, where scipy's `t.ppf` loses digits (8e-6 at df = 1, `q = 0.5 + 1e-12`), and far into the tails, where it can return inf for a finite quantile (df = 3, `q = 1e-300`). A quantile past the largest double is ±inf.
 - `fdr_bh` returns NULL for a NULL list, leaves NULL elements NULL and counts only the others; an empty list returns an empty list. A p-value outside [0, 1], or NaN, raises an error.
 
 #### Quantile and FDR examples

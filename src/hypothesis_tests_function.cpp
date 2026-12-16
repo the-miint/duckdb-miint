@@ -10,7 +10,6 @@
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 
-#include <algorithm>
 #include <cmath>
 
 namespace duckdb {
@@ -216,11 +215,11 @@ void LinregressScalarFunction(DataChunk &args, ExpressionState &, Vector &result
 		// fewer than two pairs, or a constant x (scipy raises), has no fitted line; any
 		// other fit keeps its fields, NaN where scipy's are (a constant y has slope 0
 		// and NaN r, p-value and standard errors)
-		if (x.size() < 2 || std::all_of(x.begin(), x.end(), [&](double v) { return v == x[0]; })) {
+		const auto fit = miint::absquant::Linregress(x, y);
+		if (x.size() < 2 || !fit.line) {
 			SetStructRowNull(result, i);
 			continue;
 		}
-		const auto fit = miint::absquant::Linregress(x, y);
 		const double values[6] = {fit.slope, fit.intercept, fit.rvalue, fit.pvalue, fit.stderr_, fit.intercept_stderr};
 		for (idx_t f = 0; f < 6; f++) {
 			fields[f][i] = values[f];

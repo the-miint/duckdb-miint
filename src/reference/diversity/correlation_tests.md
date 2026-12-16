@@ -32,7 +32,7 @@ SELECT (spearman_r(list(depth), list(richness))).* FROM samples;
 - A NULL list or NULL `alternative` returns NULL. A pair with a NULL on either side is dropped; fewer than two pairs left returns NULL (scipy raises or returns NaN).
 - A constant input returns NaN for both fields of `pearson_r` and `spearman_r`; two pairs give r = ±1 with p-value 1 (`pearson_r`) or NaN (`spearman_r`), as in scipy.
 - `linregress` returns NULL when there is no line: a constant `x`, or fewer than two pairs. Otherwise its fields are scipy's, NaN included: a constant `y` gives slope 0 and a NaN r, p-value and standard errors.
-- An infinite value gives NaN, as in scipy.
+- An infinite value gives NaN in `pearson_r` and `linregress`, as in scipy; `spearman_r` ranks it like any other value.
 - NaN anywhere, lists of different lengths, or an unknown `alternative` raise an error.
 
 #### Correlation examples
