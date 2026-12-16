@@ -30,7 +30,7 @@ Methods to estimate alpha and beta diversity, and supporting statistics.
 - [Robust Aitchison PCA (RPCA)](#robust-aitchison-pca-rpca) - compositional biplot and distances with no pseudocount (RPCA and phylogenetic RPCA, gemelli's)
 - [Citations](#citations) - primary sources for the metrics, clustering, and ordination methods
 
-Most of these methods are powered by the embedded [`unifrac-binaries`](https://github.com/biocore/unifrac-binaries) and [`scikit-bio-binaries`](https://github.com/scikit-bio/scikit-bio-binaries) libraries (see `docs/internals/embedded-tools.md` for the build details); [`procrustes`](#procrustes-align-two-ordinations) is a self-contained Eigen-backed port of SciPy and works on any ordination table.
+Most of these methods are powered by the embedded [`unifrac-binaries`](https://github.com/biocore/unifrac-binaries) and [`scikit-bio-binaries`](https://github.com/scikit-bio/scikit-bio-binaries) libraries (see `docs/internals/embedded-tools.md` for the build details); [`procrustes`](#procrustes-align-two-ordinations) (a port of SciPy's) and [`rpca`](#robust-aitchison-pca-rpca) (of gemelli's) are self-contained Eigen-backed ports.
 
 > Relating **two** feature tables of the same samples — microbes against metabolites, say — is a different problem from the ordination and distance methods here, because correlating compositional tables directly produces spurious associations. See [multi-omics integration](multiomics.md) for MMvec.
 
@@ -1175,7 +1175,7 @@ FROM pfit f JOIN tree t USING (node_index) WHERE f.matrix = 'features';
 | `feature_table` | `VARCHAR` | Required | A [feature table](#feature-table): `(sample_id, feature_id, value)`, values non-negative (counts or relative abundances; rclr is scale-free per sample). |
 | `tree` | `VARCHAR` | Required (`phylo_rpca`) | A tree table in [`read_newick`](reading.md#newick) schema, with `name` VARCHAR, BIGINT or UUID; every feature must name exactly one of its tips. |
 | `n_components` | `INTEGER` | `3` | The rank of the fit and the number of axes: at least 2, and at most 1 less than the number of samples and of features (tree nodes, for `phylo_rpca`). |
-| `max_iterations` | `INTEGER` | `5` | OptSpace's gradient steps, gemelli's default. |
+| `max_iterations` | `INTEGER` | `5` | The most gradient steps OptSpace takes (fewer once the fit's residual is below 1e-5), gemelli's default. |
 | `fit` | `VARCHAR` | Required (`rpca_distances`) | A relation `rpca` or `phylo_rpca` returned. |
 
 #### Output columns
@@ -1184,33 +1184,35 @@ FROM pfit f JOIN tree t USING (node_index) WHERE f.matrix = 'features';
 
 | Column | Type | Meaning |
 | --- | --- | --- |
-| `matrix` | `VARCHAR` | `'samples'` (biplot scores), `'features'` (loadings) or `'sample_weights'` (the fit's sample factors on their principal axes, which `rpca_distances` reads). |
+| `matrix` | `VARCHAR` | `'samples'` (biplot scores), `'features'` (loadings) or `'sample_weights'` (the fit's sample factors, rotated, which `rpca_distances` reads). |
 | `sample_id` | the table's type | The sample; `NULL` on `'features'` rows. |
 | `feature_id` | the table's type (the tree's name type for `phylo_rpca`) | The feature; `NULL` on sample rows, and on an internal node's rows in `phylo_rpca`. |
 | `node_index` | `BIGINT` | `phylo_rpca` only: the feature's node in the tree; `NULL` on sample rows. |
 | `axis` | `INTEGER` | 0-indexed axis. |
 | `coordinate` | `DOUBLE` | The score, loading or weight. |
-| `eigenvalue` | `DOUBLE` | The axis's singular value; `NULL` on `'sample_weights'` rows. |
-| `proportion_explained` | `DOUBLE` | The axis's share of the fit's variance; `NULL` on `'sample_weights'` rows. |
+| `singular_value` | `DOUBLE` | The axis's singular value (gemelli reports it as the ordination's eigenvalue); `NULL` on `'sample_weights'` rows. |
+| `proportion_explained` | `DOUBLE` | The axis's share of the variance of the `n_components` axes (not of the whole table, unlike `pcoa`'s); `NULL` on `'sample_weights'` rows. |
 
 `rpca_distances`: `sample_a`, `sample_b` (the fit's sample type) and `distance` (`DOUBLE`), each pair of samples once.
 
 #### The method, and where it differs from gemelli
 
 - **rclr.** Each sample is closed to proportions, logged, and centered on the mean of its observed logs. A zero is missing, not small: no pseudocount is added. OptSpace also treats an rclr value of exactly 0 as missing, as gemelli does (a sample with one feature has no observed values).
-- **Fit.** OptSpace matrix completion (Keshavan et al. 2010) of rank `n_components`, gemelli's constants throughout. The biplot is the SVD of the completed matrix, doubly centered; scores and loadings are unit vectors. The distances are the Euclidean distances between the fit's sample factors (`'sample_weights'`), not between the biplot scores, as in gemelli.
+- **Fit.** OptSpace matrix completion (Keshavan et al. 2010) of rank `n_components`, gemelli's constants throughout. The biplot is the SVD of the completed matrix, doubly centered; scores and loadings are unit vectors. The distances are the Euclidean distances between the fit's sample factors (`'sample_weights'`), as gemelli computes them, not distances between the biplot scores.
 - **Phylogenetic features.** The tree is sheared to the table's tips and each single-child node collapsed into its child, whose branch length absorbs its parent's (the root's included, when the root has one child). A NULL branch length counts as zero.
-- **Divergences from gemelli**, each measured: the initial SVD is converged to rounding by subspace iteration from a fixed start, where gemelli's starts ARPACK at random, so a fit needs no seed and is the same run to run (OptSpace is invariant to the start's signs and rotation); the table is held sparse, so memory grows with its nonzero cells, not samples times features; the biplot's SVD is taken from the fit's rank-`n_components` factors instead of a full SVD, the same singular vectors at a fraction of the cost; and `phylo_rpca` drops nodes whose collapsed branch length is zero, which gemelli means to do but does not (its filter tests the sum of all lengths), leaving them as features with no observed value. On the 16 tables of a published extraction benchmark the last changed the distances' Pearson correlation with gemelli's to no less than 0.9995.
-- **Signs and axes.** An axis's sign is arbitrary in any SVD; each is set so the sample score (or weight) of largest magnitude is positive. The sample weights are rotated to their principal axes, which leaves their distances unchanged, so no matrix depends on the linear-algebra library.
-- **Rows.** Zero and NULL values are absent cells, so a sample or feature with none is not in the fit. Duplicate cells are summed. In `phylo_rpca`, a sample whose counts all fall on dropped nodes stays in the fit with no observed value, as in gemelli. Joint RPCA of several tables is one fit to their union.
+- **Where results differ from gemelli's.** `phylo_rpca` drops nodes whose collapsed branch length is zero, which gemelli keeps as features with no observed value; on a tree with zero-length branches (Greengenes2's has many) its results therefore differ from gemelli's and q2-gemelli's, slightly. `rpca` matches gemelli to rounding.
+- **No seed.** A fit needs no seed and gives the same result every run. The table is held sparse, so memory grows with its nonzero cells.
+- **Signs and axes.** An axis's sign is arbitrary in any SVD; each is set so its sample score (or weight) of largest magnitude is positive. `'sample_weights'` is gemelli's sample factor matrix rotated, which leaves its distances unchanged.
+- **Rows.** Zero and NULL values are absent cells, so a sample or feature with none is not in the fit; rows with a NULL id are skipped. Duplicate cells are summed. In `phylo_rpca`, a sample whose counts all fall on dropped nodes stays in the fit with no observed value, as in gemelli. gemelli's minimum-count filters (all off by default) are a `WHERE` clause on the feature table.
 
 #### Error conditions
 
 - A relation is NULL, empty, does not exist, or names a common table expression; the feature table and the tree are the same relation.
-- `n_components` is below 2 or too large for the table, or `max_iterations` is below 1.
+- `n_components` or `max_iterations` is NULL; `n_components` is below 2 or too large for the table, or `max_iterations` is below 1.
 - A value is negative, infinite or NaN.
-- `phylo_rpca`: a feature names no tip of the tree, or several; the tree is not one rooted tree; a branch length on the sheared tree is negative; or no node has a positive branch length.
-- `rpca_distances`: the relation has no `matrix`, `sample_id`, `axis` or `coordinate` column, or holds fewer than 2 samples' `'sample_weights'` rows, or a sample is missing an axis.
+- The fit fails: its initial SVD does not converge, or it diverges.
+- `phylo_rpca`: a feature names no tip of the tree, or several; the tree is not one rooted tree; a branch length on the sheared tree is negative or infinite; or no node has a positive branch length.
+- `rpca_distances`: the relation has no `matrix`, `sample_id`, `axis` or `coordinate` column, or holds fewer than 2 samples' `'sample_weights'` rows, a sample is missing an axis, or a sample has an axis twice.
 <!-- END REFERENCE: rpca -->
 ### Citations
 

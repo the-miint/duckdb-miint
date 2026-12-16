@@ -28,7 +28,9 @@
 namespace duckdb {
 namespace {
 
+using unifrac_internal::CoordinateTable;
 using unifrac_internal::ProbeFeatureTableIdType;
+using unifrac_internal::ReadCoordinateTable;
 using unifrac_internal::ReadFeatureTable;
 using unifrac_internal::ResolveSampleIdOutputType;
 
@@ -87,7 +89,7 @@ void DeclareFitSchema(const RpcaData &data, vector<LogicalType> &types, vector<I
 	types.emplace_back(LogicalType::INTEGER);
 	names.emplace_back("coordinate");
 	types.emplace_back(LogicalType::DOUBLE);
-	names.emplace_back("eigenvalue");
+	names.emplace_back("singular_value");
 	types.emplace_back(LogicalType::DOUBLE);
 	names.emplace_back("proportion_explained");
 	types.emplace_back(LogicalType::DOUBLE);
@@ -283,7 +285,7 @@ unique_ptr<GlobalTableFunctionState> RpcaInitGlobal(ClientContext &context, Tabl
 void RpcaExecute(ClientContext &, TableFunctionInput &input, DataChunk &output) {
 	const auto &data = input.bind_data->Cast<RpcaData>();
 	auto &state = input.global_state->Cast<RpcaState>();
-	const size_t total = static_cast<size_t>(2 * state.ord.n + state.ord.m) * state.ord.k;
+	const size_t total = (2 * static_cast<size_t>(state.ord.n) + state.ord.m) * state.ord.k;
 	const idx_t count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, total - state.cursor);
 	idx_t col = 0;
 	auto &matrix = output.data[col++];
@@ -292,7 +294,7 @@ void RpcaExecute(ClientContext &, TableFunctionInput &input, DataChunk &output) 
 	Vector *node_index = data.Phylo() ? &output.data[col++] : nullptr;
 	auto axis = FlatVector::GetDataMutable<int32_t>(output.data[col++]);
 	auto coordinate = FlatVector::GetDataMutable<double>(output.data[col++]);
-	auto &eigenvalue = output.data[col++];
+	auto &singular_value = output.data[col++];
 	auto &proportion = output.data[col++];
 	const LogicalType &feature_type = data.Phylo() ? data.tree_name_type : data.feature_id_type;
 	// one copy of each `matrix` value per chunk
@@ -302,7 +304,8 @@ void RpcaExecute(ClientContext &, TableFunctionInput &input, DataChunk &output) 
 	}
 	const auto &ord = state.ord;
 	const size_t k = ord.k;
-	const size_t features_from = ord.n * k, weights_from = (ord.n + ord.m) * k;
+	const size_t features_from = static_cast<size_t>(ord.n) * k;
+	const size_t weights_from = (static_cast<size_t>(ord.n) + ord.m) * k;
 	for (idx_t r = 0; r < count; ++r) {
 		const size_t pos = state.cursor + r;
 		const Block block = pos < features_from  ? Block::SAMPLES
@@ -339,10 +342,10 @@ void RpcaExecute(ClientContext &, TableFunctionInput &input, DataChunk &output) 
 		                                                : ord.sample_weights;
 		coordinate[r] = values[offset];
 		if (block == Block::SAMPLE_WEIGHTS) {
-			FlatVector::SetNull(eigenvalue, r, true);
+			FlatVector::SetNull(singular_value, r, true);
 			FlatVector::SetNull(proportion, r, true);
 		} else {
-			FlatVector::GetDataMutable<double>(eigenvalue)[r] = ord.eigenvalues[a];
+			FlatVector::GetDataMutable<double>(singular_value)[r] = ord.singular_values[a];
 			FlatVector::GetDataMutable<double>(proportion)[r] = ord.proportion_explained[a];
 		}
 	}
@@ -358,9 +361,7 @@ struct DistancesData : public TableFunctionData {
 };
 
 struct DistancesState : public GlobalTableFunctionState {
-	std::vector<std::string> sample_ids;
-	std::vector<double> points; // n x k row-major: the fit's sample weights
-	uint32_t k = 0;
+	CoordinateTable weights; // the fit's sample weights
 	uint32_t i = 0;
 	uint32_t j = 1;
 
@@ -369,26 +370,22 @@ struct DistancesState : public GlobalTableFunctionState {
 	}
 };
 
-const char *kWeightsQuery = " WHERE matrix = 'sample_weights' AND sample_id IS NOT NULL"
-                            " AND axis IS NOT NULL AND coordinate IS NOT NULL";
-
 unique_ptr<FunctionData> DistancesBind(ClientContext &context, TableFunctionBindInput &input,
                                        vector<LogicalType> &types, vector<Identifier> &names) {
 	auto data = make_uniq<DistancesData>();
 	data->fit = RelationNameArgument(input, 0, kRpcaDistances, "fit");
+	if (data->fit.empty()) {
+		throw BinderException("%s: the fit's name must not be empty", kRpcaDistances);
+	}
 	const auto columns = GetTableOrViewColumns(context, data->fit, "Fit");
 	LogicalType id_type;
-	for (const char *column : {"matrix", "axis", "coordinate"}) {
-		LogicalType ignored;
-		if (!FindColumnType(columns, column, ignored)) {
+	for (const char *column : {"matrix", "sample_id", "axis", "coordinate"}) {
+		if (!FindColumnType(columns, column, id_type)) {
 			throw BinderException("%s: '%s' is not an rpca or phylo_rpca fit: it has no '%s' column", kRpcaDistances,
 			                      data->fit, column);
 		}
 	}
-	if (!FindColumnType(columns, "sample_id", id_type)) {
-		throw BinderException("%s: '%s' is not an rpca or phylo_rpca fit: it has no 'sample_id' column", kRpcaDistances,
-		                      data->fit);
-	}
+	FindColumnType(columns, "sample_id", id_type);
 	data->sample_id_type = ResolveSampleIdOutputType(id_type);
 	names.emplace_back("sample_a");
 	types.emplace_back(data->sample_id_type);
@@ -401,71 +398,29 @@ unique_ptr<FunctionData> DistancesBind(ClientContext &context, TableFunctionBind
 
 unique_ptr<GlobalTableFunctionState> DistancesInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	const auto &data = input.bind_data->Cast<DistancesData>();
-	auto conn = MakeReadOnlyHelperConnection(context);
-	auto result = conn.Query("SELECT sample_id::VARCHAR, axis::INTEGER, coordinate::DOUBLE FROM " +
-	                         SQLIdentifier::ToString(data.fit) + kWeightsQuery);
-	if (result->HasError()) {
-		throw InvalidInputException("%s: failed to read the fit '%s': %s", kRpcaDistances, data.fit,
-		                            result->GetError());
-	}
-	std::unordered_map<std::string, std::unordered_map<int32_t, double>> weights;
-	int32_t max_axis = -1;
-	while (auto chunk = result->Fetch()) {
-		if (chunk->size() == 0) {
-			break;
-		}
-		for (idx_t r = 0; r < chunk->size(); ++r) {
-			const auto id = chunk->GetValue(0, r).GetValue<std::string>();
-			const auto axis = chunk->GetValue(1, r).GetValue<int32_t>();
-			if (axis < 0) {
-				throw InvalidInputException("%s: the fit '%s' has a negative axis", kRpcaDistances, data.fit);
-			}
-			if (!weights[id].emplace(axis, chunk->GetValue(2, r).GetValue<double>()).second) {
-				throw InvalidInputException("%s: the fit '%s' has sample '%s''s axis %d twice", kRpcaDistances,
-				                            data.fit, id, axis);
-			}
-			max_axis = std::max(max_axis, axis);
-		}
-	}
-	if (weights.size() < 2) {
+	auto state = make_uniq<DistancesState>();
+	const std::string weights_only =
+	    std::string("matrix = '") + kBlockNames[static_cast<uint8_t>(Block::SAMPLE_WEIGHTS)] + "'";
+	state->weights = ReadCoordinateTable(context, data.fit, kRpcaDistances, 0, weights_only);
+	if (state->weights.n_samples < 2) {
 		throw InvalidInputException("%s: the fit '%s' has fewer than 2 samples' sample_weights rows; pass the "
 		                            "relation rpca or phylo_rpca returned",
 		                            kRpcaDistances, data.fit);
 	}
-	auto state = make_uniq<DistancesState>();
-	for (const auto &w : weights) {
-		state->sample_ids.push_back(w.first);
-	}
-	std::sort(state->sample_ids.begin(), state->sample_ids.end());
-	const auto n = static_cast<uint32_t>(state->sample_ids.size());
-	const auto k = static_cast<uint32_t>(max_axis + 1);
-	std::vector<double> points(static_cast<size_t>(n) * k);
-	for (uint32_t i = 0; i < n; ++i) {
-		const auto &w = weights.at(state->sample_ids[i]);
-		if (w.size() != k) {
-			throw InvalidInputException("%s: sample '%s' of the fit '%s' has %d of its %d axes", kRpcaDistances,
-			                            state->sample_ids[i], data.fit, static_cast<int64_t>(w.size()),
-			                            static_cast<int64_t>(k));
-		}
-		for (const auto &axis : w) {
-			points[static_cast<size_t>(i) * k + axis.first] = axis.second;
-		}
-	}
-	state->points = std::move(points);
-	state->k = k;
 	return std::move(state);
 }
 
 void DistancesExecute(ClientContext &, TableFunctionInput &input, DataChunk &output) {
 	const auto &data = input.bind_data->Cast<DistancesData>();
 	auto &state = input.global_state->Cast<DistancesState>();
-	const auto n = static_cast<uint32_t>(state.sample_ids.size());
+	const auto &w = state.weights;
+	const uint32_t n = w.n_samples;
 	auto distance = FlatVector::GetDataMutable<double>(output.data[2]);
 	idx_t count = 0;
 	for (; count < STANDARD_VECTOR_SIZE && state.i + 1 < n; ++count) {
-		EmitIdCell(output.data[0], count, state.sample_ids[state.i], data.sample_id_type);
-		EmitIdCell(output.data[1], count, state.sample_ids[state.j], data.sample_id_type);
-		distance[count] = miint::rpca::RowDistance(state.points, state.k, state.i, state.j);
+		EmitIdCell(output.data[0], count, w.sample_ids[state.i], data.sample_id_type);
+		EmitIdCell(output.data[1], count, w.sample_ids[state.j], data.sample_id_type);
+		distance[count] = miint::rpca::RowDistance(w.points, w.n_dims, state.i, state.j);
 		if (++state.j == n) {
 			++state.i;
 			state.j = state.i + 1;
@@ -478,14 +433,13 @@ void DistancesExecute(ClientContext &, TableFunctionInput &input, DataChunk &out
 
 void RegisterRpca(ExtensionLoader &loader) {
 	TableFunction rpca(kRpca, {LogicalType::VARCHAR}, RpcaExecute, RpcaBind, RpcaInitGlobal);
-	AddNamedParameter(rpca, "n_components", LogicalType::INTEGER);
-	AddNamedParameter(rpca, "max_iterations", LogicalType::INTEGER);
-	::miint::reference::Register(loader, std::move(rpca));
-
 	TableFunction phylo(kPhyloRpca, {LogicalType::VARCHAR, LogicalType::VARCHAR}, RpcaExecute, PhyloRpcaBind,
 	                    RpcaInitGlobal);
-	AddNamedParameter(phylo, "n_components", LogicalType::INTEGER);
-	AddNamedParameter(phylo, "max_iterations", LogicalType::INTEGER);
+	for (auto *fit : {&rpca, &phylo}) {
+		AddNamedParameter(*fit, "n_components", LogicalType::INTEGER);
+		AddNamedParameter(*fit, "max_iterations", LogicalType::INTEGER);
+	}
+	::miint::reference::Register(loader, std::move(rpca));
 	::miint::reference::Register(loader, std::move(phylo));
 
 	TableFunction distances(kRpcaDistances, {LogicalType::VARCHAR}, DistancesExecute, DistancesBind,

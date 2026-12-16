@@ -1,7 +1,7 @@
 #pragma once
 //
 // RPCA oracle: expected values for the duckdb-miint port of gemelli's RPCA,
-// written by test/scripts/gen_rpca_oracle.py. NOT regenerated at test time.
+// written by test/scripts/gen_rpca_oracle.py; not regenerated at test time.
 // Reference implementation: gemelli 0.0.13, scikit-bio 0.7.4, numpy 2.4.3, scipy 1.17.1, biom-format 2.1.17, iow 1.0.8
 // All matrices are row-major, samples x features, ids in text order.
 // NaN in an rclr matrix is a zero count (a missing value for OptSpace).

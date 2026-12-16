@@ -411,8 +411,9 @@ The RPCA core (`src/rpca_core.cpp`, `src/include/rpca_core.hpp`) is ported from
 gemelli 0.0.13: `gemelli.preprocessing.matrix_rclr` and `fast_unifrac`,
 `gemelli.optspace.OptSpace`, `gemelli.matrix_completion.MatrixCompletion` and
 `gemelli.rpca.optspace_helper`. As a source-derived work it inlines the full
-license text below. gemelli itself also generated the committed goldens in
-`data/rpca/` and `test/cpp/rpca_oracle.hpp` (`test/scripts/gen_rpca_oracle.py`).
+license text below. gemelli also generated the committed goldens in
+`data/rpca/` and `test/cpp/rpca_oracle.hpp` (`test/scripts/gen_rpca_oracle.py`,
+which seeds its SVD start and drops zero-length tree nodes, as the port does).
 
 - Repository: https://github.com/biocore/gemelli
 - License: BSD 3-Clause

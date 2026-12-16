@@ -4,11 +4,9 @@
 
 namespace duckdb {
 
-// Register `rpca(feature_table)`, `phylo_rpca(feature_table, tree)` and
-// `rpca_distances(fit)`: Robust Aitchison PCA and phylogenetic RPCA (gemelli's),
-// a fit's biplot and the sample weights its distances come from, in one long
-// relation. Depends only on the Eigen-backed core (src/rpca_core.cpp), so it is
-// registered unconditionally. Wasm-safe: single-threaded, no I/O.
+// Register the RPCA table functions (src/reference/diversity/rpca.md). They use
+// only the DuckDB-free core in rpca_core.cpp (Eigen), so they are registered
+// unconditionally, and run single-threaded.
 void RegisterRpca(ExtensionLoader &loader);
 
 } // namespace duckdb

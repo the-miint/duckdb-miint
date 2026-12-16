@@ -6,10 +6,10 @@ The C++ implementation (src/rpca_core.cpp) is a port of gemelli's RPCA
 `gemelli.optspace.OptSpace`, `gemelli.preprocessing.matrix_rclr` and
 `fast_unifrac`; BSD-3-Clause, Copyright (c) 2019, Cameron Martino).
 This script runs gemelli itself, step by step, as the independent numeric
-oracle. The only change to gemelli is the random start of its initial
-truncated SVD (`scipy.sparse.linalg.svds`), which is seeded here so the oracle
-is reproducible; ARPACK converges to the same leading singular subspace from
-any start, so the seed does not change the fit beyond rounding.
+oracle, with two changes: the random start of its initial truncated SVD
+(`scipy.sparse.linalg.svds`) is seeded so the oracle is reproducible, and
+phylo cases drop zero-length tree nodes, as the port does (see phylo_case and
+src/include/rpca_core.hpp).
 
 Outputs, all deterministic:
   data/rpca/<case>.table.csv      sample_id,feature_id,value  (the input)
@@ -27,7 +27,7 @@ to a sign per axis (an SVD's), so tests align signs before comparing. Phylo
 cases name every internal node, so loadings join on the tree's names; gemelli's
 own `n<index>` names are mapped back to them through the nodes themselves.
 
-Usage (an environment with gemelli 0.0.13, e.g. mib's):
+Usage (an environment with gemelli 0.0.13 and the versions the manifest lists):
   python test/scripts/gen_rpca_oracle.py
 """
 
@@ -210,9 +210,7 @@ def phylo_case(case, n, n_tips, n_features, density, n_components):
     # fast_unifrac renames internal nodes to n<index>: keep their own names
     names = {id(node): node.name for node in phylogeny.postorder(include_self=True)}
     counts_by_node, tree_index, branch_lengths, fids, _ = fast_unifrac(table, phylogeny)
-    # gemelli means to drop zero-length nodes here, but its filter,
-    # `branch_lengths.sum(0) > 0`, is one boolean for the whole vector, so it
-    # keeps them as features with no observed value. The port drops them.
+    # the port drops zero-length nodes, which gemelli keeps (see rpca_core.hpp)
     keep = np.asarray(branch_lengths) > 0
     counts_by_node, branch_lengths = counts_by_node[:, keep], branch_lengths[keep]
     fids = [f for f, k in zip(fids, keep) if k]
@@ -265,7 +263,7 @@ def write_header(small, phylo, versions):
         "#pragma once\n",
         "//\n",
         "// RPCA oracle: expected values for the duckdb-miint port of gemelli's RPCA,\n",
-        "// written by test/scripts/gen_rpca_oracle.py. NOT regenerated at test time.\n",
+        "// written by test/scripts/gen_rpca_oracle.py; not regenerated at test time.\n",
         f"// Reference implementation: {versions}\n",
         "// All matrices are row-major, samples x features, ids in text order.\n",
         "// NaN in an rclr matrix is a zero count (a missing value for OptSpace).\n",
@@ -317,9 +315,9 @@ def main():
         "rpca_tall": "40 samples x 15 features (more samples than features), "
         "density 0.5, 3 components",
         "phylo_small": "10 samples, 12 of a 16-tip tree's tips, density 0.5, "
-        "3 components; single-child chain at the root, a zero-length tip and "
-        "internal branch, every internal node named; zero-length nodes dropped "
-        "(see phylo_case)",
+        "3 components; single-child chain at the root, a zero-length tip (T001, "
+        "kept: its single-child parent collapses into it) and a zero-length "
+        "internal node (i2, dropped), every internal node named",
     }
     small = rpca_case("rpca_small", 8, 12, 0.5, 2)
     rpca_case("rpca_medium", 30, 80, 0.3, 3)

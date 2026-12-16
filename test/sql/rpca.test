@@ -30,13 +30,13 @@ sample_id	VARCHAR
 feature_id	VARCHAR
 axis	INTEGER
 coordinate	DOUBLE
-eigenvalue	DOUBLE
+singular_value	DOUBLE
 proportion_explained	DOUBLE
 
 # one row per sample and axis in 'samples' and 'sample_weights', per feature and
-# axis in 'features'; the other id is NULL, and sample_weights has no eigenvalues
+# axis in 'features'; the other id is NULL, and sample_weights has no singular values
 query TIIIII
-SELECT matrix, count(*), count(sample_id), count(feature_id), count(eigenvalue), max(axis)
+SELECT matrix, count(*), count(sample_id), count(feature_id), count(singular_value), max(axis)
 FROM small_fit GROUP BY matrix ORDER BY matrix;
 ----
 features	24	0	24	24	1
@@ -68,9 +68,9 @@ WHERE g.matrix = 'features' AND abs(g.coordinate * s - e.coordinate) < 1e-8;
 24
 
 query I
-SELECT count(*) FROM (SELECT DISTINCT axis, eigenvalue, proportion_explained FROM small_fit WHERE matrix = 'samples') g
+SELECT count(*) FROM (SELECT DISTINCT axis, singular_value, proportion_explained FROM small_fit WHERE matrix = 'samples') g
 JOIN read_csv('data/rpca/rpca_small.eigen.csv') e USING (axis)
-WHERE abs(g.eigenvalue - e.eigenvalue) < 1e-8 * e.eigenvalue
+WHERE abs(g.singular_value - e.eigenvalue) < 1e-8 * e.eigenvalue
   AND abs(g.proportion_explained - e.proportion_explained) < 1e-8;
 ----
 2
@@ -201,7 +201,7 @@ feature_id	VARCHAR
 node_index	BIGINT
 axis	INTEGER
 coordinate	DOUBLE
-eigenvalue	DOUBLE
+singular_value	DOUBLE
 proportion_explained	DOUBLE
 
 # a feature is a node: tips carry their table id, internal nodes only node_index.
@@ -279,6 +279,139 @@ WHERE abs(g.distance - e.distance) < 1e-12;
 ----
 28
 
+# feature ids come back in their own type, and join the input
+query I
+SELECT count(*) FROM typed_fit f JOIN (SELECT DISTINCT feature_id FROM typed) t USING (feature_id)
+WHERE f.matrix = 'features';
+----
+24
+
+# UUID ids are mirrored too, through rpca_distances' read of the fit
+statement ok
+CREATE TABLE uuid_small AS SELECT md5(sample_id)::UUID AS sample_id, feature_id, value FROM small;
+
+statement ok
+CREATE TABLE uuid_fit AS SELECT * FROM rpca('uuid_small', n_components := 2);
+
+query T
+SELECT column_type FROM (DESCRIBE SELECT * FROM rpca_distances(
+  'uuid_fit')) WHERE column_name = 'sample_a';
+----
+UUID
+
+query I
+SELECT count(*) FROM rpca_distances('uuid_fit') g JOIN rpca_distances('small_fit') e
+  ON g.sample_a = md5(e.sample_a)::UUID AND g.sample_b = md5(e.sample_b)::UUID
+  OR g.sample_a = md5(e.sample_b)::UUID AND g.sample_b = md5(e.sample_a)::UUID
+WHERE abs(g.distance - e.distance) < 1e-12;
+----
+28
+
+# max_iterations reaches the fit
+statement ok
+CREATE TABLE small_fit_1 AS SELECT * FROM rpca('small', n_components := 2, max_iterations := 1);
+
+query I
+SELECT count(*) > 0 FROM rpca_distances('small_fit') e
+JOIN (SELECT * FROM rpca_distances('small_fit_1')) g USING (sample_a, sample_b)
+WHERE abs(g.distance - e.distance) > 1e-9;
+----
+true
+
+# ── output larger than one chunk (2048 rows) ──
+# 70 samples x 700 features at rank 3: 2520 fit rows and 2415 distances
+statement ok
+CREATE TABLE wide AS
+SELECT 'S' || lpad(s::VARCHAR, 3, '0') AS sample_id, 'F' || lpad(f::VARCHAR, 3, '0') AS feature_id,
+       (1 + hash(s * 1009 + f) % 50)::DOUBLE AS value
+FROM range(70) a(s), range(700) b(f) WHERE hash(s * 7919 + f) % 3 = 0;
+
+statement ok
+CREATE TABLE wide_fit AS SELECT * FROM rpca('wide');
+
+query II
+SELECT matrix, count(*) FROM wide_fit GROUP BY matrix ORDER BY matrix;
+----
+features	2100
+sample_weights	210
+samples	210
+
+# every pair once, each distance the one between the two samples' weights
+query II
+SELECT count(*), count(*) FILTER (WHERE abs(g.distance - w.d) < 1e-12)
+FROM rpca_distances('wide_fit') g
+JOIN (SELECT a.sample_id AS sample_a, b.sample_id AS sample_b,
+             sqrt(sum((a.coordinate - b.coordinate) ^ 2)) AS d
+      FROM wide_fit a JOIN wide_fit b ON a.axis = b.axis AND a.sample_id < b.sample_id
+      WHERE a.matrix = 'sample_weights' AND b.matrix = 'sample_weights'
+      GROUP BY ALL) w USING (sample_a, sample_b);
+----
+2415	2415
+
+# ── each relation is read once, at execution, and not at planning ──
+statement ok
+CREATE SEQUENCE ft_seq;
+
+statement ok
+CREATE VIEW small_volatile AS SELECT sample_id, feature_id, value + 0 * nextval('ft_seq') AS value FROM small;
+
+statement ok
+EXPLAIN SELECT * FROM rpca('small_volatile', n_components := 2);
+
+query I
+SELECT count(*) FROM rpca('small_volatile', n_components := 2);
+----
+56
+
+query I
+SELECT currval('ft_seq') = (SELECT count(*) FROM small);
+----
+true
+
+statement ok
+CREATE SEQUENCE tree_seq;
+
+statement ok
+CREATE VIEW ph_tree_volatile AS SELECT * REPLACE (branch_length + 0 * nextval('tree_seq') AS branch_length) FROM ph_tree;
+
+query I
+SELECT count(*) > 0 FROM phylo_rpca('ph', 'ph_tree_volatile');
+----
+true
+
+query I
+SELECT currval('tree_seq') = (SELECT count(*) FROM ph_tree);
+----
+true
+
+statement ok
+CREATE SEQUENCE fit_seq;
+
+statement ok
+CREATE VIEW small_fit_volatile AS SELECT * REPLACE (coordinate + 0 * nextval('fit_seq') AS coordinate) FROM small_fit;
+
+query I
+SELECT count(*) FROM rpca_distances('small_fit_volatile');
+----
+28
+
+query I
+SELECT currval('fit_seq') IN ((SELECT count(*) FROM small_fit), (SELECT count(*) FROM small_fit WHERE matrix = 'sample_weights'));
+----
+true
+
+statement ok
+CREATE VIEW boom AS SELECT sample_id, feature_id, CAST(error('read at planning') AS DOUBLE) AS value FROM small;
+
+statement ok
+EXPLAIN SELECT * FROM rpca('boom');
+
+statement ok
+CREATE VIEW boom_fit AS SELECT * REPLACE (CAST(error('read at planning') AS DOUBLE) AS coordinate) FROM small_fit;
+
+statement ok
+EXPLAIN SELECT * FROM rpca_distances('boom_fit');
+
 # ── input handling ──
 # zeros and NULLs are absent cells; duplicate cells are summed
 statement ok
@@ -286,7 +419,9 @@ CREATE TABLE padded AS
 SELECT * FROM small
 UNION ALL SELECT 'S000', 'F000', 0
 UNION ALL SELECT 'S999', 'F001', 0
-UNION ALL SELECT 'S001', NULL, 5;
+UNION ALL SELECT 'S001', NULL, 5
+UNION ALL SELECT NULL, 'F001', 5
+UNION ALL SELECT 'S002', 'F001', NULL;
 
 query I
 SELECT count(*) FROM rpca('padded', n_components := 2) a JOIN small_fit b
@@ -395,4 +530,63 @@ FROM phylo_rpca('ph_blank', 'ph_tree_blank') WHERE matrix = 'features';
 statement error
 SELECT * FROM rpca_distances('small');
 ----
-rpca_distances
+rpca_distances: 'small' is not an rpca or phylo_rpca fit: it has no 'matrix' column
+
+statement error
+SELECT * FROM rpca_distances('');
+----
+rpca_distances: the fit's name must not be empty
+
+# a fit name is never run as SQL
+statement error
+SELECT * FROM rpca_distances('small_fit; DROP TABLE small; --');
+----
+small_fit; DROP TABLE small; --
+
+query I
+SELECT count(*) > 0 FROM small;
+----
+true
+
+statement ok
+CREATE TABLE one_sample_fit AS SELECT * FROM small_fit WHERE matrix <> 'sample_weights' OR sample_id = 'S000';
+
+statement error
+SELECT * FROM rpca_distances('one_sample_fit');
+----
+rpca_distances: the fit 'one_sample_fit' has fewer than 2 samples' sample_weights rows
+
+statement ok
+CREATE TABLE ragged_fit AS SELECT * FROM small_fit WHERE NOT (matrix = 'sample_weights' AND sample_id = 'S003' AND axis = 1);
+
+statement error
+SELECT * FROM rpca_distances('ragged_fit');
+----
+rpca_distances: sample 'S003' is missing a coordinate for axis 1
+
+statement ok
+CREATE TABLE doubled_fit AS SELECT * FROM small_fit UNION ALL SELECT * FROM small_fit WHERE matrix = 'sample_weights' AND sample_id = 'S003' AND axis = 0;
+
+statement error
+SELECT * FROM rpca_distances('doubled_fit');
+----
+has duplicate (sample_id='S003', axis=0)
+
+statement ok
+CREATE TABLE infinite AS SELECT * FROM small UNION ALL SELECT 'S000', 'F003', 'Infinity'::DOUBLE;
+
+statement error
+SELECT * FROM rpca('infinite');
+----
+rpca: values must be finite and non-negative, but sample 'S000' has inf of feature 'F003'
+
+# 10 samples and 22 tree nodes: at most 9 components
+statement error
+SELECT * FROM phylo_rpca('ph', 'ph_tree', n_components := 10);
+----
+phylo_rpca: n_components (10) must be at most 1 less than the number of samples (10) and of tree nodes (22)
+
+statement error
+SELECT * FROM rpca('small', n_components := NULL);
+----
+rpca: n_components must not be NULL

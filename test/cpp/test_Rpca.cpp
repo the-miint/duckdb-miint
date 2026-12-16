@@ -283,9 +283,9 @@ TEST_CASE("OptSpace refuses a rank it cannot fit", "[rpca]") {
 
 // ── the ordination ──
 
-TEST_CASE("Rpca's eigenvalues, proportions and distances match gemelli's", "[rpca]") {
+TEST_CASE("Rpca's singular values, proportions and distances match gemelli's", "[rpca]") {
 	const auto ord = Rpca(SmallRclr(), 2);
-	RequireClose(ord.eigenvalues, rpca_oracle::SMALL_EIGVALS, 1e-8);
+	RequireClose(ord.singular_values, rpca_oracle::SMALL_EIGVALS, 1e-8);
 	RequireClose(ord.proportion_explained, rpca_oracle::SMALL_PROPORTION, 1e-8);
 	RequireClose(Distances(ord.sample_weights, ord.n, ord.k), rpca_oracle::SMALL_DISTANCES, 1e-8);
 }
@@ -293,6 +293,9 @@ TEST_CASE("Rpca's eigenvalues, proportions and distances match gemelli's", "[rpc
 TEST_CASE("Rpca's scores are orthonormal, its weights orthogonal, and their signs fixed", "[rpca]") {
 	const auto ord = Rpca(SmallRclr(), 2);
 	const uint32_t k = ord.k;
+	REQUIRE(ord.samples.size() == static_cast<size_t>(ord.n) * k);
+	REQUIRE(ord.features.size() == static_cast<size_t>(ord.m) * k);
+	REQUIRE(ord.sample_weights.size() == static_cast<size_t>(ord.n) * k);
 	auto gram = [&](const std::vector<double> &x, uint32_t rows, uint32_t a, uint32_t b) {
 		double acc = 0.0;
 		for (uint32_t r = 0; r < rows; ++r) {
@@ -340,6 +343,10 @@ TEST_CASE("BuildNodeFeatures shears, collapses and drops zero-length nodes as ge
 	REQUIRE(std::is_sorted(nf.node.begin(), nf.node.end()));
 	const auto by_name = FeatureByName(nf);
 	const size_t p = nf.node.size();
+	REQUIRE(nf.branch_length.size() == p);
+	REQUIRE(nf.column.size() == p);
+	REQUIRE(nf.counts.n == n);
+	REQUIRE(nf.counts.m == p);
 	const auto counts = Dense(nf.counts);
 	for (size_t w = 0; w < want.size(); ++w) {
 		INFO("node " << want[w]);
