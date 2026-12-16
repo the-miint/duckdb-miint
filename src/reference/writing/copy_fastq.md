@@ -58,7 +58,7 @@ The writer fails loud (rather than guessing or silently dropping data) when:
 - `sequence2` and `qual2` disagree on NULL-ness within a record, or
 - the input mixes single-end and paired-end records.
 
-An error about a record's data names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too): a NULL `sequence1`, `qual1` or (with `ID_AS_SEQUENCE_INDEX`) `sequence_index`; a NULL quality score; a score that would encode past `~` (126); a quality length that does not match the sequence; `sequence2` and `qual2` disagreeing on NULL; a paired record with nowhere to put R2.
+An error about a record's data names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL or no `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too): a NULL `sequence1`, `qual1` or (with `ID_AS_SEQUENCE_INDEX`) `sequence_index`; a NULL quality score; a score that would encode past `~` (126); a quality length that does not match the sequence; `sequence2` and `qual2` disagreeing on NULL; a paired record with nowhere to put R2.
 
 **Threads, order and memory:**
 

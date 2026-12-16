@@ -51,7 +51,7 @@ FASTA paired-end output works the same way as FASTQ (a record is paired when `se
 - **No `{ORIENTATION}`** writes a single file; paired data is interleaved only if `INTERLEAVE=true`.
 - The writer fails loud when paired data is sent to a single-file path without `INTERLEAVE=true`, when `{ORIENTATION}` is combined with `INTERLEAVE=true`, or when the input mixes single-end and paired-end records.
 
-An error about a record's data (a NULL `sequence1`, or with `ID_AS_SEQUENCE_INDEX` a NULL `sequence_index`; a paired record with nowhere to put R2) names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too).
+An error about a record's data (a NULL `sequence1`, or with `ID_AS_SEQUENCE_INDEX` a NULL `sequence_index`; a paired record with nowhere to put R2) names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL or no `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too).
 
 **Threads, order and memory:** as for [FASTQ](#fastq), with files named `data_0.fasta` (`data_0.fasta.gz` with gzip), and `FORMAT _miint_fasta` as the writer behind `FORMAT FASTA`.
 

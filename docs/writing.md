@@ -86,7 +86,7 @@ The writer fails loud (rather than guessing or silently dropping data) when:
 - `sequence2` and `qual2` disagree on NULL-ness within a record, or
 - the input mixes single-end and paired-end records.
 
-An error about a record's data names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too): a NULL `sequence1`, `qual1` or (with `ID_AS_SEQUENCE_INDEX`) `sequence_index`; a NULL quality score; a score that would encode past `~` (126); a quality length that does not match the sequence; `sequence2` and `qual2` disagreeing on NULL; a paired record with nowhere to put R2.
+An error about a record's data names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL or no `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too): a NULL `sequence1`, `qual1` or (with `ID_AS_SEQUENCE_INDEX`) `sequence_index`; a NULL quality score; a score that would encode past `~` (126); a quality length that does not match the sequence; `sequence2` and `qual2` disagreeing on NULL; a paired record with nowhere to put R2.
 
 **Threads, order and memory:**
 
@@ -187,7 +187,7 @@ FASTA paired-end output works the same way as FASTQ (a record is paired when `se
 - **No `{ORIENTATION}`** writes a single file; paired data is interleaved only if `INTERLEAVE=true`.
 - The writer fails loud when paired data is sent to a single-file path without `INTERLEAVE=true`, when `{ORIENTATION}` is combined with `INTERLEAVE=true`, or when the input mixes single-end and paired-end records.
 
-An error about a record's data (a NULL `sequence1`, or with `ID_AS_SEQUENCE_INDEX` a NULL `sequence_index`; a paired record with nowhere to put R2) names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too).
+An error about a record's data (a NULL `sequence1`, or with `ID_AS_SEQUENCE_INDEX` a NULL `sequence_index`; a paired record with nowhere to put R2) names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL or no `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too).
 
 **Threads, order and memory:** as for [FASTQ](#fastq), with files named `data_0.fasta` (`data_0.fasta.gz` with gzip), and `FORMAT _miint_fasta` as the writer behind `FORMAT FASTA`.
 
@@ -460,7 +460,7 @@ UBAM is written to local files only; a remote target is refused.
 
 `REFERENCE_LENGTHS` is **not** accepted — a uBAM's header has no `@SQ` lines, as its reads are unaligned. Use `FORMAT BAM` for aligned records.
 
-An error about a record's data names its `read_id`, so a NULL `read_id` is itself an error: a NULL `sequence1` or `qual1`; a NULL quality score; a quality length that does not match the sequence; an empty `sequence1` (a record without bases reads as one whose sequence was left out); a score past 93, the highest SAM text can show (a first score of 255 would mark the record as having none); a `read_id` longer than 254 bytes, the longest a BAM record holds (`Column 'read_id' is 300 bytes for read_id '…', past 254, the longest a BAM record holds`), or empty, which a BAM record cannot hold (htslib would write `*`); and a `TAGS` value outside the 32-bit signed range of a SAM integer tag, from any integer type `TAGS` takes (`Column 'zmw' (tag 'zm') is 2147483648 for read_id 'm1/7/ccs', outside the 32-bit signed range of a SAM integer tag`). A data error or a failed write fails the COPY as for [SAM and BAM](#sam-and-bam): DuckDB removes the file the COPY created, and a file that was already there keeps its old contents. A failed write names the format and the file, such as `COPY FORMAT UBAM: cannot write 'out.bam': sam_close failed: File too large`.
+A NULL `read_id` is an error: a record needs a name. An error about a record's data names its `read_id`: a NULL `sequence1` or `qual1`; a NULL quality score; a quality length that does not match the sequence; an empty `sequence1` (a record without bases reads as one whose sequence was left out); a score past 93, the highest SAM text can show (a first score of 255 would mark the record as having none); a `read_id` longer than 254 bytes, the longest a BAM record holds (`Column 'read_id' is 300 bytes for read_id '…', past 254, the longest a BAM record holds`), or empty, which a BAM record cannot hold (htslib would write `*`); and a `TAGS` value outside the 32-bit signed range of a SAM integer tag, from any integer type `TAGS` takes (`Column 'zmw' (tag 'zm') is 2147483648 for read_id 'm1/7/ccs', outside the 32-bit signed range of a SAM integer tag`). A data error or a failed write fails the COPY as for [SAM and BAM](#sam-and-bam): DuckDB removes the file the COPY created, and a file that was already there keeps its old contents. A failed write names the format and the file, such as `COPY FORMAT UBAM: cannot write 'out.bam': sam_close failed: File too large`.
 
 **Threads, order and memory:**
 

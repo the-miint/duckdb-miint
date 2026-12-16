@@ -141,6 +141,21 @@ COPY alignments TO '{TEST_DIR}/err_missing.sam' (FORMAT SAM, REFERENCE_LENGTHS '
 ----
 <REGEX>:.*Record read_id '[^']+' not found in SEQUENCE_DATA table.*
 
+# Test 12b: a NULL read_id is in no SEQUENCE_DATA table (a NULL read_id there is an error). SAM writes it as '*', which
+# is also a name a read can have, so a read named '*' must not lend its sequence to every record without a read_id.
+statement ok
+CREATE TABLE star_seqs AS SELECT * FROM (VALUES
+    ('*', 'ACGTACGTAC', [30,30,30,30,30,30,30,30,30,30]::UTINYINT[], NULL::VARCHAR, NULL::UTINYINT[])
+) t(read_id, sequence1, qual1, sequence2, qual2);
+
+statement error
+COPY (SELECT NULL::VARCHAR AS read_id, 4::USMALLINT AS flags, NULL::VARCHAR AS reference, 0::BIGINT AS position,
+             0::UTINYINT AS mapq, '*' AS cigar, NULL::VARCHAR AS mate_reference, 0::BIGINT AS mate_position,
+             0::BIGINT AS template_length)
+TO '{TEST_DIR}/err_null_id_star.sam' (FORMAT SAM, REFERENCE_LENGTHS 'ref_lens', SEQUENCE_DATA 'star_seqs');
+----
+Record read_id NULL not found in SEQUENCE_DATA table
+
 # ===================================================================
 # Test 13: BAM format roundtrip with SEQUENCE_DATA
 # ===================================================================

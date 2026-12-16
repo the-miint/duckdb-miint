@@ -571,12 +571,13 @@ static bool ParseCIGAR(const string &cigar_str, std::vector<uint32_t> &cigar_buf
 
 // Prepare SEQ and QUAL for a single alignment record by looking up the original
 // FASTQ sequence, applying hard clipping and reverse complement as needed.
-// Errors name the record as `record()` does, called only for an error.
+// A NULL read_id (`read_id_null`; `read_id` is then '*', a name a read can have) is in no SEQUENCE_DATA table, which
+// refuses a NULL read_id. Errors name the record as `record()` does, called only for an error.
 template <class RECORD>
-static void PrepareSeqQual(const SequenceDataMap &seq_data, const std::string &read_id, uint16_t flags,
-                           const std::vector<uint32_t> &cigar, std::string &out_seq, std::vector<uint8_t> &out_qual,
-                           const RECORD &record) {
-	auto it = seq_data.find(read_id);
+static void PrepareSeqQual(const SequenceDataMap &seq_data, const std::string &read_id, bool read_id_null,
+                           uint16_t flags, const std::vector<uint32_t> &cigar, std::string &out_seq,
+                           std::vector<uint8_t> &out_qual, const RECORD &record) {
+	auto it = read_id_null ? seq_data.end() : seq_data.find(read_id);
 	if (it == seq_data.end()) {
 		throw InvalidInputException("Record %s not found in SEQUENCE_DATA table", record());
 	}
@@ -1000,9 +1001,9 @@ void SAMRecordEncoder::Build(idx_t i) {
 	} else if (row_unmapped) {
 		cigar_str = "*";
 	} else {
-		throw InvalidInputException("NULL value in cigar column (%s): only an unmapped record, FLAG 0x4, may omit it "
-		                            "-- otherwise supply a CIGAR, or '*' plus the 0x4 flag",
-		                            RecordName());
+		ThrowNullColumn("cigar", RecordName(),
+		                ": only an unmapped record, FLAG 0x4, may omit it -- otherwise supply a CIGAR, or '*' plus the "
+		                "0x4 flag");
 	}
 
 	string mate_reference = ExtractSamIdField(mate_reference_data, i, fdata.mate_reference_type);
@@ -1050,8 +1051,8 @@ void SAMRecordEncoder::Build(idx_t i) {
 	const char *final_qual = nullptr;
 
 	if (relations && relations->sequence_data.has_value()) {
-		PrepareSeqQual(relations->sequence_data.value(), read_id, flags, cigar_buffer, seq_buffer, qual_buffer,
-		               record_name);
+		PrepareSeqQual(relations->sequence_data.value(), read_id, read_id_null, flags, cigar_buffer, seq_buffer,
+		               qual_buffer, record_name);
 		l_seq = seq_buffer.size();
 		final_seq = seq_buffer.c_str();
 		final_qual = qual_buffer.empty() ? nullptr : reinterpret_cast<const char *>(qual_buffer.data());

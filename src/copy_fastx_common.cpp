@@ -113,14 +113,23 @@ void DeclareSequenceCopyOptions(CopyOptionsInput &input) {
 //===--------------------------------------------------------------------===//
 // Common Validation Functions
 //===--------------------------------------------------------------------===//
-void ValidateRequiredColumns(bool has_read_id, bool has_sequence1, bool id_as_sequence_index,
-                             const string &format_name) {
+LogicalType BindRequiredColumns(const ColumnIndices &indices, const vector<LogicalType> &sql_types,
+                                bool id_as_sequence_index, const string &format_name) {
+	const bool has_read_id = indices.read_id_idx != DConstants::INVALID_INDEX;
 	if (!has_read_id && !id_as_sequence_index) {
 		throw BinderException("COPY FORMAT %s requires 'read_id' column", format_name);
 	}
-	if (!has_sequence1) {
+	if (indices.sequence1_idx == DConstants::INVALID_INDEX) {
 		throw BinderException("COPY FORMAT %s requires 'sequence1' column", format_name);
 	}
+	if (!has_read_id) {
+		return LogicalType();
+	}
+	const auto &read_id_type = sql_types[indices.read_id_idx];
+	if (!IsAllowedIdType(read_id_type)) {
+		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
+	}
+	return read_id_type;
 }
 
 // Local helpers keep the per-column checks to one line each at the call site below, so
@@ -241,7 +250,11 @@ void SequenceCopyFinalize(ClientContext &context, FunctionData &bind_data, Globa
 
 string SequenceChunkReader::RecordName(idx_t row) const {
 	if (HasReadId(row)) {
-		return ReadIdName(read_id_data, row, fdata.read_id_type);
+		string buf;
+		const char *ptr;
+		idx_t size;
+		ResolveSequenceRecordId(read_id_data, row, fdata.read_id_type, buf, ptr, size);
+		return ReadIdName(string(ptr, size));
 	}
 	int64_t sequence_index;
 	if (fdata.id_as_sequence_index && SequenceIndex(row, sequence_index)) {

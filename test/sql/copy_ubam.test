@@ -176,7 +176,7 @@ TO '{TEST_DIR}/e.bam' (FORMAT UBAM);
 does not match
 
 # ---------------------------------------------------------------------------
-# Data errors name the read, worded as FORMAT FASTQ's are. Each bad row is the
+# Data errors name the record by its read_id (read_id 'x'). Each bad row is the
 # 3,000th, in the second chunk, so that a message naming the row's place in its
 # chunk (951) cannot pass for one naming the read.
 # ---------------------------------------------------------------------------

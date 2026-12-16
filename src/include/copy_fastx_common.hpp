@@ -56,9 +56,12 @@ void DeclareSequenceCopyOptions(CopyOptionsInput &input);
 //===--------------------------------------------------------------------===//
 // Common Validation Functions
 //===--------------------------------------------------------------------===//
-// sequence1 is required, and read_id unless ID_AS_SEQUENCE_INDEX writes the sequence_index in its place.
-void ValidateRequiredColumns(bool has_read_id, bool has_sequence1, bool id_as_sequence_index,
-                             const string &format_name);
+// Checks the columns that name and hold each record: sequence1 is required, and read_id unless ID_AS_SEQUENCE_INDEX
+// writes the sequence_index in its place. Returns read_id's type, VARCHAR, BIGINT or UUID (mirrors COPY FORMAT SAM;
+// ValidateSequenceColumnTypes says why types are checked at bind), or INVALID without a read_id column. Call it after
+// the COPY options are parsed.
+LogicalType BindRequiredColumns(const ColumnIndices &indices, const vector<LogicalType> &sql_types,
+                                bool id_as_sequence_index, const string &format_name);
 
 // Validate the storage type of every column the FASTA/FASTQ writers read with a typed
 // accessor: sequence1/sequence2/comment via GetData<string_t>, sequence_index via
@@ -83,8 +86,7 @@ void ValidateRequiredColumns(bool has_read_id, bool has_sequence1, bool id_as_se
 // sequence1/sequence2 are always read when present, so they are always validated.
 // Consequently this must be called after the COPY options have been parsed.
 //
-// read_id is not checked here -- callers validate it via IsAllowedIdType because they also
-// need to capture the resolved type.
+// read_id is checked by BindRequiredColumns, which returns its type.
 void ValidateSequenceColumnTypes(const ColumnIndices &indices, const vector<LogicalType> &sql_types,
                                  bool validate_quals, bool validate_comment, bool validate_sequence_index);
 // Resolves the output structure from the path + INTERLEAVE option. The presence of the
@@ -201,7 +203,7 @@ public:
 
 	// The row's header: the id written for it and its comment (none when there is no comment, or it is NULL). The id
 	// stays valid until the next call. A NULL id is an error: the read_id, or the sequence_index with
-	// ID_AS_SEQUENCE_INDEX, where the read_id, not written, may be NULL.
+	// ID_AS_SEQUENCE_INDEX, where the read_id, not written, may be NULL or left out.
 	void Header(idx_t row, const char *&id, idx_t &id_size, const char *&comment, idx_t &comment_size) {
 		if (fdata.id_as_sequence_index) {
 			int64_t sequence_index;
@@ -274,8 +276,9 @@ public:
 		return true;
 	}
 
-	// How a data error names the row's record: ReadIdName of its read_id; with ID_AS_SEQUENCE_INDEX and a NULL
-	// read_id, "sequence_index <n>", the id the record is written under (NULL_READ_ID_NAME when it has neither).
+	// How a data error names the row's record: ReadIdName of its read_id; with ID_AS_SEQUENCE_INDEX and no read_id
+	// (NULL, or no column), "sequence_index <n>", the id the record is written under (NULL_READ_ID_NAME when it has
+	// neither).
 	string RecordName(idx_t row) const;
 
 	// The data error for a NULL in `column`, naming the row's record.

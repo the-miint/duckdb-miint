@@ -39,7 +39,7 @@ SELECT read_id, sequence1, qual1 FROM read_fastx('{TEST_DIR}/output2b.fq') ORDER
 7	AC	[30, 30]
 8	GG	[31, 31]
 
-# Test 2c: the same with the NULL read_id from a literal (a constant vector) and from a table.
+# Test 2c: the same with the NULL read_id from a literal (a constant vector in the query) and from a table.
 statement ok
 COPY (SELECT sequence_index, NULL::VARCHAR AS read_id, sequence1, qual1 FROM test_single ORDER BY sequence_index)
 TO '{TEST_DIR}/output2c.fq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true);

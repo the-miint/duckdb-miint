@@ -61,9 +61,7 @@ static unique_ptr<FunctionData> FastqCopyBind(ClientContext &context, CopyFuncti
 	// Detect and store column indices (computed once at bind time)
 	result->indices.FindIndices(IdentifiersToStrings(names));
 
-	bool has_sequence1 = result->indices.sequence1_idx != DConstants::INVALID_INDEX;
 	bool has_sequence2 = result->indices.sequence2_idx != DConstants::INVALID_INDEX;
-	bool has_read_id = result->indices.read_id_idx != DConstants::INVALID_INDEX;
 	bool has_qual1 = result->indices.qual1_idx != DConstants::INVALID_INDEX;
 	bool has_qual2 = result->indices.qual2_idx != DConstants::INVALID_INDEX;
 	bool has_sequence_index = result->indices.sequence_index_idx != DConstants::INVALID_INDEX;
@@ -96,15 +94,7 @@ static unique_ptr<FunctionData> FastqCopyBind(ClientContext &context, CopyFuncti
 	AddGzipFileExtension(input, result->compression);
 	result->compression_level = common_params.compression_level;
 
-	// read_id is required unless ID_AS_SEQUENCE_INDEX names the records. It may be VARCHAR, BIGINT, or UUID (mirrors
-	// COPY FORMAT SAM); ValidateSequenceColumnTypes says why types are checked at bind.
-	ValidateRequiredColumns(has_read_id, has_sequence1, result->id_as_sequence_index, "FASTQ");
-	if (has_read_id) {
-		if (!IsAllowedIdType(sql_types[result->indices.read_id_idx])) {
-			throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
-		}
-		result->read_id_type = sql_types[result->indices.read_id_idx];
-	}
+	result->read_id_type = BindRequiredColumns(result->indices, sql_types, result->id_as_sequence_index, "FASTQ");
 
 	// {ORIENTATION} in the path => split R1/R2 files; otherwise a single (optionally interleaved) file.
 	ResolveOutputMode(result->file_path, result->interleave, result->split_output);

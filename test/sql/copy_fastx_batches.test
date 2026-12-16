@@ -378,7 +378,7 @@ sequence_index 7: sequence2 and qual2 must both be set
 
 # The NULL read_id from a literal (a constant vector in the query) and from a table. The writer reads each batch back
 # from a ColumnDataCollection, whose vectors are flat either way, so these pin the forms a user writes, not a vector
-# shape: dropping the selection from the NULL check passes every case here (checked 2026-12-16).
+# shape.
 statement error
 COPY (SELECT i AS sequence_index, NULL::VARCHAR AS read_id, CASE WHEN i = 3 THEN NULL ELSE 'AC' END AS sequence1
       FROM range(1, 5) r(i))

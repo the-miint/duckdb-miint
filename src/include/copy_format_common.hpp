@@ -170,28 +170,15 @@ inline string ReadIdName(const string &read_id) {
 	return "read_id '" + read_id + "'";
 }
 
-// The same for row `row` of a read_id column.
-inline string ReadIdName(const UnifiedVectorFormat &read_id_data, idx_t row, const LogicalType &read_id_type) {
-	if (!read_id_data.validity.RowIsValid(read_id_data.sel->get_index(row))) {
-		return NULL_READ_ID_NAME;
-	}
-	string buf;
-	const char *ptr;
-	idx_t size;
-	ResolveSequenceRecordId(read_id_data, row, read_id_type, buf, ptr, size);
-	return ReadIdName(string(ptr, size));
-}
-
-// The data error for a NULL read_id where the record is written under it (FASTA/FASTQ without ID_AS_SEQUENCE_INDEX,
-// UBAM).
+// The data error for a NULL read_id in a writer that writes the record under its read_id.
 [[noreturn]] inline void ThrowNullReadId() {
 	throw InvalidInputException("NULL value in read_id column");
 }
 
 // The data error for a NULL in `column`, naming the record as `record` (ReadIdName, unless the writer names it by
-// another id).
-[[noreturn]] inline void ThrowNullColumn(const char *column, const string &record) {
-	throw InvalidInputException("NULL value in %s column (%s)", column, record);
+// another id); `hint`, if any, follows.
+[[noreturn]] inline void ThrowNullColumn(const char *column, const string &record, const char *hint = "") {
+	throw InvalidInputException("NULL value in %s column (%s)%s", column, record, hint);
 }
 
 // A UTINYINT[] quality column of one chunk: raw Phred scores, one per base, none NULL.
