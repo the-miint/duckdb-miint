@@ -62,16 +62,6 @@ static unique_ptr<FunctionData> FastaCopyBind(ClientContext &context, CopyFuncti
 	bool has_read_id = result->indices.read_id_idx != DConstants::INVALID_INDEX;
 	bool has_sequence_index = result->indices.sequence_index_idx != DConstants::INVALID_INDEX;
 
-	// Validate required columns
-	ValidateRequiredColumns(has_read_id, has_sequence1, "FASTA");
-
-	// read_id may be VARCHAR, BIGINT, or UUID (mirrors COPY FORMAT SAM); ValidateSequenceColumnTypes says why types are
-	// checked at bind.
-	if (!IsAllowedIdType(sql_types[result->indices.read_id_idx])) {
-		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
-	}
-	result->read_id_type = sql_types[result->indices.read_id_idx];
-
 	// Column presence only; whether each record is actually paired is decided per-row at write
 	// time from sequence2 NULL-ness (read_fastx always emits sequence2, NULL for single-end).
 	result->has_r2_columns = has_sequence2;
@@ -86,6 +76,16 @@ static unique_ptr<FunctionData> FastaCopyBind(ClientContext &context, CopyFuncti
 	result->compression = common_params.compression;
 	AddGzipFileExtension(input, result->compression);
 	result->compression_level = common_params.compression_level;
+
+	// read_id is required unless ID_AS_SEQUENCE_INDEX names the records. It may be VARCHAR, BIGINT, or UUID (mirrors
+	// COPY FORMAT SAM); ValidateSequenceColumnTypes says why types are checked at bind.
+	ValidateRequiredColumns(has_read_id, has_sequence1, result->id_as_sequence_index, "FASTA");
+	if (has_read_id) {
+		if (!IsAllowedIdType(sql_types[result->indices.read_id_idx])) {
+			throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
+		}
+		result->read_id_type = sql_types[result->indices.read_id_idx];
+	}
 
 	for (auto &option : input.info.options) {
 		if (option.first == "line_width") {

@@ -113,8 +113,9 @@ void DeclareSequenceCopyOptions(CopyOptionsInput &input) {
 //===--------------------------------------------------------------------===//
 // Common Validation Functions
 //===--------------------------------------------------------------------===//
-void ValidateRequiredColumns(bool has_read_id, bool has_sequence1, const string &format_name) {
-	if (!has_read_id) {
+void ValidateRequiredColumns(bool has_read_id, bool has_sequence1, bool id_as_sequence_index,
+                             const string &format_name) {
+	if (!has_read_id && !id_as_sequence_index) {
 		throw BinderException("COPY FORMAT %s requires 'read_id' column", format_name);
 	}
 	if (!has_sequence1) {
@@ -239,11 +240,14 @@ void SequenceCopyFinalize(ClientContext &context, FunctionData &bind_data, Globa
 }
 
 string SequenceChunkReader::RecordName(idx_t row) const {
+	if (HasReadId(row)) {
+		return ReadIdName(read_id_data, row, fdata.read_id_type);
+	}
 	int64_t sequence_index;
-	if (!HasReadId(row) && fdata.id_as_sequence_index && SequenceIndex(row, sequence_index)) {
+	if (fdata.id_as_sequence_index && SequenceIndex(row, sequence_index)) {
 		return "sequence_index " + to_string(sequence_index);
 	}
-	return ReadIdName(read_id_data, row, fdata.read_id_type);
+	return NULL_READ_ID_NAME;
 }
 
 } // namespace duckdb

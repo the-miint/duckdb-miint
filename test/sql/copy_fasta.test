@@ -61,6 +61,17 @@ SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2c_table.fa') ORDER 
 1	ATGCATGCATGC
 2	GGCCGGCCGGCC
 
+# Test 2d: with ID_AS_SEQUENCE_INDEX the read_id column may be left out (without the option it is required, Test 8).
+statement ok
+COPY (SELECT sequence_index, sequence1 FROM test_fasta_single ORDER BY sequence_index)
+TO '{TEST_DIR}/output2d.fa' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+
+query II
+SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2d.fa') ORDER BY sequence_index;
+----
+1	ATGCATGCATGC
+2	GGCCGGCCGGCC
+
 # Test 3: Single-end with compression
 statement ok
 COPY (SELECT read_id, comment, sequence1 FROM test_fasta_single ORDER BY sequence_index) TO '{TEST_DIR}/output3.fa.gz' (FORMAT FASTA);

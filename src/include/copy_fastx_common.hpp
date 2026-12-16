@@ -56,7 +56,9 @@ void DeclareSequenceCopyOptions(CopyOptionsInput &input);
 //===--------------------------------------------------------------------===//
 // Common Validation Functions
 //===--------------------------------------------------------------------===//
-void ValidateRequiredColumns(bool has_read_id, bool has_sequence1, const string &format_name);
+// sequence1 is required, and read_id unless ID_AS_SEQUENCE_INDEX writes the sequence_index in its place.
+void ValidateRequiredColumns(bool has_read_id, bool has_sequence1, bool id_as_sequence_index,
+                             const string &format_name);
 
 // Validate the storage type of every column the FASTA/FASTQ writers read with a typed
 // accessor: sequence1/sequence2/comment via GetData<string_t>, sequence_index via
@@ -180,7 +182,10 @@ class SequenceChunkReader {
 public:
 	SequenceChunkReader(const SequenceCopyBindData &fdata_p, DataChunk &input) : fdata(fdata_p) {
 		auto &indices = fdata.indices;
-		input.data[indices.read_id_idx].ToUnifiedFormat(read_id_data);
+		has_read_id_column = indices.read_id_idx != DConstants::INVALID_INDEX; // optional with ID_AS_SEQUENCE_INDEX
+		if (has_read_id_column) {
+			input.data[indices.read_id_idx].ToUnifiedFormat(read_id_data);
+		}
 		if (fdata.id_as_sequence_index) {
 			input.data[indices.sequence_index_idx].ToUnifiedFormat(sequence_index_data);
 		}
@@ -279,8 +284,9 @@ public:
 	}
 
 private:
+	// Whether the row has a read_id: false without a read_id column.
 	bool HasReadId(idx_t row) const {
-		return read_id_data.validity.RowIsValid(read_id_data.sel->get_index(row));
+		return has_read_id_column && read_id_data.validity.RowIsValid(read_id_data.sel->get_index(row));
 	}
 
 	// The row's sequence_index (with ID_AS_SEQUENCE_INDEX only); false when it is NULL.
@@ -296,6 +302,7 @@ private:
 
 	const SequenceCopyBindData &fdata;
 	UnifiedVectorFormat read_id_data, sequence_index_data, comment_data, seq1_data, seq2_data;
+	bool has_read_id_column;
 	bool has_comment;
 	string id_buf; // a BIGINT/UUID read_id or a sequence_index as text
 };

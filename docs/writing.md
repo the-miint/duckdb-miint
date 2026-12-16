@@ -43,14 +43,14 @@ The writer treats the NULL mate columns from a single-end read as single-end inp
 
 **Required columns:**
 
-- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`). A NULL `read_id` is an error, except with `ID_AS_SEQUENCE_INDEX`, which does not write it.
+- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`). A NULL `read_id` is an error, except with `ID_AS_SEQUENCE_INDEX`, which does not write it: the column may then be NULL or left out.
 - `sequence1` (VARCHAR): DNA/RNA sequence
 - `qual1` (`UTINYINT[]`): Decoded Phred scores for R1
 
 **Optional columns:**
 
 - `comment` (VARCHAR): Comment line (only included if `INCLUDE_COMMENT=true`). Note this defaults to **false**, so a `read_fastx` → `COPY` round trip drops the comment unless you pass `INCLUDE_COMMENT true`. For Illumina data the comment carries the read number, filter flag and index (`1:N:0:ATCACG`), so pass it when a faithful round trip matters.
-- `sequence_index` (BIGINT): Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id` is then not written and may be NULL
+- `sequence_index` (BIGINT): Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id` is then not written, and may be NULL or left out
 - `sequence2` (VARCHAR): Second read for paired-end data
 - `qual2` (`UTINYINT[]`): Decoded Phred scores for R2
 
@@ -149,7 +149,7 @@ TO 'output.fasta' (FORMAT FASTA);
 
 **Required columns:**
 
-- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`). A NULL `read_id` is an error, except with `ID_AS_SEQUENCE_INDEX`, which does not write it.
+- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`). A NULL `read_id` is an error, except with `ID_AS_SEQUENCE_INDEX`, which does not write it: the column may then be NULL or left out.
 - `sequence1` (VARCHAR): DNA/RNA/protein sequence
 
 **Optional columns:**
@@ -157,7 +157,7 @@ TO 'output.fasta' (FORMAT FASTA);
 | Column | Type | Description |
 | --- | --- | --- |
 | `comment` | VARCHAR | Comment line (only included if `INCLUDE_COMMENT=true`) |
-| `sequence_index` | BIGINT | Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id` is then not written and may be NULL |
+| `sequence_index` | BIGINT | Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id` is then not written, and may be NULL or left out |
 | `sequence2` | VARCHAR | Second read for paired-end data |
 
 **COPY options**

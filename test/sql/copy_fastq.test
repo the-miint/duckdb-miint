@@ -62,6 +62,17 @@ SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2c_table.fq') ORDER 
 1	AAAA
 2	TTTT
 
+# Test 2d: with ID_AS_SEQUENCE_INDEX the read_id column may be left out (without the option it is required).
+statement ok
+COPY (SELECT sequence_index, sequence1, qual1 FROM test_single ORDER BY sequence_index)
+TO '{TEST_DIR}/output2d.fq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true);
+
+query II
+SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2d.fq') ORDER BY sequence_index;
+----
+1	AAAA
+2	TTTT
+
 # Test 3: Single-end with QUAL_OFFSET 64
 statement ok
 COPY (SELECT read_id, comment, sequence1, qual1 FROM test_single ORDER BY sequence_index) TO '{TEST_DIR}/output3.fq' (FORMAT FASTQ, QUAL_OFFSET 64);
