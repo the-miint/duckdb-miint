@@ -29,9 +29,8 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 // precision, far tighter than the ~6 significant figures a pvalue needs.
 double BetaContinuedFraction(double a, double b, double x) {
 	// The fraction needs O(sqrt(max(a, b))) terms near the reflection point. The cap is
-	// formed in double and clamped at 1e7 terms, which StudentTSurvival never reaches (it
-	// sends df beyond 1e12 to the normal tail, so a <= 5e11 and the cap <= about 7.07e6);
-	// PearsonR's a = b = n/2 - 1 reaches the clamp only past n = 2e12 pairs.
+	// formed in double and clamped at 1e7 terms, which PearsonR's a = b = n/2 - 1 reaches
+	// only past 2e12 pairs (StudentTSurvival stops calling it past df = 1000).
 	const int kMaxIter = static_cast<int>(std::min(300.0 + 10.0 * std::sqrt(std::max(a, b)), 1.0e7));
 	constexpr double kEps = 3.0e-16;
 	constexpr double kFpMin = 1.0e-300;
@@ -177,6 +176,74 @@ double RegularizedIncompleteBeta(double a, double b, double x) {
 	return RegularizedIncompleteBetaC(a, b, x, 1.0 - x);
 }
 
+namespace {
+
+constexpr double kLargeDf = 1000.0;
+
+// Taylor coefficients of (w / (1 - e^-w))^(1/2) at w = 0 (exact rationals, from
+// sympy's series; radius of convergence 2 pi, so they shrink like (2 pi)^-k).
+constexpr double kTailSeries[] = {1.0,
+                                  1.0 / 4.0,
+                                  1.0 / 96.0,
+                                  -1.0 / 384.0,
+                                  -1.0 / 10240.0,
+                                  19.0 / 368640.0,
+                                  79.0 / 61931520.0,
+                                  -55.0 / 49545216.0,
+                                  -2339.0 / 118908518400.0,
+                                  11813.0 / 475634073600.0,
+                                  677.0 / 1993133260800.0,
+                                  -2117.0 / 3720515420160.0,
+                                  -6.3372301556671302380e-12,
+                                  1.3251315155878903580e-11,
+                                  1.2468358960996803365e-13,
+                                  -3.1229993780631887857e-13,
+                                  -2.5469886263568970212e-15,
+                                  7.4267023509181585352e-15,
+                                  5.3488858900327366270e-17,
+                                  -1.7785792610889219936e-16,
+                                  -1.1473989542270475501e-18,
+                                  4.2834766547261281146e-18};
+
+// P(T > t) for t >= 0 and df > kLargeDf: 0.5 * I_x(a, 1/2) with a = df/2 and
+// x = 1/(1 + t^2/df). With s = e^-w in the integral of I_x (Watson's lemma; the b = 1/2
+// case of DiDonato and Morris's BGRAT, ACM TOMS 18, 1992),
+//     I_x(a, 1/2) = R(a) sum_k c_k a^-k Gamma(k + 1/2, z) / sqrt(pi),
+// where z = a log(1 + t^2/df), c_k are kTailSeries, and R(a) = Gamma(a + 1/2) /
+// (Gamma(a) sqrt(a)), itself a series in 1/a. Each term is about z/(2 pi a) of the one
+// before. Within 1e-13 of 50-digit mpmath from df = 200 up; the error left comes from
+// rounding z, multiplied by z in exp(-z).
+double StudentTailLargeDf(double abs_t, double df) {
+	const double a = 0.5 * df;
+	const double z = a * std::log1p((abs_t / df) * abs_t);
+	const double inv_a = 1.0 / a;
+	const double ratio =
+	    1.0 +
+	    inv_a * (-1.0 / 8.0 +
+	             inv_a * (1.0 / 128.0 +
+	                      inv_a * (5.0 / 1024.0 + inv_a * (-21.0 / 32768.0 +
+	                                                       inv_a * (-399.0 / 262144.0 + inv_a * 869.0 / 4194304.0)))));
+	// g = Gamma(k + 1/2, z) / sqrt(pi), from erfc and the recurrence
+	// Gamma(s + 1, z) = s Gamma(s, z) + z^s e^-z
+	constexpr double kInvSqrtPi = 0.56418958354775628695;
+	double g = std::erfc(std::sqrt(z));
+	double sum = g;
+	double power = 1.0; // a^-k
+	for (size_t k = 1; k < sizeof(kTailSeries) / sizeof(kTailSeries[0]); ++k) {
+		const double s = static_cast<double>(k) - 0.5;
+		g = s * g + (z > 0.0 ? kInvSqrtPi * std::exp(s * std::log(z) - z) : 0.0);
+		power *= inv_a;
+		const double term = kTailSeries[k] * power * g;
+		sum += term;
+		if (std::fabs(term) <= 1e-17 * std::fabs(sum)) {
+			break;
+		}
+	}
+	return 0.5 * ratio * sum;
+}
+
+} // namespace
+
 double StudentTSurvival(double t, double df) {
 	if (std::isnan(t) || std::isnan(df) || df <= 0.0) {
 		return kNaN;
@@ -189,11 +256,11 @@ double StudentTSurvival(double t, double df) {
 	if (std::isinf(t)) {
 		return t > 0.0 ? 0.0 : 1.0;
 	}
-	// Past 1e12 degrees of freedom, where the continued fraction would need millions of
-	// terms, the normal tail stands in. Its relative error is about (t^4 + t^2)/(4 df):
-	// 1e-11 at |t| = 5, 2e-7 at |t| = 30, where the tail is 1e-197.
-	if (df > 1.0e12) {
-		return NormalSurvival(t);
+	// Past 1000 degrees of freedom the continued fraction converges slowly (it needs
+	// O(sqrt(df)) terms and loses digits as it goes); an expansion in 1/df takes over.
+	if (df > kLargeDf) {
+		const double tail = StudentTailLargeDf(std::fabs(t), df);
+		return t > 0.0 ? tail : 1.0 - tail;
 	}
 
 	// sf(t, df) = 0.5 * I_{df/(df+t^2)}(df/2, 1/2) for t >= 0, mirrored below.
