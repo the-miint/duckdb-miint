@@ -22,8 +22,10 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace duckdb {
@@ -112,6 +114,35 @@ inline void ExtractIdColumnAsStrings(DataChunk &chunk, idx_t col_idx, const Logi
 		}
 	} else {
 		throw InternalException("ExtractIdColumnAsStrings: unsupported id type '%s' (must be %s)", id_type.ToString(),
+		                        AllowedIdTypeList());
+	}
+}
+
+// Sort ids, carried as text, in their type's order: VARCHAR by bytes, whatever its
+// collation; BIGINT by value, as text would put '10' before '2'; UUID by its canonical
+// text, which DuckDB orders the same way as the UUIDs themselves. `type` is the id
+// column's type, one of IsAllowedIdType's; a BIGINT id must be non-NULL text the codec
+// wrote.
+inline void SortIdsInTypeOrder(std::vector<std::string> &ids, const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::VARCHAR:
+	case LogicalTypeId::UUID:
+		std::sort(ids.begin(), ids.end());
+		return;
+	case LogicalTypeId::BIGINT: {
+		std::vector<std::pair<int64_t, std::string>> keyed;
+		keyed.reserve(ids.size());
+		for (auto &id : ids) {
+			keyed.emplace_back(::miint::ParseIdAsInt64(id).value(), std::move(id));
+		}
+		std::sort(keyed.begin(), keyed.end());
+		for (size_t i = 0; i < keyed.size(); ++i) {
+			ids[i] = std::move(keyed[i].second);
+		}
+		return;
+	}
+	default:
+		throw InternalException("SortIdsInTypeOrder: unsupported id type '%s' (must be %s)", type.ToString(),
 		                        AllowedIdTypeList());
 	}
 }

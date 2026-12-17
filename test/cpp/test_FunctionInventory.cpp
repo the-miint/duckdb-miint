@@ -288,6 +288,7 @@ const std::vector<Entry> INVENTORY {
 	{"align_sortmerna", Class::NO_ORDER, ""},
 	{"align_sortmerna_rrna", Class::NO_ORDER, ""},
 	{"alignment_slice", Class::NO_ORDER, ""},
+	{"ancombc2", Class::NO_ORDER, ""},
 	{"blast", Class::NO_ORDER, ""},
 	{"cluster_kmeans", Class::NO_ORDER, ""},
 	{"cluster_sequences_vsearch", Class::NO_ORDER, ""},

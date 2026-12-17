@@ -72,14 +72,32 @@ WHERE a.term = 'arm' AND a.feature_id = 'f1';
 ----
 true
 
-# feature ids keep their type
+# feature ids keep their type and their values; as text, 10 would sort before 3
 statement ok
-CREATE TABLE counts_bigint AS SELECT sample_id, substr(feature_id, 2)::BIGINT AS feature_id, value FROM counts;
+CREATE TABLE counts_bigint AS SELECT sample_id, substr(feature_id, 2)::BIGINT * 7 + 3 AS feature_id, value FROM counts;
 
 query T
 SELECT typeof(feature_id) FROM ancombc2('counts_bigint', 'meta', covariates := ['arm']) LIMIT 1;
 ----
 BIGINT
+
+query II
+SELECT feature_id, significant FROM ancombc2('counts_bigint', 'meta', covariates := ['arm'])
+WHERE term = 'arm' ORDER BY feature_id;
+----
+3	true
+10	true
+17	false
+24	false
+31	false
+38	false
+
+# every output id is an input id, compared as BIGINT
+query I
+SELECT count(*) FROM (SELECT DISTINCT feature_id FROM ancombc2('counts_bigint', 'meta', covariates := ['arm'])) a
+JOIN (SELECT DISTINCT feature_id FROM counts_bigint) b ON a.feature_id = b.feature_id;
+----
+6
 
 # a level of the ENUM nobody has is not a level of the model
 statement ok
@@ -92,6 +110,98 @@ query II
 SELECT DISTINCT level, reference FROM ancombc2('counts', 'meta3') WHERE term = 'arm';
 ----
 trt	ctrl
+
+# ---- each relation is read once, at execution ----
+
+statement ok
+CREATE TABLE run_plain AS SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm']);
+
+# The volatility sits in a column the reader must evaluate (an unreferenced nextval() would
+# be pruned), and it is inert: the answer must equal the plain run's.
+statement ok
+CREATE SEQUENCE counts_seq START 1;
+
+statement ok
+CREATE VIEW counts_volatile AS SELECT sample_id, feature_id, value + 0 * nextval('counts_seq') AS value FROM counts;
+
+statement ok
+CREATE TABLE run_counts_volatile AS SELECT * FROM ancombc2('counts_volatile', 'meta', covariates := ['arm']);
+
+# 72 cells (12 samples x 6 features), each evaluated once
+query I
+SELECT currval('counts_seq');
+----
+72
+
+# EXPLAIN binds without executing, and bind reads no rows
+statement ok
+EXPLAIN SELECT * FROM ancombc2('counts_volatile', 'meta', covariates := ['arm']);
+
+query I
+SELECT currval('counts_seq');
+----
+72
+
+query I
+SELECT (SELECT count(*) FROM (FROM run_plain EXCEPT ALL FROM run_counts_volatile))
+     + (SELECT count(*) FROM (FROM run_counts_volatile EXCEPT ALL FROM run_plain));
+----
+0
+
+statement ok
+CREATE SEQUENCE meta_seq START 1;
+
+statement ok
+CREATE VIEW meta_volatile AS
+SELECT sample_id, concat(arm, repeat('x', 0 * nextval('meta_seq'))) AS arm FROM meta;
+
+statement ok
+CREATE TABLE run_meta_volatile AS SELECT * FROM ancombc2('counts', 'meta_volatile');
+
+# 12 metadata rows, each evaluated once
+query I
+SELECT currval('meta_seq');
+----
+12
+
+statement ok
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta_volatile');
+
+query I
+SELECT currval('meta_seq');
+----
+12
+
+query I
+SELECT (SELECT count(*) FROM (FROM run_plain EXCEPT ALL FROM run_meta_volatile))
+     + (SELECT count(*) FROM (FROM run_meta_volatile EXCEPT ALL FROM run_plain));
+----
+0
+
+# A covariate whose type changes after the statement was prepared, so that it would be coded
+# another way, is refused (a view over a CSV file changes type without a catalog change).
+statement ok
+COPY (SELECT sample_id, arm FROM meta) TO '{TEST_DIR}/ancombc2_prep_meta.csv';
+
+statement ok
+CREATE VIEW meta_prep AS SELECT * FROM read_csv('{TEST_DIR}/ancombc2_prep_meta.csv');
+
+statement ok
+PREPARE fit_prep AS SELECT count(*) FROM ancombc2('counts', 'meta_prep');
+
+query I
+EXECUTE fit_prep;
+----
+12
+
+statement ok
+COPY (SELECT sample_id, CASE WHEN arm = 'ctrl' THEN 0 ELSE 1 END AS arm FROM meta)
+TO '{TEST_DIR}/ancombc2_prep_meta.csv';
+
+statement error
+EXECUTE fit_prep;
+----
+<REGEX>:.*ancombc2: column 'arm' of metadata relation 'meta_prep' is BIGINT now but was VARCHAR when the statement was bound.*
 
 # ---- input checks ----
 

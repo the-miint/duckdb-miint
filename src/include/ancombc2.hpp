@@ -74,9 +74,6 @@ Result Ancombc2(const Eigen::MatrixXd &counts, const Design &design, const Optio
 //! NaN), as R's p.adjust does.
 std::vector<double> AdjustPValues(const std::vector<double> &p, PAdjust method);
 
-//! numpy.quantile(values, q) with the default 'linear' method (values non-empty, no NaN).
-double LinearQuantile(std::vector<double> values, double q);
-
 //! scipy.optimize.minimize(f, x0, method='Nelder-Mead', bounds=[(lower, inf)],
 //! options={'xatol': xatol, 'fatol': fatol}) for one variable: the same simplex moves,
 //! clipping and stopping rule. Exposed for tests.

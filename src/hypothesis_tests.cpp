@@ -84,14 +84,6 @@ double SymmetricPValue(double statistic, Alternative alternative, Survival sf) {
 	return kNaN;
 }
 
-double Mean(const std::vector<double> &v) {
-	double sum = 0.0;
-	for (double x : v) {
-		sum += x;
-	}
-	return sum / static_cast<double>(v.size());
-}
-
 bool IsConstant(const std::vector<double> &v) {
 	return std::all_of(v.begin(), v.end(), [&](double x) { return x == v[0]; });
 }
@@ -291,6 +283,14 @@ double Brent(F f, double a, double b) {
 }
 
 } // namespace
+
+double Mean(const std::vector<double> &v) {
+	double sum = 0.0;
+	for (double x : v) {
+		sum += x;
+	}
+	return sum / static_cast<double>(v.size());
+}
 
 Alternative ParseAlternative(const std::string &alternative, const std::string &function) {
 	if (alternative == "two-sided") {

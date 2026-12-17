@@ -91,32 +91,6 @@ std::vector<NamedRow> ReadNames(ClientContext &context, const std::string &relat
 	return rows;
 }
 
-// Sort ids so a tie goes to the smallest name in its type's order: VARCHAR by bytes,
-// whatever its collation; BIGINT by value; UUID by its canonical text, which DuckDB orders
-// the same way as the UUIDs themselves.
-void SortInTypeOrder(std::vector<std::string> &ids, const LogicalType &type) {
-	switch (type.id()) {
-	case LogicalTypeId::VARCHAR:
-	case LogicalTypeId::UUID:
-		std::sort(ids.begin(), ids.end());
-		return;
-	case LogicalTypeId::BIGINT: {
-		std::vector<std::pair<int64_t, std::string>> keyed;
-		keyed.reserve(ids.size());
-		for (auto &id : ids) {
-			keyed.emplace_back(::miint::ParseIdAsInt64(id).value(), std::move(id));
-		}
-		std::sort(keyed.begin(), keyed.end());
-		for (size_t i = 0; i < keyed.size(); ++i) {
-			ids[i] = std::move(keyed[i].second);
-		}
-		return;
-	}
-	default:
-		throw InternalException("%s: unsupported tip name type %s", kFn, type.ToString());
-	}
-}
-
 unique_ptr<FunctionData> Bind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &return_types,
                               vector<Identifier> &names) {
 	auto data = make_uniq<BindData>();
@@ -260,7 +234,7 @@ unique_ptr<GlobalTableFunctionState> InitGlobal(ClientContext &context, TableFun
 				ranked.push_back(row.name);
 			}
 		}
-		SortInTypeOrder(ranked, bind.name_type);
+		SortIdsInTypeOrder(ranked, bind.name_type);
 		for (uint32_t r = 0; r < ranked.size(); ++r) {
 			rank_of[ranked[r]] = r;
 		}

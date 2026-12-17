@@ -37,7 +37,8 @@ inline double ClipLower(double x, double lower) {
 template <class F>
 double NelderMead1D(F &&f, double x0, double lower, double xatol, double fatol) {
 #ifdef __clang__
-	// numpy rounds every product; a fused multiply-add would move the trial points
+	// numpy rounds every product; a fused multiply-add would move the trial points. Under
+	// clang only: GCC ignores the pragma
 #pragma clang fp contract(off)
 #endif
 	constexpr double rho = 1.0, chi = 2.0, psi = 0.5, sigma = 0.5;

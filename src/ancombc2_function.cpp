@@ -4,6 +4,7 @@
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
 #include "miint_named_parameter.hpp"
+#include "miint_streaming_query.hpp"
 #include "unifrac_function_common.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -16,7 +17,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -32,6 +32,7 @@ using miint::ancombc::Design;
 using miint::ancombc::Factor;
 using miint::ancombc::Options;
 using miint::ancombc::PAdjust;
+using unifrac_internal::ProbeFeatureTableIdType;
 using unifrac_internal::ReadFeatureTable;
 using unifrac_internal::ResolveSampleIdOutputType;
 
@@ -111,29 +112,34 @@ bool IsNumeric(LogicalTypeId id) {
 	}
 }
 
-Covariate ResolveCovariate(const std::string &name, const LogicalType &type) {
-	Covariate c;
+//! The coding a column of `type` gets; false when it is neither categorical nor numeric.
+bool TryResolveCovariate(const std::string &name, const LogicalType &type, Covariate &c) {
 	c.name = name;
 	c.type = type;
 	switch (type.id()) {
 	case LogicalTypeId::VARCHAR:
 	case LogicalTypeId::BOOLEAN:
 		c.categorical = true;
-		return c;
+		return true;
 	case LogicalTypeId::ENUM:
 		c.categorical = true;
 		for (idx_t i = 0; i < EnumType::GetSize(type); ++i) {
 			c.enum_levels.push_back(EnumType::GetString(type, i).GetString());
 		}
-		return c;
+		return true;
 	default:
-		if (IsNumeric(type.id())) {
-			return c;
-		}
+		return IsNumeric(type.id());
+	}
+}
+
+Covariate ResolveCovariate(const std::string &name, const LogicalType &type) {
+	Covariate c;
+	if (!TryResolveCovariate(name, type, c)) {
 		throw BinderException("%s: covariate '%s' is %s; it must be VARCHAR, ENUM or BOOLEAN (categorical) or a "
 		                      "number (numeric)",
 		                      kCaller, name, type.ToString());
 	}
+	return c;
 }
 
 unique_ptr<FunctionData> Ancombc2Bind(ClientContext &context, TableFunctionBindInput &input,
@@ -179,12 +185,9 @@ unique_ptr<FunctionData> Ancombc2Bind(ClientContext &context, TableFunctionBindI
 		}
 	}
 
-	const auto counts_cols = GetTableOrViewColumns(context, data->counts_relation, "Counts table");
-	for (idx_t i = 0; i < counts_cols.names.size(); ++i) {
-		if (StringUtil::Lower(counts_cols.names[i]) == "feature_id") {
-			data->feature_id_type = ResolveSampleIdOutputType(counts_cols.types[i]);
-		}
-	}
+	LogicalType feature_id_column_type;
+	ProbeFeatureTableIdType(context, data->counts_relation, kCaller, nullptr, &feature_id_column_type);
+	data->feature_id_type = ResolveSampleIdOutputType(feature_id_column_type);
 	const auto meta_cols = GetTableOrViewColumns(context, data->metadata_relation, "Metadata table");
 	if (!HasColumn(meta_cols, "sample_id")) {
 		throw BinderException("%s: metadata relation '%s' has no 'sample_id' column", kCaller, data->metadata_relation);
@@ -235,24 +238,41 @@ struct Metadata {
 	std::vector<std::vector<double>> number;
 };
 
+//! Read once, at execution, streamed. The covariates are read as they are, not cast, so a
+//! column whose type no longer gives the coding Bind chose (a view over a rewritten file,
+//! under a prepared statement) is refused rather than coded the old way.
 Metadata ReadMetadata(ClientContext &context, const Ancombc2BindData &data) {
 	auto conn = MakeReadOnlyHelperConnection(context);
 	std::string sql = "SELECT sample_id::VARCHAR";
 	for (const auto &c : data.covariates) {
-		const auto col = SQLIdentifier::ToString(c.name);
-		sql += c.categorical ? ", " + col + "::VARCHAR" : ", " + col + "::DOUBLE";
+		sql += ", " + SQLIdentifier::ToString(c.name);
 	}
 	sql += " FROM " + SQLIdentifier::ToString(data.metadata_relation);
-	auto result = conn.Query(sql);
-	if (result->HasError()) {
+	auto stream = SubmitStream(conn, sql);
+	if (stream->HasError()) {
 		throw InvalidInputException("%s: metadata relation '%s' could not be read: %s", kCaller, data.metadata_relation,
-		                            result->GetError());
+		                            stream->GetError());
+	}
+	const size_t k = data.covariates.size();
+	const std::string named = "metadata relation '" + data.metadata_relation + "'";
+	for (size_t c = 0; c < k; ++c) {
+		const auto &bound = data.covariates[c];
+		const auto &read_type = stream->GetTypes()[c + 1];
+		Covariate now;
+		if (!TryResolveCovariate(bound.name, read_type, now) || now.categorical != bound.categorical ||
+		    now.enum_levels != bound.enum_levels) {
+			// the coding differs only when the type does, so this throws
+			CheckBoundType(kCaller, named, bound.name, read_type, bound.type);
+		}
 	}
 	Metadata m;
-	const size_t k = data.covariates.size();
 	m.text.resize(k);
 	m.number.resize(k);
-	while (auto chunk = result->Fetch()) {
+	while (auto chunk = stream->Fetch()) {
+		if (chunk->size() == 0) {
+			break;
+		}
+		context.InterruptCheck();
 		for (idx_t r = 0; r < chunk->size(); ++r) {
 			const auto sid = chunk->GetValue(0, r);
 			if (sid.IsNull()) {
@@ -267,13 +287,19 @@ Metadata ReadMetadata(ClientContext &context, const Ancombc2BindData &data) {
 					    "%s: covariate '%s' is NULL for sample '%s'; leave such samples out of both tables", kCaller,
 					    data.covariates[c].name, m.samples.back());
 				}
+				// ToString is the cast to VARCHAR: an ENUM's label, 'true' or 'false'
 				if (data.covariates[c].categorical) {
-					m.text[c].push_back(v.GetValue<string>());
+					m.text[c].push_back(v.ToString());
 				} else {
 					m.number[c].push_back(v.GetValue<double>());
 				}
 			}
 		}
+	}
+	// A read that fails part-way ends the stream like a finished one; only the error tells.
+	if (stream->HasError()) {
+		throw InvalidInputException("%s: metadata relation '%s' could not be read: %s", kCaller, data.metadata_relation,
+		                            stream->GetError());
 	}
 	return m;
 }
@@ -303,15 +329,18 @@ unique_ptr<GlobalTableFunctionState> Ancombc2InitGlobal(ClientContext &context, 
 
 	// zero cells are left out by the reader, as read_biom leaves them out
 	const auto cells = ReadFeatureTable(context, data.counts_relation, kCaller);
-	std::map<std::string, size_t> feature_pos;
-	for (const auto &cell : cells) {
-		feature_pos.emplace(cell.feature_id, 0);
-	}
-	size_t next = 0;
+	// features in their id type's order, so the fit does not depend on how the relation was
+	// scanned: text by its bytes, BIGINT by value
+	std::unordered_map<std::string, size_t> feature_pos;
 	std::vector<std::string> features;
-	for (auto &kv : feature_pos) {
-		kv.second = next++;
-		features.push_back(kv.first);
+	for (const auto &cell : cells) {
+		if (feature_pos.emplace(cell.feature_id, 0).second) {
+			features.push_back(cell.feature_id);
+		}
+	}
+	SortIdsInTypeOrder(features, data.feature_id_type);
+	for (size_t f = 0; f < features.size(); ++f) {
+		feature_pos[features[f]] = f;
 	}
 	if (features.empty()) {
 		throw InvalidInputException("%s: counts relation '%s' has no nonzero counts", kCaller, data.counts_relation);
@@ -479,6 +508,7 @@ void RegisterAncombc2(ExtensionLoader &loader) {
 	AddNamedParameter(fn, "var_quantile", LogicalType::DOUBLE);
 	AddNamedParameter(fn, "max_iter", LogicalType::INTEGER);
 	AddNamedParameter(fn, "tol", LogicalType::DOUBLE);
+	fn.order_preservation_type = OrderPreservationType::NO_ORDER;
 	loader.RegisterFunction(fn);
 }
 

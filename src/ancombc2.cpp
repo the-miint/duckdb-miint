@@ -1,13 +1,14 @@
 #include "ancombc2.hpp"
 
 #include "absquant.hpp"
+#include "effect_sizes.hpp"
+#include "hypothesis_tests.hpp"
 
 #include <Eigen/SVD>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -20,9 +21,10 @@
 // differently from numpy's pairwise sums and BLAS, so results agree to floating-point
 // tolerance, not to the bit (test/sql/ancombc2_parity.test).
 
-// numpy rounds every product, so the port does too: no fused multiply-adds in this
-// file's own arithmetic. File scope after the includes, so Eigen's templates, which
-// other files instantiate too, are compiled as everywhere else
+// numpy rounds every product, so under clang the port does too: no fused multiply-adds
+// in this file's own arithmetic. GCC ignores the pragma and may fuse them. File scope
+// after the includes, so Eigen's templates, which other files instantiate too, are
+// compiled as everywhere else; for that reason the file takes no -ffp-contract=off
 // (docs/internals/embedded-tools.md, "The two Eigen defines").
 #ifdef __clang__
 #pragma clang fp contract(off)
@@ -389,10 +391,6 @@ Params EstimateParamsSparse(const MatrixXd &data, const MatrixXd &x, const BoolM
 	return out;
 }
 
-double Mean(const std::vector<double> &v) {
-	return std::accumulate(v.begin(), v.end(), 0.0) / static_cast<double>(v.size());
-}
-
 //! np.var(v, ddof=1, mean=m), then scikit-bio's `or 1.0`
 double KappaInit(const std::vector<double> &v, double m) {
 	if (v.size() <= 1) {
@@ -413,8 +411,8 @@ struct BiasParams {
 
 //! _init_bias_params
 BiasParams InitBiasParams(const std::vector<double> &beta) {
-	const double e0 = LinearQuantile(beta, 0.125), e1 = LinearQuantile(beta, 0.25), e2 = LinearQuantile(beta, 0.75),
-	             e3 = LinearQuantile(beta, 0.875);
+	const double e0 = stats::LinearQuantile(beta, 0.125), e1 = stats::LinearQuantile(beta, 0.25),
+	             e2 = stats::LinearQuantile(beta, 0.75), e3 = stats::LinearQuantile(beta, 0.875);
 	BiasParams p {{0.75, 0.125, 0.125}, 0, 0, 0, 1.0, 1.0};
 	std::vector<double> mid, low, high;
 	for (double b : beta) {
@@ -428,15 +426,15 @@ BiasParams InitBiasParams(const std::vector<double> &beta) {
 			high.push_back(b);
 		}
 	}
-	p.delta = mid.empty() ? Mean(beta) : Mean(mid);
+	p.delta = mid.empty() ? stats::Mean(beta) : stats::Mean(mid);
 	if (!low.empty()) {
-		p.l1 = Mean(low);
+		p.l1 = stats::Mean(low);
 		p.kappa1 = KappaInit(low, p.l1);
 	} else {
 		p.l1 = *std::min_element(beta.begin(), beta.end());
 	}
 	if (!high.empty()) {
-		p.l2 = Mean(high);
+		p.l2 = stats::Mean(high);
 		p.kappa2 = KappaInit(high, p.l2);
 	} else {
 		p.l2 = *std::max_element(beta.begin(), beta.end());
@@ -455,7 +453,7 @@ Bias EstimateBiasVar(const std::vector<double> &beta, const std::vector<double> 
 	if (!(pi1 >= 0 && pi1 <= 1) || !(1.0 - pi2 >= 0 && 1.0 - pi2 <= 1)) {
 		throw std::invalid_argument("the bias EM produced invalid mixture weights");
 	}
-	const double q1 = LinearQuantile(beta, pi1), q2 = LinearQuantile(beta, 1.0 - pi2);
+	const double q1 = stats::LinearQuantile(beta, pi1), q2 = stats::LinearQuantile(beta, 1.0 - pi2);
 	double wls_denom = 0, wls_numer = 0;
 	for (size_t j = 0; j < beta.size(); ++j) {
 		double nu = var[j], b = beta[j];
@@ -550,7 +548,7 @@ Bias EstimateBiasEm(const std::vector<double> &beta, const std::vector<double> &
 		}
 		double vdot_ratio = 0, vdot_nu = 0;
 		for (int c = 0; c < 3; ++c) {
-			updated[c] = Mean(resp[c]);
+			updated[c] = stats::Mean(resp[c]);
 			for (size_t j = 0; j < n; ++j) {
 				vdot_ratio += resp[c][j] * ratios[c][j];
 				vdot_nu += resp[c][j] * nu_inv[c][j];
@@ -622,30 +620,6 @@ void Validate(const MatrixXd &counts, const Design &design, const Options &optio
 
 } // namespace
 
-double LinearQuantile(std::vector<double> values, double q) {
-	values.erase(std::remove_if(values.begin(), values.end(), [](double v) { return std::isnan(v); }), values.end());
-	if (values.empty()) {
-		return kNaN;
-	}
-	std::sort(values.begin(), values.end());
-	const double n = static_cast<double>(values.size());
-	// numpy's _compute_virtual_index with alpha = beta = 1, written as numpy writes it
-	const double virtual_index = n * q + (1 + q * (1 - 1 - 1)) - 1;
-	if (virtual_index <= 0) {
-		return values.front();
-	}
-	if (virtual_index >= n - 1) {
-		return values.back();
-	}
-	const double floor_index = std::floor(virtual_index);
-	const double gamma = virtual_index - floor_index;
-	const auto lo = static_cast<size_t>(floor_index);
-	const double a = values[lo], b = values[lo + 1];
-	// numpy's _lerp: from the nearer end, so the result stays inside [a, b]
-	const double diff = b - a;
-	return gamma >= 0.5 ? b - diff * (1 - gamma) : a + diff * gamma;
-}
-
 std::vector<double> AdjustPValues(const std::vector<double> &p, PAdjust method) {
 	std::vector<double> out(p.size(), kNaN);
 	std::vector<size_t> idx;
@@ -679,6 +653,9 @@ std::vector<double> AdjustPValues(const std::vector<double> &p, PAdjust method) 
 			a = std::min(a, 1.0);
 		}
 	} else {
+		// Benjamini-Hochberg as statsmodels' multipletests computes it, which scikit-bio
+		// calls: p / (k / n). stats::FdrBh is scipy's, p * (n / k), which rounds differently
+		// in the last bit; each matches its own reference to the bit.
 		for (size_t k = 0; k < n; ++k) {
 			adjusted[k] = p[order[k]] / (static_cast<double>(k + 1) / total);
 		}
@@ -786,7 +763,7 @@ Result Ancombc2(const MatrixXd &counts, const Design &design, const Options &opt
 		}
 		if (options.var_quantile != 0) {
 			std::vector<double> column(fit.var_hat.col(c).data(), fit.var_hat.col(c).data() + n_feats);
-			fit.var_hat.col(c).array() += LinearQuantile(std::move(column), options.var_quantile);
+			fit.var_hat.col(c).array() += stats::LinearQuantile(std::move(column), options.var_quantile);
 		}
 	}
 
