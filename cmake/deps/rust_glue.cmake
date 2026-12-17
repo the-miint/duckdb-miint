@@ -81,7 +81,7 @@ if ! rustup toolchain list | grep -q "^${ver}"; then
     rustup toolchain install "${ver}" --profile minimal
 fi
 rustup target add --toolchain "${ver}" wasm32-unknown-emscripten
-# Wasm-native exceptions rebuild std from its source (-Zbuild-std).
+# Wasm-native exceptions and wasm_threads rebuild std from its source (-Zbuild-std).
 if [ "$2" = "rust-src" ]; then
     rustup component add --toolchain "${ver}" rust-src
 fi
@@ -90,7 +90,7 @@ fi
     # ExternalProject re-runs this step when its command changes but not when
     # the script's contents do.
     set(GLUE_RUST_SRC_ARG "")
-    if(MIINT_WASM_NATIVE_EH)
+    if(MIINT_WASM_NATIVE_EH OR EMSCRIPTEN_THREAD_CFLAGS)
       set(GLUE_RUST_SRC_ARG "rust-src")
     endif()
     set(GLUE_CONFIGURE_CMD sh ${GLUE_WASM_RUST_PIN_SH}
@@ -100,6 +100,13 @@ fi
       STATUS
         "Rust glue: pinning WASM build to toolchain ${MIINT_WASM_RUST_TOOLCHAIN}"
     )
+  elseif(EMSCRIPTEN_THREAD_CFLAGS)
+    message(
+      FATAL_ERROR
+        "wasm_threads links with shared memory, so the Rust glue and its std must be built with "
+        "atomics, which takes unstable flags on the pinned toolchain ${MIINT_WASM_RUST_TOOLCHAIN} "
+        "with its rust-src component. rustup was not found to provide them. Install rustup "
+        "(https://rustup.rs) and reconfigure.")
   elseif(MIINT_WASM_NATIVE_EH)
     message(
       FATAL_ERROR
@@ -176,6 +183,17 @@ if(EMSCRIPTEN AND MIINT_WASM_NATIVE_EH)
       "Rust glue: wasm-native exceptions, matching the C++ (-fwasm-exceptions)")
 endif()
 
+# wasm_threads (EMSCRIPTEN_THREAD_CFLAGS, cmake/miint_helpers.cmake) links with
+# shared memory, and wasm-ld refuses any object built without atomics and
+# bulk-memory, the prebuilt std and compiler_builtins included. So the glue gets
+# both features, and std is rebuilt from source with them, as above: the same
+# panic runtime, under the JS exceptions this platform's C++ uses.
+if(EMSCRIPTEN AND EMSCRIPTEN_THREAD_CFLAGS)
+  list(APPEND GLUE_RUSTFLAGS_LIST "-C" "target-feature=+atomics,+bulk-memory")
+  set(GLUE_CARGO_UNSTABLE_ARGS "-Zbuild-std=std,panic_unwind")
+  message(STATUS "Rust glue: atomics and bulk-memory, for wasm_threads")
+endif()
+
 if(WIN32 AND MINGW)
   # rtools42's MinGW64 doesn't ship libgcc_eh.a (modern GCC folded EH into
   # libgcc), but rustc's windows-gnu linker spec still passes -lgcc_eh. Same
@@ -202,7 +220,7 @@ if(GLUE_RUSTUP_TOOLCHAIN)
   # Force cargo (the rustup shim) onto the pinned toolchain for this build.
   list(APPEND GLUE_ENV_ARGS "RUSTUP_TOOLCHAIN=${GLUE_RUSTUP_TOOLCHAIN}")
 endif()
-if(EMSCRIPTEN AND MIINT_WASM_NATIVE_EH)
+if(EMSCRIPTEN AND (MIINT_WASM_NATIVE_EH OR EMSCRIPTEN_THREAD_CFLAGS))
   list(APPEND GLUE_ENV_ARGS "RUSTC_BOOTSTRAP=1")
 endif()
 set(GLUE_BUILD_ENV ${CMAKE_COMMAND} -E env ${GLUE_ENV_ARGS})

@@ -67,10 +67,12 @@ if [ -z "${VCPKG_TOOLCHAIN_PATH:-}" ]; then
     fi
 fi
 
-# WASM builds use the wasm32-emscripten vcpkg triplet (set by CI and the DuckDB
-# Makefile via VCPKG_EMSDK_FLAGS). Export it here so vcpkg can find the right
-# packages if the Makefile doesn't set it from the toolchain file.
-export VCPKG_TARGET_TRIPLET="${VCPKG_TARGET_TRIPLET:-wasm32-emscripten}"
+# vcpkg triplets, as extension-ci-tools' config/distribution_matrix.json gives
+# them: wasm32-emscripten, and for wasm_threads wasm32-emscripten-threads, which
+# builds the dependencies with -pthread, since wasm_threads links with shared
+# memory. vcpkg.json's overlay-triplets provide both. The Makefile hands
+# VCPKG_TARGET_TRIPLET to CMake; one set by the caller applies to every target.
+CALLER_TRIPLET="${VCPKG_TARGET_TRIPLET:-}"
 
 # DuckDB 2.0 takes its version from DUCKDB_VERSION whenever CMake configures. Without it the
 # build is a development version, the extension's metadata names the DuckDB commit instead of
@@ -124,7 +126,12 @@ BUILD_OK=true
 for t in $TARGETS; do
     echo "--- Building $t ---"
     mkdir -p "build"
-    if ! make "$t" 2>&1 | tee "build/${t}_build.log"; then
+    TRIPLET="${CALLER_TRIPLET:-wasm32-emscripten}"
+    if [ -z "$CALLER_TRIPLET" ] && [ "$t" = "wasm_threads" ]; then
+        TRIPLET="wasm32-emscripten-threads"
+    fi
+    echo "    vcpkg triplet: $TRIPLET"
+    if ! VCPKG_TARGET_TRIPLET="$TRIPLET" make "$t" 2>&1 | tee "build/${t}_build.log"; then
         echo ""
         echo "ERROR: Build failed for $t. Check build/${t}_build.log"
         BUILD_OK=false
