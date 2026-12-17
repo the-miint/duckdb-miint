@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -63,8 +64,29 @@ using Hits = std::unique_ptr<P7_TOPHITS, HitsDestroyer>;
 // within two.
 constexpr int MAX_SETTLE_ROUNDS = 10;
 
+// What a cutoff is called, which of a model's flags says it has one, and the
+// columns its pair comes from (HmmerSearch.cpp's).
+struct CutoffName {
+	const char *name;
+	int flag;
+	const char *columns;
+};
+CutoffName NameOf(Cutoff cutoff) {
+	switch (cutoff) {
+	case Cutoff::GATHERING:
+		return {"gathering", p7H_GA, "gathering_threshold"};
+	case Cutoff::TRUSTED:
+		return {"trusted", p7H_TC, "trusted_cutoff"};
+	case Cutoff::NOISE:
+		return {"noise", p7H_NC, "noise_cutoff"};
+	case Cutoff::NONE:
+		break;
+	}
+	return {"", 0, ""};
+}
+
 // Throws what the LongTargetModels constructor says it throws.
-void CheckModels(const std::vector<Model> &models) {
+void CheckModels(const std::vector<Model> &models, const LongTargetOptions &options) {
 	for (const auto &model : models) {
 		const P7_HMM &hmm = model.Hmm();
 		if (hmm.abc->type != eslDNA && hmm.abc->type != eslRNA) {
@@ -79,6 +101,17 @@ void CheckModels(const std::vector<Model> &models) {
 			throw std::invalid_argument(std::string("Model '") + first.name + "' is " +
 			                            esl_abc_DecodeType(first.abc->type) + " and model '" + hmm.name + "' is " +
 			                            esl_abc_DecodeType(hmm.abc->type) + ": a search's models share one alphabet");
+		}
+	}
+	if (options.cutoff != Cutoff::NONE) {
+		const CutoffName cutoff = NameOf(options.cutoff);
+		for (const auto &model : models) {
+			const P7_HMM &hmm = model.Hmm();
+			if (!(hmm.flags & cutoff.flag)) {
+				throw std::invalid_argument(std::string("Model '") + hmm.name + "' has no " + cutoff.name +
+				                            " cutoff: its " + cutoff.columns + "_sequence and " + cutoff.columns +
+				                            "_domain are NULL");
+			}
 		}
 	}
 }
@@ -122,14 +155,56 @@ void Settle(P7_OPROFILE *om, P7_BG *bg) {
 	}
 }
 
-// Sets <pli>'s fields as nhmmer sets them without options (nhmmer.c's option
-// table and serial_master()). <pli> holds p7_pipeline_Create()'s defaults
-// without options, which are hmmsearch's where nhmmer's differ.
+// Sets <pli>'s fields as nhmmer sets them from its options (nhmmer.c's option
+// table and serial_master(), and p7_pipeline_Create()). <pli> holds
+// p7_pipeline_Create()'s defaults without options, which are hmmsearch's where
+// nhmmer's differ.
 void Configure(P7_PIPELINE *pli, const LongTargetOptions &options) {
-	pli->F1 = 0.02; // nhmmer.c:1027
-	pli->F2 = 3e-3; // --F2
-	pli->F3 = 3e-5; // --F3
-	pli->B1 = 110;  // --B1
+	if (options.max_evalue) {
+		pli->E = *options.max_evalue;
+	}
+	if (options.min_bit_score) {
+		pli->T = *options.min_bit_score;
+		pli->by_E = FALSE;
+	}
+	if (options.include_max_evalue) {
+		pli->incE = *options.include_max_evalue;
+	}
+	if (options.include_min_bit_score) {
+		pli->incT = *options.include_min_bit_score;
+		pli->inc_by_E = FALSE;
+	}
+	if (options.cutoff != Cutoff::NONE) {
+		pli->T = pli->domT = 0.0;
+		pli->by_E = pli->dom_by_E = FALSE;
+		pli->incT = pli->incdomT = 0.0;
+		pli->inc_by_E = pli->incdom_by_E = FALSE;
+		pli->use_bit_cutoffs = NameOf(options.cutoff).flag;
+	}
+	// nhmmer's own F1, set after the pipeline is created whenever --F1 isn't
+	// given (nhmmer.c:1021-1027): so under --max too, over the 0.3
+	// p7_pipeline_Create() gives long targets. Each threshold is in (0, 1]
+	// (CheckLongTargetOptions), so HMMER's ESL_MIN(1.0, x) would change none.
+	pli->F1 = options.msv_threshold.value_or(0.02);
+	pli->F2 = options.viterbi_threshold.value_or(3e-3); // --F2
+	pli->F3 = options.forward_threshold.value_or(3e-5); // --F3
+	pli->B1 = 110;                                      // --B1
+	if (options.max_sensitivity.value_or(false)) {
+		pli->do_max = TRUE;
+		pli->do_biasfilter = FALSE;
+		pli->F2 = pli->F3 = 1.0;
+	}
+	if (!options.null2.value_or(true)) {
+		pli->do_null2 = FALSE;
+	}
+	if (!options.bias_filter.value_or(true)) {
+		pli->do_biasfilter = FALSE;
+	}
+	// The domain definition shares this generator, and reseeds it with this
+	// seed before each window's stochastic traceback.
+	if (options.seed) {
+		esl_randomness_Init(pli->r, static_cast<uint32_t>(*options.seed));
+	}
 	pli->block_length = static_cast<int>(options.block_length);
 	switch (options.strand) {
 	case Strand::BOTH:
@@ -235,12 +310,36 @@ void AppendHit(P7_TOPHITS *th, const LongTargetHit &row) {
 
 } // namespace
 
-void CheckLongTargetOptions(const LongTargetOptions &) {
-	// A stub: checks nothing yet.
+void CheckLongTargetOptions(const LongTargetOptions &options) {
+	// nhmmer's options are hmmsearch's but --domZ, with the same ranges and
+	// exclusions, so hmmsearch's search checks them, in its words.
+	SearchOptions search;
+	search.z = options.z;
+	search.seed = options.seed;
+	search.max_evalue = options.max_evalue;
+	search.min_bit_score = options.min_bit_score;
+	search.include_max_evalue = options.include_max_evalue;
+	search.include_min_bit_score = options.include_min_bit_score;
+	search.cutoff = options.cutoff;
+	search.max_sensitivity = options.max_sensitivity;
+	search.msv_threshold = options.msv_threshold;
+	search.viterbi_threshold = options.viterbi_threshold;
+	search.forward_threshold = options.forward_threshold;
+	search.bias_filter = options.bias_filter;
+	search.null2 = options.null2;
+	CheckSearchOptions(search);
 }
 
-void CheckTargetLength(uint64_t) {
-	// A stub: checks nothing yet.
+void CheckTargetLength(uint64_t length) {
+	// HMMER keeps a hit's positions in an int (p7_tophits_RemoveDuplicates()).
+	constexpr auto MAX_LENGTH = static_cast<uint64_t>(std::numeric_limits<int>::max());
+	if (length == 0) {
+		throw SequenceError("is empty");
+	}
+	if (length > MAX_LENGTH) {
+		throw SequenceError("has " + std::to_string(length) + " residues; nhmmer's search takes at most " +
+		                    std::to_string(MAX_LENGTH));
+	}
 }
 
 struct LongTargetModels::Parts {
@@ -260,7 +359,7 @@ struct LongTargetModels::Parts {
 
 LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOptions &options)
     : parts(std::make_unique<Parts>()) {
-	CheckModels(models);
+	CheckModels(models, options);
 	if (options.block_length <= 0) {
 		throw std::invalid_argument("block_length must be > 0 (got " + std::to_string(options.block_length) + ")");
 	}
@@ -309,7 +408,11 @@ LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOp
 		if (!data || p7_hmm_ScoreDataComputeRest(om.get(), data.get()) != eslOK) {
 			ThrowOutOfMemory();
 		}
-		Settle(om.get(), bg.get());
+		// Without null2, the pipeline never rescales a profile, so nhmmer searches
+		// every window with the profile as built.
+		if (options.null2.value_or(true)) {
+			Settle(om.get(), bg.get());
+		}
 		parts->longest = std::max<int64_t>(parts->longest, om->max_length);
 		parts->profiles.push_back(std::move(om));
 		parts->score_data.push_back(std::move(data));
@@ -348,16 +451,12 @@ void LongTargetModels::Finish(uint64_t residues, std::vector<LongTargetHit> &hit
 	const LongTargetOptions &options = parts->options;
 	// N, as nhmmer sets it (nhmmer.c:1100-1117): -Z's megabases as whole
 	// residues, doubled for both strands, or the residues searched, each once
-	// per strand.
-	int64_t n;
-	if (options.z) {
-		n = static_cast<int64_t>(1000000 * *options.z);
-		if (options.strand == Strand::BOTH) {
-			n *= 2;
-		}
-	} else {
-		n = static_cast<int64_t>(residues) * (options.strand == Strand::BOTH ? 2 : 1);
-	}
+	// per strand. nhmmer holds -Z's in a 64-bit integer, undefined past 9.2e18
+	// residues; as a whole double it is the same number wherever that is
+	// defined, and HMMER takes N as a double.
+	const double strands = options.strand == Strand::BOTH ? 2 : 1;
+	const double n = options.z ? std::trunc(1000000 * *options.z) * strands
+	                           : static_cast<double>(static_cast<int64_t>(residues) * static_cast<int64_t>(strands));
 
 	// Each model's hits in nhmmer --cpu 0's order: target by target, block by
 	// block, and within a block as Search appended them. Where hits tie, the
@@ -388,7 +487,25 @@ void LongTargetModels::Finish(uint64_t residues, std::vector<LongTargetHit> &hit
 		for (size_t i = first; i < last; i++) {
 			AppendHit(th.get(), hits[order[i]]);
 		}
-		p7_tophits_ComputeNhmmerEvalues(th.get(), static_cast<double>(n), static_cast<int>(MaxLength(model)));
+		// Under a cutoff, the pipeline flags each hit by its model's cutoff as it
+		// finds it (p7_Pipeline_LongTarget()), and RemoveDuplicates clears a
+		// duplicate's flags; Threshold then flags nothing.
+		if (pipeline->use_bit_cutoffs) {
+			if (p7_pli_NewModelThresholds(pipeline.get(), parts->profiles[model].get()) != eslOK) {
+				throw std::runtime_error(std::string("HMMER refused model '") + Name(model) + "': " +
+				                         pipeline->errbuf); // a cutoff the model lacks: the constructor refused it
+			}
+			for (int h = 0; h < th->N; h++) {
+				P7_HIT &hit = th->unsrt[h];
+				if (p7_pli_TargetReportable(pipeline.get(), hit.score, hit.lnP)) {
+					hit.flags |= p7_IS_REPORTED;
+					if (p7_pli_TargetIncludable(pipeline.get(), hit.score, hit.lnP)) {
+						hit.flags |= p7_IS_INCLUDED;
+					}
+				}
+			}
+		}
+		p7_tophits_ComputeNhmmerEvalues(th.get(), n, static_cast<int>(MaxLength(model)));
 		p7_tophits_SortBySeqidxAndAlipos(th.get());
 		p7_tophits_RemoveDuplicates(th.get(), pipeline->use_bit_cutoffs);
 		p7_tophits_Threshold(th.get(), pipeline.get());
@@ -468,6 +585,7 @@ void LongTargetSearcher::Search(std::string_view sequence, uint64_t index, size_
 	if (shared.profiles.empty()) {
 		return;
 	}
+	CheckTargetLength(sequence.size());
 	const auto length = static_cast<int64_t>(sequence.size());
 	if (block >= models.Blocks(length)) {
 		throw std::out_of_range("block " + std::to_string(block) + " of a target of " + std::to_string(length) +
