@@ -3,7 +3,7 @@
 <!-- manual:summary -->
 Every breakpoint myloasm split a read at, from both cleaning rounds' logs.
 
-Only reads with a breakpoint are listed. `query_start` and `query_stop` are 1-based half-open on the original read as sequenced ([myloasm](#myloasm)).
+Only reads with a breakpoint are listed.
 
 <!-- manual:parameters -->
 ##### `read_myloasm_splits` parameters
@@ -12,6 +12,8 @@ Only reads with a breakpoint are listed. `query_start` and `query_stop` are 1-ba
 
 <!-- manual:columns -->
 ##### `read_myloasm_splits` output columns
+
+`query_start` and `query_stop` are 1-based half-open on the original read as sequenced ([myloasm](#myloasm)).
 
 - `read_id` (VARCHAR): The read
 - `parent_split_suffix` (VARCHAR, nullable): The piece that was split, when round 2 split a round-1 piece; NULL when the read itself was split

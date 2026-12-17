@@ -5,8 +5,6 @@ The read slices each unpolished myloasm contig is built from, in order: the cont
 
 Only backbone reads are listed, a small fraction of the reads; `read_myloasm_mappings` has every mapped read.
 
-Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
-
 <!-- manual:parameters -->
 ##### `read_myloasm_layout` parameters
 
@@ -14,6 +12,8 @@ Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_posi
 
 <!-- manual:columns -->
 ##### `read_myloasm_layout` output columns
+
+Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
 
 - `contig_id` (VARCHAR), `contig_num` (BIGINT), `layout_order` (BIGINT): The contig and the slice's 1-based place in it
 - `position`, `stop_position` (BIGINT): The slice on the unpolished contig. Consecutive slices abut, and the last stops at `unpolished_length + 1`. A slice can be empty when its neighbours cover the read entirely.

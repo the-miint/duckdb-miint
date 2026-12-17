@@ -3,8 +3,6 @@
 <!-- manual:summary -->
 Every contig in a myloasm output directory's GFA, with its FASTA header's values.
 
-myloasm writes the GFA before its last filter, so a contig dropped after that is in the GFA and in no FASTA: `filtered`.
-
 <!-- manual:parameters -->
 ##### `read_myloasm_contigs` parameters
 
@@ -12,6 +10,8 @@ myloasm writes the GFA before its last filter, so a contig dropped after that is
 
 <!-- manual:columns -->
 ##### `read_myloasm_contigs` output columns
+
+myloasm writes the GFA before its last filter, so a contig dropped after that is in the GFA and in no FASTA: `filtered`.
 
 - `contig_id` (VARCHAR), `contig_num` (BIGINT): The contig's name, e.g. `u491ctg`, and its number, `491`
 - `dereplication_status` (VARCHAR): `primary`, `alternate`, `duplicated` (which FASTA the contig is in) or `filtered` (none)

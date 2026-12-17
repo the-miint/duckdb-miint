@@ -61,6 +61,9 @@ reads with the edge numbers its placements name.
   has no edge numbers, check that every edge has one and no two share it:
   `SELECT count(*) FILTER (edge_id IS NULL), count(edge_id) - count(DISTINCT edge_id) FROM read_newick('t.nwk') WHERE parent_index IS NOT NULL`.
 
+<!-- manual:notes -->
+#### Newick node numbering and tree tables
+
 **Node numbering:** `node_index` is a postorder numbering, and code may rely on it:
 
 - every node's children come before it, and every subtree occupies a contiguous range of indices ending at its

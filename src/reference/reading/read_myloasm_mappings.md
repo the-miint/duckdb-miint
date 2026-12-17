@@ -5,8 +5,6 @@ myloasm's final mapping of each mapped read, contained ones included, to the unp
 
 It is the input to polishing.
 
-Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
-
 <!-- manual:parameters -->
 ##### `read_myloasm_mappings` parameters
 
@@ -14,6 +12,8 @@ Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_posi
 
 <!-- manual:columns -->
 ##### `read_myloasm_mappings` output columns
+
+Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
 
 - `read_id` (VARCHAR), `split_suffix` (VARCHAR, nullable), `piece_offset` (BIGINT), `piece_length` (BIGINT): The read, and the piece of it that was mapped
 - `query_start`, `query_stop` (BIGINT): The aligned block on the original read

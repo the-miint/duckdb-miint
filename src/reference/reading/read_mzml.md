@@ -26,8 +26,6 @@ Note the parameters for `read_mzml` and `read_mzxml` are the same.
 <!-- manual:columns -->
 #### mzML and mzXML output columns
 
-**Output columns (27):**
-
 Note the output schema for `read_mzml` and `read_mzxml` are the same.
 
 | Column | Type | Description |
@@ -61,8 +59,6 @@ Note the output schema for `read_mzml` and `read_mzxml` are the same.
 | `ms1_scan_index` | INTEGER | spectrum_index of parent MS1 scan (nullable) |
 
 Chromatogram output schema:
-
-**Output columns (7):**
 
 | Column | Type | Description |
 |--------|------|-------------|

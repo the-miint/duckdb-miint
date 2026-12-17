@@ -29,7 +29,7 @@ SELECT * FROM read_sra('SRR4424282.sra');
 <!-- manual:columns -->
 #### SRA output columns
 
-`read_fastx`'s columns, with `read_ena_sequences`' `run_accession`:
+The columns are `read_fastx`'s, with `read_ena_sequences`' `run_accession`, and `read_number` under `'spot'`:
 
 - `sequence_index` (BIGINT): 1-based row number within its run, with no gaps, as in `read_fastx` and `read_ena_sequences`. It is not the spot number: a spot that yields no row leaves no gap, and under `'spot'` each read of a spot gets its own number. The spot number is in `read_id`.
 - `read_id` (VARCHAR): `<run>.<spot>` (`fasterq-dump`'s `$ac.$si`), the run taken from the file name with `.sra`/`.sralite` removed

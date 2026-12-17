@@ -592,7 +592,11 @@ Read the `S` (segment) records of a GFA file, with the specification's tags as t
 - `tag_ur` (VARCHAR, nullable): `UR`, a URI or path for the sequence
 - `tags` (MAP(VARCHAR, VARCHAR)): The segment's other tags, e.g. an assembler's depth tags
 
-`read_gfa_segments` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A tag column is NULL when the segment does not carry the tag. An integer tag column (`tag_ln`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`) is an error naming the record.
+A tag column is NULL when the segment does not carry the tag. An integer tag column (`tag_ln`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`) is an error naming the record.
+
+##### How `read_gfa_segments` reads a file
+
+`read_gfa_segments` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`.
 
 ##### `read_gfa_segments` example
 
@@ -621,7 +625,11 @@ Read the `L` (link) records of a GFA file, with the specification's tags as type
 - `tag_id` (VARCHAR, nullable): `ID`, the link's identifier
 - `tags` (MAP(VARCHAR, VARCHAR)): The link's other tags
 
-`read_gfa_links` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A tag column is NULL when the link does not carry the tag. An integer tag column (`tag_mq`, `tag_nm`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer is an error naming the record. The functions named `_miint_gfa_*` in `duckdb_functions()` are internal helpers.
+A tag column is NULL when the link does not carry the tag. An integer tag column (`tag_mq`, `tag_nm`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer is an error naming the record.
+
+##### How `read_gfa_links` reads a file
+
+`read_gfa_links` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. The functions named `_miint_gfa_*` in `duckdb_functions()` are internal helpers.
 
 ##### `read_gfa_links` example
 
@@ -675,13 +683,13 @@ See [Coordinate conventions](#coordinate-conventions).
 
 Every contig in a myloasm output directory's GFA, with its FASTA header's values.
 
-myloasm writes the GFA before its last filter, so a contig dropped after that is in the GFA and in no FASTA: `filtered`.
-
 ##### `read_myloasm_contigs` parameters
 
 - `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
 
 ##### `read_myloasm_contigs` output columns
+
+myloasm writes the GFA before its last filter, so a contig dropped after that is in the GFA and in no FASTA: `filtered`.
 
 - `contig_id` (VARCHAR), `contig_num` (BIGINT): The contig's name, e.g. `u491ctg`, and its number, `491`
 - `dereplication_status` (VARCHAR): `primary`, `alternate`, `duplicated` (which FASTA the contig is in) or `filtered` (none)
@@ -712,13 +720,13 @@ The read slices each unpolished myloasm contig is built from, in order: the cont
 
 Only backbone reads are listed, a small fraction of the reads; `read_myloasm_mappings` has every mapped read.
 
-Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
-
 ##### `read_myloasm_layout` parameters
 
 - `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
 
 ##### `read_myloasm_layout` output columns
+
+Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
 
 - `contig_id` (VARCHAR), `contig_num` (BIGINT), `layout_order` (BIGINT): The contig and the slice's 1-based place in it
 - `position`, `stop_position` (BIGINT): The slice on the unpolished contig. Consecutive slices abut, and the last stops at `unpolished_length + 1`. A slice can be empty when its neighbours cover the read entirely.
@@ -746,13 +754,13 @@ myloasm's final mapping of each mapped read, contained ones included, to the unp
 
 It is the input to polishing.
 
-Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
-
 ##### `read_myloasm_mappings` parameters
 
 - `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
 
 ##### `read_myloasm_mappings` output columns
+
+Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
 
 - `read_id` (VARCHAR), `split_suffix` (VARCHAR, nullable), `piece_offset` (BIGINT), `piece_length` (BIGINT): The read, and the piece of it that was mapped
 - `query_start`, `query_stop` (BIGINT): The aligned block on the original read
@@ -807,7 +815,11 @@ The myloasm contig graph's edges, from the GFA's `L` lines.
 - `snpmer_identity_percent` (DOUBLE, nullable): myloasm's identity estimate for the overlap; NULL when the ends share no minimizers
 - `from_read_id`, `from_split_suffix`, `to_read_id`, `to_split_suffix` (VARCHAR): The reads at the two ends that meet. Leaving a contig on `+` leaves from its last read and on `-` from its first; entering on `+` enters at its first read and on `-` at its last.
 
-myloasm 0.6.0 writes `L` lines without these tags, so for its links every column after the edge is NULL. The overlap length is unknown there, not 0: the GFA's overlap field is a `0M` placeholder in every version. A link that has some of the tags but not all of them is an error, as is a tagless link whose overlap is not `0M` and a file with both tagged and tagless links.
+myloasm 0.6.0 writes `L` lines without these tags, so for its links every column after the edge is NULL. The overlap length is unknown there, not 0: the GFA's overlap field is a `0M` placeholder in every version.
+
+##### Links `read_myloasm_links` refuses
+
+A link that has some of the tags but not all of them is an error, as is a tagless link whose overlap is not `0M` and a file with both tagged and tagless links.
 
 ##### `read_myloasm_links` example
 
@@ -824,13 +836,15 @@ WHERE 'u491ctg' IN (from_contig_id, to_contig_id);
 
 Every breakpoint myloasm split a read at, from both cleaning rounds' logs.
 
-Only reads with a breakpoint are listed. `query_start` and `query_stop` are 1-based half-open on the original read as sequenced ([myloasm](#myloasm)).
+Only reads with a breakpoint are listed.
 
 ##### `read_myloasm_splits` parameters
 
 - `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
 
 ##### `read_myloasm_splits` output columns
+
+`query_start` and `query_stop` are 1-based half-open on the original read as sequenced ([myloasm](#myloasm)).
 
 - `read_id` (VARCHAR): The read
 - `parent_split_suffix` (VARCHAR, nullable): The piece that was split, when round 2 split a round-1 piece; NULL when the read itself was split
@@ -984,7 +998,7 @@ SELECT * FROM read_sra('SRR4424282.sra');
 
 #### SRA output columns
 
-`read_fastx`'s columns, with `read_ena_sequences`' `run_accession`:
+The columns are `read_fastx`'s, with `read_ena_sequences`' `run_accession`, and `read_number` under `'spot'`:
 
 - `sequence_index` (BIGINT): 1-based row number within its run, with no gaps, as in `read_fastx` and `read_ena_sequences`. It is not the spot number: a spot that yields no row leaves no gap, and under `'spot'` each read of a spot gets its own number. The spot number is in `read_id`.
 - `read_id` (VARCHAR): `<run>.<spot>` (`fasterq-dump`'s `$ac.$si`), the run taken from the file name with `.sra`/`.sralite` removed
@@ -1071,8 +1085,6 @@ Note the parameters for `read_mzml` and `read_mzxml` are the same.
 
 #### mzML and mzXML output columns
 
-**Output columns (27):**
-
 Note the output schema for `read_mzml` and `read_mzxml` are the same.
 
 | Column | Type | Description |
@@ -1106,8 +1118,6 @@ Note the output schema for `read_mzml` and `read_mzxml` are the same.
 | `ms1_scan_index` | INTEGER | spectrum_index of parent MS1 scan (nullable) |
 
 Chromatogram output schema:
-
-**Output columns (7):**
 
 | Column | Type | Description |
 |--------|------|-------------|
@@ -1313,6 +1323,7 @@ SELECT * FROM read_jplace_newick('placements.jplace');
 #### jplace parameters
 
 - `path` (VARCHAR): Path to jplace file(s), supports glob patterns (e.g., `'data/*.jplace'`). gzip (`.gz`) and zstd (`.zst`) files are read as `read_json` reads them; zstd is read through DuckDB's parquet extension, so parquet must be loaded or loadable.
+- `read_jplace_newick` also takes a list of literal paths (VARCHAR[], no glob expansion), and `include_filepath` (BOOLEAN, optional, default false) to add a `filepath` column.
 
 #### jplace output columns
 
@@ -1499,6 +1510,8 @@ reads with the edge numbers its placements name.
   then be on only some nodes, or repeat. Before joining placements on `edge_id`, or numbering a tree only when it
   has no edge numbers, check that every edge has one and no two share it:
   `SELECT count(*) FILTER (edge_id IS NULL), count(edge_id) - count(DISTINCT edge_id) FROM read_newick('t.nwk') WHERE parent_index IS NOT NULL`.
+
+#### Newick node numbering and tree tables
 
 **Node numbering:** `node_index` is a postorder numbering, and code may rely on it:
 

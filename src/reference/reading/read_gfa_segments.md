@@ -18,7 +18,12 @@ Read the `S` (segment) records of a GFA file, with the specification's tags as t
 - `tag_ur` (VARCHAR, nullable): `UR`, a URI or path for the sequence
 - `tags` (MAP(VARCHAR, VARCHAR)): The segment's other tags, e.g. an assembler's depth tags
 
-`read_gfa_segments` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A tag column is NULL when the segment does not carry the tag. An integer tag column (`tag_ln`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`) is an error naming the record.
+A tag column is NULL when the segment does not carry the tag. An integer tag column (`tag_ln`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`) is an error naming the record.
+
+<!-- manual:notes -->
+##### How `read_gfa_segments` reads a file
+
+`read_gfa_segments` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`.
 
 <!-- manual:examples -->
 ##### `read_gfa_segments` example

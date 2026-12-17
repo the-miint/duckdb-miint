@@ -20,6 +20,7 @@ SELECT * FROM read_jplace_newick('placements.jplace');
 #### jplace parameters
 
 - `path` (VARCHAR): Path to jplace file(s), supports glob patterns (e.g., `'data/*.jplace'`). gzip (`.gz`) and zstd (`.zst`) files are read as `read_json` reads them; zstd is read through DuckDB's parquet extension, so parquet must be loaded or loadable.
+- `read_jplace_newick` also takes a list of literal paths (VARCHAR[], no glob expansion), and `include_filepath` (BOOLEAN, optional, default false) to add a `filepath` column.
 
 <!-- manual:columns -->
 #### jplace output columns

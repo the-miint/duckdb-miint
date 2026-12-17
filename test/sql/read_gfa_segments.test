@@ -84,3 +84,11 @@ query I
 SELECT count(*) FROM read_gfa_segments('data/myloasm/ecoli_sim/final_contig_graph.gfa.gz') WHERE sequence IS NOT NULL;
 ----
 0
+
+# read_gfa_segments takes the paths read_gfa takes, as its parameters say: each file of a list
+# is read, so a file listed twice gives each segment twice, and a glob reads the files it matches.
+query II
+SELECT (SELECT count(*) FROM read_gfa_segments(['data/gfa/spec_example.gfa', 'data/gfa/spec_example.gfa'])),
+       (SELECT count(*) FROM read_gfa_segments('data/gfa/spec_exampl?.gfa'));
+----
+6	3
