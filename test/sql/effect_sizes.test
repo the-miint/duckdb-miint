@@ -1,0 +1,88 @@
+# name: test/sql/effect_sizes.test
+# description: the SQL contract of cliffs_delta, paired_cohens_d and icc_2_1 (NULLs, bootstrap arguments, errors)
+# group: [sql]
+
+# The estimates are pinned by effect_sizes_parity.test and the bootstrap by
+# test/cpp/test_EffectSizes.cpp; this file pins the SQL contract.
+
+require miint
+
+# struct shape; without n_bootstrap the interval is NULL
+query III
+SELECT r.estimate, r.ci_low, r.ci_high FROM (SELECT cliffs_delta([5.0, 6.0], [1.0, 2.0, 3.0]) AS r);
+----
+1.0	NULL	NULL
+
+# a seeded bootstrap is reproducible, and inside [-1, 1] for delta
+query I
+SELECT cliffs_delta([1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0], 500, 7)
+     = cliffs_delta([1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0], 500, 7, 0.95);
+----
+true
+
+query I
+SELECT r.ci_low <= r.estimate AND r.estimate <= r.ci_high AND r.ci_low >= -1 AND r.ci_high <= 1
+FROM (SELECT cliffs_delta([1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0], 500, 7) AS r);
+----
+true
+
+# a different seed gives a different interval; a wider confidence a wider one
+query II
+SELECT a.ci_low <> b.ci_low OR a.ci_high <> b.ci_high,
+       c.ci_low <= a.ci_low AND c.ci_high >= a.ci_high
+FROM (SELECT paired_cohens_d([1.0, 2.5, 3.0, 4.5, 2.0, 6.0], [0.5, 2.0, 3.5, 3.0, 1.0, 4.0], 300, 1) AS a,
+             paired_cohens_d([1.0, 2.5, 3.0, 4.5, 2.0, 6.0], [0.5, 2.0, 3.5, 3.0, 1.0, 4.0], 300, 2) AS b,
+             paired_cohens_d([1.0, 2.5, 3.0, 4.5, 2.0, 6.0], [0.5, 2.0, 3.5, 3.0, 1.0, 4.0], 300, 1, 0.99) AS c);
+----
+true	true
+
+# n_bootstrap 0 is the point estimate alone
+query II
+SELECT (icc_2_1([1.0, 2.0, 3.0, 4.0], [1.5, 2.0, 2.5, 4.5], 0, 1)).ci_low IS NULL,
+       (icc_2_1([1.0, 2.0, 3.0, 4.0], [1.5, 2.0, 2.5, 4.5], 0, 1)).estimate
+     = (icc_2_1([1.0, 2.0, 3.0, 4.0], [1.5, 2.0, 2.5, 4.5])).estimate;
+----
+true	true
+
+# NULL arguments give NULL; so do too few values
+query IIIIII
+SELECT cliffs_delta(NULL, [1.0]), cliffs_delta([1.0], [2.0], NULL, 1), cliffs_delta([1.0], [2.0], 10, NULL),
+       cliffs_delta([], [1.0]), paired_cohens_d([NULL], [1.0]), icc_2_1([1.0, 2.0], [1.0, 2.0]);
+----
+NULL	NULL	NULL	NULL	NULL	NULL
+
+# NULL elements are dropped, from a paired list with their partner
+query II
+SELECT cliffs_delta([1.0, NULL, 3.0], [2.0]) = cliffs_delta([1.0, 3.0], [2.0]),
+       paired_cohens_d([1.0, 2.0, NULL, 4.0], [0.0, 2.5, 9.0, 3.0]) = paired_cohens_d([1.0, 2.0, 4.0], [0.0, 2.5, 3.0]);
+----
+true	true
+
+# one value per group per row, by GROUP BY
+query II
+SELECT g, (cliffs_delta(list(v) FILTER (WHERE s = 'a'), list(v) FILTER (WHERE s = 'b'))).estimate
+FROM (VALUES (1, 'a', 2.0), (1, 'b', 1.0), (2, 'a', 0.0), (2, 'b', 1.0)) t(g, s, v)
+GROUP BY g ORDER BY g;
+----
+1	1.0
+2	-1.0
+
+statement error
+SELECT paired_cohens_d([1.0, 2.0], [1.0]);
+----
+paired_cohens_d: x and y must be the same length, got 2 and 1
+
+statement error
+SELECT cliffs_delta([1.0, 'nan'::DOUBLE], [2.0]);
+----
+cliffs_delta: x contains NaN
+
+statement error
+SELECT cliffs_delta([1.0], [2.0], -1, 1);
+----
+cliffs_delta: n_bootstrap must be at least 0, got -1
+
+statement error
+SELECT icc_2_1([1.0, 2.0, 3.0], [1.0, 2.0, 3.0], 10, 1, 1.5);
+----
+icc_2_1: confidence must be between 0 and 1

@@ -433,5 +433,10 @@
     "name": "quantiles_and_fdr_bh",
     "sql": "SELECT [round(normal_quantile(0.975), 12), round(student_t_quantile(0.975, 7.0), 12)]::VARCHAR || ' ' || fdr_bh([0.04, NULL, 0.01, 0.03])::VARCHAR",
     "expect": "[1.95996398454, 2.364624251593] [0.04, NULL, 0.03, 0.04]"
+  },
+  {
+    "name": "effect_sizes_seeded_bootstrap",
+    "sql": "SELECT list_transform([cliffs_delta([1.5, 2.0, 3.25, 0.5, 2.0], [2.5, 4.0, 2.0, 6.0], 199, 3), paired_cohens_d([1.0, 2.5, 3.0, 4.5, 6.0], [0.5, 2.5, 1.0, 5.0, 3.0], 199, 3), icc_2_1([1.0, 2.5, 3.0, 4.5, 6.0], [0.5, 2.5, 1.0, 5.0, 3.0], 199, 3, 0.9)], lambda r: [round(r.estimate, 12), round(r.ci_low, 12), round(r.ci_high, 12)])::VARCHAR",
+    "expect": "[[-0.7, -1.0, -0.1], [0.68599434057, 0.092253120803, 2.049390153192], [0.636363636364, 0.193548387097, 0.925506072874]]"
   }
 ]

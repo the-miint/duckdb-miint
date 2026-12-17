@@ -1,0 +1,47 @@
+# name: test/sql/effect_sizes_parity.test
+# description: cliffs_delta, paired_cohens_d and icc_2_1 point estimates against scipy/numpy
+# group: [sql]
+
+# The goldens in data/stats_tests/effect_sizes.csv.gz come from
+# test/scripts/gen_effect_sizes_oracle.py. Cliff's delta is a ratio of exact integers
+# and must match to the bit; d_z and ICC sum in a different order from numpy and match
+# to 1e-13 relative. The bootstrap intervals are checked replicate by replicate in
+# test/cpp/test_EffectSizes.cpp.
+
+require miint
+
+statement ok
+CREATE TABLE oracle AS
+SELECT function, case_id, x::DOUBLE[] AS x, y::DOUBLE[] AS y, estimate::DOUBLE AS estimate
+FROM read_csv('data/stats_tests/effect_sizes.csv.gz', all_varchar = true);
+
+statement ok
+CREATE TABLE mine AS
+SELECT function, case_id, estimate AS want, CASE function
+    WHEN 'cliffs_delta' THEN cliffs_delta(x, y)
+    WHEN 'paired_cohens_d' THEN paired_cohens_d(x, y)
+    WHEN 'icc_2_1' THEN icc_2_1(x, y) END AS r
+FROM oracle;
+
+query I
+SELECT count(*) FROM mine;
+----
+31
+
+query I
+SELECT count(*) FROM mine WHERE function = 'cliffs_delta' AND (r).estimate IS DISTINCT FROM want;
+----
+0
+
+query I
+SELECT count(*) FROM mine
+WHERE function <> 'cliffs_delta'
+  AND NOT abs((r).estimate - want) <= 1e-13 * greatest(abs(want), 1);
+----
+0
+
+# no bootstrap asked for: no interval
+query I
+SELECT count(*) FROM mine WHERE (r).ci_low IS NOT NULL OR (r).ci_high IS NOT NULL;
+----
+0

@@ -1,6 +1,7 @@
 #include "hypothesis_tests_function.hpp"
 
 #include "absquant.hpp"
+#include "effect_sizes.hpp"
 #include "alignment_functions_internal.hpp"
 #include "function_reference.hpp"
 #include "hypothesis_tests.hpp"
@@ -279,6 +280,118 @@ void FdrBhScalarFunction(DataChunk &args, ExpressionState &, Vector &result) {
 	}
 }
 
+// cliffs_delta, paired_cohens_d, icc_2_1 (x, y [, n_bootstrap, seed [, confidence]])
+//   -> STRUCT(estimate, ci_low, ci_high)
+//
+// NULLs as the tests above: a NULL argument gives NULL, NULL elements are dropped (with
+// their partner in the paired ones), NaN is an error, and too few values -- an empty
+// sample, no pairs, or fewer than 3 pairs for ICC -- gives NULL. Without n_bootstrap, or
+// with 0, the interval is NULL: no resampling is run.
+
+LogicalType EffectSizeType() {
+	return LogicalType::STRUCT(
+	    {{"estimate", LogicalType::DOUBLE}, {"ci_low", LogicalType::DOUBLE}, {"ci_high", LogicalType::DOUBLE}});
+}
+
+struct EffectSpec {
+	const char *name;
+	bool paired;
+	idx_t min_n;
+	miint::stats::EffectSize (*run)(const std::vector<double> &, const std::vector<double> &,
+	                                const miint::stats::BootstrapOptions &);
+};
+
+const EffectSpec kEffects[] = {
+    {"cliffs_delta", false, 1, miint::stats::CliffsDelta},
+    {"paired_cohens_d", true, 1, miint::stats::PairedCohensD},
+    {"icc_2_1", true, 3, miint::stats::Icc21},
+};
+
+void RunEffect(const EffectSpec &spec, DataChunk &args, Vector &result) {
+	const idx_t count = args.size();
+	const ListInput x_input(args.data[0]);
+	const ListInput y_input(args.data[1]);
+	const idx_t n_args = args.ColumnCount();
+	UnifiedVectorFormat n_fmt, seed_fmt, confidence_fmt;
+	if (n_args >= 4) {
+		args.data[2].ToUnifiedFormat(n_fmt);
+		args.data[3].ToUnifiedFormat(seed_fmt);
+	}
+	if (n_args >= 5) {
+		args.data[4].ToUnifiedFormat(confidence_fmt);
+	}
+	auto &entries = StructVector::GetEntries(result);
+	auto estimate = FlatVector::GetDataMutable<double>(entries[0]);
+	auto ci_low = FlatVector::GetDataMutable<double>(entries[1]);
+	auto ci_high = FlatVector::GetDataMutable<double>(entries[2]);
+
+	std::vector<double> x, y;
+	try {
+		for (idx_t i = 0; i < count; i++) {
+			miint::stats::BootstrapOptions options;
+			bool null_argument = x_input.IsNull(i) || y_input.IsNull(i);
+			if (n_args >= 4) {
+				const auto ni = n_fmt.sel->get_index(i);
+				const auto si = seed_fmt.sel->get_index(i);
+				if (!n_fmt.validity.RowIsValid(ni) || !seed_fmt.validity.RowIsValid(si)) {
+					null_argument = true;
+				} else {
+					const auto n_bootstrap = UnifiedVectorFormat::GetData<int32_t>(n_fmt)[ni];
+					if (n_bootstrap < 0) {
+						throw InvalidInputException("%s: n_bootstrap must be at least 0, got %d", spec.name,
+						                            n_bootstrap);
+					}
+					options.n_bootstrap = static_cast<uint32_t>(n_bootstrap);
+					options.seed = UnifiedVectorFormat::GetData<int64_t>(seed_fmt)[si];
+				}
+			}
+			if (n_args >= 5) {
+				const auto ci = confidence_fmt.sel->get_index(i);
+				if (!confidence_fmt.validity.RowIsValid(ci)) {
+					null_argument = true;
+				} else {
+					options.confidence = UnifiedVectorFormat::GetData<double>(confidence_fmt)[ci];
+				}
+			}
+			if (null_argument) {
+				SetStructRowNull(result, i);
+				continue;
+			}
+			if (spec.paired) {
+				CollectPairs(x_input, y_input, i, spec.name, x, y);
+			} else {
+				CollectSample(x_input, i, spec.name, "x", x);
+				CollectSample(y_input, i, spec.name, "y", y);
+			}
+			if (x.size() < spec.min_n || y.size() < spec.min_n) {
+				SetStructRowNull(result, i);
+				continue;
+			}
+			const auto r = spec.run(x, y, options);
+			estimate[i] = r.estimate;
+			if (options.n_bootstrap == 0) {
+				FlatVector::SetNull(entries[1], i, true);
+				FlatVector::SetNull(entries[2], i, true);
+			} else {
+				ci_low[i] = r.ci_low;
+				ci_high[i] = r.ci_high;
+			}
+		}
+	} catch (const miint::InvalidInputException &e) {
+		throw InvalidInputException("%s", e.what());
+	}
+}
+
+template <size_t I>
+void EffectScalarFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	RunEffect(kEffects[I], args, result);
+}
+
+const scalar_function_t kEffectFunctions[] = {EffectScalarFunction<0>, EffectScalarFunction<1>,
+                                              EffectScalarFunction<2>};
+static_assert(sizeof(kEffectFunctions) / sizeof(kEffectFunctions[0]) == sizeof(kEffects) / sizeof(kEffects[0]),
+              "one function per effect size");
+
 } // namespace
 
 void HypothesisTestsFunctions::Register(ExtensionLoader &loader) {
@@ -292,6 +405,25 @@ void HypothesisTestsFunctions::Register(ExtensionLoader &loader) {
 		                     kTestFunctions[t]);
 		set.AddFunction(two);
 		set.AddFunction(three);
+		set.SetFallible();
+		::miint::reference::Register(loader, std::move(set));
+	}
+
+	for (size_t e = 0; e < sizeof(kEffects) / sizeof(kEffects[0]); e++) {
+		const char *name = kEffects[e].name;
+		ScalarFunctionSet set(name);
+		set.AddFunction(ScalarFunction(name, {list_double, list_double}, EffectSizeType(), kEffectFunctions[e]));
+		// volatile: a negative seed draws a different bootstrap every call, which must
+		// not be folded into a constant or shared between rows
+		ScalarFunction seeded(name, {list_double, list_double, LogicalType::INTEGER, LogicalType::BIGINT},
+		                      EffectSizeType(), kEffectFunctions[e]);
+		seeded.SetVolatile();
+		set.AddFunction(seeded);
+		ScalarFunction with_confidence(
+		    name, {list_double, list_double, LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::DOUBLE},
+		    EffectSizeType(), kEffectFunctions[e]);
+		with_confidence.SetVolatile();
+		set.AddFunction(with_confidence);
 		set.SetFallible();
 		::miint::reference::Register(loader, std::move(set));
 	}

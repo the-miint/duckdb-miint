@@ -12,6 +12,7 @@ Inputs and scipy's answers for `test/sql/stats_tests_parity.test`, which checks
 | `linregress.csv.gz` | `case_id, x, y` and `scipy.stats.linregress`'s six fields |
 | `quantiles.csv.gz` | `distribution, df, q, value`: `norm.ppf` and `t.ppf` |
 | `fdr_bh.csv.gz` | `case_id, p, q`: `false_discovery_control` |
+| `effect_sizes.csv.gz` | `function, case_id, x, y, estimate`: Cliff's delta (from `mannwhitneyu`'s U), paired Cohen's d_z and ICC(2,1) (numpy), for `test/sql/effect_sizes_parity.test`; made by `test/scripts/gen_effect_sizes_oracle.py` (seed `20261217`) |
 
 Generated with SciPy 1.17.1 and NumPy 2.4.3 (NumPy's default RNG, seeded at
 `20261216`) by the committed generator, which asserts both versions:
