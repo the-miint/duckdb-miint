@@ -131,15 +131,23 @@ double Delta(uint64_t twice_u, size_t n1, size_t n2) {
 }
 
 //! d_z from per-pair differences, each weighted by how often it was drawn (1 for the
-//! observed sample); 0 when the standard deviation is 0 or undefined.
+//! observed sample); 0 when the standard deviation is 0 or undefined. A pair the
+//! replicate never drew is skipped, not multiplied by 0, so an infinite one it left out
+//! does not turn the replicate into NaN.
 double CohensD(const std::vector<double> &diff, const uint32_t *weight, size_t n) {
 	double sum = 0;
 	for (size_t i = 0; i < diff.size(); ++i) {
+		if (weight && weight[i] == 0) {
+			continue;
+		}
 		sum += (weight ? weight[i] : 1) * diff[i];
 	}
 	const double mean = sum / static_cast<double>(n);
 	double ss = 0;
 	for (size_t i = 0; i < diff.size(); ++i) {
+		if (weight && weight[i] == 0) {
+			continue;
+		}
 		const double centered = diff[i] - mean;
 		ss += (weight ? weight[i] : 1) * centered * centered;
 	}
@@ -148,12 +156,16 @@ double CohensD(const std::vector<double> &diff, const uint32_t *weight, size_t n
 }
 
 //! ICC(2,1) for two raters from the two-way ANOVA mean squares, each subject weighted
-//! by how often it was drawn (1 for the observed sample).
+//! by how often it was drawn (1 for the observed sample); undrawn subjects are skipped,
+//! as in CohensD.
 double Icc(const std::vector<double> &x, const std::vector<double> &y, const uint32_t *weight) {
 	const size_t m = x.size();
 	double n = 0, sx = 0, sy = 0;
 	for (size_t i = 0; i < m; ++i) {
 		const double w = weight ? weight[i] : 1;
+		if (w == 0) {
+			continue;
+		}
 		n += w;
 		sx += w * x[i];
 		sy += w * y[i];
@@ -163,6 +175,9 @@ double Icc(const std::vector<double> &x, const std::vector<double> &y, const uin
 	double ssr = 0, sst = 0;
 	for (size_t i = 0; i < m; ++i) {
 		const double w = weight ? weight[i] : 1;
+		if (w == 0) {
+			continue;
+		}
 		const double row = (x[i] + y[i]) / 2 - grand;
 		const double dx = x[i] - grand, dy = y[i] - grand;
 		ssr += w * row * row;

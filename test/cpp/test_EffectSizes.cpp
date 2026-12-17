@@ -167,6 +167,27 @@ TEST_CASE("Paired Cohen's d and ICC(2,1) bootstraps match brute force", "[effect
 	CHECK_THAT(icc.ci_high, WithinAbs(LinearQuantile(boot_icc, 0.975), 1e-12));
 }
 
+TEST_CASE("An infinite value only affects the replicates that draw it", "[effect_sizes]") {
+	const double inf = std::numeric_limits<double>::infinity();
+	const std::vector<double> x = {inf, 1, 3, 4, 5, 2, 6, 2}, y = {1, 3, 2, 2, 1, 0, 4, 1};
+	const BootstrapOptions options {199, 1, 0.95};
+	const auto d = PairedCohensD(x, y, options);
+	const auto icc = Icc21(x, y, options);
+	std::vector<double> boot_d, boot_icc;
+	for (uint32_t r = 0; r < options.n_bootstrap; ++r) {
+		auto rng = BootstrapStream(1, r);
+		std::vector<uint32_t> c;
+		DrawCounts(rng, x.size(), c);
+		boot_d.push_back(BruteCohensD(Expand(x, c), Expand(y, c)));
+		boot_icc.push_back(BruteIcc(Expand(x, c), Expand(y, c)));
+	}
+	CHECK_THAT(d.ci_low, WithinAbs(LinearQuantile(boot_d, 0.025), 1e-12));
+	CHECK_THAT(d.ci_high, WithinAbs(LinearQuantile(boot_d, 0.975), 1e-12));
+	CHECK(d.ci_high > 0);
+	CHECK_THAT(icc.ci_high, WithinAbs(LinearQuantile(boot_icc, 0.975), 1e-12));
+	CHECK(std::isfinite(icc.ci_high));
+}
+
 TEST_CASE("Degenerate inputs follow mib's conventions", "[effect_sizes]") {
 	// one pair, or no spread in the differences: d is 0
 	CHECK(PairedCohensD({1.0}, {0.0}, {}).estimate == 0.0);

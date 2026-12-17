@@ -457,6 +457,11 @@ if(NOT MSVC)
   set_source_files_properties(src/community_distances.cpp
                               PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 endif()
+# The effect sizes' bootstrap intervals are documented as the same on every platform,
+# which an FMA on one architecture and not another would break.
+if(NOT MSVC)
+  set_source_files_properties(src/effect_sizes.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/isa_dispatch.cmake)
 miint_add_isa_variants(mmvec_kernel src/mmvec_kernel.cpp)
