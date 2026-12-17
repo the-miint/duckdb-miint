@@ -46,6 +46,19 @@ SELECT * FROM detect_chimera_uchime_denovo('nonexistent_table');
 ----
 does not exist
 
+# vsearch reports labels through 1024-byte fields, and every input sequence can
+# be another's parent, so an id longer than 1023 bytes is an error rather than
+# a parent id cut short.
+statement ok
+CREATE TABLE denovo_long_id AS
+SELECT CASE WHEN read_id = 'seq1' THEN repeat('X', 1499) || '1' ELSE read_id END AS read_id, sequence1, size
+FROM denovo_seqs;
+
+statement error
+SELECT * FROM detect_chimera_uchime_denovo('denovo_long_id');
+----
+detect_chimera_uchime_denovo: query: ID 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX...' exceeds 1023-character limit (got 1500)
+
 # Parameter validation
 statement error
 SELECT * FROM detect_chimera_uchime_denovo('denovo_seqs', abskew:=0.5);

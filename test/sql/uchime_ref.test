@@ -214,10 +214,31 @@ WHERE read_id = 'query_chimera1';
 ----
 0.0	query_chimera1	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	0	0	0	0	0	0	NULL	N
 
-# --- A query label longer than 1023 characters ---
-# vsearch reports a query's label through a 1024-byte field, so a longer label
-# would come back cut short and no longer name its read. It is an error instead,
-# on the plain path and on the per-sample path.
+# --- Labels longer than 1023 bytes ---
+# vsearch reports labels through 1024-byte fields, so a longer label would come
+# back cut short and no longer name its read. A query label of 1023 bytes comes
+# back whole; a longer one is an error, on the plain path and on the per-sample
+# path.
+statement ok
+CREATE TABLE queries_label_1023 AS
+SELECT repeat('X', 1022) || '1' AS read_id, sequence1
+FROM queries WHERE read_id = 'query_chimera1';
+
+query IT
+SELECT length(read_id), right(read_id, 2) FROM detect_chimera_uchime('queries_label_1023', db := 'refs');
+----
+1023	X1
+
+statement ok
+CREATE TABLE queries_label_1024 AS
+SELECT repeat('X', 1023) || '1' AS read_id, sequence1
+FROM queries WHERE read_id = 'query_chimera1';
+
+statement error
+SELECT * FROM detect_chimera_uchime('queries_label_1024', db := 'refs');
+----
+detect_chimera_uchime: query: ID 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX...' exceeds 1023-character limit (got 1024)
+
 statement ok
 CREATE TABLE queries_long_label AS
 SELECT 'S1' AS sample, repeat('X', 1499) || '1' AS read_id, sequence1
@@ -232,6 +253,16 @@ statement error
 SELECT * FROM detect_chimera_uchime('queries_long_label', db := 'refs', sample_id := 'sample');
 ----
 detect_chimera_uchime: query: ID 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX...' exceeds 1023-character limit (got 1500)
+
+# A reference label comes back as a parent's id, so the same limit holds there.
+statement ok
+CREATE TABLE refs_long_label AS
+SELECT * FROM refs UNION ALL SELECT repeat('X', 1499) || '1', sequence1 FROM refs WHERE read_id = 'ref1';
+
+statement error
+SELECT * FROM detect_chimera_uchime('queries', db := 'refs_long_label');
+----
+detect_chimera_uchime: reference: ID 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX...' exceeds 1023-character limit (got 1500)
 
 # --- An empty query sequence ---
 # vsearch refuses an empty query, so this function builds its row itself:

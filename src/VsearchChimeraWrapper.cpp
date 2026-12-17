@@ -173,10 +173,13 @@ std::unique_ptr<VsearchChimeraWrapper::VsearchState> VsearchChimeraWrapper::new_
 	return state;
 }
 
+// side names the sequences in a label error: "reference", or "query" in de novo
+// mode, where every query is also a candidate parent.
 static void LoadSequencesIntoDb(Database &db, const std::vector<std::string> &labels,
-                                const std::vector<std::string> &sequences, const std::vector<int64_t> &abundances) {
+                                const std::vector<std::string> &sequences, const std::vector<int64_t> &abundances,
+                                const char *side) {
 	for (const auto &label : labels) {
-		validate_label_length(label, "chimera detection");
+		validate_label_length(label, side);
 	}
 	LoadVsearchDatabase(db, labels, sequences, abundances);
 }
@@ -193,7 +196,7 @@ void VsearchChimeraWrapper::set_reference(const std::vector<std::string> &labels
 	auto state = new_state(false);
 	auto &p = state->params;
 	RunInVsearchSession(p, [&] {
-		LoadSequencesIntoDb(state->db, labels, sequences, ref_abundances_);
+		LoadSequencesIntoDb(state->db, labels, sequences, ref_abundances_, "reference");
 		MaskAndIndexDatabase(state->db, state->dbindex, p, params_.serial);
 	});
 	state_ = std::move(state);
@@ -214,7 +217,7 @@ void VsearchChimeraWrapper::prepare_denovo(const std::vector<std::string> &label
 	auto state = new_state(true);
 	auto &p = state->params;
 	RunInVsearchSession(p, [&] {
-		LoadSequencesIntoDb(state->db, labels, sequences, abundances);
+		LoadSequencesIntoDb(state->db, labels, sequences, abundances, "query");
 		(params_.serial ? DustAllSerial : dust_all)(state->db, p);
 		state->dbindex.prepare(p.opt_dbmask, state->db, p);
 		// De novo: do NOT index all sequences — caller indexes incrementally.

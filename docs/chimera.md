@@ -102,7 +102,7 @@ Sequences are loaded here with [`read_fastx`](reading.md); for finding best-matc
 - Error if query or reference table does not exist or lacks `read_id`/`sequence1` columns
 - Error if reference table is empty
 - Error if query table contains NULL `read_id` values
-- Error if a query or reference `read_id` is longer than 1,023 characters
+- Error if a query or reference `read_id` is longer than 1,023 bytes
 - Error if scoring parameters are out of valid range
 
 ### De novo (UCHIME)
@@ -160,6 +160,6 @@ The `count_col := 'abundance'` option lets you chain the output of [denoising](d
 - Error if table does not exist or lacks the resolved id/sequence/count columns
 - Error if the count column is not an integer type
 - Error if table is empty
-- Error if an id is longer than 1,023 characters
+- Error if an id is longer than 1,023 bytes
 - Error if scoring parameters are out of valid range
 - Error if any of `id_col`/`sequence_col`/`count_col` is the empty string
