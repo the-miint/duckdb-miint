@@ -198,3 +198,25 @@ TEST_CASE("Effect sizes reject bad input", "[effect_sizes]") {
 	CHECK_THROWS_WITH(CliffsDelta({1.0}, {1.0}, {10, 1, 1.0}), ContainsSubstring("confidence must be between 0"));
 	CHECK_THROWS_WITH(CliffsDelta({1.0}, {1.0}, {10, 1, kNaN}), ContainsSubstring("confidence must be between 0"));
 }
+
+TEST_CASE("The interval is the same on any number of threads", "[effect_sizes]") {
+	// large enough that the replicates are split over the pool
+	std::vector<double> x(4000), y(5000);
+	for (size_t i = 0; i < x.size(); ++i) {
+		x[i] = std::sin(i * 0.37) + 0.1 * (i % 7);
+	}
+	for (size_t i = 0; i < y.size(); ++i) {
+		y[i] = std::cos(i * 0.11) + 0.05 * (i % 5);
+	}
+	BootstrapOptions serial {999, 17, 0.95, 1};
+	BootstrapOptions parallel {999, 17, 0.95, 4};
+	const auto a = CliffsDelta(x, y, serial);
+	const auto b = CliffsDelta(x, y, parallel);
+	CHECK(a.ci_low == b.ci_low);
+	CHECK(a.ci_high == b.ci_high);
+	std::vector<double> y4(y.begin(), y.begin() + x.size());
+	const auto c = PairedCohensD(x, y4, {999, 17, 0.95, 1});
+	const auto d = PairedCohensD(x, y4, {999, 17, 0.95, 3});
+	CHECK(c.ci_low == d.ci_low);
+	CHECK(c.ci_high == d.ci_high);
+}

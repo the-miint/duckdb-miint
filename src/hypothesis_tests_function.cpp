@@ -10,7 +10,10 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace duckdb {
@@ -307,7 +310,7 @@ const EffectSpec kEffects[] = {
     {"icc_2_1", true, 3, miint::stats::Icc21},
 };
 
-void RunEffect(const EffectSpec &spec, DataChunk &args, Vector &result) {
+void RunEffect(const EffectSpec &spec, DataChunk &args, Vector &result, int threads) {
 	const idx_t count = args.size();
 	const ListInput x_input(args.data[0]);
 	const ListInput y_input(args.data[1]);
@@ -329,6 +332,7 @@ void RunEffect(const EffectSpec &spec, DataChunk &args, Vector &result) {
 	try {
 		for (idx_t i = 0; i < count; i++) {
 			miint::stats::BootstrapOptions options;
+			options.threads = threads;
 			bool null_argument = x_input.IsNull(i) || y_input.IsNull(i);
 			if (n_args >= 4) {
 				const auto ni = n_fmt.sel->get_index(i);
@@ -382,9 +386,11 @@ void RunEffect(const EffectSpec &spec, DataChunk &args, Vector &result) {
 	}
 }
 
+// the replicates run on the database's threads; the interval does not depend on it
 template <size_t I>
-void EffectScalarFunction(DataChunk &args, ExpressionState &, Vector &result) {
-	RunEffect(kEffects[I], args, result);
+void EffectScalarFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	const auto threads = TaskScheduler::GetScheduler(state.GetContext()).NumberOfThreads();
+	RunEffect(kEffects[I], args, result, static_cast<int>(std::max<int32_t>(1, threads)));
 }
 
 const scalar_function_t kEffectFunctions[] = {EffectScalarFunction<0>, EffectScalarFunction<1>,

@@ -14,8 +14,9 @@ namespace stats {
 //
 // The bootstrap is seeded and reproducible on every platform: replicate r draws its
 // indices from its own stream, mt19937_64 seeded with splitmix64(splitmix64(seed) ^ r),
-// through an unbiased bounded draw (no std::uniform_int_distribution, whose algorithm
-// the standard leaves to the library). Each replicate depends on nothing but (seed, r),
+// two 32-bit halves of each output (high first) through Lemire's unbiased
+// multiply-shift bounded draw (no std::uniform_int_distribution, whose algorithm the
+// standard leaves to the library). Each replicate depends on nothing but (seed, r),
 // so the result does not depend on how replicates are scheduled. Each statistic is
 // computed from how many times the replicate drew each value, which is O(n) per
 // replicate and never materializes the resample.
@@ -32,6 +33,9 @@ struct BootstrapOptions {
 	//! Negative: an unseeded (nondeterministic) draw.
 	int64_t seed = -1;
 	double confidence = 0.95;
+	//! Threads for the replicates, the caller's included; a small bootstrap runs on
+	//! the caller alone. The interval is the same at any count.
+	int threads = 1;
 };
 
 //! Cliff's delta, P(X > Y) - P(X < Y), counting ties as half (2U / (n1 n2) - 1 with U
@@ -56,7 +60,7 @@ double LinearQuantile(std::vector<double> values, double q);
 //! Replicate r's random stream for a seed (see above); exposed for tests.
 std::mt19937_64 BootstrapStream(uint64_t seed, uint64_t replicate);
 
-//! How many times each of 0..n-1 is drawn by n uniform draws with replacement from
+//! How many times each of 0..n-1 (n < 2^32) is drawn by n uniform draws with replacement from
 //! `rng`; exposed for tests.
 void DrawCounts(std::mt19937_64 &rng, uint32_t n, std::vector<uint32_t> &counts);
 

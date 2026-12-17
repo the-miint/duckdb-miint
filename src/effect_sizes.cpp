@@ -1,6 +1,7 @@
 #include "effect_sizes.hpp"
 
 #include "alignment_functions_internal.hpp"
+#include "miint_parallel.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -21,17 +22,38 @@ uint64_t SplitMix(uint64_t x) {
 	return x ^ (x >> 31);
 }
 
-//! Uniform on [0, range): reject the lowest 2^64 mod range values, so every residue is
-//! equally likely.
-uint64_t UniformBelow(std::mt19937_64 &rng, uint64_t range) {
-	const uint64_t threshold = (0 - range) % range;
-	while (true) {
-		const uint64_t x = rng();
-		if (x >= threshold) {
-			return x % range;
-		}
+//! Uniform draws on [0, range) for range < 2^32, two per 64-bit output of the stream:
+//! Lemire's multiply-shift (2019), rejecting the lowest 2^32 mod range products, so
+//! every value is equally likely and the common case takes no division.
+class Draws {
+public:
+	explicit Draws(std::mt19937_64 &rng) : rng_(rng) {
 	}
-}
+	uint32_t Below(uint32_t range) {
+		uint64_t m = static_cast<uint64_t>(Next()) * range;
+		if (static_cast<uint32_t>(m) < range) {
+			const uint32_t threshold = (0u - range) % range;
+			while (static_cast<uint32_t>(m) < threshold) {
+				m = static_cast<uint64_t>(Next()) * range;
+			}
+		}
+		return static_cast<uint32_t>(m >> 32);
+	}
+
+private:
+	uint32_t Next() {
+		if (have_low_) {
+			have_low_ = false;
+			return static_cast<uint32_t>(word_);
+		}
+		word_ = rng_();
+		have_low_ = true;
+		return static_cast<uint32_t>(word_ >> 32);
+	}
+	std::mt19937_64 &rng_;
+	uint64_t word_ = 0;
+	bool have_low_ = false;
+};
 
 void Validate(const BootstrapOptions &options, const char *function) {
 	if (!(options.confidence > 0.0 && options.confidence < 1.0)) {
@@ -40,9 +62,17 @@ void Validate(const BootstrapOptions &options, const char *function) {
 	}
 }
 
-//! Run `statistic(r, rng)` for every replicate and take the percentile interval.
-template <typename Statistic>
-void Bootstrap(const BootstrapOptions &options, EffectSize &out, Statistic &&statistic) {
+// Below this many draws in all (n_bootstrap x values drawn per replicate) the
+// replicates run on the calling thread: starting a pool costs more than it saves.
+constexpr uint64_t kParallelDraws = uint64_t(1) << 22;
+
+//! The percentile interval of the replicates' statistics. `make_worker()` returns a
+//! callable, with its own scratch space, that maps a replicate's stream to its
+//! statistic; each thread makes one. Replicate r's value depends on r alone, so any
+//! split of the replicates over threads gives the same bits.
+template <typename MakeWorker>
+void Bootstrap(const BootstrapOptions &options, uint64_t draws_per_replicate, EffectSize &out,
+               MakeWorker &&make_worker) {
 	out.ci_low = kNaN;
 	out.ci_high = kNaN;
 	if (options.n_bootstrap == 0) {
@@ -52,10 +82,15 @@ void Bootstrap(const BootstrapOptions &options, EffectSize &out, Statistic &&sta
 	                                        : (static_cast<uint64_t>(std::random_device {}()) << 32) ^
 	                                              static_cast<uint64_t>(std::random_device {}());
 	std::vector<double> boot(options.n_bootstrap);
-	for (uint32_t r = 0; r < options.n_bootstrap; ++r) {
-		auto rng = BootstrapStream(seed, r);
-		boot[r] = statistic(rng);
-	}
+	const bool parallel = options.threads > 1 && draws_per_replicate * options.n_bootstrap >= kParallelDraws;
+	WorkerPool pool(parallel ? options.threads : 1);
+	ParallelFor(&pool, 0, options.n_bootstrap, [&](int64_t begin, int64_t end) {
+		auto worker = make_worker();
+		for (int64_t r = begin; r < end; ++r) {
+			auto rng = BootstrapStream(seed, static_cast<uint64_t>(r));
+			boot[r] = worker(rng);
+		}
+	});
 	// mib's (and numpy's) operations, so the levels are the same doubles
 	const double alpha = 1 - options.confidence;
 	out.ci_low = LinearQuantile(boot, alpha / 2);
@@ -162,8 +197,9 @@ std::mt19937_64 BootstrapStream(uint64_t seed, uint64_t replicate) {
 
 void DrawCounts(std::mt19937_64 &rng, uint32_t n, std::vector<uint32_t> &counts) {
 	counts.assign(n, 0);
+	Draws draws(rng);
 	for (uint32_t k = 0; k < n; ++k) {
-		++counts[UniformBelow(rng, n)];
+		++counts[draws.Below(n)];
 	}
 }
 
@@ -204,26 +240,27 @@ EffectSize CliffsDelta(const std::vector<double> &x, const std::vector<double> &
 	}
 	EffectSize out {Delta(twice_u, n1, n2), kNaN, kNaN};
 
-	std::vector<uint32_t> x_draws, y_draws;
-	std::vector<uint64_t> cumulative(n2 + 1);
-	Bootstrap(options, out, [&](std::mt19937_64 &rng) {
-		DrawCounts(rng, static_cast<uint32_t>(n1), x_draws);
-		DrawCounts(rng, static_cast<uint32_t>(n2), y_draws);
-		// draws per sorted y position, then cumulative: cumulative[k] = draws below k
-		std::fill(cumulative.begin(), cumulative.end(), 0);
-		for (size_t j = 0; j < n2; ++j) {
-			cumulative[counter.rank_y[j] + 1] += y_draws[j];
-		}
-		for (size_t k = 1; k <= n2; ++k) {
-			cumulative[k] += cumulative[k - 1];
-		}
-		uint64_t twice = 0;
-		for (size_t i = 0; i < n1; ++i) {
-			if (x_draws[i]) {
-				twice += x_draws[i] * (cumulative[counter.below[i]] + cumulative[counter.up_to[i]]);
+	Bootstrap(options, n1 + n2, out, [&]() {
+		return [&, x_draws = std::vector<uint32_t>(), y_draws = std::vector<uint32_t>(),
+		        cumulative = std::vector<uint64_t>(n2 + 1)](std::mt19937_64 &rng) mutable {
+			DrawCounts(rng, static_cast<uint32_t>(n1), x_draws);
+			DrawCounts(rng, static_cast<uint32_t>(n2), y_draws);
+			// draws per sorted y position, then cumulative: cumulative[k] = draws below k
+			std::fill(cumulative.begin(), cumulative.end(), 0);
+			for (size_t j = 0; j < n2; ++j) {
+				cumulative[counter.rank_y[j] + 1] += y_draws[j];
 			}
-		}
-		return Delta(twice, n1, n2);
+			for (size_t k = 1; k <= n2; ++k) {
+				cumulative[k] += cumulative[k - 1];
+			}
+			uint64_t twice = 0;
+			for (size_t i = 0; i < n1; ++i) {
+				if (x_draws[i]) {
+					twice += x_draws[i] * (cumulative[counter.below[i]] + cumulative[counter.up_to[i]]);
+				}
+			}
+			return Delta(twice, n1, n2);
+		};
 	});
 	return out;
 }
@@ -237,10 +274,11 @@ EffectSize PairedCohensD(const std::vector<double> &x, const std::vector<double>
 		diff[i] = x[i] - y[i];
 	}
 	EffectSize out {CohensD(diff, nullptr, n), kNaN, kNaN};
-	std::vector<uint32_t> draws;
-	Bootstrap(options, out, [&](std::mt19937_64 &rng) {
-		DrawCounts(rng, static_cast<uint32_t>(n), draws);
-		return CohensD(diff, draws.data(), n);
+	Bootstrap(options, n, out, [&]() {
+		return [&, draws = std::vector<uint32_t>()](std::mt19937_64 &rng) mutable {
+			DrawCounts(rng, static_cast<uint32_t>(n), draws);
+			return CohensD(diff, draws.data(), n);
+		};
 	});
 	return out;
 }
@@ -249,10 +287,11 @@ EffectSize Icc21(const std::vector<double> &x, const std::vector<double> &y, con
 	Validate(options, "icc_2_1");
 	CheckPaired(x, y, "icc_2_1", 3);
 	EffectSize out {Icc(x, y, nullptr), kNaN, kNaN};
-	std::vector<uint32_t> draws;
-	Bootstrap(options, out, [&](std::mt19937_64 &rng) {
-		DrawCounts(rng, static_cast<uint32_t>(x.size()), draws);
-		return Icc(x, y, draws.data());
+	Bootstrap(options, x.size(), out, [&]() {
+		return [&, draws = std::vector<uint32_t>()](std::mt19937_64 &rng) mutable {
+			DrawCounts(rng, static_cast<uint32_t>(x.size()), draws);
+			return Icc(x, y, draws.data());
+		};
 	});
 	return out;
 }
