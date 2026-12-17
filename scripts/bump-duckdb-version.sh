@@ -10,7 +10,9 @@
 # have drifted silently in the past. This script exists so the mechanical part
 # stops being a human transcription exercise.
 #
-# It deliberately does NOT commit. Review `git diff`, build, test, then commit
+# It stages only the two submodule pins, which check-duckdb-version.sh reads
+# from the index, and deliberately does NOT commit. Review `git diff --cached`
+# and `git diff`, build, test, then commit
 # yourself — a version bump can break the C++ build (DuckDB's internal C++ API
 # is not stable across releases), so a script that committed for you would be
 # committing something unverified.
@@ -45,7 +47,9 @@ BARE="${VER#v}"
 
 # Refuse to run on top of staged work: this script rewrites tracked files, and
 # mixing that into someone's staged changes makes the result hard to review.
-if ! git diff --cached --quiet; then
+# The two submodule pins are exempt: this script stages them, so a rerun must
+# not refuse.
+if ! git diff --cached --quiet -- . ':(exclude)duckdb' ':(exclude)extension-ci-tools'; then
     die "you have staged changes; commit or reset them first (this script edits tracked files)"
 fi
 
@@ -67,6 +71,7 @@ if ! git -C duckdb diff --quiet || ! git -C duckdb diff --cached --quiet; then
     die "duckdb/ has local modifications; refusing to move it"
 fi
 git -C duckdb checkout --quiet "$VER"
+git add duckdb
 printf '  duckdb            -> %s (%s)\n' "$VER" "$(git -C duckdb rev-parse --short=10 HEAD)"
 
 # extension-ci-tools tracks a release-SERIES branch (e.g. v1.5-variegata), which
@@ -88,6 +93,7 @@ if [[ -e extension-ci-tools/.git ]]; then
         die "extension-ci-tools/ has local modifications; refusing to move it"
     fi
     git -C extension-ci-tools checkout --quiet FETCH_HEAD
+    git add extension-ci-tools
     printf '  extension-ci-tools -> %s (%s) on %s\n' \
         "$(git -C extension-ci-tools rev-parse --short=10 HEAD)" \
         "$(git -C extension-ci-tools log -1 --format=%s | cut -c1-52)" \

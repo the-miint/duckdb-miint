@@ -111,8 +111,9 @@ resolve_tag() {
 
 # test-with-bowtie2 builds DuckDB as DUCKDB_VERSION (DuckDB v2 takes its version from it, not
 # from git tags), and run_tests.sh installs that release's httpfs. It must name the tag the
-# duckdb submodule is pinned at, in the pre-release mode below too.
-pinned_sha=$(git ls-tree HEAD duckdb 2>/dev/null | awk '{print $3}')
+# duckdb submodule is pinned at, in the pre-release mode below too. The pin is read from the index:
+# in CI it is HEAD's, and after bump-duckdb-version.sh it is the new pin, which that script stages.
+pinned_sha=$(git ls-files --stage duckdb 2>/dev/null | awk '$3 == 0 {print $2}')
 test_job_version=$(grep -oE '^[[:space:]]*DUCKDB_VERSION:[[:space:]]*v[0-9]+\.[0-9]+\.[0-9]+' "$WORKFLOW" \
                    | grep -oE 'v[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
 if [[ -z "$test_job_version" ]]; then
@@ -208,7 +209,7 @@ say ""
 
 
 if [[ -z "$pinned_sha" ]]; then
-    fail "could not read the duckdb gitlink from HEAD (not a git checkout?)"
+    fail "could not read the duckdb gitlink from the index (not a git checkout, or a conflict?)"
 else
     tag_sha=$(resolve_tag "$CANON")
     source_desc="local submodule or ls-remote"
