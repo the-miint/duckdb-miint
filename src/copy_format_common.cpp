@@ -56,11 +56,15 @@ CopyFileHandle::CopyFileHandle(FileSystem &fs, const string &path, FileCompressi
 			}
 			throw IOException("Failed to open \"%s\" for bgzf writing", path);
 		}
+#ifndef __EMSCRIPTEN__
+		// Not in wasm, where a thread is a Web Worker that may not start while the thread that asked
+		// for it waits on it.
 		if (compression_threads > 1) {
 			// 256 sub-blocks per thread batch is htslib's typical default. Best-effort: on failure
 			// bgzf transparently falls back to single-threaded compression.
 			bgzf_mt(bgzf_file, compression_threads, 256);
 		}
+#endif
 		return;
 	}
 

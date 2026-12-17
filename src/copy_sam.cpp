@@ -486,7 +486,9 @@ static unique_ptr<GlobalFunctionData> SAMCopyInitializeGlobal(ClientContext &con
 
 	// BAM and gzip SAM compress their BGZF blocks on a worker pool, which does not change the bytes. bgzf_mt, because
 	// hts_set_threads on SAM would also start a pool formatting records this writer has formatted (embedded-tools.md,
-	// htslib).
+	// htslib). Not in wasm, where a thread is a Web Worker that may not start while the thread that asked for it waits
+	// on it.
+#ifndef __EMSCRIPTEN__
 	bool compressed_output = fdata.format == SAMOutputFormat::BAM || fdata.use_gzip;
 	if (compressed_output) {
 		auto n_threads = NumericCast<int>(TaskScheduler::GetScheduler(context).NumberOfThreads());
@@ -494,6 +496,7 @@ static unique_ptr<GlobalFunctionData> SAMCopyInitializeGlobal(ClientContext &con
 			bgzf_mt(gstate->sam_file->fp.bgzf, n_threads, 256);
 		}
 	}
+#endif
 
 	if (fdata.reference_lengths_table.has_value() || fdata.sequence_data_table.has_value()) {
 		gstate->relations = context.registered_state->GetOrCreate<SAMCopyRelationsCache>("miint_copy_sam_relations")

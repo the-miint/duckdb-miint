@@ -149,9 +149,11 @@ std::shared_ptr<const SraTable> OpenTable(ClientContext &context, const std::str
 	auto &fs = FileSystem::GetFileSystem(context);
 	std::shared_ptr<const SraByteSource> source;
 	if (miint::RemoteFileHelper::IsRemotePath(location)) {
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-		// A wasm build without -pthread cannot start the pool's threads (std::thread's constructor
-		// aborts there rather than throwing): read the ranges directly, one at a time.
+#ifdef __EMSCRIPTEN__
+		// No pool in wasm, where a thread is a Web Worker that may not start while the thread that
+		// asked for it waits on it, and where a build without -pthread has no threads at all
+		// (std::thread's constructor aborts there rather than throwing): read the ranges directly,
+		// one at a time.
 		source = std::make_shared<DuckDBSraSource>(fs, location, true);
 #else
 		if (!pool) {

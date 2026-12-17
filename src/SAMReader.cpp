@@ -199,12 +199,18 @@ SAMReader::SAMReader(int fd, const std::string &name, bool include_seq_qual)
 #endif
 
 void SAMReader::set_threads(int n) {
+#ifdef __EMSCRIPTEN__
+	// No pool in wasm, where a thread is a Web Worker that may not start while the thread
+	// that asked for it waits on it.
+	(void)n;
+#else
 	if (n > 1 && fp) {
 		// Adds an HTSlib worker pool that decompresses BGZF blocks ahead of the parser.
 		// Blocks are still delivered in order, so read() output is unchanged. No-op for
 		// uncompressed SAM (nothing to decompress).
 		hts_set_threads(fp.get(), n);
 	}
+#endif
 }
 
 // sam_read1 returns >= 0 on success, -1 at end of stream, and < -1 on a read error (truncated

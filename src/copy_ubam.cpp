@@ -271,11 +271,14 @@ static unique_ptr<GlobalFunctionData> UBAMCopyInitializeGlobal(ClientContext &co
 		throw IOException("Failed to open file for writing: " + file_path);
 	}
 
-	// BGZF blocks are compressed on a worker pool, which does not change the bytes (embedded-tools.md, htslib).
+	// BGZF blocks are compressed on a worker pool, which does not change the bytes (embedded-tools.md, htslib). Not in
+	// wasm, where a thread is a Web Worker that may not start while the thread that asked for it waits on it.
+#ifndef __EMSCRIPTEN__
 	auto n_threads = NumericCast<int>(TaskScheduler::GetScheduler(context).NumberOfThreads());
 	if (n_threads > 1) {
 		hts_set_threads(gstate->sam_file.get(), n_threads);
 	}
+#endif
 
 	// @HD and the optional @RG, and no @SQ: the reads are unaligned.
 	gstate->header = SAMHeaderPtr(sam_hdr_init());
