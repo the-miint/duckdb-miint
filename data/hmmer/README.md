@@ -8,7 +8,8 @@ a model (the consensus of a model older than HMMER3/e, and every statistic of a 
 value is what the fork's `hmmconvert` prints for the same file.
 A search's expected values come from the fork's parity oracles, run on these files:
 `ext/hmmer/miint/oracle_hmmsearch.c` runs `hmmsearch`'s pipeline and prints every domain at full precision,
-and `ext/hmmer/miint/oracle_nhmmer.c` runs `nhmmer`'s serial search and prints every hit at full precision.
+and `ext/hmmer/miint/oracle_nhmmer.c` runs `nhmmer`'s serial search and prints every hit at full precision,
+with each profile settled first, as `search_sequences_nhmmer` settles it (the fork's `miint/README.md` says why).
 The fork's `miint/README.md` says how to build them ("Building the parity oracle", and `oracle_nhmmer`
 under "Testing").
 `make_hmmsearch_expected.sh` and `make_nhmmer_expected.sh` write the searches' expected-value files below

@@ -11,7 +11,10 @@
 // The expected rows are HMMER's own. data/hmmer/nhmmer_oracle.tsv.gz holds the
 // rows of the fork's parity oracle (ext/hmmer/miint/oracle_nhmmer.c), which runs
 // nhmmer --cpu 0's serial search, for each pair by default and with the nhmmer
-// options of each run (data/hmmer/make_nhmmer_expected.sh). A search here runs
+// options of each run (data/hmmer/make_nhmmer_expected.sh), with each profile
+// settled first, as LongTargetModels settles it: nhmmer's own rows differ from
+// those only in the last bits of the call in which it first defines a domain,
+// which depend on the windows searched before it. A search here runs
 // on the same models and targets, every block of every target, and is finished
 // once all are searched, as nhmmer finishes a search. The tolerances are
 // test_HmmerSearch.cpp's: x86-64 values, a real within 4 units in the last place
