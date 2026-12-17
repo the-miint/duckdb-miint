@@ -41,8 +41,9 @@ set(GLUE_RUSTUP_TOOLCHAIN "")
 if(EMSCRIPTEN)
   # Match the C++ side's exception model: docs/internals/embedded-tools.md,
   # "Emscripten exceptions", says why. The flag, not the platform name, decides:
-  # extension-ci-tools builds wasm_threads without it. Recorded in the cache for
-  # scripts/build_wasm.sh's import check.
+  # extension-ci-tools sets it for wasm_eh, and miint's CMakeLists.txt adds it
+  # for wasm_threads. Recorded in the cache for scripts/build_wasm.sh's import
+  # check.
   if(CMAKE_CXX_FLAGS MATCHES "-fwasm-exceptions")
     set(MIINT_WASM_NATIVE_EH
         ON
@@ -187,7 +188,7 @@ endif()
 # shared memory, and wasm-ld refuses any object built without atomics and
 # bulk-memory, the prebuilt std and compiler_builtins included. So the glue gets
 # both features, and std is rebuilt from source with them, as above: the same
-# panic runtime, under the JS exceptions this platform's C++ uses.
+# panic runtime, under the exception model the C++ uses (MIINT_WASM_NATIVE_EH).
 if(EMSCRIPTEN AND EMSCRIPTEN_THREAD_CFLAGS)
   list(APPEND GLUE_RUSTFLAGS_LIST "-C" "target-feature=+atomics,+bulk-memory")
   set(GLUE_CARGO_UNSTABLE_ARGS "-Zbuild-std=std,panic_unwind")

@@ -181,8 +181,8 @@ if $VERIFY; then
             ON)  NATIVE_EH=true ;;
             OFF)
                 NATIVE_EH=false
-                if [ "$t" = "wasm_eh" ]; then
-                    echo "  FAIL: $CACHE records MIINT_WASM_NATIVE_EH=OFF, but wasm_eh must be built"
+                if [ "$t" = "wasm_eh" ] || [ "$t" = "wasm_threads" ]; then
+                    echo "  FAIL: $CACHE records MIINT_WASM_NATIVE_EH=OFF, but $t must be built"
                     echo "  with wasm-native exceptions."
                     VERIFY_OK=false
                     echo ""

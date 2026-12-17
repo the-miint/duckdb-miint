@@ -30,10 +30,10 @@ set(VCPKG_CMAKE_SYSTEM_NAME Emscripten)
 set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE
     "${CMAKE_CURRENT_LIST_DIR}/../extension-ci-tools/toolchains/scripts/emscripten-threads.cmake")
 
-# HDF5 as in wasm32-emscripten.cmake, which says why: FE_INVALID and -fPIC. These
-# flags replace the wrapper's, so -pthread is repeated. Its C++ library takes no
-# -fwasm-exceptions here: wasm_threads' C++ is built without it.
+# HDF5 as in wasm32-emscripten.cmake, which says why: FE_INVALID, -fPIC and
+# -fwasm-exceptions, which miint's CMakeLists.txt adds to wasm_threads' C++ too.
+# These flags replace the wrapper's, so -pthread is repeated.
 if(PORT STREQUAL "hdf5")
   set(VCPKG_CMAKE_CONFIGURE_OPTIONS "-DCMAKE_C_FLAGS=-DFE_INVALID=0 -fPIC -pthread"
-                                    "-DCMAKE_CXX_FLAGS=-DFE_INVALID=0 -fPIC -pthread")
+                                    "-DCMAKE_CXX_FLAGS=-DFE_INVALID=0 -fPIC -pthread -fwasm-exceptions")
 endif()

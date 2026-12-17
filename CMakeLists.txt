@@ -111,6 +111,15 @@ endif()
 # ---------------------------------------------------------------------------
 # Toolchain, system libraries and embedded dependencies
 # ---------------------------------------------------------------------------
+# wasm_threads: wasm-native exceptions, as duckdb-wasm's threads module uses and
+# wasm_eh is built. extension-ci-tools gives wasm_threads no exception flag, and
+# without one Emscripten compiles every catch block out.
+# cmake/deps/rust_glue.cmake reads the flag to build the glue to match.
+if(EMSCRIPTEN
+   AND DUCKDB_EXPLICIT_PLATFORM STREQUAL "wasm_threads"
+   AND NOT CMAKE_CXX_FLAGS MATCHES "-fwasm-exceptions")
+  string(APPEND CMAKE_CXX_FLAGS " -fwasm-exceptions")
+endif()
 # Each file below appends to the MIINT_* registration lists that
 # miint_configure_target() applies. Include order is link order: a library must
 # come after every library that uses it. Start every list empty: this file runs
