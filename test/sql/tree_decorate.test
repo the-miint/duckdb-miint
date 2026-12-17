@@ -1920,24 +1920,26 @@ EXECUTE prep_dec_tax;
 # is an error naming the relation.
 # =============================================================================
 
-# On the worked example: T1 gains a strain (injected on node 2, its parent); T5's strain holds a
-# bad-name token, so its pin is cut back to its species, which its path holds; T6's phylum holds
-# one, which leaves no phylum, so the pin is emptied; T7, with no taxonomy row, is pinned to a
-# species its parent's other tips do not name; and X9 is on no tip.
+# On the worked example: T1 and T2 gain a strain (injected on node 2, their parent); T5's strain
+# holds a bad-name token, so its pin is cut back to its species, which its path holds; T6's phylum
+# holds one, which leaves no phylum, so the pin is emptied; T7, with no taxonomy row, is pinned to
+# a species its parent's other tips do not name; and X9 is on no tip.
 statement ok
 CREATE TABLE ex_pins AS SELECT * FROM (VALUES
     ('T1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus subtilis', 'Bacillus subtilis 168'),
+    ('T2', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus subtilis', 'Bacillus subtilis 168'),
     ('T5', 'Bacteria', 'Bacillota', 'Clostridia', 'Lachnospirales', 'Lachnospiraceae', 'Blautia', 'Blautia obeum', 'uncultured Blautia obeum'),
     ('T6', 'Bacteria', 'unclassified Bacillota', NULL, NULL, NULL, NULL, NULL, NULL),
     ('T7', 'Bacteria', 'Bacillota', 'Clostridia', 'Lachnospirales', 'Lachnospiraceae', 'Blautia', 'Blautia wexlerae', NULL),
     ('X9', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Cytobacillus', 'Cytobacillus firmus', NULL)
 ) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
 
-# Pins every one of which is held: T1's strain, injected, and T3 pinned to its own row, which its
-# path already holds.
+# Pins every one of which is held: T1's strain, injected, T2's, the same, and T3 pinned to its own
+# row, which its path already holds.
 statement ok
 CREATE TABLE ex_pins_held AS SELECT * FROM (VALUES
     ('T1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus subtilis', 'Bacillus subtilis 168'),
+    ('T2', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus subtilis', 'Bacillus subtilis 168'),
     ('T3', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Priestia', 'Priestia megaterium', NULL)
 ) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
 
@@ -1954,9 +1956,10 @@ SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*)
 endloop
 
 # -----------------------------------------------------------------------------
-# Held pins. T1's strain goes on node 2, its parent, below the species the path holds there; T2,
-# under the same parent, takes it too (name-holders would give T1 a parent of its own). T3's pin is
-# already held, so nothing changes for it.
+# Held pins. T1's strain goes on node 2, its parent, below the species the path holds there, and
+# T2's pin, the same strain, is then held. Were T2 a genome without the strain, it would stop T1's
+# pin (see "Strains"); name-holders would give T1 a parent of its own. T3's pin is already held, so
+# nothing changes for it.
 # -----------------------------------------------------------------------------
 
 query IT
@@ -2052,12 +2055,12 @@ pin_not_held	species	Blautia wexlerae	11	T7	not injected: the parent holds tips 
 statement error
 SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins');
 ----
-<REGEX>:.*tree_decorate: 1 of 5 pins not held \(tree_decorate_diagnostics\('ex', 'ex_tax', pins := 'ex_pins'\) lists each, kind 'pin_not_held'\).*
+<REGEX>:.*tree_decorate: 1 of 6 pins not held \(tree_decorate_diagnostics\('ex', 'ex_tax', pins := 'ex_pins'\) lists each, kind 'pin_not_held'\).*
 
 statement error
 SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'ex_pins');
 ----
-<REGEX>:.*tree_decorate_scores: 1 of 5 pins not held \(tree_decorate_diagnostics\('ex', 'ex_tax', pins := 'ex_pins'\) lists each, kind 'pin_not_held'\).*
+<REGEX>:.*tree_decorate_scores: 1 of 6 pins not held \(tree_decorate_diagnostics\('ex', 'ex_tax', pins := 'ex_pins'\) lists each, kind 'pin_not_held'\).*
 
 # The pins as a TSV, for a curator: the pin rows, written and read back whole.
 statement ok
@@ -2135,11 +2138,13 @@ FROM tree_decorate_diagnostics('forms', 'forms_tax', pins := 'forms_pins') WHERE
 pin_not_held	genus	Bacillus	3	T1	not injected: node 3 below the parent would lose g__Bacillus_A; pin: d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae; g__Bacillus; emitted: d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae
 pin_held_as_form	genus	Bacillus	3	a1	g__Bacillus_A; s__Bacillus_A cereus
 
-# The detail lists the forms only, not the ranks held as written: a strain pinned below the forms
-# goes on node 3, is held as written, and is not listed.
+# The detail lists the forms only, not the ranks held as written: a strain pinned below the forms,
+# on a1 and a2 (a genome without it would stop the pin), goes on node 3, is held as written, and is
+# not listed.
 statement ok
 CREATE TABLE forms_pins_strain AS SELECT * FROM (VALUES
-    ('a1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus cereus', 'Bacillus cereus 14579')
+    ('a1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus cereus', 'Bacillus cereus 14579'),
+    ('a2', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus cereus', 'Bacillus cereus 14579')
 ) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
 
 query IT
@@ -2152,6 +2157,7 @@ SELECT kind, rank, name, node_index, feature_id, detail
 FROM tree_decorate_diagnostics('forms', 'forms_tax', pins := 'forms_pins_strain') WHERE kind LIKE 'pin_%';
 ----
 pin_held_as_form	genus	Bacillus	3	a1	g__Bacillus_A; s__Bacillus_A cereus
+pin_held_as_form	genus	Bacillus	3	a2	g__Bacillus_A; s__Bacillus_A cereus
 
 # The forms are as the output names them: a form uniquing numbered keeps its number, though the
 # check compares the name the number was added to. Bacillus_A's two species sit in two clades, so
@@ -2506,7 +2512,7 @@ SELECT * FROM tree_decorate_diagnostics('ex_uuid', 'ex_tax_uuid', pins := 'ex_pi
 # The values. A NULL feature_id is named as NULL; and a pin with every rank NULL pins nothing, which
 # no one means to give.
 statement ok
-CREATE TABLE pins_null_id AS SELECT * REPLACE (CASE WHEN feature_id = 'T3' THEN NULL ELSE feature_id END AS feature_id)
+CREATE TABLE pins_null_id AS SELECT * REPLACE (CASE WHEN feature_id = 'T2' THEN NULL ELSE feature_id END AS feature_id)
 FROM ex_pins_held;
 
 statement error
@@ -2785,7 +2791,7 @@ CREATE VIEW ex_pins_volatile AS
 SELECT concat(feature_id, repeat('x', 0 * nextval('dec_pins_seq'))) AS feature_id, * EXCLUDE (feature_id)
 FROM ex_pins_held;
 
-# Each function's two pin rows move the sequence by 2, checked after each, so one function
+# Each function's three pin rows move the sequence by 3, checked after each, so one function
 # reading the pins twice cannot hide behind another that reads them not at all.
 statement ok
 EXPLAIN SELECT * FROM tree_decorate('ex', 'ex_tax', pins := 'ex_pins_volatile');
@@ -2800,7 +2806,7 @@ SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*)
 query I
 SELECT currval('dec_pins_seq');
 ----
-2
+3
 
 statement ok
 EXPLAIN SELECT * FROM tree_decorate_diagnostics('ex', 'ex_tax', pins := 'ex_pins_volatile');
@@ -2815,7 +2821,7 @@ SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*)
 query I
 SELECT currval('dec_pins_seq');
 ----
-4
+6
 
 statement ok
 EXPLAIN SELECT * FROM tree_decorate_scores('ex', 'ex_tax', pins := 'ex_pins_volatile');
@@ -2830,7 +2836,7 @@ SELECT (SELECT count(*) FROM (FROM got EXCEPT ALL FROM want)) + (SELECT count(*)
 query I
 SELECT currval('dec_pins_seq');
 ----
-6
+9
 
 statement ok
 CREATE VIEW ex_pins_boom AS SELECT CAST(error('pins read at planning') AS VARCHAR) AS feature_id, * EXCLUDE (feature_id)

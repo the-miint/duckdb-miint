@@ -3258,10 +3258,12 @@ TEST_CASE("InjectPins gives a tip with no name above it its whole pin", "[taxono
 }
 
 // Injection fills the ranks below the anchor whatever its rank, so a strain pin under a species
-// adds the strain. tax2tree starts at the species, and skips a path that already ends in one.
+// adds the strain, here where tip 6's row carries it too. tax2tree starts at the species, and skips
+// a path that already ends in one.
 TEST_CASE("InjectPins injects below a species anchor", "[taxonomy_decorator]") {
-	const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo", "Foo bar"})}, {6, UnderF1({"Foo", "Foo bar"})}},
-	                           {{5, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}});
+	const auto c =
+	    MakePinCase(kUvTree, {{5, UnderF1({"Foo", "Foo bar"})}, {6, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}},
+	                {{5, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}});
 	const auto injection = InjectInto(c, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}});
 	CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 3 t"});
 	CHECK(LabelTexts(injection.labels, c.store) ==

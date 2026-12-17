@@ -391,7 +391,7 @@ NameAssignment AssignNames(const CladeCountIndex &index, uint32_t min_count) {
 			// the LCA too: the LCA and its ancestors are on the first walk's path, which either went
 			// through them or stopped below them at a node where every ancestor is unsafe.
 			std::optional<NameScore> best;
-			bool ever_safe = false;
+			bool ever_safe = false, ever_picked = false;
 			auto walk = [&](uint32_t from, std::optional<uint32_t> stop) {
 				for (uint32_t v = from;; v = tree.parent(v)) {
 					if (stop && v == *stop) {
@@ -400,9 +400,12 @@ NameAssignment AssignNames(const CladeCountIndex &index, uint32_t min_count) {
 					if (masks[v] & bit) {
 						ever_safe = true;
 						if (PickedRanks(masks[v]) & bit) {
+							ever_picked = true;
 							const NameScore candidate {
 							    r, name, v, index.CladeCount(v, r, name), index.InformativeTipCount(v), total};
-							if (!best || beats(candidate, *best)) {
+							// A strain only on a node whose informative tips all carry it.
+							const bool clean = r != kRanks - 1 || candidate.c == candidate.m;
+							if (clean && (!best || beats(candidate, *best))) {
 								best = candidate;
 							}
 						}
@@ -421,9 +424,10 @@ NameAssignment AssignNames(const CladeCountIndex &index, uint32_t min_count) {
 			if (best) {
 				scores.push_back(*best);
 			} else {
-				not_placed.push_back(
-				    {r, name, total,
-				     ever_safe ? NotPlacedReason::kBlockedByContiguity : NotPlacedReason::kNeverRankSafe});
+				const auto reason = ever_picked ? NotPlacedReason::kNoCladeOfItsOwn
+				                    : ever_safe ? NotPlacedReason::kBlockedByContiguity
+				                                : NotPlacedReason::kNeverRankSafe;
+				not_placed.push_back({r, name, total, reason});
 			}
 		}
 	}
@@ -566,7 +570,8 @@ std::vector<NodeLabel> PromoteCommonNames(std::vector<NodeLabel> labels, const T
 		}
 		for (bool more = !descendants.empty(); more;) {
 			const auto name = AgreedName(descendants, labels, store);
-			if (!name || name->rank < bound) {
+			// A strain stays on the clade of the genomes that carry it.
+			if (!name || name->rank < bound || name->rank == kRanks - 1) {
 				break;
 			}
 			labels[v].push_back(*name);
@@ -620,6 +625,9 @@ struct TipsAtRank {
 	NameId name = kMissingName;
 	uint32_t other_named = kNone;
 	NameId other_name = kMissingName;
+	// At the strain rank, the first unpinned tip whose row is informative and gives no strain: a
+	// genome without the strain, which does not carry it.
+	uint32_t strainless = kNone;
 	// A name `name` and `other_name` both hold, once one has been asked about, and the first
 	// unpinned tip whose row's name does not hold it.
 	NameId held_by_both = kMissingName;
@@ -763,6 +771,9 @@ private:
 				} else if (!pinned && name != kMissingName && at.other_named == kNone && name != at.name) {
 					at.other_named = v;
 					at.other_name = name;
+				} else if (!pinned && name == kMissingName && r == kRanks - 1 && at.strainless == kNone &&
+				           row_of_node_[v] && store_.IsInformative(*row_of_node_[v])) {
+					at.strainless = v;
 				}
 			}
 		}
@@ -786,7 +797,8 @@ private:
 
 	// The first tip in preorder below `parent` that does not agree with `name` at `rank`: a pinned
 	// tip whose pin gives another name there, or none, or an unpinned tip whose row gives a name
-	// that does not hold it (HoldsPinnedName); kNone when every tip agrees.
+	// that does not hold it (HoldsPinnedName), or, at the strain rank, is informative and gives
+	// none; kNone when every tip agrees.
 	uint32_t FirstDisagreeingAt(uint32_t parent, TipsAtRank &at, size_t rank, NameId name) {
 		const auto holds = [&](NameId given) {
 			return HoldsPinnedName(rank, store_.NameText(rank, given), store_.NameText(rank, name));
@@ -817,6 +829,9 @@ private:
 				}
 			}
 			unpinned = at.not_holding;
+		}
+		if (at.strainless != kNone && (unpinned == kNone || tree_.pre(at.strainless) < tree_.pre(unpinned))) {
+			unpinned = at.strainless;
 		}
 		if (pinned == kNone || unpinned == kNone) {
 			return pinned == kNone ? unpinned : pinned;
