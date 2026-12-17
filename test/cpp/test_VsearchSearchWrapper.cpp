@@ -147,11 +147,9 @@ TEST_CASE("VsearchSearchWrapper RNA normalization", "[VsearchSearch]") {
 	CHECK(results[0].identity == 100.0);
 }
 
-// vsearch 0.1.0 copied labels into 1024-byte buffers, so the wrapper refused
-// longer ones rather than return them cut short. With vsearch 2.32 the labels
-// come from the wrapper's own inputs and come back whole (DESIGN D-15). The
-// 1500-character labels end in a distinguishing character that truncation
-// would drop.
+// Labels come from the wrapper's own inputs, so a label longer than 1023
+// characters comes back whole. The 1500-character labels end in a
+// distinguishing character that truncation would drop.
 TEST_CASE("VsearchSearchWrapper returns a long query label whole", "[VsearchSearch]") {
 	std::vector<std::string> db_labels = {"seqA"};
 	std::vector<std::string> db_seqs = {"ATCGATCGATCGATCGATCGATCG"};
@@ -196,7 +194,7 @@ TEST_CASE("VsearchSearchWrapper returns a long database label whole", "[VsearchS
 
 // A vsearch fatal error must reach the caller as a std::runtime_error carrying
 // vsearch's own message, so that the DuckDB layer can turn it into an ordinary
-// query error. vsearch 0.1.0 ended the process instead. A negative maxaccepts
+// query error, and the process keeps running. A negative maxaccepts
 // is a value the SQL bind rejects (search_sequences.cpp), so here it is the one
 // input that reaches vsearch's own check; nothing else about the call is wrong.
 // Afterwards a new wrapper still works: the failure left nothing behind.

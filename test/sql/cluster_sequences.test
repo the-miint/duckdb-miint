@@ -249,10 +249,9 @@ SELECT * FROM cluster_sequences_vsearch('empty_seq_seqs', id:=0.97);
 ----
 empty sequence1
 
-# A label longer than 1023 characters comes back whole (DESIGN D-15). vsearch
-# 0.1.0 copied labels into 1024-byte buffers, so this function refused longer
-# ones rather than return them cut short. The two labels differ only in their
-# last character, so a truncated label would no longer say which read it is.
+# A label longer than 1023 characters comes back whole. The two labels differ
+# only in their last character, so a truncated label would no longer say which
+# read it is.
 statement ok
 CREATE TABLE long_id_seqs AS
 SELECT repeat('X', 1499) || '1' AS read_id, 'ATCGATCGATCGATCGATCGATCG' AS sequence1

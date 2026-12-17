@@ -20,6 +20,15 @@
 
 namespace miint {
 
+// The teardown chimera_detect_batch() uses: safe on a ci that was allocated but
+// only partly initialized.
+inline void FreeChimeraInfo(chimera_info_s *ci) {
+	if (ci) {
+		chimera_detect_thread_cleanup(ci);
+		chimera_info_free(ci);
+	}
+}
+
 // dust_all(): its workers dust one database sequence at a time.
 inline void DustAllSerial(Database &db, Parameters const &parameters) {
 	for (uint64_t seqno = 0; seqno < db.getsequencecount(); seqno++) {
@@ -48,12 +57,7 @@ inline void ChimeraDetectBatchSerial(Parameters const &parameters, Dbindex const
 	if (queries.empty()) {
 		return;
 	}
-	// The teardown chimera_detect_batch() uses: safe on a partly initialized ci.
-	auto teardown = [](chimera_info_s *ci) {
-		chimera_detect_thread_cleanup(ci);
-		chimera_info_free(ci);
-	};
-	std::unique_ptr<chimera_info_s, decltype(teardown)> ci(chimera_info_alloc(), teardown);
+	std::unique_ptr<chimera_info_s, void (*)(chimera_info_s *)> ci(chimera_info_alloc(), FreeChimeraInfo);
 	chimera_detect_thread_init(ci.get(), parameters, dbindex, db, mode);
 	for (size_t qi = 0; qi < queries.size(); qi++) {
 		chimera_detect_single(ci.get(), queries[qi], &results[qi]);

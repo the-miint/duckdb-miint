@@ -6,12 +6,11 @@ require miint
 
 require-env VSEARCH_AVAILABLE
 
-# vsearch 2.32 has no process-wide lock, so these queries now run at the same
-# time on different connections. Each owns its own vsearch state; one that
-# shared or clobbered another's would change its rows. Each expected value is
-# a count and an md5 of that function's ordered rows, from a serial run.
-# Under the old lock this file passes too, one query at a time; the file that
-# fails without a lock-free vsearch is vsearch_lock_free.test.
+# These queries run at the same time on different connections. Each owns its
+# own vsearch state; one that shared or clobbered another's would change its
+# rows. Each expected value is a count and an md5 of that function's ordered
+# rows, from a serial run. A process-wide lock would let this file pass, one
+# query at a time; vsearch_lock_free.test is the one a lock fails.
 
 statement ok
 CREATE TABLE ltp_refs AS SELECT read_id, sequence1 FROM read_fastx('data/uchime/ltp_subset_500.fasta');

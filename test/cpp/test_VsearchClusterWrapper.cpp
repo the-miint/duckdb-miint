@@ -147,10 +147,9 @@ TEST_CASE("VsearchClusterWrapper empty input throws", "[VsearchCluster]") {
 	CHECK_THROWS_AS(wrapper.set_sequences({}, {}), std::runtime_error);
 }
 
-// vsearch 0.1.0 copied labels into 1024-byte buffers, so the wrapper refused
-// longer ones rather than return them cut short. With vsearch 2.32 the labels
-// come from the wrapper's own inputs and come back whole (DESIGN D-15). The two
-// 1500-character labels differ only in their last character.
+// Labels come from the wrapper's own inputs, so a label longer than 1023
+// characters comes back whole. The two 1500-character labels differ only in
+// their last character.
 TEST_CASE("VsearchClusterWrapper returns long labels whole", "[VsearchCluster]") {
 	const std::string long_a = std::string(1499, 'X') + "1";
 	const std::string long_b = std::string(1499, 'X') + "2";

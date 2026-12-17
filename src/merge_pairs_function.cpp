@@ -14,6 +14,7 @@
 #include "duckdb/common/vector/struct_vector.hpp"
 
 #include "table_function_common.hpp"
+#include "vsearch_error.hpp"
 #include "vsearch_internal.hpp"
 
 #include <memory>
@@ -51,11 +52,9 @@ struct MergePairsSession {
 			params.opt_fastq_qmaxout = MERGE_QMAXOUT;
 			params.opt_fastq_qminout = 0;
 
-			try {
+			CallVsearchWrapper("merge_pairs_vsearch", [&] {
 				miint::RunInVsearchSession(params, [&] { merger = std::make_unique<MergePairs>(params); });
-			} catch (const std::runtime_error &e) {
-				throw InvalidInputException("merge_pairs_vsearch: %s", e.what());
-			}
+			});
 		});
 	}
 

@@ -116,10 +116,11 @@ set(VSEARCH_SOURCES
     src/uchime_denovo.cpp)
 list(APPEND MIINT_EXTENSION_SOURCES ${VSEARCH_SOURCES})
 if(EMSCRIPTEN)
-  # Same SIMD mode as libvsearch.a: SIMDe's vector types (reached through
-  # vsearch.h) lower differently with and without -msimd128, so mixing modes
-  # across the wrapper/library boundary would disagree on signatures. And the
-  # same -Wno-c++11-narrowing: the inline record accessors in core/db.hpp, which
+  # Same SIMD mode as libvsearch.a: SIMDe's vector types lower differently with
+  # and without -msimd128, so a vsearch header that exposed one would disagree
+  # across the wrapper/library boundary in mixed modes. (The headers these
+  # sources include expose none, as of the v2.32.0-miint pin.) And the same
+  # -Wno-c++11-narrowing: the inline record accessors in core/db.hpp, which
   # these sources include, narrow a uint64_t length as libvsearch.a's code does.
   set_source_files_properties(
     ${VSEARCH_SOURCES} PROPERTIES COMPILE_OPTIONS

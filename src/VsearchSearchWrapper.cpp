@@ -166,19 +166,8 @@ void VsearchSearchWrapper::set_database(const std::vector<std::string> &labels,
 	}
 
 	RunInVsearchSession(p, [&] {
-		state->db.init();
-		for (size_t i = 0; i < labels.size(); i++) {
-			auto seq = normalize_rna(sequences[i]);
-			state->db.add(false,
-			              SeqRecord {View<char>(labels[i].data(), labels[i].size()), View<char>(seq.data(), seq.size()),
-			                         View<char>()},
-			              1);
-		}
-
-		// DUST masking + k-mer index
-		(params_.serial ? DustAllSerial : dust_all)(state->db, p);
-		state->dbindex.prepare(p.opt_dbmask, state->db, p);
-		state->dbindex.add_all_sequences(p.opt_dbmask, state->db, p);
+		LoadVsearchDatabase(state->db, labels, sequences);
+		MaskAndIndexDatabase(state->db, state->dbindex, p, params_.serial);
 	});
 
 	state_ = std::move(state);

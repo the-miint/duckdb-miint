@@ -232,12 +232,11 @@ FROM mp_nullrows ORDER BY id;
 
 # ---------------------------------------------------------------------------
 # Qualities above 41.
-# The vsearch 0.1.0 library capped input qualities at 41 and ended the process
-# (std::exit) on a higher one, so a single HiFi or ONT read took DuckDB down.
-# With vsearch 2.32, qualities up to 93 merge exactly as the CLI merges them
-# (its merged qualities include Q60, so they are not all capped at 41).
+# Qualities up to 93, such as a HiFi or ONT read's, merge exactly as the CLI
+# merges them (its merged qualities include Q60, so they are not all capped at
+# 41), and the process keeps running.
 # Ground truth: the vsearch CLI at the-miint/vsearch tag v2.32.0-miint (e9ab32be),
-# teedee, 2026-12-13:
+# Linux x86_64, 2026-12-13:
 #   awk 'NR%4==0{gsub(/./,"]")}1' data/merge/ltp_50_R1.fq > r1_q60.fq
 #   vsearch --fastq_mergepairs r1_q60.fq --reverse data/merge/ltp_50_R2.fq \
 #     --fastq_qmax 93 --fastq_qmaxout 41 --fastqout data/merge/ltp_50_merged_fwd_q60.fq
@@ -326,13 +325,12 @@ true
 
 # ---------------------------------------------------------------------------
 # Pairs longer than 9,999 bases.
-# The 0.1.0 library merged into a fixed 9,999-base buffer, so this function
-# refused longer pairs. vsearch 2.32 has no such buffer: a 10,000-base amplicon,
-# read as two 5,100-base reads that overlap by 200, merges back to the amplicon.
+# A merge has no length limit: a 10,000-base amplicon, read as two 5,100-base
+# reads that overlap by 200, merges back to the amplicon.
 # Inputs (data/merge/long_10k_R{1,2}.fq), made with python3:
 #   random.seed(20261213); seq = "".join(random.choice("ACGT") for _ in range(10000))
 #   R1 = seq[:5100]; R2 = the reverse complement of seq[4900:]; every quality 40.
-# Ground truth: the vsearch CLI at tag v2.32.0-miint (e9ab32be), teedee, 2026-12-13:
+# Ground truth: the vsearch CLI at tag v2.32.0-miint (e9ab32be), Linux x86_64, 2026-12-13:
 #   vsearch --fastq_mergepairs data/merge/long_10k_R1.fq \
 #     --reverse data/merge/long_10k_R2.fq --fastqout data/merge/long_10k_merged.fq
 # Result: merged, 10,000 bases, equal to seq.

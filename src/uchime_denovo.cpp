@@ -254,7 +254,7 @@ unique_ptr<GlobalTableFunctionState> UchimeDenovoTableFunction::InitGlobal(Clien
 
 	if (data.has_sample_id) {
 		// One sample at a time. Each sample builds its own wrapper (RunDenovoForSet),
-		// so samples could run at once, but that is not yet tested.
+		// so nothing but this cap keeps samples from running at once.
 		auto conn = MakeReadOnlyHelperConnection(context);
 		InitPerSampleGlobal(context, conn, data.sample_info, *gstate, /*max_threads_hint=*/1);
 		return gstate;

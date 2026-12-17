@@ -28,15 +28,6 @@
 
 namespace miint {
 
-// The teardown chimera_detect_batch() uses: safe on a ci that was allocated but
-// only partly initialized.
-static void FreeChimeraInfo(chimera_info_s *ci) {
-	if (ci) {
-		chimera_detect_thread_cleanup(ci);
-		chimera_info_free(ci);
-	}
-}
-
 // The row of a query that vsearch is not asked about: no parents, score 0, 'N'.
 static UchimeResult NonChimericRow(const std::string &query_label) {
 	UchimeResult result;
@@ -49,9 +40,9 @@ static UchimeResult NonChimericRow(const std::string &query_label) {
 // ============================================================================
 
 struct VsearchChimeraWrapper::DetectHandle::Impl {
-	// This handle's own copy of the wrapper's Parameters: its session is opened
-	// on it and ci refers to it, so handles on different threads share nothing
-	// that a session writes.
+	// This handle's own copy of the wrapper's Parameters: opening a session runs
+	// vsearch's fixups, which write the Parameters it is opened on, so handles on
+	// different threads must not share one.
 	Parameters params;
 	chimera_info_s *ci = nullptr;
 	bool initialized = false;
@@ -103,7 +94,7 @@ UchimeResult VsearchChimeraWrapper::DetectHandle::detect(const std::string &quer
 // ============================================================================
 
 // Never moved (the wrapper holds it by pointer): the chimera_info_s, here and in
-// the handles, holds references to the first three members.
+// the handles, holds references to db and dbindex.
 struct VsearchChimeraWrapper::VsearchState {
 	Parameters params;
 	Database db;
@@ -184,16 +175,10 @@ std::unique_ptr<VsearchChimeraWrapper::VsearchState> VsearchChimeraWrapper::new_
 
 static void LoadSequencesIntoDb(Database &db, const std::vector<std::string> &labels,
                                 const std::vector<std::string> &sequences, const std::vector<int64_t> &abundances) {
-	db.init();
-	for (size_t i = 0; i < labels.size(); i++) {
-		validate_label_length(labels[i], "chimera detection");
-		auto seq = normalize_rna(sequences[i]);
-		int64_t abund = i < abundances.size() ? abundances[i] : 1;
-		db.add(false,
-		       SeqRecord {View<char>(labels[i].data(), labels[i].size()), View<char>(seq.data(), seq.size()),
-		                  View<char>()},
-		       abund);
+	for (const auto &label : labels) {
+		validate_label_length(label, "chimera detection");
 	}
+	LoadVsearchDatabase(db, labels, sequences, abundances);
 }
 
 void VsearchChimeraWrapper::set_reference(const std::vector<std::string> &labels,
@@ -209,9 +194,7 @@ void VsearchChimeraWrapper::set_reference(const std::vector<std::string> &labels
 	auto &p = state->params;
 	RunInVsearchSession(p, [&] {
 		LoadSequencesIntoDb(state->db, labels, sequences, ref_abundances_);
-		(params_.serial ? DustAllSerial : dust_all)(state->db, p);
-		state->dbindex.prepare(p.opt_dbmask, state->db, p);
-		state->dbindex.add_all_sequences(p.opt_dbmask, state->db, p);
+		MaskAndIndexDatabase(state->db, state->dbindex, p, params_.serial);
 	});
 	state_ = std::move(state);
 

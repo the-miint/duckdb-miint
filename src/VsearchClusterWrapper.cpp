@@ -92,16 +92,8 @@ void VsearchClusterWrapper::set_sequences(const std::vector<std::string> &labels
 	}
 
 	RunInVsearchSession(p, [&] {
-		state->db.init();
-		state->labels.reserve(labels.size());
-		for (size_t i = 0; i < labels.size(); i++) {
-			auto seq = normalize_rna(sequences[i]);
-			state->db.add(false,
-			              SeqRecord {View<char>(labels[i].data(), labels[i].size()), View<char>(seq.data(), seq.size()),
-			                         View<char>()},
-			              1);
-			state->labels.push_back(labels[i]);
-		}
+		LoadVsearchDatabase(state->db, labels, sequences);
+		state->labels = labels;
 
 		// DUST masking
 		(params_.serial ? DustAllSerial : dust_all)(state->db, p);

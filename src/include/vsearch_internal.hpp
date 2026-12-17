@@ -4,9 +4,11 @@
 // wrapper headers, which the DuckDB layer includes, stay free of them.
 
 #include "vsearch_api.h"
+#include "vsearch_serial.hpp"
 #include "vsearch_utils.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -35,7 +37,7 @@ auto RunInVsearchSession(Parameters &params, FN &&fn) -> decltype(fn()) {
 		// checks params, and a constructor that throws never runs the destructor that
 		// switches it back. The outer session, on parameters whose check cannot fail,
 		// switches it back on the way out. opt_threads = 1 spares its fixups counting
-		// the cores (about 10 us a call; 25 ns without).
+		// the available cores on every call.
 		Parameters outer_params;
 		outer_params.opt_threads = 1;
 		VsearchSession const outer(outer_params);
@@ -44,6 +46,30 @@ auto RunInVsearchSession(Parameters &params, FN &&fn) -> decltype(fn()) {
 	} catch (const VsearchError &e) {
 		throw std::runtime_error(e.message);
 	}
+}
+
+// Fills db with the sequences, RNA-normalized, each with its abundance from
+// abundances, or 1 past its end. Run inside a session: db.add can fatal().
+inline void LoadVsearchDatabase(Database &db, const std::vector<std::string> &labels,
+                                const std::vector<std::string> &sequences,
+                                const std::vector<int64_t> &abundances = {}) {
+	db.init();
+	for (size_t i = 0; i < labels.size(); i++) {
+		auto seq = normalize_rna(sequences[i]);
+		int64_t const abundance = i < abundances.size() ? abundances[i] : 1;
+		db.add(false,
+		       SeqRecord {View<char>(labels[i].data(), labels[i].size()), View<char>(seq.data(), seq.size()),
+		                  View<char>()},
+		       abundance);
+	}
+}
+
+// DUST-masks every sequence of db, then puts every sequence in dbindex: what
+// search and reference-mode chimera detection search against.
+inline void MaskAndIndexDatabase(Database &db, Dbindex &dbindex, Parameters const &params, bool serial) {
+	(serial ? DustAllSerial : dust_all)(db, params);
+	dbindex.prepare(params.opt_dbmask, db, params);
+	dbindex.add_all_sequences(params.opt_dbmask, db, params);
 }
 
 // One chunk's queries as vsearch's batch functions take them, without the empty
@@ -57,6 +83,8 @@ struct VsearchQueryBatch {
 	std::vector<size_t> input_index;
 
 	VsearchQueryBatch(const std::vector<std::string> &labels, const std::vector<std::string> &seqs) {
+		input_index.reserve(seqs.size());
+		sequences.reserve(seqs.size());
 		for (size_t i = 0; i < seqs.size(); i++) {
 			if (!seqs[i].empty()) {
 				input_index.push_back(i);

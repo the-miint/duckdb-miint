@@ -6,15 +6,15 @@ require miint
 
 require-env VSEARCH_AVAILABLE
 
-# Before vsearch 2.32, every vsearch-backed function held one process-wide lock
-# from its setup until its query ended. A statement in which one vsearch function
-# reads a source that calls another therefore waited on itself forever: chimera
-# detection took the lock to load its references, then streamed its input, whose
-# clustering call waited for the same lock. With the lock gone, both run and the
+# A statement in which one vsearch function reads a source that calls another
+# must finish: chimera detection loads its references, then streams its input,
+# whose clustering call runs while the first is still live. A process-wide lock
+# held from setup to the query's end would make it wait on itself forever. The
 # result must equal the one computed over a materialized copy of the input.
 #
-# The view calls cluster_sequences_vsearch only for that call's lock. Clustering
-# returns every input read, so the view passes all 8 queries through unchanged.
+# The view calls cluster_sequences_vsearch only so that a second vsearch function
+# is live. Clustering returns every input read, so the view passes all 8 queries
+# through unchanged.
 
 statement ok
 CREATE TABLE refs AS SELECT read_id, sequence1 FROM read_fastx('data/uchime/chimera_ref.fasta');
@@ -34,10 +34,11 @@ SELECT count(*) FROM clustered_q;
 8
 
 # Expected rows: detect_chimera_uchime over a table materialized from the view,
-# which never held two locks at once. Flags, scores and parents agree with the
-# vsearch CLI at the-miint/vsearch tag v2.32.0-miint (e9ab32be), run on teedee on
-# 2026-12-13: vsearch --uchime_ref data/uchime/chimera_queries.fasta
-# --db data/uchime/chimera_ref.fasta --uchimeout out.tsv
+# where only one vsearch function is live at a time. Flags, scores and parents
+# agree with the vsearch CLI at the-miint/vsearch tag v2.32.0-miint (e9ab32be),
+# run on Linux x86_64 on 2026-12-13: vsearch --uchime_ref
+# data/uchime/chimera_queries.fasta --db data/uchime/chimera_ref.fasta
+# --uchimeout out.tsv
 
 # Per-sample path: discovers samples and streams each sample's rows in Execute.
 query TTTRTT
