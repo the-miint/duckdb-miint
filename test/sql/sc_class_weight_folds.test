@@ -178,11 +178,29 @@ fold_column must name a metadata column
 statement ok
 CREATE TABLE quoted_folds AS SELECT sample_id, age, fold AS "the ""fold""" FROM age_folds;
 
-query I
-SELECT count(*) FROM cross_validate_classifier('counts', 'quoted_folds', target_column := 'age',
-                                               fold_column := 'the "fold"', n_estimators := 5);
+query II
+SELECT count(*), len(any_value(fold_scores)) FROM cross_validate_classifier('counts', 'quoted_folds',
+    target_column := 'age', fold_column := 'the "fold"', n_estimators := 5);
 ----
-126
+126	3
+
+# The fold column is read before the targets, so it refuses a NULL or repeated
+# sample id in the words the target read uses.
+statement ok
+CREATE TABLE m_nulls AS SELECT * FROM age_folds UNION ALL SELECT NULL, 'old', 2 UNION ALL SELECT NULL, 'old', 7;
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'm_nulls', target_column := 'age', fold_column := 'fold');
+----
+NULL in metadata relation 'm_nulls' (sample_id and age must be non-NULL)
+
+statement ok
+CREATE TABLE m_dup AS SELECT * FROM age_folds UNION ALL SELECT 'sample_000', 'old', 2;
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'm_dup', target_column := 'age', fold_column := 'fold');
+----
+sample 'sample_000' has more than one age in metadata relation 'm_dup'; deduplicate it first
 
 # The fold column is read separately from the targets. A metadata view that
 # returns other rows on another read (here through nextval; the fold column is

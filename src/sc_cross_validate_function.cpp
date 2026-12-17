@@ -240,15 +240,24 @@ FoldColumn ReadFolds(Connection &conn, const ScCvData &bind) {
 	FoldColumn folds;
 	while (auto chunk = result->Fetch()) {
 		for (idx_t row = 0; row < chunk->size(); row++) {
-			const auto sample = chunk->data[0].GetValue(row).ToString();
+			// This read now meets the metadata rows before ScanTargets does, so it
+			// refuses a NULL or repeated sample id in ScanTargets' own words.
+			const auto id = chunk->data[0].GetValue(row);
+			if (id.IsNull()) {
+				throw InvalidInputException("%s: NULL in metadata relation '%s' (sample_id and %s must be "
+				                            "non-NULL)",
+				                            bind.caller, bind.metadata_relation, bind.target_column);
+			}
+			const auto sample = id.ToString();
 			if (chunk->data[1].GetValue(row).GetValue<bool>()) {
 				throw InvalidInputException("%s: fold_column '%s' is NULL for sample '%s'", bind.caller,
 				                            bind.fold_column, sample);
 			}
 			const auto fold = chunk->data[2].GetValue(row).GetValue<int64_t>();
 			if (!folds.fold_of.emplace(sample, fold).second) {
-				throw InvalidInputException("%s: sample '%s' appears more than once in '%s'", bind.caller, sample,
-				                            bind.metadata_relation);
+				throw InvalidInputException(
+				    "%s: sample '%s' has more than one %s in metadata relation '%s'; deduplicate it first", bind.caller,
+				    sample, bind.target_column, bind.metadata_relation);
 			}
 			folds.n_folds = std::max(folds.n_folds, fold + 1);
 		}
