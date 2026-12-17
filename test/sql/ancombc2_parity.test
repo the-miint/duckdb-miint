@@ -89,14 +89,14 @@ SELECT count(*) FROM got;
 ----
 1710
 
-# the same estimates (NaN where scikit-bio has NaN, in each column)
+# the same estimates (NaN where scikit-bio has NaN, in each column); a NULL on either side counts as a mismatch
 query I
 SELECT count(*) FROM expected e JOIN got g
 ON e.case_id = g.case_id AND e.pseudocount = g.pseudocount AND e.p_adjust = g.p_adjust AND e.feature_id = g.feature_id AND e.term = g.term AND e.level IS NOT DISTINCT FROM g.level
-WHERE isnan(e.log_fc) <> isnan(g.log_fc) OR isnan(e.se) <> isnan(g.se) OR isnan(e.w) <> isnan(g.w)
+WHERE coalesce(isnan(e.log_fc) <> isnan(g.log_fc) OR isnan(e.se) <> isnan(g.se) OR isnan(e.w) <> isnan(g.w)
    OR NOT isnan(e.log_fc) AND NOT abs(g.log_fc - e.log_fc) <= 1e-6 * greatest(abs(e.log_fc), 1)
    OR NOT isnan(e.se) AND NOT abs(g.se - e.se) <= 1e-6 * greatest(abs(e.se), 1)
-   OR NOT isnan(e.w) AND NOT abs(g.w - e.w) <= 1e-6 * greatest(abs(e.w), 1);
+   OR NOT isnan(e.w) AND NOT abs(g.w - e.w) <= 1e-6 * greatest(abs(e.w), 1), true);
 ----
 0
 
@@ -104,10 +104,10 @@ WHERE isnan(e.log_fc) <> isnan(g.log_fc) OR isnan(e.se) <> isnan(g.se) OR isnan(
 query I
 SELECT count(*) FROM expected e JOIN got g
 ON e.case_id = g.case_id AND e.pseudocount = g.pseudocount AND e.p_adjust = g.p_adjust AND e.feature_id = g.feature_id AND e.term = g.term AND e.level IS NOT DISTINCT FROM g.level
-WHERE isnan(e.p_value) <> isnan(g.p_value)
+WHERE coalesce(isnan(e.p_value) <> isnan(g.p_value)
    OR NOT isnan(e.p_value) AND NOT abs(g.p_value - e.p_value) <= 1e-5 * greatest(e.p_value, 1e-12)
    OR isnan(e.q_value) <> isnan(g.q_value)
    OR NOT isnan(e.q_value) AND NOT abs(g.q_value - e.q_value) <= 1e-5 * greatest(e.q_value, 1e-12)
-   OR g.significant <> e.significant;
+   OR g.significant <> e.significant, true);
 ----
 0
