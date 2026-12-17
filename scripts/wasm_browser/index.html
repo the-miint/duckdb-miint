@@ -6,7 +6,8 @@
 // same duckdb-wasm version, selectBundle(getJsDelivrBundles()), a Blob worker,
 // instantiate(mainModule, pthreadWorker), open({allowUnsignedExtensions}).
 // The pin below must run the DuckDB core the extension targets; docs/UPDATING.md
-// bumps it with DuckDB.
+// bumps it with DuckDB. A wasm_threads extension boots differently (driver.mjs
+// --bundle threads): see boot().
 import * as duckdb from 'https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.33.1-dev136.0/+esm';
 
 let db = null;
@@ -17,20 +18,40 @@ const withTimeout = (p, ms, what) => Promise.race([
 
 const fmt = v => (v === null || v === undefined ? 'NULL' : String(v));
 
-// The extension is built for wasm_eh, which duckdb-wasm's base bundle runs on a
-// page without cross-origin isolation; any other bundle is a different test.
-async function boot(expectedVersion) {
-  const bundle = await duckdb.selectBundle(duckdb.getJsDelivrBundles());
-  if (!/\/duckdb-base\.wasm$/.test(bundle.mainModule)) throw new Error(`expected base bundle, got ${bundle.mainModule}`);
-  const workerUrl = URL.createObjectURL(
-    new Blob([`importScripts("${bundle.mainWorker}");`], { type: 'text/javascript' }));
-  db = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING), new Worker(workerUrl));
+// A wasm_eh extension runs in duckdb-wasm's base bundle, which a page without
+// cross-origin isolation gets, as the playground does. A wasm_threads extension
+// runs in its threads bundle, which selectBundle picks only on a cross-origin
+// isolated page and only when given it: getJsDelivrBundles lists the base bundle
+// alone. That bundle starts each pthread from its main worker's own URL, so the
+// worker must be same-origin and served with COOP/COEP, not a Blob that loads it
+// from the CDN; driver.mjs serves duckdb-wasm's files at /duckdb-wasm/ for that.
+// Any other bundle is a different test.
+async function boot(expectedVersion, threads) {
+  let bundle;
+  let worker;
+  let blobUrl = null;
+  if (threads) {
+    if (!globalThis.crossOriginIsolated) throw new Error('the page is not cross-origin isolated (COOP/COEP)');
+    const dist = `${location.origin}/duckdb-wasm/${duckdb.PACKAGE_VERSION}/`;
+    bundle = await duckdb.selectBundle({ ...duckdb.getJsDelivrBundles(), threads: {
+      mainModule: `${dist}duckdb-threads.wasm`, mainWorker: `${dist}duckdb-browser-threads.worker.js`,
+      pthreadWorker: `${dist}duckdb-browser-threads.pthread.worker.js` } });
+    if (!/\/duckdb-threads\.wasm$/.test(bundle.mainModule)) throw new Error(`expected threads bundle, got ${bundle.mainModule}`);
+    worker = new Worker(bundle.mainWorker);
+  } else {
+    bundle = await duckdb.selectBundle(duckdb.getJsDelivrBundles());
+    if (!/\/duckdb-base\.wasm$/.test(bundle.mainModule)) throw new Error(`expected base bundle, got ${bundle.mainModule}`);
+    blobUrl = URL.createObjectURL(new Blob([`importScripts("${bundle.mainWorker}");`], { type: 'text/javascript' }));
+    worker = new Worker(blobUrl);
+  }
+  db = new duckdb.AsyncDuckDB(new duckdb.ConsoleLogger(duckdb.LogLevel.WARNING), worker);
   await db.instantiate(bundle.mainModule, bundle.pthreadWorker);
-  URL.revokeObjectURL(workerUrl);
+  if (blobUrl) URL.revokeObjectURL(blobUrl);
   await db.open({ allowUnsignedExtensions: true });
   conn = await db.connect();
   const platform = (await conn.query('PRAGMA platform')).toArray()[0].platform;
-  if (platform !== 'wasm_eh') throw new Error(`expected platform wasm_eh, got ${platform}`);
+  const expectedPlatform = threads ? 'wasm_threads' : 'wasm_eh';
+  if (platform !== expectedPlatform) throw new Error(`expected platform ${expectedPlatform}, got ${platform}`);
   const v = (await conn.query('SELECT library_version, source_id FROM pragma_version()')).toArray()[0];
   const bare = s => String(s).replace(/^v/, '');
   if (bare(v.library_version) !== bare(expectedVersion)) {
@@ -40,9 +61,9 @@ async function boot(expectedVersion) {
   return { ok: true, mainModule: bundle.mainModule, platform, version: `${v.library_version} @ ${v.source_id}` };
 }
 
-window.__boot = async expectedVersion => {
+window.__boot = async (expectedVersion, threads) => {
   try {
-    return await withTimeout(boot(expectedVersion), 120000, 'boot');
+    return await withTimeout(boot(expectedVersion, threads), 120000, 'boot');
   } catch (e) {
     return { ok: false, error: String(e && e.message || e) };
   }
