@@ -2,6 +2,7 @@
 
 #include "miint_extension.hpp"
 #include "aspera_utils.hpp"
+#include "ancombc2_function.hpp"
 #include <csignal>
 #include <alignment_flag_functions.hpp>
 #include <alignment_slice.hpp>
@@ -631,6 +632,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	// scikit-bio-binaries and stay behind MIINT_HAS_UNIFRAC below.)
 	RegisterCommunityDistances(loader);
 	RegisterAbsQuant(loader);
+	RegisterAncombc2(loader);
 	RegisterAbsQuantCellCounts(loader);
 	RegisterAbsQuantOrfCopies(loader);
 	RegisterClusterKmeans(loader);

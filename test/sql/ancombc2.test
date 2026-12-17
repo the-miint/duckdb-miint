@@ -1,0 +1,182 @@
+# name: test/sql/ancombc2.test
+# description: ancombc2's output columns, design coding and input checks
+# group: [sql]
+
+# The numbers are checked against scikit-bio in test/sql/ancombc2_parity.test.
+
+require miint
+
+statement ok
+CREATE TABLE counts AS
+SELECT 's' || lpad(s::VARCHAR, 2, '0') AS sample_id, 'f' || f AS feature_id,
+       (5 + (s * 7 + f * 13) % 17 + CASE WHEN s >= 6 AND f < 2 THEN 40 ELSE 0 END)::DOUBLE AS value
+FROM range(12) t(s), range(6) u(f);
+
+statement ok
+CREATE TABLE meta AS
+SELECT 's' || lpad(s::VARCHAR, 2, '0') AS sample_id, CASE WHEN s < 6 THEN 'ctrl' ELSE 'trt' END AS arm,
+       20.0 + s * 3 AS age, s % 2 = 0 AS even
+FROM range(12) t(s);
+
+# one row per feature and design column: the intercept, then each covariate's
+query IIII
+SELECT feature_id, term, level, reference FROM ancombc2('counts', 'meta', covariates := ['arm', 'age', 'even'])
+WHERE feature_id = 'f0' ORDER BY ALL;
+----
+f0	Intercept	NULL	NULL
+f0	age	NULL	NULL
+f0	arm	trt	ctrl
+f0	even	true	false
+
+query I
+SELECT count(*) FROM ancombc2('counts', 'meta', covariates := ['arm']);
+----
+12
+
+# without covariates :=, every column but sample_id, in column order
+query I
+SELECT count(DISTINCT term) FROM ancombc2('counts', 'meta');
+----
+4
+
+# the planted effect: f0 and f1 up in trt
+query II
+SELECT feature_id, significant FROM ancombc2('counts', 'meta', covariates := ['arm'])
+WHERE term = 'arm' ORDER BY feature_id;
+----
+f0	true
+f1	true
+f2	false
+f3	false
+f4	false
+f5	false
+
+# an ENUM's declared order picks the reference
+statement ok
+CREATE TYPE arm_level AS ENUM ('trt', 'ctrl');
+
+statement ok
+CREATE TABLE meta_enum AS SELECT sample_id, arm::arm_level AS arm FROM meta;
+
+query III
+SELECT level, reference, log_fc < 0 FROM ancombc2('counts', 'meta_enum') WHERE feature_id = 'f0' AND term = 'arm';
+----
+ctrl	trt	true
+
+# a log fold change is the same up to sign either way round
+query I
+SELECT abs(a.log_fc + b.log_fc) < 1e-9
+FROM ancombc2('counts', 'meta', covariates := ['arm']) a
+JOIN ancombc2('counts', 'meta_enum') b USING (feature_id, term)
+WHERE a.term = 'arm' AND a.feature_id = 'f1';
+----
+true
+
+# feature ids keep their type
+statement ok
+CREATE TABLE counts_bigint AS SELECT sample_id, substr(feature_id, 2)::BIGINT AS feature_id, value FROM counts;
+
+query T
+SELECT typeof(feature_id) FROM ancombc2('counts_bigint', 'meta', covariates := ['arm']) LIMIT 1;
+----
+BIGINT
+
+# a level of the ENUM nobody has is not a level of the model
+statement ok
+CREATE TYPE arm3 AS ENUM ('none', 'ctrl', 'trt');
+
+statement ok
+CREATE TABLE meta3 AS SELECT sample_id, arm::arm3 AS arm FROM meta;
+
+query II
+SELECT DISTINCT level, reference FROM ancombc2('counts', 'meta3') WHERE term = 'arm';
+----
+trt	ctrl
+
+# ---- input checks ----
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta', p_adjust := 'sidak');
+----
+p_adjust must be 'holm', 'bh', 'bonferroni' or 'by'
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta', covariates := ['nope']);
+----
+has no column 'nope'
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm', 'arm']);
+----
+listed twice
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta', covariates := ['sample_id']);
+----
+sample_id cannot be a covariate
+
+statement ok
+CREATE TABLE meta_date AS SELECT sample_id, DATE '2020-01-01' + age::INTEGER AS d FROM meta;
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta_date');
+----
+it must be VARCHAR, ENUM or BOOLEAN (categorical) or a number
+
+statement ok
+CREATE TABLE meta_null AS SELECT sample_id, CASE WHEN sample_id = 's03' THEN NULL ELSE arm END AS arm FROM meta;
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta_null');
+----
+covariate 'arm' is NULL for sample 's03'
+
+statement ok
+CREATE TABLE meta_one AS SELECT sample_id, 'x' AS arm FROM meta;
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta_one');
+----
+covariate 'arm' has fewer than 2 levels
+
+statement ok
+CREATE TABLE meta_short AS SELECT * FROM meta WHERE sample_id <> 's05';
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta_short', covariates := ['arm']);
+----
+sample 's05' is in counts relation 'counts' but not in metadata relation 'meta_short'
+
+statement ok
+CREATE TABLE meta_extra AS SELECT * FROM meta UNION ALL SELECT 's99', 'trt', 50.0, false;
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta_extra', covariates := ['arm']);
+----
+sample 's99' has no nonzero counts
+
+statement ok
+CREATE TABLE counts_dup AS SELECT * FROM counts UNION ALL SELECT 's00', 'f0', 3.0;
+
+statement error
+SELECT * FROM ancombc2('counts_dup', 'meta', covariates := ['arm']);
+----
+more than one value for sample 's00', feature 'f0'
+
+statement ok
+CREATE TABLE counts_neg AS SELECT sample_id, feature_id, CASE WHEN feature_id = 'f2' AND sample_id = 's01' THEN -1 ELSE value END AS value FROM counts;
+
+statement error
+SELECT * FROM ancombc2('counts_neg', 'meta', covariates := ['arm']);
+----
+counts must be finite and non-negative
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], alpha := 1.5);
+----
+alpha must be between 0 and 1
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], pseudocount := -1);
+----
+pseudocount must be a non-negative number

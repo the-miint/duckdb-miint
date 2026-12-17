@@ -438,5 +438,18 @@
     "name": "effect_sizes_seeded_bootstrap",
     "sql": "SELECT list_transform([cliffs_delta([1.5, 2.0, 3.25, 0.5, 2.0], [2.5, 4.0, 2.0, 6.0], 199, 3), paired_cohens_d([1.0, 2.5, 3.0, 4.5, 6.0], [0.5, 2.5, 1.0, 5.0, 3.0], 199, 3), icc_2_1([1.0, 2.5, 3.0, 4.5, 6.0], [0.5, 2.5, 1.0, 5.0, 3.0], 199, 3, 0.9)], lambda r: [round(r.estimate, 12), round(r.ci_low, 12), round(r.ci_high, 12)])::VARCHAR",
     "expect": "[[-0.7, -1.0, 0.005], [0.68599434057, -0.009128709292, 2.124264578625], [0.636363636364, 0.109589041096, 0.972877225867]]"
+  },
+  {
+    "name": "setup_ancombc2_counts",
+    "sql": "CREATE TABLE ancombc2_counts AS SELECT 's' || lpad(s::VARCHAR, 2, '0') AS sample_id, 'f' || f AS feature_id, (CASE WHEN (s * 5 + f * 3) % 7 = 0 THEN 0 ELSE 5 + (s * 7 + f * 13) % 17 + CASE WHEN s >= 6 AND f < 2 THEN 40 ELSE 0 END END)::DOUBLE AS value FROM range(12) t(s), range(6) u(f)"
+  },
+  {
+    "name": "setup_ancombc2_meta",
+    "sql": "CREATE TABLE ancombc2_meta AS SELECT 's' || lpad(s::VARCHAR, 2, '0') AS sample_id, CASE WHEN s < 6 THEN 'ctrl' ELSE 'trt' END AS arm FROM range(12) t(s)"
+  },
+  {
+    "name": "ancombc2_zeros",
+    "sql": "SELECT string_agg(feature_id || ':' || round(log_fc, 6) || ':' || round(q_value, 6) || ':' || significant, ' ' ORDER BY feature_id) FROM ancombc2('ancombc2_counts', 'ancombc2_meta') WHERE term = 'arm'",
+    "expect": "f0:1.55522:0.00377:true f1:1.64377:0.002072:true f2:-0.276442:1.0:false f3:-0.057949:1.0:false f4:0.222628:1.0:false f5:0.000273:1.0:false"
   }
 ]

@@ -110,6 +110,8 @@ SELECT * FROM skb_mantel('dm_bc', 'dm_jac', method := 'spearman', permutations :
 
 `skb_ancombc(table, metadata, formula, ...)` is ANCOM-BC (Lin & Peddada 2020): differential abundance testing on compositional counts, with a correction for each sample's sampling fraction. It runs scikit-bio's `ancombc`, with its global, pairwise and Dunnett post-hoc tests.
 
+For ANCOM-BC2 without the post-hoc tests, [`ancombc2`](diversity.md#ancom-bc2-differential-abundance) is a native port of scikit-bio's `ancombc2`: no skb-arrow, and it runs in DuckDB-Wasm.
+
 ```sql
 CREATE TABLE observations AS SELECT * FROM read_biom('data/biom/test.biom');
 CREATE TABLE metadata AS SELECT * FROM read_csv('data/unifrac/small_metadata.csv');

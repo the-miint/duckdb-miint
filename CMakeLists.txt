@@ -224,6 +224,8 @@ list(
   src/absquant_function.cpp
   src/absquant_orf_copies_function.cpp
   src/absquant_readers.cpp
+  src/ancombc2.cpp
+  src/ancombc2_function.cpp
   src/align_minimap2.cpp
   src/align_minimap2_sharded.cpp
   src/align_pairwise_ksw2_dual_affine_functions.cpp
@@ -475,6 +477,7 @@ list(
   MIINT_TEST_SOURCES
   duckdb/third_party/miniz/miniz.cpp
   src/absquant.cpp
+  src/ancombc2.cpp
   src/AlignmentSlicer.cpp
   src/aspera_utils.cpp
   src/blast_parser.cpp
@@ -554,6 +557,7 @@ list(
   src/WFA2Aligner.cpp
   src/zip_utils.cpp
   test/cpp/test_AbsQuant.cpp
+  test/cpp/test_Ancombc2.cpp
   test/cpp/test_AlignBowtie2Sharded.cpp
   test/cpp/test_AlignmentFunctions.cpp
   test/cpp/test_AlignmentSlicer.cpp

@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Generate the parity goldens for miint's ancombc2.
+
+    python test/scripts/gen_ancombc2_oracle.py   # needs scikit-bio 0.7.4, numpy 2.4.3, scipy 1.17.1
+
+For each case, writes data/ancombc2/<case>_counts.csv (sample_id, feature_id, value;
+zero cells left out, as read_biom leaves them out) and <case>_metadata.csv (sample_id
+plus the covariates), and appends scikit-bio's ancombc2 result to
+data/ancombc2/expected.csv.gz: case_id, pseudocount, p_adjust, feature_id, term, level,
+log_fc, se, w, p_value, q_value, significant. One case may be fitted at several
+pseudocounts and corrections.
+
+The model is `~ c1 + c2 + ...` over the metadata's covariate columns, in column order.
+A text column is categorical with its levels sorted (patsy's order) unless the case
+names an order (the SQL test then casts the column to an ENUM in that order); a numeric
+column is one slope. term/level follow miint's columns: the Intercept row has term
+'Intercept' and no level; a categorical coefficient has the column's name as term and
+the level as level; a slope has the column's name and no level.
+
+Doubles are written with repr(), so they read back to the bit; NaN as 'nan'. With the
+pinned versions, rerunning reproduces the files byte for byte. Never edit an expected
+value by hand.
+"""
+
+import csv
+import gzip
+import io
+import os
+import re
+
+import numpy as np
+import pandas as pd
+import scipy
+import skbio
+from skbio.stats.composition import ancombc2
+
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "data", "ancombc2")
+
+TERM = re.compile(r"^(\w+)(?:\[T\.(.*)\])?$")
+
+
+def make_counts(rng, n, f, zero_rate, effects, depth=(500, 5000)):
+    """Negative-binomial-ish counts: per-feature base abundance, per-sample depth,
+    `effects` (n x f) added on the log scale, then zeros dropped in at `zero_rate`."""
+    base = rng.normal(0, 1.5, f)
+    depth = rng.uniform(*depth, n)
+    logmu = base[None, :] + effects
+    p = np.exp(logmu)
+    p /= p.sum(axis=1, keepdims=True)
+    lam = depth[:, None] * p
+    counts = rng.poisson(rng.gamma(4.0, lam / 4.0))
+    counts[rng.random((n, f)) < zero_rate] = 0
+    return counts
+
+
+def cases(rng):
+    out = []
+
+    # two groups, no zeros at all: the dense path at pseudocount 0
+    n, f = 24, 30
+    g = np.repeat(["ctrl", "trt"], n // 2)
+    eff = np.zeros((n, f))
+    eff[g == "trt", :4] = 1.5
+    eff[g == "trt", 4:7] = -1.2
+    c = make_counts(rng, n, f, 0.0, eff, depth=(5000, 20000)) + 1
+    out.append(("dense_two_groups", c, pd.DataFrame({"group": g}), None, [(0, "holm")]))
+
+    # three groups plus a numeric covariate, with zeros: the missing-value path, a
+    # feature absent from the reference group (rebased to a local reference), one
+    # present in a single group (failed fit), one absent from one sample only
+    n, f = 36, 40
+    g = np.tile(["a", "b", "c"], n // 3)
+    age = np.round(rng.uniform(20, 70, n), 1)
+    eff = np.zeros((n, f))
+    eff[g == "b", :3] = 1.0
+    eff[g == "c", 3:6] = -1.5
+    eff[:, 6] = 0.04 * (age - 45)
+    c = make_counts(rng, n, f, 0.25, eff)
+    c[g == "a", 10] = 0           # absent from the reference level
+    c[g != "b", 11] = 0           # present in one level only
+    c[:, 12] = np.maximum(c[:, 12], 3)
+    c[0, 12] = 0                  # one zero
+    meta = pd.DataFrame({"group": g, "age": age})
+    fits = [(p, "holm") for p in (0, 0.1, 0.5, 1)] + [(0, m) for m in ("bh", "bonferroni", "by")]
+    out.append(("zeros_three_groups_age", c, meta, None, fits))
+
+    # two additive categorical factors with zeros; the second has a named level order
+    # (the SQL test casts it to an ENUM), with the reference not first in sorted order
+    n, f = 40, 35
+    site = np.repeat(["gut", "skin"], n // 2)
+    batch = np.tile(["x", "y", "z", "w"], n // 4)
+    eff = np.zeros((n, f))
+    eff[site == "skin", :5] = 1.3
+    eff[batch == "y", 5:8] = 0.9
+    c = make_counts(rng, n, f, 0.3, eff)
+    c[batch == "z", 9] = 0        # absent from the ENUM's reference level
+    meta = pd.DataFrame({"site": site, "batch": batch})
+    out.append(("two_factors_enum", c, meta, {"batch": ["z", "w", "x", "y"]}, [(0, "holm"), (1, "holm")]))
+
+    # one numeric covariate on a large scale: an ill-conditioned masked design, which
+    # takes the full-pseudoinverse fallback
+    n, f = 30, 25
+    dose = rng.uniform(1e5, 2e5, n)
+    eff = np.zeros((n, f))
+    eff[:, :3] = 2e-5 * (dose[:, None] - 1.5e5)
+    c = make_counts(rng, n, f, 0.2, eff)
+    out.append(("numeric_large_scale", c, pd.DataFrame({"dose": dose}), None, [(0, "holm"), (0.5, "bh")]))
+
+    # small and sparse: many failed fits, residual degrees of freedom near zero
+    n, f = 8, 20
+    g = np.repeat(["p", "q"], n // 2)
+    c = make_counts(rng, n, f, 0.45, np.zeros((n, f)))
+    c[:, 0] = np.maximum(c[:, 0], 1)
+    c[:, 1] = np.maximum(c[:, 1], 1)
+    out.append(("small_sparse", c, pd.DataFrame({"group": g}), None, [(0, "holm"), (1, "holm")]))
+    return out
+
+
+def fit(counts, meta, order, pseudocount, p_adjust):
+    meta = meta.copy()
+    for col, levels in (order or {}).items():
+        meta[col] = pd.Categorical(meta[col], categories=levels)
+    formula = " + ".join(meta.columns)
+    return ancombc2(counts, meta, formula, pseudocount=pseudocount, p_adjust=p_adjust).result
+
+
+def main():
+    assert skbio.__version__ == "0.7.4", skbio.__version__
+    assert np.__version__ == "2.4.3", np.__version__
+    assert scipy.__version__ == "1.17.1", scipy.__version__
+    os.makedirs(OUT, exist_ok=True)
+    rng = np.random.default_rng(20261217)
+    rows = []
+    for case_id, c, meta, order, fits in cases(rng):
+        samples = [f"s{i:02d}" for i in range(c.shape[0])]
+        features = [f"f{j:02d}" for j in range(c.shape[1])]
+        table = pd.DataFrame(c, index=samples, columns=features)
+        meta.index = samples
+        with open(os.path.join(OUT, f"{case_id}_counts.csv"), "w", newline="") as fh:
+            w = csv.writer(fh, lineterminator="\n")
+            w.writerow(["sample_id", "feature_id", "value"])
+            for s in samples:
+                for ft in features:
+                    if table.at[s, ft]:
+                        w.writerow([s, ft, int(table.at[s, ft])])
+        meta.rename_axis("sample_id").reset_index().to_csv(
+            os.path.join(OUT, f"{case_id}_metadata.csv"), index=False, lineterminator="\n"
+        )
+        for pseudocount, p_adjust in fits:
+            res = fit(table, meta, order, pseudocount, p_adjust)
+            for (feature, covariate), r in res.iterrows():
+                term, level = TERM.match(covariate).groups()
+                rows.append([
+                    case_id, repr(float(pseudocount)), p_adjust, feature, term, level or "",
+                    repr(float(r["Log(FC)"])), repr(float(r["SE"])), repr(float(r["W"])),
+                    repr(float(r["pvalue"])), repr(float(r["qvalue"])), str(bool(r["Signif"])).lower(),
+                ])
+    text = io.StringIO()
+    w = csv.writer(text, lineterminator="\n")
+    w.writerow(["case_id", "pseudocount", "p_adjust", "feature_id", "term", "level",
+                "log_fc", "se", "w", "p_value", "q_value", "significant"])
+    w.writerows(rows)
+    with open(os.path.join(OUT, "expected.csv.gz"), "wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as fh:
+            fh.write(text.getvalue().encode())
+
+
+if __name__ == "__main__":
+    main()

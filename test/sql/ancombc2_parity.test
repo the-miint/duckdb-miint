@@ -1,0 +1,109 @@
+# name: test/sql/ancombc2_parity.test
+# description: ancombc2 against scikit-bio 0.7.4's ancombc2 on the cases in data/ancombc2
+# group: [sql]
+
+# The inputs and goldens come from test/scripts/gen_ancombc2_oracle.py. miint sums and
+# multiplies in other orders than numpy and BLAS, and its singular value decompositions
+# are Eigen's, not LAPACK's, so inputs to the iterative steps differ in their last bits.
+# Those steps stop on tolerances (the zero-aware fit at 1e-2, the bias EM at 1e-5 and
+# its Nelder-Mead at 1e-8), which turns that into differences of up to ~2e-8 relative in
+# the estimates and ~2e-7 in the p-values (measured; the limits below leave room).
+# NaN patterns and every call must be the same.
+
+require miint
+
+statement ok
+CREATE TABLE expected AS
+SELECT case_id, pseudocount::DOUBLE AS pseudocount, p_adjust, feature_id, term, nullif(level, '') AS level,
+    log_fc::DOUBLE AS log_fc, se::DOUBLE AS se, w::DOUBLE AS w, p_value::DOUBLE AS p_value,
+    q_value::DOUBLE AS q_value, significant::BOOLEAN AS significant
+FROM read_csv('data/ancombc2/expected.csv.gz', all_varchar = true);
+
+statement ok
+CREATE TABLE dense_two_groups_counts AS SELECT * FROM read_csv('data/ancombc2/dense_two_groups_counts.csv', columns = {'sample_id': 'VARCHAR', 'feature_id': 'VARCHAR', 'value': 'DOUBLE'}, header = true);
+
+statement ok
+CREATE TABLE zeros_three_groups_age_counts AS SELECT * FROM read_csv('data/ancombc2/zeros_three_groups_age_counts.csv', columns = {'sample_id': 'VARCHAR', 'feature_id': 'VARCHAR', 'value': 'DOUBLE'}, header = true);
+
+statement ok
+CREATE TABLE two_factors_enum_counts AS SELECT * FROM read_csv('data/ancombc2/two_factors_enum_counts.csv', columns = {'sample_id': 'VARCHAR', 'feature_id': 'VARCHAR', 'value': 'DOUBLE'}, header = true);
+
+statement ok
+CREATE TABLE numeric_large_scale_counts AS SELECT * FROM read_csv('data/ancombc2/numeric_large_scale_counts.csv', columns = {'sample_id': 'VARCHAR', 'feature_id': 'VARCHAR', 'value': 'DOUBLE'}, header = true);
+
+statement ok
+CREATE TABLE small_sparse_counts AS SELECT * FROM read_csv('data/ancombc2/small_sparse_counts.csv', columns = {'sample_id': 'VARCHAR', 'feature_id': 'VARCHAR', 'value': 'DOUBLE'}, header = true);
+
+statement ok
+CREATE TABLE dense_two_groups_meta AS SELECT * FROM read_csv('data/ancombc2/dense_two_groups_metadata.csv', all_varchar = true);
+
+statement ok
+CREATE TABLE zeros_three_groups_age_meta AS
+SELECT sample_id, "group", age::DOUBLE AS age FROM read_csv('data/ancombc2/zeros_three_groups_age_metadata.csv', all_varchar = true);
+
+statement ok
+CREATE TYPE batch_level AS ENUM ('z', 'w', 'x', 'y');
+
+statement ok
+CREATE TABLE two_factors_enum_meta AS
+SELECT sample_id, site, batch::batch_level AS batch FROM read_csv('data/ancombc2/two_factors_enum_metadata.csv', all_varchar = true);
+
+statement ok
+CREATE TABLE numeric_large_scale_meta AS
+SELECT sample_id, dose::DOUBLE AS dose FROM read_csv('data/ancombc2/numeric_large_scale_metadata.csv', all_varchar = true);
+
+statement ok
+CREATE TABLE small_sparse_meta AS SELECT * FROM read_csv('data/ancombc2/small_sparse_metadata.csv', all_varchar = true);
+
+statement ok
+CREATE TABLE got AS
+SELECT 'dense_two_groups' AS case_id, 0.0::DOUBLE AS pseudocount, 'holm' AS p_adjust, * FROM ancombc2('dense_two_groups_counts', 'dense_two_groups_meta', pseudocount := 0.0, p_adjust := 'holm')
+UNION ALL SELECT 'zeros_three_groups_age' AS case_id, 0.0::DOUBLE AS pseudocount, 'holm' AS p_adjust, * FROM ancombc2('zeros_three_groups_age_counts', 'zeros_three_groups_age_meta', pseudocount := 0.0, p_adjust := 'holm')
+UNION ALL SELECT 'zeros_three_groups_age' AS case_id, 0.1::DOUBLE AS pseudocount, 'holm' AS p_adjust, * FROM ancombc2('zeros_three_groups_age_counts', 'zeros_three_groups_age_meta', pseudocount := 0.1, p_adjust := 'holm')
+UNION ALL SELECT 'zeros_three_groups_age' AS case_id, 0.5::DOUBLE AS pseudocount, 'holm' AS p_adjust, * FROM ancombc2('zeros_three_groups_age_counts', 'zeros_three_groups_age_meta', pseudocount := 0.5, p_adjust := 'holm')
+UNION ALL SELECT 'zeros_three_groups_age' AS case_id, 1.0::DOUBLE AS pseudocount, 'holm' AS p_adjust, * FROM ancombc2('zeros_three_groups_age_counts', 'zeros_three_groups_age_meta', pseudocount := 1.0, p_adjust := 'holm')
+UNION ALL SELECT 'zeros_three_groups_age' AS case_id, 0.0::DOUBLE AS pseudocount, 'bh' AS p_adjust, * FROM ancombc2('zeros_three_groups_age_counts', 'zeros_three_groups_age_meta', pseudocount := 0.0, p_adjust := 'bh')
+UNION ALL SELECT 'zeros_three_groups_age' AS case_id, 0.0::DOUBLE AS pseudocount, 'bonferroni' AS p_adjust, * FROM ancombc2('zeros_three_groups_age_counts', 'zeros_three_groups_age_meta', pseudocount := 0.0, p_adjust := 'bonferroni')
+UNION ALL SELECT 'zeros_three_groups_age' AS case_id, 0.0::DOUBLE AS pseudocount, 'by' AS p_adjust, * FROM ancombc2('zeros_three_groups_age_counts', 'zeros_three_groups_age_meta', pseudocount := 0.0, p_adjust := 'by')
+UNION ALL SELECT 'two_factors_enum' AS case_id, 0.0::DOUBLE AS pseudocount, 'holm' AS p_adjust, * FROM ancombc2('two_factors_enum_counts', 'two_factors_enum_meta', pseudocount := 0.0, p_adjust := 'holm')
+UNION ALL SELECT 'two_factors_enum' AS case_id, 1.0::DOUBLE AS pseudocount, 'holm' AS p_adjust, * FROM ancombc2('two_factors_enum_counts', 'two_factors_enum_meta', pseudocount := 1.0, p_adjust := 'holm')
+UNION ALL SELECT 'numeric_large_scale' AS case_id, 0.0::DOUBLE AS pseudocount, 'holm' AS p_adjust, * FROM ancombc2('numeric_large_scale_counts', 'numeric_large_scale_meta', pseudocount := 0.0, p_adjust := 'holm')
+UNION ALL SELECT 'numeric_large_scale' AS case_id, 0.5::DOUBLE AS pseudocount, 'bh' AS p_adjust, * FROM ancombc2('numeric_large_scale_counts', 'numeric_large_scale_meta', pseudocount := 0.5, p_adjust := 'bh')
+UNION ALL SELECT 'small_sparse' AS case_id, 0.0::DOUBLE AS pseudocount, 'holm' AS p_adjust, * FROM ancombc2('small_sparse_counts', 'small_sparse_meta', pseudocount := 0.0, p_adjust := 'holm')
+UNION ALL SELECT 'small_sparse' AS case_id, 1.0::DOUBLE AS pseudocount, 'holm' AS p_adjust, * FROM ancombc2('small_sparse_counts', 'small_sparse_meta', pseudocount := 1.0, p_adjust := 'holm');
+
+# every expected row has a result, and nothing else does
+query I
+SELECT count(*) FROM expected e FULL JOIN got g
+ON e.case_id = g.case_id AND e.pseudocount = g.pseudocount AND e.p_adjust = g.p_adjust AND e.feature_id = g.feature_id AND e.term = g.term AND e.level IS NOT DISTINCT FROM g.level
+WHERE e.case_id IS NULL OR g.case_id IS NULL;
+----
+0
+
+query I
+SELECT count(*) FROM got;
+----
+1710
+
+# the same estimates (NaN where scikit-bio has NaN)
+query I
+SELECT count(*) FROM expected e JOIN got g
+ON e.case_id = g.case_id AND e.pseudocount = g.pseudocount AND e.p_adjust = g.p_adjust AND e.feature_id = g.feature_id AND e.term = g.term AND e.level IS NOT DISTINCT FROM g.level
+WHERE isnan(e.log_fc) <> isnan(g.log_fc)
+   OR NOT isnan(e.log_fc) AND NOT (abs(g.log_fc - e.log_fc) <= 1e-6 * greatest(abs(e.log_fc), 1)
+                                 AND abs(g.se - e.se) <= 1e-6 * greatest(abs(e.se), 1)
+                                 AND abs(g.w - e.w) <= 1e-6 * greatest(abs(e.w), 1));
+----
+0
+
+# p- and q-values, and the calls
+query I
+SELECT count(*) FROM expected e JOIN got g
+ON e.case_id = g.case_id AND e.pseudocount = g.pseudocount AND e.p_adjust = g.p_adjust AND e.feature_id = g.feature_id AND e.term = g.term AND e.level IS NOT DISTINCT FROM g.level
+WHERE isnan(e.p_value) <> isnan(g.p_value)
+   OR NOT isnan(e.p_value) AND NOT abs(g.p_value - e.p_value) <= 1e-5 * greatest(e.p_value, 1e-12)
+   OR isnan(e.q_value) <> isnan(g.q_value)
+   OR NOT isnan(e.q_value) AND NOT abs(g.q_value - e.q_value) <= 1e-5 * greatest(e.q_value, 1e-12)
+   OR g.significant <> e.significant;
+----
+0
