@@ -142,7 +142,7 @@ SELECT DISTINCT metric, mean_score, std_score, fold_scores FROM cv;
 - **The four summary columns repeat on every row.** `SELECT DISTINCT` recovers the single summary row.
 - **`parameter_tuning := true`** runs a randomized search inside each training fold, so the held-out fold stays unseen. Each training fold scores 20 candidate settings with an inner `n_folds`-fold cross-validation, so it costs about 20 × `n_folds`² extra fits (500 at five folds). The chosen parameters are not returned.
 
-**Your own folds.** `fold_column := 'fold'` holds out the samples that share each value of that metadata column in turn; its distinct values, in the column's order, are the folds (and `fold_scores`' order). Use it when samples are not independent: with several samples per subject, folds that split a subject's samples let the forest score by recognizing the subject, so give every sample of a subject the same fold (scikit-learn's `GroupKFold`). The fold column is not a target candidate.
+**Your own folds.** `fold_column := 'fold'` holds out the samples that share each value of that metadata column in turn; its distinct values, in the column's order, are the folds (and `fold_scores`' order). Use it when samples are not independent: with several samples per subject, folds that split a subject's samples let the forest score by recognizing the subject, so give every sample of a subject the same fold (scikit-learn's `GroupKFold`). The fold column is not a target candidate, and a NULL in it is an error.
 
 ```sql
 CREATE TABLE meta_folds AS SELECT sample_id, body_site, hash(subject_id) % 5 AS fold FROM meta;

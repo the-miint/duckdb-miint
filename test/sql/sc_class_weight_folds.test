@@ -82,11 +82,15 @@ WHERE b.probability <> p.probability;
 ----
 0
 
-# cross-validation takes it too
+# Cross-validation takes it too: each training fold's root leaves, balanced on
+# that fold's own classes, say 1/2 for every held-out sample.
 query I
-SELECT count(*) FROM cross_validate_classifier('counts', 'age', class_weight := 'balanced', n_estimators := 5);
+SELECT list(DISTINCT round(p, 12)) FROM (
+  SELECT unnest(probabilities) AS p
+  FROM cross_validate_classifier('counts', 'age', class_weight := 'balanced', bootstrap := false,
+                                 min_samples_split := 1000, n_estimators := 2));
 ----
-126
+[0.5]
 
 statement error
 SELECT * FROM fit_classifier('counts', 'age', name := 'x', class_weight := 'balanced_subsample');
@@ -164,6 +168,49 @@ statement error
 SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := 'age');
 ----
 fold_column 'age' is the target column
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := '');
+----
+fold_column must name a metadata column
+
+# A fold column whose name needs quoting.
+statement ok
+CREATE TABLE quoted_folds AS SELECT sample_id, age, fold AS "the ""fold""" FROM age_folds;
+
+query I
+SELECT count(*) FROM cross_validate_classifier('counts', 'quoted_folds', target_column := 'age',
+                                               fold_column := 'the "fold"', n_estimators := 5);
+----
+126
+
+# The fold column is read separately from the targets. A metadata view that
+# returns other rows on another read (here through nextval; the fold column is
+# read first) must fail naming the cause, in either direction.
+statement ok
+CREATE SEQUENCE drop_one;
+
+statement ok
+CREATE VIEW folds_missing AS SELECT * FROM age_folds WHERE nextval('drop_one') <> 5;
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'folds_missing', target_column := 'age', fold_column := 'fold');
+----
+the metadata relation returned different rows on different reads
+
+statement ok
+CREATE SEQUENCE add_one;
+
+statement ok
+CREATE VIEW folds_extra AS
+  SELECT * FROM age_folds
+  UNION ALL
+  SELECT 'sample_extra', 'old', 99 WHERE nextval('add_one') = 1;
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'folds_extra', target_column := 'age', fold_column := 'fold');
+----
+the metadata relation returned different rows on different reads
 
 # sample_id as the fold column would make every sample its own fold.
 statement error
