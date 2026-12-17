@@ -45,6 +45,11 @@
     "expect": "67 cells, sum=454.0, md5=9d31aa4883fa8570921e614042e8c3f7"
   },
   {
+    "name": "community_distances_threads",
+    "sql": "SELECT count(*) || ' pairs, md5=' || md5(string_agg(sample_a || '|' || sample_b || '=' || distance::VARCHAR, ',' ORDER BY sample_a, sample_b)) FROM community_distances('counts', 'bray_curtis', threads := 2)",
+    "expect": "66 pairs, md5=b95857101bcb56c8b527759f9c8c3e03"
+  },
+  {
     "name": "biom_write",
     "sql": "COPY counts TO 'miint_browser_check.biom' (FORMAT BIOM)"
   },
@@ -171,6 +176,19 @@
     "name": "minimap2_sharded_align",
     "sql": "SELECT string_agg(read_id || ':' || reference, ',' ORDER BY read_id) FROM align_minimap2_sharded('mm2_queries', shard_directory := 'miint_browser_check_shards', read_to_shard := 'mm2_read_to_shard', max_secondary := 0) WHERE flags & 4 = 0",
     "expect": "query_a:subject_a,query_b:subject_b"
+  },
+  {
+    "name": "setup_vsearch_refs",
+    "sql": "CREATE TABLE vsearch_refs AS SELECT * FROM (VALUES ('refA', 'ATCGATCGATCGATCGATCGATCG'), ('refB', 'GGCCTTAAGGCCTTAAGGCCTTAA'), ('refC', 'AAAAAAAACCCCCCCCGGGGGGGG')) t(read_id, sequence1)"
+  },
+  {
+    "name": "setup_vsearch_queries",
+    "sql": "CREATE TABLE vsearch_queries AS SELECT * FROM (VALUES ('qA', 'ATCGATCGATCGATCGATCGATCG'), ('qB', 'GGCCTTAAGGCCTTAAGGCCTTAA'), ('qC', 'AAAAAAAACCCCCCCCGGGGGGGG')) t(read_id, sequence1)"
+  },
+  {
+    "name": "vsearch_search_threads",
+    "sql": "SELECT string_agg(read_id || ':' || target_id || '=' || identity::VARCHAR, ',' ORDER BY read_id) FROM search_sequences_vsearch('vsearch_queries', db := 'vsearch_refs', id := 0.97, threads := 4)",
+    "expect": "qA:refA=100.0,qB:refB=100.0,qC:refC=100.0"
   },
   {
     "name": "setup_rype_indexes",
