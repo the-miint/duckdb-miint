@@ -28,6 +28,15 @@ namespace duckdb {
 static constexpr int MERGE_QMAX = 93;
 static constexpr int MERGE_QMAXOUT = 41;
 
+static void CheckMergeQualities(const uint8_t *qual, idx_t len) {
+	for (idx_t j = 0; j < len; j++) {
+		if (qual[j] > MERGE_QMAX) {
+			throw InvalidInputException("merge_pairs_vsearch: quality %d is above the maximum of %d",
+			                            static_cast<int>(qual[j]), MERGE_QMAX);
+		}
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Session: one MergePairs per query, built once, shared across threads
 // (MergePairs::merge() is const). Released when the last ref drops.
@@ -268,6 +277,9 @@ static void MergePairsExecute(DataChunk &args, ExpressionState &state, Vector &r
 			                            rev_seq_buf.size(), rev_qual_len);
 		}
 
+		CheckMergeQualities(fwd_qual_ptr, fwd_qual_len);
+		CheckMergeQualities(rev_qual_ptr, rev_qual_len);
+
 		lstate.fwd_qual_ascii = miint::encode_quality_ascii(fwd_qual_ptr, fwd_qual_len);
 		lstate.rev_qual_ascii = miint::encode_quality_ascii(rev_qual_ptr, rev_qual_len);
 
@@ -280,8 +292,8 @@ static void MergePairsExecute(DataChunk &args, ExpressionState &state, Vector &r
 		                                      View<char>(lstate.fwd_qual_ascii.data(), lstate.fwd_qual_ascii.size())},
 		                          MergeInput {View<char>(rev_seq_buf.data(), rev_seq_buf.size()),
 		                                      View<char>(lstate.rev_qual_ascii.data(), lstate.rev_qual_ascii.size())});
-		// A quality outside qmin-qmax, which the CLI stops on. The ASCII encoding
-		// above refuses anything over 93 first, so this is defensive.
+		// A quality outside qmin-qmax, which the CLI stops on. CheckMergeQualities
+		// refuses anything over 93 first, so this is defensive.
 		if (mr.error == MergeError::quality_above_qmax) {
 			throw InvalidInputException("merge_pairs_vsearch: quality %d is above the maximum of %d", mr.error_value,
 			                            MERGE_QMAX);

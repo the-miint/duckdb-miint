@@ -272,16 +272,17 @@ FROM r1 JOIN r2 ON r1.read_id = r2.read_id;
 50
 
 # A quality of 94 cannot be written in FASTQ, so this function refuses it before
-# vsearch sees it. That is a query error, not a process exit, and the database
-# keeps working: the next merge succeeds. (No SQL input reaches a vsearch error:
-# its own quality check needs a value outside 0-93.)
+# vsearch sees it, with an error naming the value and the limit. That is a query
+# error, not a process exit, and the database keeps working: the next merge
+# succeeds. (No SQL input reaches a vsearch error: its own quality check needs a
+# value outside 0-93.)
 statement error
 SELECT merge_pairs_vsearch(r1.sequence1, list_transform(r1.qual1, lambda q: 94::UTINYINT),
                            r2.sequence1, r2.qual1)
 FROM r1 JOIN r2 ON r1.read_id = r2.read_id
 WHERE r1.read_id = 'AF530475';
 ----
-Quality score overflow: 94 + 33 = 127 exceeds valid ASCII range (max 126)
+Invalid Input Error: merge_pairs_vsearch: quality 94 is above the maximum of 93
 
 query I
 SELECT (merge_pairs_vsearch(r1.sequence1, r1.qual1, r2.sequence1, r2.qual1)).merged
