@@ -1,6 +1,7 @@
 #pragma once
 
-// Single-threaded stand-ins for the vsearch entry points that always start threads.
+// Single-threaded stand-ins for the vsearch entry points that always start threads,
+// and FreeChimeraInfo, the chimera teardown both paths use.
 //
 // dust_all(), search_batch(), chimera_detect_batch() and cluster_assign_batch()
 // each start opt_threads worker threads, even when opt_threads is 1. Where no

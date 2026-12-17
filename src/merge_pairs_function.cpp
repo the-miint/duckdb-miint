@@ -28,11 +28,14 @@ namespace duckdb {
 static constexpr int MERGE_QMAX = 93;
 static constexpr int MERGE_QMAXOUT = 41;
 
+[[noreturn]] static void ThrowQualityAboveMax(int quality) {
+	throw InvalidInputException("merge_pairs_vsearch: quality %d is above the maximum of %d", quality, MERGE_QMAX);
+}
+
 static void CheckMergeQualities(const uint8_t *qual, idx_t len) {
 	for (idx_t j = 0; j < len; j++) {
 		if (qual[j] > MERGE_QMAX) {
-			throw InvalidInputException("merge_pairs_vsearch: quality %d is above the maximum of %d",
-			                            static_cast<int>(qual[j]), MERGE_QMAX);
+			ThrowQualityAboveMax(qual[j]);
 		}
 	}
 }
@@ -295,8 +298,7 @@ static void MergePairsExecute(DataChunk &args, ExpressionState &state, Vector &r
 		// A quality outside qmin-qmax, which the CLI stops on. CheckMergeQualities
 		// refuses anything over 93 first, so this is defensive.
 		if (mr.error == MergeError::quality_above_qmax) {
-			throw InvalidInputException("merge_pairs_vsearch: quality %d is above the maximum of %d", mr.error_value,
-			                            MERGE_QMAX);
+			ThrowQualityAboveMax(mr.error_value);
 		}
 		if (mr.error == MergeError::quality_below_qmin) {
 			throw InvalidInputException("merge_pairs_vsearch: quality %d is below the minimum of 0", mr.error_value);

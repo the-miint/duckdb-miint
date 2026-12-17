@@ -284,6 +284,14 @@ WHERE r1.read_id = 'AF530475';
 ----
 Invalid Input Error: merge_pairs_vsearch: quality 94 is above the maximum of 93
 
+statement error
+SELECT merge_pairs_vsearch(r1.sequence1, r1.qual1,
+                           r2.sequence1, list_transform(r2.qual1, lambda q: 94::UTINYINT))
+FROM r1 JOIN r2 ON r1.read_id = r2.read_id
+WHERE r1.read_id = 'AF530475';
+----
+Invalid Input Error: merge_pairs_vsearch: quality 94 is above the maximum of 93
+
 query I
 SELECT (merge_pairs_vsearch(r1.sequence1, r1.qual1, r2.sequence1, r2.qual1)).merged
 FROM r1 JOIN r2 ON r1.read_id = r2.read_id

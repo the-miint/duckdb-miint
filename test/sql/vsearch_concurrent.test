@@ -10,7 +10,8 @@ require-env VSEARCH_AVAILABLE
 # own vsearch state; one that shared or clobbered another's would change its
 # rows. Each expected value is a count and an md5 of that function's ordered
 # rows, from a serial run. A process-wide lock would let this file pass, one
-# query at a time; vsearch_lock_free.test is the one a lock fails.
+# query at a time: what such a lock fails is one statement in which two vsearch
+# functions are live at once.
 
 statement ok
 CREATE TABLE ltp_refs AS SELECT read_id, sequence1 FROM read_fastx('data/uchime/ltp_subset_500.fasta');

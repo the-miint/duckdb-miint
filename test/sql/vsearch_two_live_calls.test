@@ -1,4 +1,4 @@
-# name: test/sql/vsearch_lock_free.test
+# name: test/sql/vsearch_two_live_calls.test
 # description: two vsearch functions live in one statement must both finish
 # group: [sql]
 
@@ -71,24 +71,24 @@ query_noparent	N	0.0	NULL	NULL
 query_short	N	0.0	NULL	NULL
 
 # Two search_sequences_vsearch calls in one statement, each against its own
-# database, both finish (#538's shape, with DuckDB free to run both at once).
+# database, both finish.
 statement ok
 SET threads = 4;
 
 statement ok
-CREATE TABLE q538 AS SELECT 'q1' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGC' AS sequence1;
+CREATE TABLE q_two AS SELECT 'q1' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGC' AS sequence1;
 
 statement ok
-CREATE TABLE d538_1 AS SELECT 'r1' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGC' AS sequence1;
+CREATE TABLE db_a AS SELECT 'r1' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGC' AS sequence1;
 
 statement ok
-CREATE TABLE d538_2 AS SELECT 'r2' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGG' AS sequence1;
+CREATE TABLE db_b AS SELECT 'r2' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGG' AS sequence1;
 
 query TT
 SELECT read_id, target_id FROM (
-    SELECT * FROM search_sequences_vsearch('q538', db := 'd538_1', id := 0.8)
+    SELECT * FROM search_sequences_vsearch('q_two', db := 'db_a', id := 0.8)
     UNION ALL
-    SELECT * FROM search_sequences_vsearch('q538', db := 'd538_2', id := 0.8))
+    SELECT * FROM search_sequences_vsearch('q_two', db := 'db_b', id := 0.8))
 ORDER BY target_id;
 ----
 q1	r1

@@ -233,8 +233,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## SIMDe
 
 SIMD Everywhere: portable implementations of SIMD intrinsics (header-only).
-Compiled into the WebAssembly build only, where vsearch's aligner runs its SSE
-intrinsics through SIMDe on wasm SIMD128 (`ext/simde`, commit `cb5b957a`).
+vsearch's WebAssembly build compiles this copy in, where vsearch's aligner runs
+its SSE intrinsics through SIMDe on wasm SIMD128 (`ext/simde`, commit `cb5b957a`).
 
 - Repository: https://github.com/simd-everywhere/simde
 - License: MIT

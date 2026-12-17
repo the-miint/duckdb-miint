@@ -50,7 +50,8 @@ auto RunInVsearchSession(Parameters &params, FN &&fn) -> decltype(fn()) {
 }
 
 // Fills db with the sequences, RNA-normalized, each with its abundance from
-// abundances, or 1 past its end. Run inside a session: db.add can fatal().
+// abundances, or 1 past its end. labels and sequences have the same length. Run
+// inside a session: db.add can fatal().
 inline void LoadVsearchDatabase(Database &db, const std::vector<std::string> &labels,
                                 const std::vector<std::string> &sequences,
                                 const std::vector<int64_t> &abundances = {}) {

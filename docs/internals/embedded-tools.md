@@ -85,10 +85,10 @@ Which ExternalProject sub-builds get a job count and this build's compilers or l
 - **IUPAC matching:** `WFA2Aligner::align_cigar_semiglobal_iupac` uses the lambda-match callback API (`alignEndsFree(matchFunct, args, ...)`) for degenerate base matching in `extract_linked_amplicon`
 
 ### vsearch (v2.32.0-miint fork)
-- **Location:** `ext/vsearch/` (fork), pinned to the tag `v2.32.0-miint`: upstream v2.32.0 plus the one commit of torognes/vsearch#659 (`std::array` algorithm results held as iterators, not pointers, which the Emscripten 6 / libc++ ABI v2 build needs). `.gitmodules` tracks a branch of the same name at the same commit, since `branch =` cannot name a tag; the shared name makes git call the short name ambiguous, so spell it `refs/tags/` or `refs/heads/`.
+- **Location:** `ext/vsearch/` (fork), pinned to the tag `v2.32.0-miint`: upstream v2.32.0 plus the one commit of torognes/vsearch#659, which upstream applied as `b526d580` in v2.33.0 (`std::array` algorithm results held as iterators, not pointers, which the Emscripten 6 / libc++ ABI v2 build needs). `.gitmodules` tracks a branch of the same name at the same commit, since `branch =` cannot name a tag; the shared name makes git call the short name ambiguous, so spell it `refs/tags/` or `refs/heads/`.
 - **Purpose:** search, clustering, UCHIME chimera detection, DUST masking, paired-end merge
 - **Build:** autotools; produces `libvsearch.a` (PIC static archive)
-- **Library model (API 0.27.0):** no process-wide lock and no option globals. Each wrapper (`src/Vsearch{Search,Chimera,Cluster}Wrapper.cpp`) owns one `Parameters`, `Database` and `Dbindex` behind a pointer, since vsearch's session handles hold references to them. Every vsearch call runs inside a `VsearchSession` opened on the stack (`RunInVsearchSession`, `src/include/vsearch_internal.hpp`), never stored: it makes `fatal()` throw `VsearchError` on that thread, which the wrapper rethrows as `std::runtime_error` and the DuckDB layer as `InvalidInputException` (`src/include/vsearch_error.hpp`). A `fatal()` in a worker thread that a `*_batch` call starts still ends the process. SQL input reaches none: the bind range checks refuse out-of-range parameters, and the wrappers drop the empty queries that `chimera_detect_single` would fatal on (`VsearchQueryBatch`). `merge_pairs_vsearch` builds one `MergePairs` per query and shares it across threads; `mask_dust` calls `dust_single` with no session.
+- **Library model (API 0.27.0):** no process-wide lock and no option globals. Each wrapper (`src/Vsearch{Search,Chimera,Cluster}Wrapper.cpp`) owns one `Parameters`, `Database` and `Dbindex` behind a pointer, since vsearch's session handles hold references to them. Every vsearch call runs inside a `VsearchSession` opened on the stack (`RunInVsearchSession`, `src/include/vsearch_internal.hpp`), never stored: it makes `fatal()` throw `VsearchError` on that thread, which the wrapper rethrows as `std::runtime_error` and the DuckDB layer as `InvalidInputException` (`src/include/vsearch_error.hpp`). A `fatal()` in a worker thread that a `*_batch` call starts still ends the process. SQL input reaches none, short of an allocation failure (`xmalloc` calls `fatal()`): the bind range checks refuse out-of-range parameters, and the wrappers drop the empty queries that `chimera_detect_single` would fatal on (`VsearchQueryBatch`). `merge_pairs_vsearch` builds one `MergePairs` per query and shares it across threads; `mask_dust` calls `dust_single` with no session.
 - **Gotchas:**
   - **Forcing a rebuild:** `vsearch_build` is an ExternalProject without `BUILD_ALWAYS`, built in `ext/vsearch` itself. After moving the pin, touch `build/release/extension/miint/vsearch_build-prefix/src/vsearch_build-stamp/vsearch_build-patch` so the configure step (`autogen.sh`, `configure`) runs again before `bash build.sh`: a checkout deletes generated files the old commit tracked, and the old `Makefile`s would build the old source list.
   - **Warnings on stderr:** `vsearch::warn` writes to stderr whatever `opt_quiet` says (for example "N of M sequences yielded no k-mer for the index" when a reference holds sequences shorter than the word length, 8), so such a query prints to the DuckDB process's stderr.
@@ -97,12 +97,6 @@ Which ExternalProject sub-builds get a job count and this build's compilers or l
   - **ThreadSanitizer:** when DuckDB's `ENABLE_THREAD_SANITIZER` is on, `libvsearch.a` is built with `-fsanitize=thread`, from a private copy as under Emscripten, so a sanitizer build dir does not overwrite the library the release build links in place.
   - **No threads on wasm:** `dust_all`, `search_batch`, `chimera_detect_batch`, and `cluster_assign_batch` always start `opt_threads` worker threads (`std::thread`, even at `opt_threads == 1`), and a wasm build without `-pthread` cannot start any: `std::thread`'s constructor fails. `src/include/vsearch_serial.hpp` has same-signature serial stand-ins, selected by the wrappers' `params.serial` (default `kVsearchSerialByDefault`, true only there). `test/cpp/test_VsearchSerial.cpp` holds them to the threaded results natively.
   - Configure step `touch`es pre-generated autotools files (`aclocal.m4`, `configure`, `Makefile.in`, `config.h.in`, etc.) because fresh `git checkout` gives all files identical timestamps, which can trigger autotools regeneration rules — we don't want that.
-
-### SIMDe
-- **Location:** `ext/simde/` (submodule of `simd-everywhere/simde`, pinned at `cb5b957a`)
-- **Purpose:** header-only translation of x86 SIMD intrinsics to other targets; vsearch's wasm build compiles its SSE code to SIMD128 through it
-- **Build:** nothing to build. Only the Emscripten build uses it, on vsearch's include path through `CXXFLAGS` (vsearch's "Emscripten" bullet above); native builds use the CPU's own intrinsics
-- **Version:** `miint_versions()` has a `simde` row in wasm builds only, the only builds it is compiled into
 
 ### MAFFT PartTree
 - **Location:** `ext/mafft/core/`
@@ -347,6 +341,12 @@ Four Rust crates — rype, sylph, sc and st3 — are statically linked into the 
 - **Depends on Eigen** (`<Eigen/Core>`, `<Eigen/LU>` via `BFGSMat.h`), which the build already requires. Compiles clean under the globally-set `EIGEN_MPL2_ONLY`; nothing in the transitive include set trips that guard.
 - **Only the unbounded solver is vendored.** `mmvec`'s parameters are unconstrained, so `LBFGSB.h` / `Cauchy.h` / `SubspaceMin.h` are omitted.
 - **Gotchas for callers:** `LBFGSParam::ftol` and `wolfe` are line-search Armijo/Wolfe constants, *not* convergence tolerances (SciPy's convergence `ftol` maps to `past`/`delta`); and `minimize()` **throws** on line-search failure rather than returning a status, so callers that must survive non-convergence keep their own best-so-far snapshot.
+
+### SIMDe
+- **Location:** `ext/simde/` (submodule of `simd-everywhere/simde`, pinned at `cb5b957a`)
+- **Purpose:** translation of x86 SIMD intrinsics to other targets; vsearch's wasm build compiles its SSE code to SIMD128 through it
+- **Integration:** header-only. Only the Emscripten build uses this copy, on vsearch's include path through `CXXFLAGS` (vsearch's "Emscripten" bullet above); native vsearch builds use the CPU's own intrinsics. abPOA bundles a SIMDe of its own (its section above)
+- **Reported as:** a `simde` row in `miint_versions()`, in wasm builds only
 
 ## 3. System / vcpkg Libraries
 

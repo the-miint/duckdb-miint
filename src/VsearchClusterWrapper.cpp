@@ -82,7 +82,7 @@ void VsearchClusterWrapper::set_sequences(const std::vector<std::string> &labels
 
 	p.opt_wordlength = 8;
 	p.opt_id = params_.id;
-	// A bool now (true = both strands); assigning the 1/2 int would make 'plus' search both.
+	// opt_strand is a bool (true = both strands); assigning the 1/2 int would make 'plus' search both.
 	p.opt_strand = params_.strand == 2;
 	p.opt_maxaccepts = 1;
 	p.opt_maxrejects = 32;

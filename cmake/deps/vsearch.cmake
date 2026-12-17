@@ -98,13 +98,14 @@ add_dependencies(vsearch vsearch_build)
 
 miint_git_version(VSEARCH ext/vsearch)
 if(EMSCRIPTEN)
-  # Only the wasm build compiles SIMDe in (see the header comment).
+  # vsearch's wasm build compiles this SIMDe in (see the header comment).
   miint_git_version(SIMDE ext/simde)
 endif()
 list(APPEND MIINT_DEFINITIONS MIINT_HAS_VSEARCH)
 list(APPEND MIINT_INCLUDE_DIRS ${VSEARCH_SRC_DIR}/src)
 if(EMSCRIPTEN)
-  # SIMDe for any wrapper that reaches vsearch's SIMD headers.
+  # SIMDe for a wrapper that includes a vsearch header reaching it (none does at
+  # the v2.32.0-miint pin).
   list(APPEND MIINT_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/ext/simde)
 endif()
 set(VSEARCH_SOURCES
