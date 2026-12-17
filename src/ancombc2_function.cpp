@@ -201,9 +201,8 @@ unique_ptr<FunctionData> Ancombc2Bind(ClientContext &context, TableFunctionBindI
 		throw BinderException("%s: %s", kCaller, e.what());
 	}
 
-	// Ids take the id types, as in the other feature-table functions: feature_id comes back
-	// in its own type and is ordered by it; sample_id is matched between the relations by
-	// its text.
+	// feature_id comes back in its own type and is ordered by it, so only the id types are
+	// accepted; sample_id is matched between the relations by its text.
 	LogicalType counts_sample_id_type;
 	ProbeFeatureTableIdType(context, data->counts_relation, kCaller, &counts_sample_id_type, &data->feature_id_type);
 	const std::string counts_named = "counts relation '" + data->counts_relation + "'";

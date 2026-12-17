@@ -497,7 +497,7 @@ CREATE TABLE counts_split AS SELECT * FROM counts WHERE (sample_id < 's06') = (f
 statement error
 SELECT * FROM ancombc2('counts_split', 'meta', covariates := ['arm']);
 ----
-ancombc2: no estimable features remain for covariate 'Intercept'; a simpler model or a positive pseudocount may help
+ancombc2: no estimable features remain for model coefficient 'Intercept'; a simpler model or a positive pseudocount may help
 
 statement ok
 CREATE TABLE meta_twice AS SELECT * FROM meta UNION ALL SELECT * FROM meta WHERE sample_id = 's04';

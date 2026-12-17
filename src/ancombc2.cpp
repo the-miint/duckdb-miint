@@ -733,7 +733,7 @@ Result Ancombc2(const MatrixXd &counts, const Design &design, const Options &opt
 			}
 		}
 		if (beta_c.empty()) {
-			throw std::invalid_argument("no estimable features remain for covariate '" + design.names[c] +
+			throw std::invalid_argument("no estimable features remain for model coefficient '" + design.names[c] +
 			                            "'; a simpler model or a positive pseudocount may help");
 		}
 		const Bias bias = EstimateBiasEm(beta_c, var_c, options.tol, options.max_iter);

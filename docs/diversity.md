@@ -983,7 +983,7 @@ FROM alpha_diversity;
 - **Interval:** the percentile bootstrap, `(1 - confidence) / 2` and `1 - (1 - confidence) / 2` quantiles of the resampled estimates by numpy's default (linear) quantile. A resample whose estimate is NaN, as one that draws an infinite value can be, is left out, as `numpy.nanquantile` leaves it.
 - **Reproducibility:** a seeded call gives the same interval on every platform and run. Resample r draws from its own stream, mt19937_64 seeded with splitmix64(splitmix64(seed) XOR r), through an unbiased bounded draw. The calls with `n_bootstrap` are volatile, so an unseeded call is drawn afresh on every row.
 - **Cost:** each resample is O(n), counting how often it drew each value rather than building it; Cliff's delta sorts `y` once.
-- A NULL argument returns NULL, as does an empty sample (no pairs; fewer than 3 for `icc_2_1`). NULL elements are dropped, in the paired functions with their partner. NaN raises an error, as do paired lists of different lengths, a negative `n_bootstrap` and a `confidence` outside (0, 1).
+- A NULL argument returns NULL, as does an empty sample (no pairs; fewer than 3 for `icc_2_1`). NULL elements are dropped, in the paired functions with their partner. NaN raises an error, as do paired lists of different lengths, a negative `n_bootstrap`, a `confidence` outside (0, 1), and a sample of more than 4294967295 values.
 
 #### Effect size examples
 
