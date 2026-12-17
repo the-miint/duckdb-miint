@@ -7,8 +7,10 @@
 // or 0.00025 when x0 is 0), clipping each trial point to the bounds, the stopping rule
 // (both the simplex's spread and its values' spread within tolerance), and the 200
 // evaluation and 200 iteration caps (reaching the evaluation cap mid-iteration abandons
-// that iteration, as scipy's _MaxFuncCallError does). The arithmetic is written in
-// scipy's form, so under clang, where the pragma below turns off fused multiply-adds, the
+// that iteration, as scipy's _MaxFuncCallError does).
+// From scipy/optimize/_optimize.py; BSD-3-Clause, Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy
+// Developers (THIRD_PARTY_LICENSES.md, "SciPy").
+// The arithmetic is written in scipy's form, so under clang, where the pragma below turns off fused multiply-adds, the
 // trial points are the same doubles; GCC ignores the pragma and may fuse them.
 // NewickTree.cpp's nelder_mead_minimize is another variant (a fixed-step initial simplex,
 // a relative stopping rule, no bounds), so it does not take scipy's steps.
