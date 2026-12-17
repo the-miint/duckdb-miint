@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -20,42 +19,11 @@ namespace hmmer {
 
 namespace {
 
-struct BackgroundDestroyer {
-	void operator()(P7_BG *bg) const {
-		p7_bg_Destroy(bg);
-	}
-};
-struct ProfileDestroyer {
-	void operator()(P7_PROFILE *gm) const {
-		p7_profile_Destroy(gm);
-	}
-};
-struct OptimizedProfileDestroyer {
-	void operator()(P7_OPROFILE *om) const {
-		p7_oprofile_Destroy(om);
-	}
-};
 struct ScoreDataDestroyer {
 	void operator()(P7_SCOREDATA *data) const {
 		p7_hmm_ScoreDataDestroy(data);
 	}
 };
-struct PipelineDestroyer {
-	void operator()(P7_PIPELINE *pli) const {
-		p7_pipeline_Destroy(pli);
-	}
-};
-struct HitsDestroyer {
-	void operator()(P7_TOPHITS *th) const {
-		p7_tophits_Destroy(th);
-	}
-};
-struct SequenceDestroyer {
-	void operator()(ESL_SQ *sq) const {
-		esl_sq_Destroy(sq);
-	}
-};
-using OptimizedProfile = std::unique_ptr<P7_OPROFILE, OptimizedProfileDestroyer>;
 using ScoreData = std::unique_ptr<P7_SCOREDATA, ScoreDataDestroyer>;
 using Pipeline = std::unique_ptr<P7_PIPELINE, PipelineDestroyer>;
 using Hits = std::unique_ptr<P7_TOPHITS, HitsDestroyer>;
@@ -63,27 +31,6 @@ using Hits = std::unique_ptr<P7_TOPHITS, HitsDestroyer>;
 // The reverts Settle tries before it gives up. Every Rfam 15.1 model settles
 // within two.
 constexpr int MAX_SETTLE_ROUNDS = 10;
-
-// What a cutoff is called, which of a model's flags says it has one, and the
-// columns its pair comes from (HmmerSearch.cpp's).
-struct CutoffName {
-	const char *name;
-	int flag;
-	const char *columns;
-};
-CutoffName NameOf(Cutoff cutoff) {
-	switch (cutoff) {
-	case Cutoff::GATHERING:
-		return {"gathering", p7H_GA, "gathering_threshold"};
-	case Cutoff::TRUSTED:
-		return {"trusted", p7H_TC, "trusted_cutoff"};
-	case Cutoff::NOISE:
-		return {"noise", p7H_NC, "noise_cutoff"};
-	case Cutoff::NONE:
-		break;
-	}
-	return {"", 0, ""};
-}
 
 // Throws what the LongTargetModels constructor says it throws.
 void CheckModels(const std::vector<Model> &models, const LongTargetOptions &options) {
@@ -94,26 +41,8 @@ void CheckModels(const std::vector<Model> &models, const LongTargetOptions &opti
 			                            esl_abc_DecodeType(hmm.abc->type) + ": nhmmer expects DNA or RNA");
 		}
 	}
-	for (const auto &model : models) {
-		const P7_HMM &first = models.front().Hmm();
-		const P7_HMM &hmm = model.Hmm();
-		if (hmm.abc->type != first.abc->type) {
-			throw std::invalid_argument(std::string("Model '") + first.name + "' is " +
-			                            esl_abc_DecodeType(first.abc->type) + " and model '" + hmm.name + "' is " +
-			                            esl_abc_DecodeType(hmm.abc->type) + ": a search's models share one alphabet");
-		}
-	}
-	if (options.cutoff != Cutoff::NONE) {
-		const CutoffName cutoff = NameOf(options.cutoff);
-		for (const auto &model : models) {
-			const P7_HMM &hmm = model.Hmm();
-			if (!(hmm.flags & cutoff.flag)) {
-				throw std::invalid_argument(std::string("Model '") + hmm.name + "' has no " + cutoff.name +
-				                            " cutoff: its " + cutoff.columns + "_sequence and " + cutoff.columns +
-				                            "_domain are NULL");
-			}
-		}
-	}
+	CheckOneAlphabet(models);
+	CheckCutoff(models, options.cutoff);
 }
 
 // Puts <om>'s Forward emissions into the state nhmmer's long-target pipeline
@@ -228,29 +157,12 @@ Pipeline CreatePipeline(const LongTargetOptions &options) {
 	return pipeline;
 }
 
-// A character of a sequence, as a message shows it (HmmerSearch.cpp's).
-std::string Character(unsigned char c) {
-	if (c >= ' ' && c <= '~') {
-		return std::string("'") + static_cast<char>(c) + "'";
-	}
-	char text[16];
-	std::snprintf(text, sizeof(text), "byte 0x%02X", c);
-	return text;
-}
-
 // Digitizes <residues>, the target's residues from position <first> + 1 on,
-// into <dsq>, by Searcher's rule (HmmerSearch.hpp, SequenceError).
+// into <dsq> (DigitizeResidue).
 void Digitize(std::string_view residues, int64_t first, const ESL_ALPHABET *abc, std::vector<ESL_DSQ> &dsq) {
 	dsq.resize(residues.size());
 	for (size_t i = 0; i < residues.size(); i++) {
-		const auto c = static_cast<unsigned char>(residues[i]);
-		const ESL_DSQ x = c < 128 && c != '-' ? abc->inmap[c] : eslDSQ_ILLEGAL;
-		if (!esl_abc_XIsValid(abc, x)) {
-			throw SequenceError("has " + Character(c) + " at position " +
-			                    std::to_string(first + static_cast<int64_t>(i) + 1) + ", not a residue of alphabet " +
-			                    esl_abc_DecodeType(abc->type));
-		}
-		dsq[i] = x;
+		dsq[i] = DigitizeResidue(abc, static_cast<unsigned char>(residues[i]), first + static_cast<int64_t>(i) + 1);
 	}
 }
 

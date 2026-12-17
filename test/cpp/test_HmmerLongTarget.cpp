@@ -184,15 +184,26 @@ LongTargetModels ModelsOf(const std::string &model_file, const LongTargetOptions
 	return LongTargetModels(std::move(models), options);
 }
 
+// A FASTA file of data/hmmer/, read once: ReadFasta makes a REQUIRE of each
+// line, and the cases search the same files many times.
+const std::vector<Sequence> &FastaFixture(const std::string &file) {
+	static std::map<std::string, std::vector<Sequence>> read;
+	auto found = read.find(file);
+	if (found == read.end()) {
+		found = read.emplace(file, ReadFasta("data/hmmer/" + file)).first;
+	}
+	return found->second;
+}
+
 // A pair's targets, as data/hmmer/make_nhmmer_expected.sh names them.
 std::vector<Sequence> TargetsOf(const std::string &targets) {
 	if (targets == "dna_target") {
-		return ReadFasta("data/hmmer/dna_target.fa.gz");
+		return FastaFixture("dna_target.fa.gz");
 	}
 	if (targets == "ecoli_5S_regions" || targets == "ecoli_5S_reads") {
-		return ReadFasta("data/hmmer/" + targets + ".fa");
+		return FastaFixture(targets + ".fa");
 	}
-	std::vector<Sequence> both = ReadFasta("data/hmmer/MADE1_dense.fa.gz");
+	const std::vector<Sequence> &both = FastaFixture("MADE1_dense.fa.gz");
 	REQUIRE(both.size() == 2);
 	REQUIRE(both[1].name == "dense");
 	if (targets == "pre_dense") {

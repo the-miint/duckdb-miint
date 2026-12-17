@@ -11,38 +11,6 @@ namespace hmmer {
 
 namespace {
 
-struct BackgroundDestroyer {
-	void operator()(P7_BG *bg) const {
-		p7_bg_Destroy(bg);
-	}
-};
-struct ProfileDestroyer {
-	void operator()(P7_PROFILE *gm) const {
-		p7_profile_Destroy(gm);
-	}
-};
-struct OptimizedProfileDestroyer {
-	void operator()(P7_OPROFILE *om) const {
-		p7_oprofile_Destroy(om); // a clone's frees only itself
-	}
-};
-struct PipelineDestroyer {
-	void operator()(P7_PIPELINE *pli) const {
-		p7_pipeline_Destroy(pli);
-	}
-};
-struct HitsDestroyer {
-	void operator()(P7_TOPHITS *th) const {
-		p7_tophits_Destroy(th);
-	}
-};
-struct SequenceDestroyer {
-	void operator()(ESL_SQ *sq) const {
-		esl_sq_Destroy(sq);
-	}
-};
-using OptimizedProfile = std::unique_ptr<P7_OPROFILE, OptimizedProfileDestroyer>;
-
 // The longest target HMMER's search pipeline takes (p7_Pipeline() refuses a
 // longer one).
 constexpr int64_t MAX_SEQUENCE_LENGTH = 100000;
@@ -57,27 +25,6 @@ void RequireProbability(const std::optional<double> &value, const char *name) {
 	if (value && !(*value > 0 && *value <= 1)) {
 		throw std::invalid_argument(std::string(name) + " must be in (0, 1] (got " + Number(*value) + ")");
 	}
-}
-
-// What a cutoff is called, which of a model's flags says it has one, and the
-// columns its pair comes from.
-struct CutoffName {
-	const char *name;
-	int flag;
-	const char *columns;
-};
-CutoffName NameOf(Cutoff cutoff) {
-	switch (cutoff) {
-	case Cutoff::GATHERING:
-		return {"gathering", p7H_GA, "gathering_threshold"};
-	case Cutoff::TRUSTED:
-		return {"trusted", p7H_TC, "trusted_cutoff"};
-	case Cutoff::NOISE:
-		return {"noise", p7H_NC, "noise_cutoff"};
-	case Cutoff::NONE:
-		break;
-	}
-	return {"", 0, ""};
 }
 
 // Sets <pli>'s fields as p7_pipeline_Create() sets them from hmmsearch's
@@ -154,11 +101,7 @@ std::string Character(unsigned char c) {
 	return text;
 }
 
-// Puts <sequence> into <sq>, digitized in <abc>, as hmmsearch's FASTA reader
-// takes a target (easel/esl_sqio_ascii.c, inmap_fasta()): each symbol of the
-// alphabet or a synonym of one, in either case, and '*', but not the gap '-'.
-// Unlike that reader, it refuses whitespace, which there separates lines, so
-// that each position of a hit is a position in <sequence>.
+// Puts <sequence> into <sq>, digitized in <abc> (DigitizeResidue).
 void Digitize(std::string_view sequence, const ESL_ALPHABET *abc, ESL_SQ *sq) {
 	if (sequence.empty()) {
 		throw SequenceError("is empty");
@@ -173,13 +116,7 @@ void Digitize(std::string_view sequence, const ESL_ALPHABET *abc, ESL_SQ *sq) {
 	}
 	sq->dsq[0] = eslDSQ_SENTINEL;
 	for (int64_t i = 0; i < n; i++) {
-		const auto c = static_cast<unsigned char>(sequence[i]);
-		const ESL_DSQ x = c < 128 && c != '-' ? abc->inmap[c] : eslDSQ_ILLEGAL;
-		if (!esl_abc_XIsValid(abc, x)) {
-			throw SequenceError("has " + Character(c) + " at position " + std::to_string(i + 1) +
-			                    ", not a residue of alphabet " + esl_abc_DecodeType(abc->type));
-		}
-		sq->dsq[i + 1] = x;
+		sq->dsq[i + 1] = DigitizeResidue(abc, static_cast<unsigned char>(sequence[i]), i + 1);
 	}
 	sq->dsq[n + 1] = eslDSQ_SENTINEL;
 	sq->n = n;
@@ -228,6 +165,22 @@ void AppendRows(const P7_HIT &hit, size_t model, uint64_t sequence, std::vector<
 
 // Throws what the SearchModels constructor says it throws.
 void CheckModels(const std::vector<Model> &models, const SearchOptions &options) {
+	CheckOneAlphabet(models);
+	CheckCutoff(models, options.cutoff);
+}
+
+} // namespace
+
+ESL_DSQ DigitizeResidue(const ESL_ALPHABET *abc, unsigned char c, int64_t position) {
+	const ESL_DSQ x = c < 128 && c != '-' ? abc->inmap[c] : eslDSQ_ILLEGAL;
+	if (!esl_abc_XIsValid(abc, x)) {
+		throw SequenceError("has " + Character(c) + " at position " + std::to_string(position) +
+		                    ", not a residue of alphabet " + esl_abc_DecodeType(abc->type));
+	}
+	return x;
+}
+
+void CheckOneAlphabet(const std::vector<Model> &models) {
 	for (const auto &model : models) {
 		const P7_HMM &first = models.front().Hmm();
 		const P7_HMM &hmm = model.Hmm();
@@ -237,20 +190,35 @@ void CheckModels(const std::vector<Model> &models, const SearchOptions &options)
 			                            esl_abc_DecodeType(hmm.abc->type) + ": a search's models share one alphabet");
 		}
 	}
-	if (options.cutoff != Cutoff::NONE) {
-		const CutoffName cutoff = NameOf(options.cutoff);
-		for (const auto &model : models) {
-			const P7_HMM &hmm = model.Hmm();
-			if (!(hmm.flags & cutoff.flag)) {
-				throw std::invalid_argument(std::string("Model '") + hmm.name + "' has no " + cutoff.name +
-				                            " cutoff: its " + cutoff.columns + "_sequence and " + cutoff.columns +
-				                            "_domain are NULL");
-			}
+}
+
+CutoffName NameOf(Cutoff cutoff) {
+	switch (cutoff) {
+	case Cutoff::GATHERING:
+		return {"gathering", p7H_GA, "gathering_threshold"};
+	case Cutoff::TRUSTED:
+		return {"trusted", p7H_TC, "trusted_cutoff"};
+	case Cutoff::NOISE:
+		return {"noise", p7H_NC, "noise_cutoff"};
+	case Cutoff::NONE:
+		break;
+	}
+	return {"", 0, ""};
+}
+
+void CheckCutoff(const std::vector<Model> &models, Cutoff cutoff) {
+	if (cutoff == Cutoff::NONE) {
+		return;
+	}
+	const CutoffName name = NameOf(cutoff);
+	for (const auto &model : models) {
+		const P7_HMM &hmm = model.Hmm();
+		if (!(hmm.flags & name.flag)) {
+			throw std::invalid_argument(std::string("Model '") + hmm.name + "' has no " + name.name + " cutoff: its " +
+			                            name.columns + "_sequence and " + name.columns + "_domain are NULL");
 		}
 	}
 }
-
-} // namespace
 
 void CheckSearchOptions(const SearchOptions &options) {
 	RequirePositive(options.z, "z");
