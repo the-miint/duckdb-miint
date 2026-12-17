@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "TreeIndex.hpp"
@@ -160,6 +161,9 @@ struct SparseTable {
 SparseTable ReadSparse(ClientContext &context, const RpcaData &data) {
 	const auto rows = ReadFeatureTable(context, data.table, data.fn);
 	SparseTable t;
+	// distinct ids first (views into `rows`), so only those are sorted, not one
+	// per cell
+	std::unordered_map<std::string_view, uint32_t> s_index, f_index;
 	for (const auto &r : rows) {
 		if (!(r.count >= 0.0) || std::isinf(r.count)) {
 			throw InvalidInputException("%s: values must be finite and non-negative, but sample '%s' has %g of "
@@ -167,20 +171,19 @@ SparseTable ReadSparse(ClientContext &context, const RpcaData &data) {
 			                            data.fn, r.sample_id, r.count, r.feature_id);
 		}
 		if (r.count > 0.0) {
-			t.sample_ids.push_back(r.sample_id);
-			t.feature_ids.push_back(r.feature_id);
+			s_index.emplace(r.sample_id, 0);
+			f_index.emplace(r.feature_id, 0);
 		}
 	}
-	for (auto *ids : {&t.sample_ids, &t.feature_ids}) {
+	for (auto [index, ids] : {std::pair {&s_index, &t.sample_ids}, std::pair {&f_index, &t.feature_ids}}) {
+		ids->reserve(index->size());
+		for (const auto &entry : *index) {
+			ids->emplace_back(entry.first);
+		}
 		std::sort(ids->begin(), ids->end());
-		ids->erase(std::unique(ids->begin(), ids->end()), ids->end());
-	}
-	std::unordered_map<std::string_view, uint32_t> s_index, f_index;
-	for (uint32_t i = 0; i < t.sample_ids.size(); ++i) {
-		s_index.emplace(t.sample_ids[i], i);
-	}
-	for (uint32_t j = 0; j < t.feature_ids.size(); ++j) {
-		f_index.emplace(t.feature_ids[j], j);
+		for (uint32_t i = 0; i < ids->size(); ++i) {
+			index->at((*ids)[i]) = i;
+		}
 	}
 	struct Cell {
 		uint32_t sample, feature;

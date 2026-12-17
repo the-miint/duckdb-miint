@@ -44,12 +44,17 @@ constexpr int SUBSPACE_MAX_ITERATIONS = 1000;
 constexpr double SUBSPACE_FLOOR_TOL = 1e-9;
 
 // The residual U S V^T - obs at each observed entry, in obs's order.
+// The factors are n x k with k small; the loops over the observed entries read
+// whole rows, so they work on row-major copies, whose rows are contiguous (a
+// column-major row is k reads n apart).
 std::vector<double> Residual(const SparseRows &obs, const MatrixXd &U, const MatrixXd &S, const MatrixXd &V) {
-	const MatrixXd US = U * S;
+	const RowMajorMatrix US = U * S;
+	const RowMajorMatrix Vr = V;
 	std::vector<double> res(obs.nnz());
 	for (uint32_t r = 0; r < obs.n; ++r) {
+		const auto us = US.row(r);
 		for (size_t e = obs.row_start[r]; e < obs.row_start[r + 1]; ++e) {
-			res[e] = US.row(r).dot(V.row(obs.col[e])) - obs.val[e];
+			res[e] = us.dot(Vr.row(obs.col[e])) - obs.val[e];
 		}
 	}
 	return res;
@@ -108,6 +113,7 @@ MatrixXd SingularValues(const SparseRows &obs, const MatrixXd &U, const MatrixXd
 	// C[a k + b]           = sum over observed (r, c) of U[r,a] obs[r,c] V[c,b]
 	MatrixXd A = MatrixXd::Zero(k * k, k * k);
 	VectorXd C = VectorXd::Zero(k * k);
+	const RowMajorMatrix Vr = V;
 	MatrixXd P(k, k);
 	VectorXd W(k);
 	for (uint32_t r = 0; r < obs.n; ++r) {
@@ -117,17 +123,20 @@ MatrixXd SingularValues(const SparseRows &obs, const MatrixXd &U, const MatrixXd
 		P.setZero();
 		W.setZero();
 		for (size_t e = obs.row_start[r]; e < obs.row_start[r + 1]; ++e) {
-			const auto v = V.row(obs.col[e]);
+			const auto v = Vr.row(obs.col[e]);
 			P.noalias() += v.transpose() * v;
 			W.noalias() += obs.val[e] * v.transpose();
 		}
-		const auto u = U.row(r);
+		const VectorXd u = U.row(r).transpose();
 		for (Eigen::Index a = 0; a < k; ++a) {
+			const double ua = u[a];
 			for (Eigen::Index b = 0; b < k; ++b) {
-				C[a * k + b] += u[a] * W[b];
+				C[a * k + b] += ua * W[b];
+				const Eigen::Index row = a * k + b;
 				for (Eigen::Index i = 0; i < k; ++i) {
+					const double uai = ua * u[i];
 					for (Eigen::Index j = 0; j < k; ++j) {
-						A(a * k + b, j * k + i) += u[a] * u[i] * P(b, j);
+						A(row, j * k + i) += uai * P(b, j);
 					}
 				}
 			}
@@ -148,20 +157,42 @@ MatrixXd SingularValues(const SparseRows &obs, const MatrixXd &U, const MatrixXd
 
 // obs X (n x b) and obs^T Y (m x b).
 MatrixXd Times(const SparseRows &obs, const MatrixXd &X) {
-	MatrixXd out = MatrixXd::Zero(obs.n, X.cols());
+	const RowMajorMatrix Xr = X;
+	RowMajorMatrix out = RowMajorMatrix::Zero(obs.n, X.cols());
 	for (uint32_t r = 0; r < obs.n; ++r) {
+		auto row = out.row(r);
 		for (size_t e = obs.row_start[r]; e < obs.row_start[r + 1]; ++e) {
-			out.row(r) += obs.val[e] * X.row(obs.col[e]);
+			row += obs.val[e] * Xr.row(obs.col[e]);
 		}
 	}
 	return out;
 }
 
 MatrixXd TransposeTimes(const SparseRows &obs, const MatrixXd &Y) {
-	MatrixXd out = MatrixXd::Zero(obs.m, Y.cols());
+	const RowMajorMatrix Yr = Y;
+	RowMajorMatrix out = RowMajorMatrix::Zero(obs.m, Y.cols());
 	for (uint32_t r = 0; r < obs.n; ++r) {
+		const auto y = Yr.row(r);
 		for (size_t e = obs.row_start[r]; e < obs.row_start[r + 1]; ++e) {
-			out.row(obs.col[e]) += obs.val[e] * Y.row(r);
+			out.row(obs.col[e]) += obs.val[e] * y;
+		}
+	}
+	return out;
+}
+
+// obs^T obs X (m x b) in one pass over obs's rows: each row's obs_r X, then that
+// back out along the row, with no n x b intermediate.
+MatrixXd GramTimes(const SparseRows &obs, const MatrixXd &X) {
+	const RowMajorMatrix Xr = X;
+	RowMajorMatrix out = RowMajorMatrix::Zero(obs.m, X.cols());
+	Eigen::RowVectorXd t(X.cols());
+	for (uint32_t r = 0; r < obs.n; ++r) {
+		t.setZero();
+		for (size_t e = obs.row_start[r]; e < obs.row_start[r + 1]; ++e) {
+			t += obs.val[e] * Xr.row(obs.col[e]);
+		}
+		for (size_t e = obs.row_start[r]; e < obs.row_start[r + 1]; ++e) {
+			out.row(obs.col[e]) += obs.val[e] * t;
 		}
 	}
 	return out;
@@ -173,17 +204,25 @@ MatrixXd Orthonormalize(const MatrixXd &X) {
 	return qr.householderQ() * MatrixXd::Identity(X.rows(), X.cols());
 }
 
+// splitmix64's constants (Steele, Lea & Flood 2014): the golden-ratio increment
+// and the two multipliers of its finalizer.
+constexpr uint64_t SPLITMIX_GAMMA = 0x9E3779B97F4A7C15ULL;
+constexpr uint64_t SPLITMIX_MIX1 = 0xBF58476D1CE4E5B9ULL;
+constexpr uint64_t SPLITMIX_MIX2 = 0x94D049BB133111EBULL;
+// 2^-52: the top 53 bits as a double in [0, 2), so x * this - 1 is in [-1, 1).
+constexpr double TWO_TO_MINUS_52 = 0x1.0p-52;
+
 // A fixed start in [-1, 1), the same on every platform (splitmix64 of the
 // position), so the initial SVD does not depend on a seed or a library's RNG.
 MatrixXd FixedStart(uint32_t rows, uint32_t cols) {
 	MatrixXd out(rows, cols);
 	for (uint32_t r = 0; r < rows; ++r) {
 		for (uint32_t c = 0; c < cols; ++c) {
-			uint64_t z = (static_cast<uint64_t>(r) * cols + c + 1) * 0x9E3779B97F4A7C15ULL;
-			z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
-			z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+			uint64_t z = (static_cast<uint64_t>(r) * cols + c + 1) * SPLITMIX_GAMMA;
+			z = (z ^ (z >> 30)) * SPLITMIX_MIX1;
+			z = (z ^ (z >> 27)) * SPLITMIX_MIX2;
 			z ^= z >> 31;
-			out(r, c) = static_cast<double>(z >> 11) * 0x1.0p-52 - 1.0;
+			out(r, c) = static_cast<double>(z >> 11) * TWO_TO_MINUS_52 - 1.0;
 		}
 	}
 	return out;
@@ -195,7 +234,7 @@ MatrixXd FixedStart(uint32_t rows, uint32_t cols) {
 // O(nnz b) a step for a block of b vectors; with b = min(n, m), one step is exact.
 void LeadingSingularVectors(const SparseRows &obs, uint32_t k, MatrixXd &U, MatrixXd &V) {
 	const uint32_t b = std::min({obs.n, obs.m, k + SUBSPACE_OVERSAMPLING});
-	MatrixXd Q = Orthonormalize(TransposeTimes(obs, Times(obs, FixedStart(obs.m, b))));
+	MatrixXd Q = Orthonormalize(GramTimes(obs, FixedStart(obs.m, b)));
 	double previous = std::numeric_limits<double>::infinity();
 	for (int iter = 0;; ++iter) {
 		// Rayleigh-Ritz: obs Q = W diag(s) Z^T, so obs ~ W diag(s) (Q Z)^T
@@ -215,7 +254,7 @@ void LeadingSingularVectors(const SparseRows &obs, uint32_t k, MatrixXd &U, Matr
 			                            std::to_string(residual / s[0]) + " of the largest singular value)");
 		}
 		previous = residual;
-		Q = Orthonormalize(TransposeTimes(obs, Times(obs, Q)));
+		Q = Orthonormalize(GramTimes(obs, Q));
 	}
 }
 
@@ -333,10 +372,10 @@ OptSpaceFit OptSpace(const SparseRows &input, uint32_t k, uint32_t max_iteration
 			if (!std::isfinite(v)) {
 				throw std::invalid_argument("OptSpace: the matrix has a non-finite value");
 			}
+			sum_sq += v * v; // a zero adds nothing
 			if (v != 0.0) {
 				obs.col.push_back(input.col[e]);
 				obs.val.push_back(v);
-				sum_sq += v * v;
 			}
 		}
 		obs.row_start.push_back(obs.val.size());
@@ -361,16 +400,19 @@ OptSpaceFit OptSpace(const SparseRows &input, uint32_t k, uint32_t max_iteration
 	std::vector<double> res = Residual(obs, U, S, V); // imputed - obs, at (U, S, V)
 	for (uint32_t iter = 0; iter < max_iterations; ++iter) {
 		// gemelli's gradient_decent
-		const MatrixXd US = U * S;
-		const MatrixXd VS = V * S.transpose();
-		MatrixXd EV = MatrixXd::Zero(n, k);  // ((imputed - obs) o mask) VS
-		MatrixXd EtU = MatrixXd::Zero(m, k); // ((imputed - obs) o mask)^T US
+		const RowMajorMatrix US = U * S;
+		const RowMajorMatrix VS = V * S.transpose();
+		RowMajorMatrix EVr = RowMajorMatrix::Zero(n, k);  // ((imputed - obs) o mask) VS
+		RowMajorMatrix EtUr = RowMajorMatrix::Zero(m, k); // ((imputed - obs) o mask)^T US
 		for (uint32_t r = 0; r < n; ++r) {
+			auto ev = EVr.row(r);
+			const auto us = US.row(r);
 			for (size_t e = obs.row_start[r]; e < obs.row_start[r + 1]; ++e) {
-				EV.row(r) += res[e] * VS.row(obs.col[e]);
-				EtU.row(obs.col[e]) += res[e] * US.row(r);
+				ev += res[e] * VS.row(obs.col[e]);
+				EtUr.row(obs.col[e]) += res[e] * us;
 			}
 		}
+		const MatrixXd EV = EVr, EtU = EtUr;
 		const MatrixXd Qu = -(U.transpose() * EV) / static_cast<double>(n);
 		const MatrixXd Qv = -(V.transpose() * EtU) / static_cast<double>(m);
 		const MatrixXd U_update = EV + U * Qu + rho * ManifoldGradient(U);
@@ -410,11 +452,12 @@ OptSpaceFit OptSpace(const SparseRows &input, uint32_t k, uint32_t max_iteration
 	std::stable_sort(idx.begin(), idx.end(), [&](Eigen::Index a, Eigen::Index b) { return S(a, a) > S(b, b); });
 	MatrixXd S_sorted(k, k), U_sorted(n, k), V_sorted(m, k);
 	for (uint32_t a = 0; a < k; ++a) {
+		const Eigen::Index from = idx[a];
 		for (uint32_t b = 0; b < k; ++b) {
-			S_sorted(a, b) = S(idx[a], idx[b]);
+			S_sorted(a, b) = S(from, idx[b]);
 		}
-		U_sorted.col(a) = U.col(idx[a]);
-		V_sorted.col(a) = V.col(idx[a]);
+		U_sorted.col(a) = U.col(from);
+		V_sorted.col(a) = V.col(from);
 	}
 
 	OptSpaceFit fit;
@@ -476,7 +519,8 @@ double RowDistance(const std::vector<double> &points, uint32_t k, uint32_t i, ui
 	const double *b = points.data() + static_cast<size_t>(j) * k;
 	double acc = 0.0;
 	for (uint32_t c = 0; c < k; ++c) {
-		acc += (a[c] - b[c]) * (a[c] - b[c]);
+		const double diff = a[c] - b[c];
+		acc += diff * diff;
 	}
 	return std::sqrt(acc);
 }
