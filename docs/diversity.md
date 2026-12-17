@@ -22,10 +22,10 @@ Methods to estimate alpha and beta diversity, and supporting statistics.
 - [PERMANOVA (from a distance table)](#permanova-from-a-distance-table) - metric-agnostic PERMANOVA over any condensed distance table
 - [Mantel test](scikit_bio.md#skb_mantel) - `skb_mantel`: correlate two condensed distance tables, with a permutation p-value (computed by scikit-bio)
 - [Two-sample Kolmogorov-Smirnov test](#two-sample-kolmogorov-smirnov-test) - `ks_2samp` over two numeric lists, with SciPy-exact p-values
-- [Mann-Whitney U, Wilcoxon signed-rank and t-tests](#mann-whitney-u-wilcoxon-signed-rank-and-t-tests) - two-sample and paired tests over numeric lists, with scipy's p-values
+- [Mann-Whitney U, Wilcoxon signed-rank and Student's t tests](#mann-whitney-u-wilcoxon-signed-rank-and-students-t-tests) - two-sample and paired tests over numeric lists, with scipy's p-values
 - [Correlation tests and linear regression](#correlation-tests-and-linear-regression) - Pearson and Spearman with p-values, and `linregress`
 - [Quantiles and false discovery rate](#quantiles-and-false-discovery-rate) - normal and t quantiles, Benjamini-Hochberg adjusted p-values
-- [Effect sizes with bootstrap confidence intervals](#effect-sizes-with-bootstrap-confidence-intervals) - Cliff's delta, paired Cohen's d and ICC(2,1), with seeded percentile-bootstrap intervals
+- [Effect sizes with bootstrap confidence intervals](#effect-sizes-with-bootstrap-confidence-intervals) - Cliff's delta, paired Cohen's d (d_z) and ICC(2,1), with seeded percentile-bootstrap intervals
 - [ANCOM-BC2 differential abundance](#ancom-bc2-differential-abundance) - `ancombc2`: which features differ with sample covariates, bias-corrected log fold changes (scikit-bio's, natively)
 - [Sample clustering (k-means and UPGMA)](#sample-clustering-k-means-and-upgma) - group samples from ordination coordinates or a distance table
 - [UniFrac PCoA](#unifrac-pcoa) - UniFrac distance + Principal Coordinates Analysis
@@ -814,7 +814,7 @@ One-sided variants (`less` / `greater`) are not implemented; only the two-sided 
 
 Compare two samples, or paired measurements, with the p-values scipy.stats gives.
 
-`mann_whitney_u(x, y, [alternative])`, `wilcoxon_signed_rank(x, y, [alternative])` and `ttest_ind(x, y, [alternative])` take two DOUBLE lists and return `STRUCT(statistic DOUBLE, pvalue DOUBLE)`, so they compose with `list()` aggregates. Each reproduces its scipy.stats namesake with scipy's defaults (1.17.1), including how it picks a method, to within rounding (1e-12 on the committed goldens, most within 1e-13), except that NaN raises an error instead of propagating.
+`mann_whitney_u(x, y, [alternative])`, `wilcoxon_signed_rank(x, y, [alternative])` and `ttest_ind(x, y, [alternative])` take two DOUBLE lists and return `STRUCT(statistic DOUBLE, pvalue DOUBLE)`, so they compose with `list()` aggregates. Each reproduces its scipy.stats namesake with scipy's defaults (1.17.1), including how it picks a method, to within rounding (1e-12 in miint's tests against scipy, most within 1e-13), except that NaN raises an error instead of propagating.
 
 ```sql
 SELECT (mann_whitney_u(list(shannon) FILTER (WHERE arm = 'treated'),
@@ -931,7 +931,7 @@ FROM measurements;
 #### Quantile and FDR behavior
 
 - `q = 0` and `q = 1` give -inf and +inf; a `q` outside [0, 1], or `df <= 0`, gives NaN, as in scipy. NULL gives NULL, and `df = inf` is the normal.
-- Both match scipy to about 1e-13 on the committed grid (df from 1 to 1e13). They keep their relative precision near `q = 0.5` (for df from 0.01 up; below that, t's relative error grows to about 1e-16/(df |q - 0.5|)), where scipy's `t.ppf` loses digits (8e-6 at df = 1, `q = 0.5 + 1e-12`), and far into the tails, where it can return inf for a finite quantile (df = 3, `q = 1e-300`). A quantile past the largest double is ±inf.
+- Both match scipy to about 1e-13 in miint's tests against it (df from 1 to 1e13). They keep their relative precision near `q = 0.5` (for df from 0.01 up; below that, t's relative error grows to about 1e-16/(df |q - 0.5|)), where scipy's `t.ppf` loses digits (8e-6 at df = 1, `q = 0.5 + 1e-12`), and far into the tails, where it can return inf for a finite quantile (df = 3, `q = 1e-300`). A quantile past the largest double is ±inf.
 - `fdr_bh` returns NULL for a NULL list, leaves NULL elements NULL and counts only the others; an empty list returns an empty list. A p-value outside [0, 1], or NaN, raises an error.
 
 #### Quantile and FDR examples
@@ -951,7 +951,7 @@ SELECT unnest(f) AS feature_id, unnest(q) AS q FROM adjusted;
 <!-- BEGIN REFERENCE: effect_sizes -->
 ### Effect sizes with bootstrap confidence intervals
 
-Cliff's delta, paired Cohen's d and ICC(2,1), each with a seeded percentile-bootstrap confidence interval.
+Cliff's delta, paired Cohen's d (d_z) and ICC(2,1), each with a seeded percentile-bootstrap confidence interval.
 
 A p-value says whether two samples differ; an effect size says by how much. `cliffs_delta(x, y)`, `paired_cohens_d(x, y)` and `icc_2_1(x, y)` take two DOUBLE lists and return `STRUCT(estimate DOUBLE, ci_low DOUBLE, ci_high DOUBLE)`, so they compose with `list()` aggregates as the [two-sample tests](#mann-whitney-u-wilcoxon-signed-rank-and-students-t-tests) do. With `n_bootstrap` and `seed` they also resample to a percentile interval; without them the interval is NULL.
 
@@ -975,13 +975,13 @@ FROM alpha_diversity;
 #### Estimates
 
 - `cliffs_delta`: P(X > Y) - P(X < Y), ties counting half, in [-1, 1]: 2U / (n1 n2) - 1 with U the Mann-Whitney U for `x`, exact to the bit. The bootstrap resamples `x` and `y` independently.
-- `paired_cohens_d`: Cohen's d_z, mean(x - y) / sd(x - y) with the n - 1 standard deviation; 0 when that deviation is 0 or undefined (one pair). The bootstrap resamples pairs.
+- `paired_cohens_d`: Cohen's d_z, the paired-samples d: mean(x - y) / sd(x - y) with the n - 1 standard deviation; 0 when that deviation is 0 or undefined (one pair). An infinite difference gives NaN, infinity over infinity; a pair of equal infinities, whose difference is NaN, raises an error, as in `wilcoxon_signed_rank`. The bootstrap resamples pairs.
 - `icc_2_1`: Shrout and Fleiss's ICC(2,1), two-way random effects, absolute agreement, single measure, from the two-way ANOVA mean squares; 1 when there is no variance at all. Needs 3 pairs. The bootstrap resamples subjects.
 
 #### Effect size behavior
 
-- **Interval:** the percentile bootstrap, `(1 - confidence) / 2` and `1 - (1 - confidence) / 2` quantiles of the resampled estimates by numpy's default (linear) quantile.
-- **Reproducibility:** a seeded call gives the same interval on every platform and run. Resample r draws from its own stream, mt19937_64 seeded by splitmix64 of the seed and r, with an unbiased bounded draw. The calls with `n_bootstrap` are volatile, so an unseeded call is drawn afresh on every row.
+- **Interval:** the percentile bootstrap, `(1 - confidence) / 2` and `1 - (1 - confidence) / 2` quantiles of the resampled estimates by numpy's default (linear) quantile. A resample whose estimate is NaN, as one that draws an infinite value can be, is left out, as `numpy.nanquantile` leaves it.
+- **Reproducibility:** a seeded call gives the same interval on every platform and run. Resample r draws from its own stream, mt19937_64 seeded with splitmix64(splitmix64(seed) XOR r), through an unbiased bounded draw. The calls with `n_bootstrap` are volatile, so an unseeded call is drawn afresh on every row.
 - **Cost:** each resample is O(n), counting how often it drew each value rather than building it; Cliff's delta sorts `y` once.
 - A NULL argument returns NULL, as does an empty sample (no pairs; fewer than 3 for `icc_2_1`). NULL elements are dropped, in the paired functions with their partner. NaN raises an error, as do paired lists of different lengths, a negative `n_bootstrap` and a `confidence` outside (0, 1).
 

@@ -422,6 +422,7 @@ list(
   src/sra_name.cpp
   src/sra_run.cpp
   src/sra_source.cpp
+  src/stats_common.cpp
   src/table_function_common.cpp
   src/taxdump_archive.cpp
   src/taxdump_parser.cpp
@@ -459,10 +460,12 @@ if(NOT MSVC)
   set_source_files_properties(src/community_distances.cpp
                               PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 endif()
-# The effect sizes' bootstrap intervals are documented as the same on every platform,
-# which an FMA on one architecture and not another would break.
+# The effect sizes' bootstrap intervals are documented as the same on every
+# platform, which an FMA on one architecture and not another would break;
+# stats_common.cpp holds the variance and quantile they are built from.
 if(NOT MSVC)
-  set_source_files_properties(src/effect_sizes.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+  set_source_files_properties(src/effect_sizes.cpp src/stats_common.cpp
+                              PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
 endif()
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/isa_dispatch.cmake)
@@ -548,6 +551,7 @@ list(
   src/sra_name.cpp
   src/sra_run.cpp
   src/sra_source.cpp
+  src/stats_common.cpp
   src/taxdump_archive.cpp
   src/taxdump_parser.cpp
   src/taxonomy_lineage.cpp

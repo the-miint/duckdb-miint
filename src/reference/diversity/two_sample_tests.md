@@ -4,7 +4,7 @@
 <!-- manual:summary -->
 Compare two samples, or paired measurements, with the p-values scipy.stats gives.
 
-`mann_whitney_u(x, y, [alternative])`, `wilcoxon_signed_rank(x, y, [alternative])` and `ttest_ind(x, y, [alternative])` take two DOUBLE lists and return `STRUCT(statistic DOUBLE, pvalue DOUBLE)`, so they compose with `list()` aggregates. Each reproduces its scipy.stats namesake with scipy's defaults (1.17.1), including how it picks a method, to within rounding (1e-12 on the committed goldens, most within 1e-13), except that NaN raises an error instead of propagating.
+`mann_whitney_u(x, y, [alternative])`, `wilcoxon_signed_rank(x, y, [alternative])` and `ttest_ind(x, y, [alternative])` take two DOUBLE lists and return `STRUCT(statistic DOUBLE, pvalue DOUBLE)`, so they compose with `list()` aggregates. Each reproduces its scipy.stats namesake with scipy's defaults (1.17.1), including how it picks a method, to within rounding (1e-12 in miint's tests against scipy, most within 1e-13), except that NaN raises an error instead of propagating.
 
 <!-- manual:example -->
 ```sql

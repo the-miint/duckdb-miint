@@ -1,5 +1,7 @@
 #include "absquant.hpp"
 
+#include "stats_common.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -82,10 +84,10 @@ double BetaContinuedFraction(double a, double b, double x) {
 			return h;
 		}
 	}
-	// Not reached on the callers' paths -- a = df/2, b = 1/2 from StudentTSurvival, and
-	// a = b = n/2 - 1 from miint::stats::PearsonR, with the reflection applied and the
-	// cap scaled to sqrt(max(a, b)) -- but NaN rather than a half-converged value keeps a
-	// silent wrong answer impossible should a caller widen the domain further.
+	// The cap is sized for x below (a+1)/(a+b+2), where the caller's reflection puts it,
+	// and for max(a, b) up to 1e12, past which it stops growing. Outside that domain the
+	// fraction may not converge, and NaN rather than a half-converged value keeps a
+	// silent wrong answer impossible.
 	return kNaN;
 }
 
@@ -303,8 +305,10 @@ double StudentTSurvival(double t, double df) {
 	return t > 0.0 ? half : 1.0 - half;
 }
 
+// Cephes' ndtr(-z) step by step (ndtr.c, Cephes Math Library; Copyright 1984, 1987,
+// 1988, 1992 Stephen L. Moshier; THIRD_PARTY_LICENSES.md), with the sign of z flipped.
 double NormalSurvival(double z) {
-	constexpr double kSqrtHalf = 0.70710678118654752440;
+	using stats::kSqrtHalf;
 	const double s = z * kSqrtHalf;
 	if (std::fabs(s) < kSqrtHalf) {
 		return 0.5 - 0.5 * std::erf(s);

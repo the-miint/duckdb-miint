@@ -1,9 +1,10 @@
 # name: test/sql/effect_sizes.test
-# description: the SQL contract of cliffs_delta, paired_cohens_d and icc_2_1 (NULLs, bootstrap arguments, errors)
+# description: the SQL contract of cliffs_delta, paired_cohens_d and icc_2_1 (NULLs, bootstrap arguments, the seeded stream, errors)
 # group: [sql]
 
-# The estimates are pinned by effect_sizes_parity.test and the bootstrap by
-# test/cpp/test_EffectSizes.cpp; this file pins the SQL contract.
+# The estimates are pinned by effect_sizes_parity.test and the bootstrap, replicate by
+# replicate, by test/cpp/test_EffectSizes.cpp; this file pins the SQL contract and one
+# seeded interval per function.
 
 require miint
 
@@ -50,6 +51,88 @@ SELECT cliffs_delta(NULL, [1.0]), cliffs_delta([1.0], [2.0], NULL, 1), cliffs_de
        cliffs_delta([], [1.0]), paired_cohens_d([NULL], [1.0]), icc_2_1([1.0, 2.0], [1.0, 2.0]);
 ----
 NULL	NULL	NULL	NULL	NULL	NULL
+
+# stored NULLs between valid rows, with n_bootstrap, seed and confidence changing from
+# row to row (a literal NULL argument folds the call to NULL before it runs); each valid
+# row is the call with its own arguments as literals, and n_bootstrap 0 drops only that
+# row's interval
+statement ok
+CREATE TABLE stored AS
+SELECT id, x::DOUBLE[] AS x, y::DOUBLE[] AS y, n::INTEGER AS n, seed::BIGINT AS seed, conf::DOUBLE AS conf
+FROM (VALUES
+    (1, [1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0, 6.0], 200, 7, 0.9),
+    (2, NULL, [3.0, 0.5, 2.0, 1.0, 6.0], 200, 7, 0.9),
+    (3, [1.0, 4.0, 2.0, 8.0, 5.0], NULL, 200, 7, 0.9),
+    (4, [1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0, 6.0], NULL, 7, 0.9),
+    (5, [1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0, 6.0], 200, NULL, 0.9),
+    (6, [1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0, 6.0], 200, 7, NULL),
+    (7, [1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0, 6.0], 0, 7, 0.9),
+    (8, [2.0, NULL, 6.0, 1.0, 3.0], [1.0, 5.0, 2.5, 0.5, 2.0], 300, 11, 0.5)) t(id, x, y, n, seed, conf);
+
+query IIII
+SELECT id, r IS NULL, r.ci_low IS NULL, r IS NOT DISTINCT FROM CASE id
+    WHEN 1 THEN cliffs_delta([1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0, 6.0], 200, 7, 0.9)
+    WHEN 7 THEN cliffs_delta([1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0, 6.0])
+    WHEN 8 THEN cliffs_delta([2.0, 6.0, 1.0, 3.0], [1.0, 5.0, 2.5, 0.5, 2.0], 300, 11, 0.5) END
+FROM (SELECT id, cliffs_delta(x, y, n, seed, conf) AS r FROM stored) ORDER BY id;
+----
+1	false	false	true
+2	true	true	true
+3	true	true	true
+4	true	true	true
+5	true	true	true
+6	true	true	true
+7	false	true	true
+8	false	false	true
+
+query IIII
+SELECT id, r IS NULL, r.ci_low IS NULL, r IS NOT DISTINCT FROM CASE id
+    WHEN 1 THEN paired_cohens_d([1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0, 6.0], 200, 7, 0.9)
+    WHEN 7 THEN paired_cohens_d([1.0, 4.0, 2.0, 8.0, 5.0], [3.0, 0.5, 2.0, 1.0, 6.0])
+    WHEN 8 THEN paired_cohens_d([2.0, 6.0, 1.0, 3.0], [1.0, 2.5, 0.5, 2.0], 300, 11, 0.5) END
+FROM (SELECT id, paired_cohens_d(x, y, n, seed, conf) AS r FROM stored) ORDER BY id;
+----
+1	false	false	true
+2	true	true	true
+3	true	true	true
+4	true	true	true
+5	true	true	true
+6	true	true	true
+7	false	true	true
+8	false	false	true
+
+# the seeded stream itself, pinned: the same query and values as the
+# effect_sizes_seeded_bootstrap step in scripts/wasm_browser/steps.json, so a native
+# build and DuckDB-Wasm are held to the same draws
+query I
+SELECT list_transform([cliffs_delta([1.5, 2.0, 3.25, 0.5, 2.0], [2.5, 4.0, 2.0, 6.0], 199, 3), paired_cohens_d([1.0, 2.5, 3.0, 4.5, 6.0], [0.5, 2.5, 1.0, 5.0, 3.0], 199, 3), icc_2_1([1.0, 2.5, 3.0, 4.5, 6.0], [0.5, 2.5, 1.0, 5.0, 3.0], 199, 3, 0.9)], lambda r: [round(r.estimate, 12), round(r.ci_low, 12), round(r.ci_high, 12)])::VARCHAR;
+----
+[[-0.7, -1.0, 0.005], [0.68599434057, -0.009128709292, 2.124264578625], [0.636363636364, 0.109589041096, 0.972877225867]]
+
+# a negative seed draws afresh: two calls in one row differ, and so do three rows, while
+# a seeded call repeats on every row
+statement ok
+CREATE TABLE continuous AS
+SELECT list(sin(i * 0.7) + 0.01 * i) AS x, list(cos(i * 0.3)) AS y FROM range(30) t(i);
+
+query III
+SELECT (SELECT paired_cohens_d(x, y, 199, -1) <> paired_cohens_d(x, y, 199, -1) FROM continuous),
+       (SELECT count(DISTINCT paired_cohens_d(x, y, 199, -1)) FROM range(3), continuous),
+       (SELECT count(DISTINCT paired_cohens_d(x, y, 199, 5)) FROM range(3), continuous);
+----
+true	3	1
+
+# an infinite difference has no d_z (infinity over infinity), as ttest_ind's t is NaN;
+# a pair of equal infinities is an error, as in wilcoxon_signed_rank
+query I
+SELECT isnan((paired_cohens_d(['inf'::DOUBLE, 1, 2], [0.0, 1, 1])).estimate);
+----
+true
+
+statement error
+SELECT paired_cohens_d(['inf'::DOUBLE, 1, 2], ['inf'::DOUBLE, 3, 5]);
+----
+paired_cohens_d: x - y is NaN for a pair of equal infinities
 
 # NULL elements are dropped, from a paired list with their partner
 query II

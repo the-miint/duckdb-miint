@@ -8,8 +8,9 @@
 # measured worst errors of about 1e-13, except the strong_* correlations at 1e-10: there
 # the p-value's relative sensitivity to r is about (n/2)/(1 - |r|), 300 to 2000, so the
 # 1e-16 by which this r and scipy's differ (summation order) shows as up to 1e-11. NaN
-# must meet NaN. Within the goldens, the one difference from scipy is fewer than two
-# pairs for spearman_r, which gives NULL (scipy: NaN).
+# must meet NaN, an infinity the same infinity, and NULL agrees with nothing. Within the
+# goldens, the one difference from scipy is fewer than two pairs for spearman_r, which
+# gives NULL (scipy: NaN).
 
 require miint
 
@@ -24,9 +25,19 @@ SELECT test, kind, case_id, alternative, statistic::DOUBLE AS statistic, pvalue:
 FROM read_csv('data/stats_tests/tests.csv.gz', all_varchar = true);
 
 statement ok
-CREATE MACRO agrees(mine, want, tol) AS
-    (isnan(mine) AND isnan(want)) OR mine = want
-    OR abs(mine - want) <= tol * greatest(abs(want), 1e-300);
+CREATE MACRO agrees(mine, want, tol) AS coalesce(CASE
+    WHEN isnan(want) OR isnan(mine) THEN isnan(want) AND isnan(mine)
+    WHEN isinf(want) OR isinf(mine) THEN mine = want
+    ELSE abs(mine - want) <= tol * greatest(abs(want), 1e-300) END, false);
+
+# NaN meets only NaN, an infinity only itself, and NULL nothing
+query IIIIIIII
+SELECT agrees('nan'::DOUBLE, 'nan'::DOUBLE, 1e-13), agrees(1.0, 'nan'::DOUBLE, 1e-13),
+       agrees('nan'::DOUBLE, 1.0, 1e-13), agrees('inf'::DOUBLE, 'inf'::DOUBLE, 1e-13),
+       agrees(1.0, 'inf'::DOUBLE, 1e-13), agrees(NULL, 1.0, 1e-13), agrees(1.0 + 1e-14, 1.0, 1e-13),
+       agrees(1.0 + 1e-12, 1.0, 1e-13);
+----
+true	false	false	true	false	false	true	false
 
 statement ok
 CREATE TABLE mine AS

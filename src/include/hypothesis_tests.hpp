@@ -67,9 +67,6 @@ double NormalQuantile(double q);
 //! scipy.stats.t.ppf(q, df): as NormalQuantile at the ends; NaN for df <= 0.
 double StudentTQuantile(double q, double df);
 
-//! The mean, summed left to right; NaN for an empty vector.
-double Mean(const std::vector<double> &v);
-
 //! scipy.stats.false_discovery_control(p, method='bh'): Benjamini-Hochberg adjusted
 //! p-values, in the input's order. Every value must be in [0, 1].
 std::vector<double> FdrBh(const std::vector<double> &p);

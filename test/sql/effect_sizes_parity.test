@@ -5,7 +5,8 @@
 # The goldens in data/stats_tests/effect_sizes.csv.gz come from
 # test/scripts/gen_effect_sizes_oracle.py. Cliff's delta is a ratio of exact integers
 # and must match to the bit; d_z and ICC sum in a different order from numpy and match
-# to 1e-13 relative. The bootstrap intervals are checked replicate by replicate in
+# to 1e-13, relative above 1 and absolute below it. NaN must meet NaN, and a NULL
+# result fails. The bootstrap intervals are checked replicate by replicate in
 # test/cpp/test_EffectSizes.cpp.
 
 require miint
@@ -33,12 +34,21 @@ SELECT count(*) FROM mine WHERE function = 'cliffs_delta' AND (r).estimate IS DI
 ----
 0
 
-query I
-SELECT count(*) FROM mine
-WHERE function <> 'cliffs_delta'
-  AND NOT abs((r).estimate - want) <= 1e-13 * greatest(abs(want), 1);
+statement ok
+CREATE MACRO agrees(mine, want) AS coalesce(CASE
+    WHEN isnan(want) OR isnan(mine) THEN isnan(want) AND isnan(mine)
+    WHEN isinf(want) OR isinf(mine) THEN mine = want
+    ELSE abs(mine - want) <= 1e-13 * greatest(abs(want), 1) END, false);
+
+query IIII
+SELECT agrees('nan'::DOUBLE, 'nan'::DOUBLE), agrees(1.0, 'nan'::DOUBLE), agrees(NULL, 1.0), agrees(0.5 + 1e-14, 0.5);
 ----
-0
+true	false	false	true
+
+query II
+SELECT count(*), count(*) FILTER (WHERE agrees((r).estimate, want)) FROM mine WHERE function <> 'cliffs_delta';
+----
+21	21
 
 # no bootstrap asked for: no interval
 query I

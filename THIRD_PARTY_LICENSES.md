@@ -367,6 +367,11 @@ is ported/adapted from SciPy: `scipy.spatial.procrustes` and
 `scipy.linalg.orthogonal_procrustes`. As a source-derived work it inlines the
 full license text below.
 
+`src/include/ancombc2_nelder_mead.hpp`, the one-variable minimizer `ancombc2` fits
+with, is a line-for-line port of scipy 1.17's `_minimize_neldermead`
+(`scipy/optimize/_optimize.py`), for one variable with a lower bound and scipy's
+default coefficients.
+
 - Repository: https://github.com/scipy/scipy
 - License: BSD 3-Clause
 
@@ -402,6 +407,82 @@ DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---
+
+## scikit-bio (ANCOM-BC2)
+
+`ancombc2` (`src/ancombc2.cpp`, `src/include/ancombc2.hpp`) is a port of scikit-bio
+0.7.4's `skbio/stats/composition/_ancombc.py`, the path its `ancombc2` takes
+(`_ancombc_core` with `v2=True` and `match_r=True`), together with `_adjust_pvalues`
+from `skbio/stats/composition/_utils.py`. Function names follow scikit-bio's, and the
+arithmetic is written in its order; where the port departs from it, the comment at
+that code says so. As a source-derived work it inlines scikit-bio's license text
+below. (scikit-bio's Python package is also an oracle and reference elsewhere in
+miint; see its entry under "Validation oracles and algorithm references".)
+
+scikit-bio's code follows the R package ANCOMBC, the algorithm reference behind it.
+No R code is translated into miint.
+
+- Repository: https://github.com/scikit-bio/scikit-bio
+- Version ported: 0.7.4
+- License: BSD 3-Clause
+- Algorithm reference: ANCOMBC (Bioconductor), https://github.com/FrederickHuangLin/ANCOMBC,
+  `Artistic-2.0`
+
+### BSD 3-Clause License
+
+Copyright (c) 2013--, scikit-bio development team.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice, this
+  list of conditions and the following disclaimer in the documentation and/or
+  other materials provided with the distribution.
+
+* Neither the names scikit-bio, skbio, or biocore nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+#### Citation
+
+Lin, H. and Peddada, S.D. (2024) "Multigroup analysis of compositions of microbiomes
+with covariate adjustments and repeated measures", Nature Methods, 21(1), 83-91.
+doi: 10.1038/s41592-023-02092-7
+
+---
+
+## Cephes Mathematical Library
+
+`NormalSurvival` (`src/absquant.cpp`) follows Cephes' normal distribution function
+`ndtr` (`ndtr.c`) step by step, with the sign of its argument flipped: the scaling by
+sqrt(1/2), the switch between erf and erfc at sqrt(1/2), and the reflection of the
+tail. Nothing else is taken from Cephes; erf and erfc are the C++ standard library's.
+
+- Author: Stephen L. Moshier. `ndtr.c` carries "Cephes Math Library Release 2.2:
+  June, 1992. Copyright 1984, 1987, 1988, 1992 by Stephen L. Moshier" (as SciPy
+  vendors it, in `scipy/xsf`).
+- License: Cephes' readme says it is "copyrighted by the author" and "may be used
+  freely but it comes with no support or guarantee" (quoted the same way for Easel's
+  Cephes-derived routines above). SciPy distributes its copy under SciPy's BSD
+  3-Clause license.
+- Source: http://www.netlib.org/cephes/
 
 ---
 
@@ -1738,15 +1819,21 @@ cogent3 is cited via Zenodo: doi: 10.5281/zenodo.15067121
 
 The seeded generator `numpy.random.default_rng(20260817)` produced the input
 samples committed in `data/ks2samp/ks_2samp_fixture.csv` (1902 rows), which
-`test/sql/ks_2samp_parity.test` reads. NumPy runs only inside
-`test/scripts/generate_ks2samp_oracle.py`, when those goldens are regenerated; no
-NumPy code is vendored, translated, or executed by miint itself.
+`test/sql/ks_2samp_parity.test` reads. NumPy also runs in the generators of the
+goldens under `data/stats_tests/` and `data/ancombc2/`. No NumPy code is vendored or
+executed by miint itself.
+
+Unlike the rest of this section, one piece of NumPy is compiled into miint:
+`LinearQuantile` (`src/stats_common.cpp`) carries over numpy 2.4.3's
+`_compute_virtual_index` and `_lerp` (`numpy/lib/_function_base_impl.py`) in numpy's
+order of operations, so its quantiles are numpy's to the bit.
 
 - Repository: https://github.com/numpy/numpy
-- Version referenced: 2.5.1
+- Versions referenced: 2.5.1 (`data/ks2samp/`), 2.4.3 (`data/stats_tests/`,
+  `data/ancombc2/`, `LinearQuantile`)
 - License: `BSD-3-Clause` — Copyright (c) 2005-2025, NumPy Developers.
   (The published NumPy wheel additionally bundles vendored components under
-  0BSD, MIT, Zlib and CC0-1.0. None of NumPy is distributed with miint, so only
+  0BSD, MIT, Zlib and CC0-1.0. Only NumPy's own code is carried into miint, so only
   its own BSD-3-Clause terms are reproduced here.)
 
 #### Citation
@@ -1807,10 +1894,13 @@ documented method rules (when each test is exact, permuted or asymptotic, and th
 corrections it applies) but is written from the definitions: the exact Mann-Whitney
 U count is a Gaussian-binomial recurrence and the Wilcoxon distributions a subset-sum
 count, neither of them scipy's. Where this code and `src/absquant.cpp` follow a
-published method, the comment at that code names it (for example the original Cephes
-`ndtr`'s erf/erfc switch, Abramowitz and Stegun 26.2.23's starting values, DiDonato
-and Morris's large-parameter forms, ACM TOMS 18, 1992, and Brent's `zero`, 1973); each
-is written from the published description.
+published method, the comment at that code names it (for example Abramowitz and
+Stegun 26.2.23's starting values, DiDonato and Morris's large-parameter forms, ACM
+TOMS 18, 1992, and Brent's `zero`, 1973); each is written from the published
+description. Two pieces follow code instead, and are listed with the code compiled
+into miint: `NormalSurvival` follows Cephes' `ndtr` step by step (the Cephes entry),
+and `src/include/ancombc2_nelder_mead.hpp` is a line-for-line port of scipy's
+`_minimize_neldermead` (the SciPy entry).
 
 - Repository: https://github.com/scipy/scipy
 - Versions referenced: 1.18.0 (`data/simsurvey/`), 1.17.1 (`data/syndna/`, `data/stats_tests/`)
@@ -1906,9 +1996,15 @@ value in `test/cpp/mmvec_oracle.hpp` was produced by executing scikit-bio 0.7.3
 (the module's sha256 is recorded in that header), and the synthetic input
 fixtures in `data/mmvec/` were generated by its private test simulator
 `random_multimodal`. The `soils` fixtures were unpivoted from the TSVs committed
-in scikit-bio's own test data. No scikit-bio code is vendored, translated
-line-by-line, or executed by miint at any point — see `data/mmvec/README.md` for
-the full derivation.
+in scikit-bio's own test data. None of scikit-bio's mmvec code is vendored,
+translated line-by-line, or executed by miint — see `data/mmvec/README.md` for the
+full derivation.
+
+`ancombc2` is different: it is a port of scikit-bio 0.7.4's ANCOM-BC2, compiled into
+miint and listed under scikit-bio (ANCOM-BC2) with the code compiled into miint.
+scikit-bio 0.7.4 also generated the goldens under `data/ancombc2/`
+(`test/scripts/gen_ancombc2_oracle.py`), which `test/sql/ancombc2_parity.test` checks
+`ancombc2` against.
 
 `RecoverPolyphyleticNames` (`src/TaxonomyDecorator.cpp`) sums a path's edges in
 the order `TreeNode.distance` does, so that it chooses between polyphyletic
@@ -1916,7 +2012,8 @@ names as tax2tree, which measures with it, does. scikit-bio 0.7.3 was executed
 under tax2tree to generate the goldens under `data/tax2tree/`.
 
 - Repository: https://github.com/scikit-bio/scikit-bio
-- Version referenced: 0.7.3
+- Versions referenced: 0.7.3 (`mmvec`, `data/tax2tree/`), 0.7.4 (`ancombc2`,
+  `data/ancombc2/`)
 - License: `BSD-3-Clause` — Copyright (c) 2013--, scikit-bio development team
 
 #### Citation

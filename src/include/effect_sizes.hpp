@@ -11,6 +11,8 @@ namespace stats {
 // Cohen's d (d_z) and ICC(2,1). DuckDB-free.
 //
 // Inputs are plain vectors with NULLs already removed; NaN is the caller's to reject.
+// Each sample, or the pairs, may hold at most 2^32 - 1 values: the draws index them in
+// 32 bits, and each entry point refuses more.
 //
 // The bootstrap is seeded and reproducible on every platform: replicate r draws its
 // indices from its own stream, mt19937_64 seeded with splitmix64(splitmix64(seed) ^ r),
@@ -20,6 +22,10 @@ namespace stats {
 // so the result does not depend on how replicates are scheduled. Each statistic is
 // computed from how many times the replicate drew each value, which is O(n) per
 // replicate and never materializes the resample.
+
+//! Below this many draws in all (n_bootstrap x values drawn per replicate) the
+//! replicates run on the calling thread: starting a pool costs more than it saves.
+constexpr uint64_t kParallelDraws = uint64_t(1) << 22;
 
 struct EffectSize {
 	double estimate;
@@ -44,8 +50,10 @@ struct BootstrapOptions {
 EffectSize CliffsDelta(const std::vector<double> &x, const std::vector<double> &y, const BootstrapOptions &options);
 
 //! Cohen's d_z for paired samples: mean(x - y) / sd(x - y), with sd the n - 1 standard
-//! deviation, and 0 when that is 0 or undefined (a single pair). The bootstrap resamples
-//! pairs. x and y the same length, non-empty.
+//! deviation, and 0 when that is 0 or undefined (a single pair). An infinite difference
+//! gives NaN (d_z is then infinity over infinity), and a pair of equal infinities, whose
+//! difference is NaN, throws, as in WilcoxonSignedRank. The bootstrap resamples pairs.
+//! x and y the same length, non-empty.
 EffectSize PairedCohensD(const std::vector<double> &x, const std::vector<double> &y, const BootstrapOptions &options);
 
 //! ICC(2,1) (Shrout & Fleiss 1979): two-way random effects, absolute agreement, single
@@ -53,15 +61,11 @@ EffectSize PairedCohensD(const std::vector<double> &x, const std::vector<double>
 //! bootstrap resamples subjects. x and y the same length, at least 3 pairs.
 EffectSize Icc21(const std::vector<double> &x, const std::vector<double> &y, const BootstrapOptions &options);
 
-//! numpy.nanquantile(values, q) with numpy's default 'linear' method, to the bit: NaN
-//! ignored, NaN if nothing is left. q in [0, 1].
-double LinearQuantile(std::vector<double> values, double q);
-
 //! Replicate r's random stream for a seed (see above); exposed for tests.
 std::mt19937_64 BootstrapStream(uint64_t seed, uint64_t replicate);
 
-//! How many times each of 0..n-1 (n < 2^32) is drawn by n uniform draws with replacement from
-//! `rng`; exposed for tests.
+//! How many times each of 0..n-1 is drawn by n uniform draws with replacement from `rng`;
+//! exposed for tests.
 void DrawCounts(std::mt19937_64 &rng, uint32_t n, std::vector<uint32_t> &counts);
 
 } // namespace stats

@@ -2,6 +2,7 @@
 
 #include "absquant.hpp"
 #include "alignment_functions_internal.hpp"
+#include "stats_common.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -20,7 +21,6 @@ namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kInf = std::numeric_limits<double>::infinity();
-constexpr double kSqrtHalf = 0.70710678118654752440;
 constexpr double kInvSqrtTwoPi = 0.39894228040143267794;
 
 // ---------------------------------------------------------------------------------
@@ -284,14 +284,6 @@ double Brent(F f, double a, double b) {
 
 } // namespace
 
-double Mean(const std::vector<double> &v) {
-	double sum = 0.0;
-	for (double x : v) {
-		sum += x;
-	}
-	return sum / static_cast<double>(v.size());
-}
-
 Alternative ParseAlternative(const std::string &alternative, const std::string &function) {
 	if (alternative == "two-sided") {
 		return Alternative::TwoSided;
@@ -385,15 +377,8 @@ TestResult WilcoxonSignedRank(const std::vector<double> &x, const std::vector<do
 TestResult TTestInd(const std::vector<double> &x, const std::vector<double> &y, Alternative alternative) {
 	const double n1 = static_cast<double>(x.size()), n2 = static_cast<double>(y.size());
 	const double m1 = Mean(x), m2 = Mean(y);
-	double ss1 = 0.0, ss2 = 0.0;
-	for (double v : x) {
-		ss1 += (v - m1) * (v - m1);
-	}
-	for (double v : y) {
-		ss2 += (v - m2) * (v - m2);
-	}
 	// a single value has no variance, but contributes nothing to the pooled one
-	const double v1 = n1 == 1.0 ? 0.0 : ss1 / (n1 - 1.0), v2 = n2 == 1.0 ? 0.0 : ss2 / (n2 - 1.0);
+	const double v1 = n1 == 1.0 ? 0.0 : Variance(x, m1), v2 = n2 == 1.0 ? 0.0 : Variance(y, m2);
 	const double df = n1 + n2 - 2.0;
 	const double pooled = ((n1 - 1.0) * v1 + (n2 - 1.0) * v2) / df;
 	const double t = (m1 - m2) / std::sqrt(pooled * (1.0 / n1 + 1.0 / n2));
@@ -465,14 +450,12 @@ TestResult SpearmanR(const std::vector<double> &x, const std::vector<double> &y,
 	// numpy.corrcoef of the ranks: the covariance over each standard deviation
 	const size_t n = x.size();
 	const double mx = Mean(rx), my = Mean(ry);
-	double sxy = 0.0, sxx = 0.0, syy = 0.0;
+	double sxy = 0.0;
 	for (size_t i = 0; i < n; ++i) {
 		sxy += (rx[i] - mx) * (ry[i] - my);
-		sxx += (rx[i] - mx) * (rx[i] - mx);
-		syy += (ry[i] - my) * (ry[i] - my);
 	}
 	const double ddof = static_cast<double>(n) - 1.0;
-	double rs = sxy / ddof / std::sqrt(sxx / ddof) / std::sqrt(syy / ddof);
+	double rs = sxy / ddof / std::sqrt(Variance(rx, mx)) / std::sqrt(Variance(ry, my));
 	rs = Clamp(rs, -1.0, 1.0);
 	const double df = static_cast<double>(n) - 2.0;
 	const double t = rs * std::sqrt(std::max(df / ((rs + 1.0) * (1.0 - rs)), 0.0));

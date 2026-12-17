@@ -1,8 +1,7 @@
 #include "ancombc2.hpp"
 
 #include "absquant.hpp"
-#include "effect_sizes.hpp"
-#include "hypothesis_tests.hpp"
+#include "stats_common.hpp"
 
 #include <Eigen/SVD>
 

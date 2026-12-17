@@ -3,6 +3,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <alignment_functions_internal.hpp>
 #include <effect_sizes.hpp>
+#include <stats_common.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -43,6 +44,7 @@ double BruteDelta(const std::vector<double> &x, const std::vector<double> &y) {
 	return static_cast<double>(twice_u) / (static_cast<double>(x.size()) * y.size()) - 1;
 }
 
+// d_z by definition; an infinite difference leaves it infinity over infinity, NaN
 double BruteCohensD(const std::vector<double> &x, const std::vector<double> &y) {
 	const size_t n = x.size();
 	double mean = 0;
@@ -50,6 +52,9 @@ double BruteCohensD(const std::vector<double> &x, const std::vector<double> &y) 
 		mean += x[i] - y[i];
 	}
 	mean /= n;
+	if (!std::isfinite(mean)) {
+		return kNaN;
+	}
 	double ss = 0;
 	for (size_t i = 0; i < n; ++i) {
 		ss += (x[i] - y[i] - mean) * (x[i] - y[i] - mean);
@@ -58,28 +63,55 @@ double BruteCohensD(const std::vector<double> &x, const std::vector<double> &y) 
 	return sd > 0 ? mean / sd : 0.0;
 }
 
-// Shrout & Fleiss ICC(2,1) from the textbook mean squares, k = 2 raters
+// The two-way ANOVA mean squares of Shrout & Fleiss (1979), Table 1, for n targets
+// (rows) rated by k judges (columns): between targets (BMS), between judges (JMS) and
+// residual (EMS).
+struct MeanSquares {
+	double bms, jms, ems;
+};
+
+MeanSquares ShroutFleissMeanSquares(const std::vector<std::vector<double>> &ratings) {
+	const size_t n = ratings.size(), k = ratings[0].size();
+	double grand = 0;
+	std::vector<double> row(n, 0), col(k, 0);
+	for (size_t i = 0; i < n; ++i) {
+		for (size_t j = 0; j < k; ++j) {
+			grand += ratings[i][j];
+			row[i] += ratings[i][j];
+			col[j] += ratings[i][j];
+		}
+	}
+	grand /= n * k;
+	double ssb = 0, ssj = 0, sst = 0;
+	for (size_t i = 0; i < n; ++i) {
+		ssb += k * (row[i] / k - grand) * (row[i] / k - grand);
+		for (size_t j = 0; j < k; ++j) {
+			sst += (ratings[i][j] - grand) * (ratings[i][j] - grand);
+		}
+	}
+	for (size_t j = 0; j < k; ++j) {
+		ssj += n * (col[j] / n - grand) * (col[j] / n - grand);
+	}
+	const double sse = sst - ssb - ssj;
+	return {ssb / (n - 1.0), ssj / (k - 1.0), sse / ((n - 1.0) * (k - 1.0))};
+}
+
+// ICC(2,1) as Shrout & Fleiss (1979) estimate it, (BMS - EMS) / (BMS + (k-1) EMS +
+// k (JMS - EMS) / n), for any number of judges; 1 when its denominator is 0
+double ShroutFleissIcc21(const std::vector<std::vector<double>> &ratings) {
+	const double n = ratings.size(), k = ratings[0].size();
+	const auto ms = ShroutFleissMeanSquares(ratings);
+	const double denominator = ms.bms + (k - 1) * ms.ems + k * (ms.jms - ms.ems) / n;
+	return denominator == 0 ? 1.0 : (ms.bms - ms.ems) / denominator;
+}
+
+// the same for two raters, x and y
 double BruteIcc(const std::vector<double> &x, const std::vector<double> &y) {
-	const double n = x.size();
-	double grand = 0, mx = 0, my = 0;
+	std::vector<std::vector<double>> ratings;
 	for (size_t i = 0; i < x.size(); ++i) {
-		grand += x[i] + y[i];
-		mx += x[i];
-		my += y[i];
+		ratings.push_back({x[i], y[i]});
 	}
-	grand /= 2 * n;
-	mx /= n;
-	my /= n;
-	double ssr = 0, sst = 0;
-	for (size_t i = 0; i < x.size(); ++i) {
-		const double row = (x[i] + y[i]) / 2;
-		ssr += 2 * (row - grand) * (row - grand);
-		sst += (x[i] - grand) * (x[i] - grand) + (y[i] - grand) * (y[i] - grand);
-	}
-	const double ssc = n * ((mx - grand) * (mx - grand) + (my - grand) * (my - grand));
-	const double msr = ssr / (n - 1), msc = ssc, mse = (sst - ssr - ssc) / (n - 1);
-	const double denominator = msr + mse + 2 * (msc - mse) / n;
-	return denominator == 0 ? 1.0 : (msr - mse) / denominator;
+	return ShroutFleissIcc21(ratings);
 }
 
 const std::vector<double> kX = {3.1, 0.4, 2.2, 2.2, 5.0, -1.0, 2.2, 7.5, 0.4};
@@ -88,7 +120,7 @@ const std::vector<double> kY = {2.2, 1.0, 0.4, 4.4, 2.2, 3.3, 6.0, 0.0, 1.5};
 } // namespace
 
 TEST_CASE("LinearQuantile is numpy.nanquantile's linear method", "[effect_sizes]") {
-	// goldens from numpy 2.x
+	// expected values from numpy 2.4.3's nanquantile
 	CHECK(LinearQuantile({3.0, 1.0, 2.0, kNaN, 5.0}, 0.025) == 1.075);
 	CHECK(LinearQuantile({3.0, 1.0, 2.0, kNaN, 5.0}, 0.975) == 4.85);
 	CHECK(LinearQuantile({0.1, 0.7}, 0.5) == 0.39999999999999997);
@@ -97,6 +129,25 @@ TEST_CASE("LinearQuantile is numpy.nanquantile's linear method", "[effect_sizes]
 	CHECK(LinearQuantile({1.0, 2.0}, 1.0) == 2.0);
 	CHECK(std::isnan(LinearQuantile({kNaN}, 0.5)));
 	CHECK(std::isnan(LinearQuantile({}, 0.5)));
+	// q outside [0, 1], NaN included, is refused rather than extrapolated
+	CHECK_THROWS_WITH(LinearQuantile({1.0, 2.0}, -0.1), ContainsSubstring("q must be in [0, 1]"));
+	CHECK_THROWS_WITH(LinearQuantile({1.0, 2.0}, 1.5), ContainsSubstring("q must be in [0, 1]"));
+	CHECK_THROWS_WITH(LinearQuantile({1.0, 2.0}, kNaN), ContainsSubstring("q must be in [0, 1]"));
+}
+
+TEST_CASE("The ICC oracle reproduces Shrout and Fleiss's published example", "[effect_sizes]") {
+	// Shrout & Fleiss (1979), Psychological Bulletin 86(2), 420-428: Table 2's four
+	// ratings on six targets, Table 3's mean squares and Table 4's ICC(2,1), each to the
+	// precision printed. Icc21 takes two raters, so the four-judge example checks the
+	// oracle the tests below hold Icc21 to; it is written from the paper's Table 1 and
+	// ICC(2,1) formula.
+	const std::vector<std::vector<double>> table2 = {{9, 2, 5, 8}, {6, 1, 3, 2},  {8, 4, 6, 8},
+	                                                 {7, 1, 2, 6}, {10, 5, 6, 9}, {6, 2, 4, 7}};
+	const auto ms = ShroutFleissMeanSquares(table2);
+	CHECK(std::round(ms.bms * 100) / 100 == 11.24);
+	CHECK(std::round(ms.jms * 100) / 100 == 32.49);
+	CHECK(std::round(ms.ems * 100) / 100 == 1.02);
+	CHECK(std::round(ShroutFleissIcc21(table2) * 100) / 100 == 0.29);
 }
 
 TEST_CASE("Each replicate draws n indices uniformly from its own stream", "[effect_sizes]") {
@@ -188,7 +239,7 @@ TEST_CASE("An infinite value only affects the replicates that draw it", "[effect
 	CHECK(std::isfinite(icc.ci_high));
 }
 
-TEST_CASE("Degenerate inputs follow mib's conventions", "[effect_sizes]") {
+TEST_CASE("Degenerate inputs give the documented conventions", "[effect_sizes]") {
 	// one pair, or no spread in the differences: d is 0
 	CHECK(PairedCohensD({1.0}, {0.0}, {}).estimate == 0.0);
 	CHECK(PairedCohensD({1.0, 2.0, 3.0}, {0.0, 1.0, 2.0}, {}).estimate == 0.0);
@@ -198,6 +249,14 @@ TEST_CASE("Degenerate inputs follow mib's conventions", "[effect_sizes]") {
 	const auto one = PairedCohensD({1.0}, {0.0}, {20, 1, 0.95});
 	CHECK(one.ci_low == 0.0);
 	CHECK(one.ci_high == 0.0);
+	// an infinite difference: NaN, not 0 (which would read as no effect); a pair of
+	// equal infinities has a NaN difference and is refused, as by WilcoxonSignedRank
+	const double inf = std::numeric_limits<double>::infinity();
+	CHECK(std::isnan(PairedCohensD({inf, 1.0, 2.0}, {0.0, 1.0, 1.0}, {}).estimate));
+	CHECK(std::isnan(PairedCohensD({inf}, {0.0}, {}).estimate));
+	CHECK(std::isnan(PairedCohensD({-inf, 1.0, 2.0}, {0.0, 1.0, 1.0}, {}).estimate));
+	CHECK_THROWS_WITH(PairedCohensD({inf, 1.0, 2.0}, {inf, 3.0, 5.0}, {}),
+	                  ContainsSubstring("x - y is NaN for a pair of equal infinities"));
 }
 
 TEST_CASE("No bootstrap gives a NaN interval; seeds reproduce", "[effect_sizes]") {
@@ -221,23 +280,29 @@ TEST_CASE("Effect sizes reject bad input", "[effect_sizes]") {
 }
 
 TEST_CASE("The interval is the same on any number of threads", "[effect_sizes]") {
-	// large enough that the replicates are split over the pool
-	std::vector<double> x(4000), y(5000);
-	for (size_t i = 0; i < x.size(); ++i) {
+	// large enough that every statistic's replicates are split over the pool: the paired
+	// ones draw n per replicate, Cliff's delta n per sample
+	const size_t n = 5000;
+	const uint32_t replicates = 999;
+	REQUIRE(n * replicates >= kParallelDraws);
+	std::vector<double> x(n), y(n);
+	for (size_t i = 0; i < n; ++i) {
 		x[i] = std::sin(i * 0.37) + 0.1 * (i % 7);
-	}
-	for (size_t i = 0; i < y.size(); ++i) {
 		y[i] = std::cos(i * 0.11) + 0.05 * (i % 5);
 	}
-	BootstrapOptions serial {999, 17, 0.95, 1};
-	BootstrapOptions parallel {999, 17, 0.95, 4};
+	const BootstrapOptions serial {replicates, 17, 0.95, 1};
+	const BootstrapOptions three {replicates, 17, 0.95, 3};
+	const BootstrapOptions four {replicates, 17, 0.95, 4};
 	const auto a = CliffsDelta(x, y, serial);
-	const auto b = CliffsDelta(x, y, parallel);
+	const auto b = CliffsDelta(x, y, four);
 	CHECK(a.ci_low == b.ci_low);
 	CHECK(a.ci_high == b.ci_high);
-	std::vector<double> y4(y.begin(), y.begin() + x.size());
-	const auto c = PairedCohensD(x, y4, {999, 17, 0.95, 1});
-	const auto d = PairedCohensD(x, y4, {999, 17, 0.95, 3});
+	const auto c = PairedCohensD(x, y, serial);
+	const auto d = PairedCohensD(x, y, three);
 	CHECK(c.ci_low == d.ci_low);
 	CHECK(c.ci_high == d.ci_high);
+	const auto e = Icc21(x, y, serial);
+	const auto f = Icc21(x, y, four);
+	CHECK(e.ci_low == f.ci_low);
+	CHECK(e.ci_high == f.ci_high);
 }

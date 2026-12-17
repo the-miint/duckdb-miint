@@ -2,6 +2,7 @@
 
 #include "alignment_functions_internal.hpp"
 #include "miint_parallel.hpp"
+#include "stats_common.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -62,9 +63,14 @@ void Validate(const BootstrapOptions &options, const char *function) {
 	}
 }
 
-// Below this many draws in all (n_bootstrap x values drawn per replicate) the
-// replicates run on the calling thread: starting a pool costs more than it saves.
-constexpr uint64_t kParallelDraws = uint64_t(1) << 22;
+//! The draws index a sample in 32 bits (Draws::Below, DrawCounts).
+void CheckSize(size_t n, const char *function, const char *what) {
+	if (n > std::numeric_limits<uint32_t>::max()) {
+		throw InvalidInputException(std::string(function) + ": " + what + " has " + std::to_string(n) +
+		                            " values; at most " + std::to_string(std::numeric_limits<uint32_t>::max()) +
+		                            " are supported");
+	}
+}
 
 //! The percentile interval of the replicates' statistics. `make_worker()` returns a
 //! callable, with its own scratch space, that maps a replicate's stream to its
@@ -91,7 +97,7 @@ void Bootstrap(const BootstrapOptions &options, uint64_t draws_per_replicate, Ef
 			boot[r] = worker(rng);
 		}
 	});
-	// mib's (and numpy's) operations, so the levels are the same doubles
+	// numpy's operations, so the levels are the same doubles as numpy's
 	const double alpha = 1 - options.confidence;
 	out.ci_low = LinearQuantile(boot, alpha / 2);
 	out.ci_high = LinearQuantile(std::move(boot), 1 - alpha / 2);
@@ -131,9 +137,9 @@ double Delta(uint64_t twice_u, size_t n1, size_t n2) {
 }
 
 //! d_z from per-pair differences, each weighted by how often it was drawn (1 for the
-//! observed sample); 0 when the standard deviation is 0 or undefined. A pair the
-//! replicate never drew is skipped, not multiplied by 0, so an infinite one it left out
-//! does not turn the replicate into NaN.
+//! observed sample); NaN when a drawn difference is infinite, and 0 when the standard
+//! deviation is 0 or undefined. A pair the replicate never drew is skipped, not
+//! multiplied by 0, so an infinite one it left out does not turn the replicate into NaN.
 double CohensD(const std::vector<double> &diff, const uint32_t *weight, size_t n) {
 	double sum = 0;
 	for (size_t i = 0; i < diff.size(); ++i) {
@@ -143,15 +149,10 @@ double CohensD(const std::vector<double> &diff, const uint32_t *weight, size_t n
 		sum += (weight ? weight[i] : 1) * diff[i];
 	}
 	const double mean = sum / static_cast<double>(n);
-	double ss = 0;
-	for (size_t i = 0; i < diff.size(); ++i) {
-		if (weight && weight[i] == 0) {
-			continue;
-		}
-		const double centered = diff[i] - mean;
-		ss += (weight ? weight[i] : 1) * centered * centered;
+	if (!std::isfinite(mean)) {
+		return kNaN;
 	}
-	const double sd = n > 1 ? std::sqrt(ss / static_cast<double>(n - 1)) : kNaN;
+	const double sd = std::sqrt(Variance(diff, mean, weight));
 	return sd > 0 ? mean / sd : 0.0;
 }
 
@@ -218,35 +219,13 @@ void DrawCounts(std::mt19937_64 &rng, uint32_t n, std::vector<uint32_t> &counts)
 	}
 }
 
-double LinearQuantile(std::vector<double> values, double q) {
-	values.erase(std::remove_if(values.begin(), values.end(), [](double v) { return std::isnan(v); }), values.end());
-	if (values.empty()) {
-		return kNaN;
-	}
-	std::sort(values.begin(), values.end());
-	const double n = static_cast<double>(values.size());
-	// numpy's _compute_virtual_index with alpha = beta = 1, written as numpy writes it
-	const double virtual_index = n * q + (1 + q * (1 - 1 - 1)) - 1;
-	if (virtual_index <= 0) {
-		return values.front();
-	}
-	if (virtual_index >= n - 1) {
-		return values.back();
-	}
-	const double floor_index = std::floor(virtual_index);
-	const double gamma = virtual_index - floor_index;
-	const auto lo = static_cast<size_t>(floor_index);
-	const double a = values[lo], b = values[lo + 1];
-	// numpy's _lerp: from the nearer end, so the result stays inside [a, b]
-	const double diff = b - a;
-	return gamma >= 0.5 ? b - diff * (1 - gamma) : a + diff * gamma;
-}
-
 EffectSize CliffsDelta(const std::vector<double> &x, const std::vector<double> &y, const BootstrapOptions &options) {
 	Validate(options, "cliffs_delta");
 	if (x.empty() || y.empty()) {
 		throw InvalidInputException("cliffs_delta: both samples must be non-empty");
 	}
+	CheckSize(x.size(), "cliffs_delta", "x");
+	CheckSize(y.size(), "cliffs_delta", "y");
 	const CliffsCounter counter(x, y);
 	const size_t n1 = x.size(), n2 = y.size();
 	uint64_t twice_u = 0;
@@ -283,10 +262,14 @@ EffectSize CliffsDelta(const std::vector<double> &x, const std::vector<double> &
 EffectSize PairedCohensD(const std::vector<double> &x, const std::vector<double> &y, const BootstrapOptions &options) {
 	Validate(options, "paired_cohens_d");
 	CheckPaired(x, y, "paired_cohens_d", 1);
+	CheckSize(x.size(), "paired_cohens_d", "x");
 	const size_t n = x.size();
 	std::vector<double> diff(n);
 	for (size_t i = 0; i < n; ++i) {
 		diff[i] = x[i] - y[i];
+		if (std::isnan(diff[i])) {
+			throw InvalidInputException("paired_cohens_d: x - y is NaN for a pair of equal infinities");
+		}
 	}
 	EffectSize out {CohensD(diff, nullptr, n), kNaN, kNaN};
 	Bootstrap(options, n, out, [&]() {
@@ -301,6 +284,7 @@ EffectSize PairedCohensD(const std::vector<double> &x, const std::vector<double>
 EffectSize Icc21(const std::vector<double> &x, const std::vector<double> &y, const BootstrapOptions &options) {
 	Validate(options, "icc_2_1");
 	CheckPaired(x, y, "icc_2_1", 3);
+	CheckSize(x.size(), "icc_2_1", "x");
 	EffectSize out {Icc(x, y, nullptr), kNaN, kNaN};
 	Bootstrap(options, x.size(), out, [&]() {
 		return [&, draws = std::vector<uint32_t>()](std::mt19937_64 &rng) mutable {
