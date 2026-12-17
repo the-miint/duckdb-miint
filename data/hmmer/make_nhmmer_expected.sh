@@ -36,7 +36,8 @@
 # (MADE1 has none); MADE1 against dense and pre_dense at the default block length and smaller
 # ones, which move hits' values (the search cuts its targets as nhmmer does, so it is compared
 # at the block length it used), and against dense with another seed (which changes nothing on
-# dna_target); RF00001 (5S rRNA, an RNA model) against ecoli_5S_regions by default and on each
+# dna_target) and without null2 (whose profile, never rescaled, is searched as built, which
+# dna_target's few hits can't tell from the profile settled with null2); RF00001 (5S rRNA, an RNA model) against ecoli_5S_regions by default and on each
 # strand, and against ecoli_5S_reads by default and on the top strand; RF00001_cutoffs against
 # ecoli_5S_reads with each cutoff.
 set -euo pipefail
@@ -121,6 +122,7 @@ DENSE=(
 	"block_length_50211|--block_length 50211"
 	"block_length_61001|--block_length 61001"
 	"seed|--seed 7"
+	"null2|--nonull2"
 )
 RNA=(
 	"default|"

@@ -768,8 +768,10 @@ TEST_CASE("HMMER long target - the check runs once before each block, and what i
 
 // Each search_sequences_nhmmer parameter acts as the nhmmer flag it stands for
 // (SC-4): MADE1 against dna_target once per flag, and against dense with
-// another seed. Each run's rows differ from its pair's default run's, so a
-// setting the search ignored would fail. --max turns the bias filter off and
+// another seed and without null2. Each run's rows differ from its pair's
+// default run's, so a setting the search ignored would fail. Without null2 the
+// pipeline never rescales a profile, so nhmmer searches it as built, not
+// settled: dense's rows show the difference, which dna_target's few can't. --max turns the bias filter off and
 // F2 and F3 to 1, and leaves F1 at nhmmer's 0.02: nhmmer sets that after the
 // pipeline is created (nhmmer.c:1021-1027), over the 0.3 p7_pipeline_Create()
 // gives long targets under --max.
@@ -787,6 +789,7 @@ TEST_CASE("HMMER long target - each setting gives nhmmer's rows for its flag", "
 	    {"dna_target", "bias_filter"},
 	    {"dna_target", "null2"},
 	    {"dense", "seed"},
+	    {"dense", "null2"},
 	};
 	for (const auto &run : runs) {
 		INFO(run.first << " " << run.second);
