@@ -84,6 +84,7 @@ SELECT * FROM fit_classifier('counts', 'meta', name := 'site', n_estimators := 5
 | `min_weight_fraction_leaf`, `min_impurity_decrease` | 0.0 | in [0, 0.5], and finite and >= 0 |
 | `bootstrap` | true | |
 | `max_samples` | all | each tree's bootstrap sample: `'all'` (or `'none'`), a fraction in (0, 1], or a positive count; only with `bootstrap := true` |
+| `class_weight` | `'none'` | classifier only: `'balanced'` weighs each sample `n_samples / (n_classes × n_in_its_class)`, as scikit-learn's `class_weight='balanced'`, so a rare class counts as much as a common one in every split and leaf |
 
 As in scikit-learn, integer versus float matters: `max_features := 10` means ten features, `0.3` means thirty percent.
 
@@ -118,6 +119,7 @@ SELECT DISTINCT metric, mean_score, std_score, fold_scores FROM cv;
 |---|---|---|
 | `target_column` | auto | as at fit |
 | `n_folds` | 5 | at least 2; also accepted as `cv`, q2's and scikit-learn's name for it; passing both is an error |
+| `fold_column` | none | a metadata column whose values are the folds, instead of sc's stratified ones (see below); not with `n_folds` |
 | `parameter_tuning` | false | see below |
 | `n_estimators`, `random_state`, `threads` and every forest parameter from [Fitting](#fitting) | as at fit | the recipe each fold's forest is fit with |
 
@@ -135,6 +137,14 @@ SELECT DISTINCT metric, mean_score, std_score, fold_scores FROM cv;
 - **The per-fold forests are discarded.** This measures the recipe, not a model; fit the model you will use with `fit_classifier` or `fit_regressor` on all the data.
 - **The four summary columns repeat on every row.** `SELECT DISTINCT` recovers the single summary row.
 - **`parameter_tuning := true`** runs a randomized search inside each training fold, so the held-out fold stays unseen. Each training fold scores 20 candidate settings with an inner `n_folds`-fold cross-validation, so it costs about 20 × `n_folds`² extra fits (500 at five folds). The chosen parameters are not returned.
+
+**Your own folds.** `fold_column := 'fold'` holds out the samples that share each value of that metadata column in turn; its distinct values, in the column's order, are the folds (and `fold_scores`' order). Use it when samples are not independent: with several samples per subject, folds that split a subject's samples let the forest score by recognizing the subject, so give every sample of a subject the same fold (scikit-learn's `GroupKFold`). The fold column is not a target candidate.
+
+```sql
+CREATE TABLE meta_folds AS SELECT sample_id, body_site, hash(subject_id) % 5 AS fold FROM meta;
+SELECT DISTINCT mean_score, fold_scores
+FROM cross_validate_classifier('counts', 'meta_folds', fold_column := 'fold', random_state := 42);
+```
 
 ```sql
 -- Confusion matrix, no join required.

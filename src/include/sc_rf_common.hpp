@@ -74,9 +74,11 @@ void RegisterTrainingParameters(TableFunction &fn);
 void ValidateForestParameters(const sc_rf_params_t &params, const char *caller);
 
 //! Work out which metadata column holds the target, or check the one the caller
-//! named (`requested`, empty when none was).
+//! named (`requested`, empty when none was). `exclude` (when not empty) names a
+//! column that is something else, such as cross-validation's fold column, and
+//! is not a candidate.
 std::string ResolveTargetColumn(Connection &conn, const std::string &relation, const std::string &requested,
-                                const char *caller);
+                                const char *caller, const std::string &exclude = "");
 
 // Templates: defined here because the target type varies by task -- Utf8 labels
 // for a classifier, Float64 values for a regressor.

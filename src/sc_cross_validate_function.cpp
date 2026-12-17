@@ -10,8 +10,10 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/connection.hpp"
 
+#include <algorithm>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "sc.h"
@@ -34,8 +36,13 @@ using sc_rf::ValidateForestParameters;
 //! q2's `cv` default, and sklearn's for cross_val_score.
 constexpr int64_t kDefaultCvFolds = 5;
 
+using sc_rf::kSampleIdColumn;
+
 struct ScCvData : public TableFunctionData, public ScTrainingInput {
 	bool classification = false;
+	//! `fold_column :=`: the metadata column whose values are the folds; empty
+	//! for sc's own (stratified) folds over `params.cv`.
+	string fold_column;
 	//! sc's thread count, resolved from `threads` at bind.
 	int32_t threads = 1;
 	sc_rf_params_t params {};
@@ -65,6 +72,22 @@ struct ScCvGlobalState : public GlobalTableFunctionState {
 	size_t cursor = 0;
 	bool done_setup = false;
 };
+
+//! Fail at bind, not after the scan, when `fold_column` is not a metadata column.
+void RequireFoldColumn(Connection &conn, const ScCvData &bind) {
+	auto probe = conn.Query("SELECT * FROM " + SQLIdentifier::ToString(bind.metadata_relation) + " LIMIT 0");
+	if (probe->HasError()) {
+		throw InvalidInputException("%s: metadata relation '%s' could not be read: %s", bind.caller,
+		                            bind.metadata_relation, probe->GetError());
+	}
+	for (const auto &name : probe->GetNames()) {
+		if (StringUtil::CIEquals(name.GetIdentifierName(), bind.fold_column)) {
+			return;
+		}
+	}
+	throw InvalidInputException("%s: metadata relation '%s' has no column '%s' for fold_column", bind.caller,
+	                            bind.metadata_relation, bind.fold_column);
+}
 
 unique_ptr<FunctionData> ScCvBind(ClientContext &context, TableFunctionBindInput &input,
                                   vector<LogicalType> &return_types, vector<Identifier> &names, bool classification) {
@@ -104,6 +127,8 @@ unique_ptr<FunctionData> ScCvBind(ClientContext &context, TableFunctionBindInput
 		}
 		if (k == "target_column") {
 			data->target_column = v.GetValue<string>();
+		} else if (k == "fold_column") {
+			data->fold_column = v.GetValue<string>();
 		} else if (k == "n_folds" || k == "cv") {
 			(k == "cv" ? cv_given : n_folds_given) = true;
 			params.cv = v.GetValue<int64_t>();
@@ -127,9 +152,23 @@ unique_ptr<FunctionData> ScCvBind(ClientContext &context, TableFunctionBindInput
 		                            "scikit-learn spelling of n_folds",
 		                            data->caller);
 	}
+	if (!data->fold_column.empty()) {
+		if (n_folds_given || cv_given) {
+			throw InvalidInputException("%s: pass n_folds (or cv) or fold_column, not both -- the fold column's "
+			                            "values are the folds",
+			                            data->caller);
+		}
+		if (StringUtil::CIEquals(data->fold_column, data->target_column)) {
+			throw InvalidInputException("%s: fold_column '%s' is the target column", data->caller, data->fold_column);
+		}
+	}
 	{
 		auto conn = MakeReadOnlyHelperConnection(context);
-		data->target_column = ResolveTargetColumn(conn, data->metadata_relation, data->target_column, data->caller);
+		if (!data->fold_column.empty()) {
+			RequireFoldColumn(conn, *data);
+		}
+		data->target_column =
+		    ResolveTargetColumn(conn, data->metadata_relation, data->target_column, data->caller, data->fold_column);
 	}
 	ValidateForestParameters(params, data->caller);
 
@@ -164,6 +203,45 @@ unique_ptr<FunctionData> ScCvBind(ClientContext &context, TableFunctionBindInput
 	return std::move(data);
 }
 
+//! Read each sample's fold from `fold_column`: its distinct values, in the
+//! column type's order, are folds 0..k-1. Returned in `sample_ids` order.
+std::vector<int64_t> ScanFolds(Connection &conn, const ScCvData &bind, const std::vector<std::string> &sample_ids) {
+	const auto rel = SQLIdentifier::ToString(bind.metadata_relation);
+	const auto col = SQLIdentifier::ToString(bind.fold_column);
+	auto result = conn.Query(std::string("SELECT ") + kSampleIdColumn + ", " + col +
+	                         " IS NULL, dense_rank() OVER (ORDER BY " + col + ") - 1 FROM " + rel);
+	if (result->HasError()) {
+		throw InvalidInputException("%s: could not read fold_column '%s' from '%s': %s", bind.caller, bind.fold_column,
+		                            bind.metadata_relation, result->GetError());
+	}
+	std::unordered_map<std::string, int64_t> fold_of;
+	int64_t n_folds = 0;
+	while (auto chunk = result->Fetch()) {
+		for (idx_t row = 0; row < chunk->size(); row++) {
+			const auto sample = chunk->data[0].GetValue(row).ToString();
+			if (chunk->data[1].GetValue(row).GetValue<bool>()) {
+				throw InvalidInputException("%s: fold_column '%s' is NULL for sample '%s'", bind.caller,
+				                            bind.fold_column, sample);
+			}
+			const auto fold = chunk->data[2].GetValue(row).GetValue<int64_t>();
+			n_folds = std::max(n_folds, fold + 1);
+			fold_of.emplace(sample, fold);
+		}
+	}
+	if (n_folds < 2) {
+		throw InvalidInputException("%s: fold_column '%s' has %lld distinct value; cross-validation needs at least 2 "
+		                            "folds",
+		                            bind.caller, bind.fold_column, (int64_t)n_folds);
+	}
+	std::vector<int64_t> folds;
+	folds.reserve(sample_ids.size());
+	for (const auto &s : sample_ids) {
+		// The target scan has already required the relations to hold the same samples.
+		folds.push_back(fold_of.at(s));
+	}
+	return folds;
+}
+
 unique_ptr<GlobalTableFunctionState> ScCvInitGlobal(ClientContext &, TableFunctionInitInput &) {
 	return make_uniq<ScCvGlobalState>();
 }
@@ -184,9 +262,14 @@ void RunCrossValidation(ClientContext &context, const ScCvData &bind, ScCvGlobal
 	gstate.sample_ids = table->SampleIds();
 
 	const auto n_samples = gstate.sample_ids.size();
-	// Caught here rather than in sc, where the message would name a matrix rather
-	// than the relation the user passed.
-	if (static_cast<size_t>(bind.params.cv) > n_samples) {
+	std::vector<int64_t> folds;
+	int64_t n_folds = bind.params.cv;
+	if (!bind.fold_column.empty()) {
+		folds = ScanFolds(conn, bind, gstate.sample_ids);
+		n_folds = *std::max_element(folds.begin(), folds.end()) + 1;
+	} else if (static_cast<size_t>(bind.params.cv) > n_samples) {
+		// Caught here rather than in sc, where the message would name a matrix rather
+		// than the relation the user passed.
 		throw InvalidInputException("%s: n_folds is %lld but '%s' has only %llu samples; a fold cannot be empty",
 		                            bind.caller, (int64_t)bind.params.cv, bind.data_relation, (uint64_t)n_samples);
 	}
@@ -195,7 +278,10 @@ void RunCrossValidation(ClientContext &context, const ScCvData &bind, ScCvGlobal
 	miint::OpenScContext(bind.threads, bind.caller, ctx);
 
 	sc_cv_result_t res {};
-	const auto st = sc_cross_validate(ctx.ptr, table->get(), targets.array(), targets.schema(), &bind.params, &res);
+	const auto st =
+	    folds.empty() ? sc_cross_validate(ctx.ptr, table->get(), targets.array(), targets.schema(), &bind.params, &res)
+	                  : sc_cross_validate_folds(ctx.ptr, table->get(), targets.array(), targets.schema(), &bind.params,
+	                                            folds.data(), static_cast<int64_t>(folds.size()), &res);
 	// Every field, including the probabilities and classes a regressor's rows do
 	// not use: unclaimed arrays would leak.
 	miint::OwnedArrowArray predictions, proba, classes, fold_scores;
@@ -228,11 +314,11 @@ void RunCrossValidation(ClientContext &context, const ScCvData &bind, ScCvGlobal
 	}
 	const auto scores = fold_scores.ReadFloat64("sc_cross_validate fold_scores");
 	const auto n_predictions = bind.classification ? gstate.labels.size() : gstate.values.size();
-	if (n_predictions != n_samples || scores.size() != static_cast<size_t>(bind.params.cv)) {
+	if (n_predictions != n_samples || scores.size() != static_cast<size_t>(n_folds)) {
 		throw InternalException("sc_cross_validate: %llu predictions and %llu fold scores for %llu samples over "
 		                        "%lld folds",
 		                        (uint64_t)n_predictions, (uint64_t)scores.size(), (uint64_t)n_samples,
-		                        (int64_t)bind.params.cv);
+		                        (int64_t)n_folds);
 	}
 	duckdb::vector<Value> fold_values;
 	fold_values.reserve(scores.size());
@@ -287,6 +373,7 @@ TableFunction MakeCvFunction(const char *name, table_function_bind_t bind) {
 	RegisterTrainingParameters(fn);
 	AddNamedParameter(fn, "n_folds", LogicalType::BIGINT);
 	AddNamedParameter(fn, "cv", LogicalType::BIGINT);
+	AddNamedParameter(fn, "fold_column", LogicalType::VARCHAR);
 	AddNamedParameter(fn, "parameter_tuning", LogicalType::BOOLEAN);
 	return fn;
 }

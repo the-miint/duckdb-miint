@@ -321,6 +321,15 @@
     "expect": "12 rows, md5=d96556bc6891b6e556756fa29625dc93"
   },
   {
+    "name": "setup_meta_folds",
+    "sql": "CREATE TABLE meta_folds AS SELECT *, row_number() OVER (ORDER BY sample_id) % 3 AS fold FROM meta"
+  },
+  {
+    "name": "cv_classifier_balanced_folds",
+    "sql": "SELECT count(*) || ' rows, folds=' || any_value(fold_scores)::VARCHAR || ', md5=' || md5(string_agg(sample_id || ':' || probabilities::VARCHAR, ',' ORDER BY sample_id)) FROM cross_validate_classifier('counts', 'meta_folds', fold_column := 'fold', class_weight := 'balanced', n_estimators := 10, random_state := 7)",
+    "expect": "12 rows, folds=[0.25, 0.5, 0.5], md5=0d4e46192ff6737143517b5e98ff683d"
+  },
+  {
     "name": "setup_huge_targets",
     "sql": "CREATE TABLE huge AS SELECT sample_id, CASE WHEN y > 9 THEN 1.7e308 ELSE -1.7e308 END AS y FROM rmeta"
   },

@@ -32,6 +32,7 @@ void ApplyDefaults(sc_rf_params_t &params, bool classification) {
 	params.parameter_tuning = false;
 	params.cv = 0;
 	params.n_threads = 0;
+	params.class_weight = SC_CLASS_WEIGHT_NONE;
 }
 
 int64_t ParseNEstimators(const Value &v, const char *caller) {
@@ -210,6 +211,18 @@ bool ParseForestParameter(const std::string &k, const Value &v, bool classificat
 		params.bootstrap = v.GetValue<bool>();
 	} else if (StringUtil::CIEquals(k, "max_samples")) {
 		ParseMaxSamples(v, caller, params.max_samples);
+	} else if (StringUtil::CIEquals(k, "class_weight")) {
+		if (!classification) {
+			throw InvalidInputException("%s: class_weight applies to a classifier only", caller);
+		}
+		const auto s = v.GetValue<string>();
+		if (StringUtil::CIEquals(s, "balanced")) {
+			params.class_weight = SC_CLASS_WEIGHT_BALANCED;
+		} else if (StringUtil::CIEquals(s, "none")) {
+			params.class_weight = SC_CLASS_WEIGHT_NONE;
+		} else {
+			throw InvalidInputException("%s: class_weight must be 'balanced' or 'none' (got '%s')", caller, s);
+		}
 	} else {
 		return false;
 	}
@@ -226,6 +239,7 @@ void RegisterTrainingParameters(TableFunction &fn) {
 	AddNamedParameter(fn, "min_weight_fraction_leaf", LogicalType::DOUBLE);
 	AddNamedParameter(fn, "min_impurity_decrease", LogicalType::DOUBLE);
 	AddNamedParameter(fn, "bootstrap", LogicalType::BOOLEAN);
+	AddNamedParameter(fn, "class_weight", LogicalType::VARCHAR);
 	// ANY, not a fixed type: these are sklearn's tagged unions, where an integer
 	// means a count and a float a fraction. SQL literal types carry that
 	// distinction already, so the parsers dispatch on what the user wrote.
@@ -253,7 +267,7 @@ void ValidateForestParameters(const sc_rf_params_t &params, const char *caller) 
 //! A named column is checked here too, so a typo fails when the query is
 //! planned rather than after the data has been scanned.
 std::string ResolveTargetColumn(Connection &conn, const std::string &relation, const std::string &requested,
-                                const char *caller) {
+                                const char *caller, const std::string &exclude) {
 	const auto q = SQLIdentifier::ToString(relation);
 	// LIMIT 0 binds the relation and returns its schema without scanning it.
 	auto probe = conn.Query("SELECT * FROM " + q + " LIMIT 0");
@@ -268,6 +282,9 @@ std::string ResolveTargetColumn(Connection &conn, const std::string &relation, c
 		if (name == kSampleIdColumn) {
 			has_sample_id = true;
 			continue; // if sample_id, dont push to candidates
+		}
+		if (!exclude.empty() && StringUtil::CIEquals(name.GetIdentifierName(), exclude)) {
+			continue;
 		}
 		candidates.push_back(name.GetIdentifierName());
 	}
