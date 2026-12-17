@@ -302,20 +302,26 @@ inline NaiveAssignment naive_assign(const TaxonomyCase &c, const TaxonomyStore &
 				continue;
 			}
 			std::vector<NameScore> candidates;
-			bool ever_safe = false;
+			bool ever_safe = false, ever_picked = false;
 			for (uint32_t v = 0; v < n; v++) {
 				if (safe_name[r][v] != name) {
 					continue;
 				}
 				ever_safe = true;
 				if (naive_picked(safe_mask[v]) >> r & 1) {
-					candidates.push_back({r, name, v, naive.clade[r][name][v], naive.informative_tip_count[v], total});
+					ever_picked = true;
+					const uint32_t c_v = naive.clade[r][name][v], m_v = naive.informative_tip_count[v];
+					// A strain only on a node whose informative tips all carry it.
+					if (r != kStrainRank || c_v == m_v) {
+						candidates.push_back({r, name, v, c_v, m_v, total});
+					}
 				}
 			}
 			if (candidates.empty()) {
 				const auto reason = total < naive_min_count(r, min_count) ? NotPlacedReason::kNeverEligible
 				                    : !ever_safe                          ? NotPlacedReason::kNeverRankSafe
-				                                                          : NotPlacedReason::kBlockedByContiguity;
+				                    : !ever_picked                        ? NotPlacedReason::kBlockedByContiguity
+				                                                          : NotPlacedReason::kNoCladeOfItsOwn;
 				out.not_placed.push_back({r, name, total, reason});
 				continue;
 			}
@@ -375,7 +381,8 @@ struct NaiveCoverage {
 		const std::pair<NotPlacedReason, const char *> all_reasons[] = {
 		    {NotPlacedReason::kNeverEligible, "kNeverEligible"},
 		    {NotPlacedReason::kNeverRankSafe, "kNeverRankSafe"},
-		    {NotPlacedReason::kBlockedByContiguity, "kBlockedByContiguity"}};
+		    {NotPlacedReason::kBlockedByContiguity, "kBlockedByContiguity"},
+		    {NotPlacedReason::kNoCladeOfItsOwn, "kNoCladeOfItsOwn"}};
 		for (const auto &[reason, label] : all_reasons) {
 			if (!reasons.contains(reason)) {
 				missing.push_back(std::string("a name not placed for ") + label);

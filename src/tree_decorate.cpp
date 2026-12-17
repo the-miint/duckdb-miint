@@ -135,6 +135,8 @@ const char *NotPlacedDetail(miint::NotPlacedReason reason) {
 		return "never rank-safe";
 	case miint::NotPlacedReason::kBlockedByContiguity:
 		return "blocked by contiguity";
+	case miint::NotPlacedReason::kNoCladeOfItsOwn:
+		return "no clade of its own";
 	}
 	throw InternalException("unknown NotPlacedReason");
 }

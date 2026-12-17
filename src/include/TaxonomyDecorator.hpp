@@ -164,6 +164,8 @@ enum class NotPlacedReason {
 	// Its rank is safe somewhere, but at each such node an unsafe shallower rank ended the
 	// node's run of picked ranks first.
 	kBlockedByContiguity,
+	// A strain whose every candidate holds an informative tip without it.
+	kNoCladeOfItsOwn,
 };
 
 struct NotPlacedName {

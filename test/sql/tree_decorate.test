@@ -483,6 +483,94 @@ WHERE kind = 'name_not_placed' AND name = 'C2';
 C2	never rank-safe
 
 # =============================================================================
+# Strains. A strain names a genome, or a few genomes of one strain, so it labels a node only when
+# every genome below it carries it: a genome whose row names no strain is not of that strain,
+# though it counts for nothing at a species' rank the same way. A strain no node can take is
+# placed nowhere, rather than on a clade whose other genomes would emit it. Pins follow the same
+# rule. Name-holders give a strain of one genome its clade.
+# =============================================================================
+
+statement ok
+COPY (SELECT '((a1,a2),(b1,b2),(c1,c2));') TO '{TEST_DIR}/dec_strain.nwk' (FORMAT csv, HEADER false, DELIMITER E'\t');
+
+statement ok
+CREATE TABLE strain_tree AS SELECT * FROM read_newick('{TEST_DIR}/dec_strain.nwk');
+
+# Nodes: a1 0, a2 1, (a1,a2) 2, b1 3, b2 4, (b1,b2) 5, c1 6, c2 7, (c1,c2) 8, root 9. a1 alone
+# carries 168; b1 and b2 share FZB42; c1 and c2 carry none.
+statement ok
+CREATE TABLE strain_tax AS SELECT * FROM (VALUES
+    ('a1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus subtilis', 'Bacillus subtilis 168'),
+    ('a2', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus subtilis', NULL),
+    ('b1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus velezensis', 'Bacillus velezensis FZB42'),
+    ('b2', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus velezensis', 'Bacillus velezensis FZB42'),
+    ('c1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus cereus', NULL),
+    ('c2', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus cereus', NULL)
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+# c1's known strain.
+statement ok
+CREATE TABLE strain_pins AS SELECT * FROM (VALUES
+    ('c1', 'Bacteria', 'Bacillota', 'Bacilli', 'Bacillales', 'Bacillaceae', 'Bacillus', 'Bacillus cereus', 'Bacillus cereus ATCC 14579')
+) AS v(feature_id, domain, phylum, class, "order", family, genus, species, strain);
+
+# Without name-holders 168's one candidate, (a1,a2), holds a2: no clade of its own. FZB42's two
+# genomes are a clade, and take it.
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('strain_tree', 'strain_tax') WHERE rank = 'strain';
+----
+name_not_placed	strain	Bacillus subtilis 168	NULL	NULL	no clade of its own
+
+statement ok
+CREATE TABLE strain_dec AS SELECT * FROM tree_decorate('strain_tree', 'strain_tax');
+
+query TT
+SELECT feature_id, strain FROM tree_lineages('strain_dec') ORDER BY feature_id;
+----
+a1	NULL
+a2	NULL
+b1	Bacillus velezensis FZB42
+b2	Bacillus velezensis FZB42
+c1	NULL
+c2	NULL
+
+# c1's pin cannot go on (c1,c2), which c2 would emit it from.
+query TTTITT
+SELECT kind, rank, name, node_index, feature_id, detail
+FROM tree_decorate_diagnostics('strain_tree', 'strain_tax', pins := 'strain_pins') WHERE kind LIKE 'pin_%';
+----
+pin_not_held	strain	Bacillus cereus ATCC 14579	8	c1	not injected: the parent holds tips of other names, first c2 at strain; insert name-holders; pin: d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae; g__Bacillus; s__Bacillus cereus; t__Bacillus cereus ATCC 14579; emitted: d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae; g__Bacillus; s__Bacillus cereus
+
+statement error
+SELECT * FROM tree_decorate('strain_tree', 'strain_tax', pins := 'strain_pins');
+----
+tree_decorate: 1 of 1 pin not held (tree_decorate_diagnostics('strain_tree', 'strain_tax', pins := 'strain_pins') lists each, kind 'pin_not_held')
+
+# With a name-holder above every genome, 168 and c1's pin each stay on their genome's holder:
+# neither is moved up to the species' node, where a2 or c2 would emit it.
+statement ok
+CREATE TABLE strain_held AS SELECT * FROM tree_insert_name_holders('strain_tree');
+
+statement ok
+CREATE TABLE strain_held_dec AS SELECT * FROM tree_decorate('strain_held', 'strain_tax', pins := 'strain_pins');
+
+query TT
+SELECT feature_id, strain FROM tree_lineages('strain_held_dec') ORDER BY feature_id;
+----
+a1	Bacillus subtilis 168
+a2	NULL
+b1	Bacillus velezensis FZB42
+b2	Bacillus velezensis FZB42
+c1	Bacillus cereus ATCC 14579
+c2	NULL
+
+query I
+SELECT count(*) FROM tree_decorate_diagnostics('strain_held', 'strain_tax', pins := 'strain_pins') WHERE rank = 'strain';
+----
+0
+
+# =============================================================================
 # An inversion: a class placed inside a clade already named down to an order. Backfill keeps the
 # name on its node and reports the inversion, and no node above takes it. Correction then removes
 # the label, since its class is in another phylum than its path holds, and reports that; so no

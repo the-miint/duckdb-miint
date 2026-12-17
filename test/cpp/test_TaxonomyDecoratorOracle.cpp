@@ -152,6 +152,8 @@ winners AS (
     JOIN informative USING (node)
     JOIN tips USING (node)
     JOIN post USING (node)
+    -- A strain only on a node whose informative tips all carry it.
+    WHERE picked.rank <> 7 OR eligible.c = informative.m
     QUALIFY row_number() OVER (
         PARTITION BY picked.rank, picked.name
         ORDER BY (2 * eligible.c)::DOUBLE / (eligible.total + informative.m) DESC, tips.tip_count ASC,
@@ -166,7 +168,8 @@ const char *kNotPlaced = R"(
 SELECT t.rank, t.name, t.total,
        CASE WHEN NOT EXISTS (SELECT 1 FROM eligible e WHERE e.rank = t.rank AND e.name = t.name) THEN 0
             WHEN NOT EXISTS (SELECT 1 FROM safe s WHERE s.rank = t.rank AND s.name = t.name) THEN 1
-            ELSE 2 END
+            WHEN NOT EXISTS (SELECT 1 FROM picked p WHERE p.rank = t.rank AND p.name = t.name) THEN 2
+            ELSE 3 END
 FROM totals t
 WHERE NOT EXISTS (SELECT 1 FROM winners w WHERE w.rank = t.rank AND w.name = t.name)
 ORDER BY t.rank, t.name

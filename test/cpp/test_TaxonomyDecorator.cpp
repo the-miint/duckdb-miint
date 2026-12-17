@@ -1038,6 +1038,54 @@ TEST_CASE("AssignNames puts singleton strains on their holders, and under min_co
 	CHECK(at_one.NotPlaced() == std::vector<NotPlacedName> {{species, s2, 2, NotPlacedReason::kNeverRankSafe}});
 }
 
+// A strain names a genome, or a few genomes of one strain, so a node holding a genome without it
+// is not that strain's clade, though a tip with no strain counts for nothing at the strain rank's
+// precision the way it does at a species'. Only a candidate whose informative tips all carry the
+// strain (c == m) may take it, and the best such one does; with none, the strain is placed nowhere,
+// rather than on a clade where another genome would emit it.
+TEST_CASE("AssignNames takes a strain only where every informative tip below carries it", "[taxonomy_decorator]") {
+	const size_t strain = kStrainRank;
+	const auto under = [](std::vector<std::string> deeper) {
+		std::vector<std::string> out {"D1", "P1", "C1", "O1", "F1", "G1", "S1"};
+		out.insert(out.end(), deeper.begin(), deeper.end());
+		return out;
+	};
+	SECTION("the best clean candidate, over an unclean one that scores higher") {
+		// root(0) +-- b(1) +-- a(3) +-- t4, t5  ...; S1; T1
+		//         |        +-- t6               ...; S1; T1
+		//         |        +-- t7               ...; S1
+		//         +-- t2                        ...; S1
+		// T1 is on 3 genomes: a holds 2 of 2 (F1 4/5), b 3 of 4 (6/7), the root 3 of 5 (6/8), and
+		// every one picks strain. b scores highest but holds t7.
+		const auto with = under({"T1"}), without = under({});
+		auto c =
+		    MakeCase({kNoParent, 0, 0, 1, 3, 3, 1, 1}, {{4, with}, {5, with}, {6, with}, {7, without}, {2, without}});
+		const auto assignment = AssignNames(c.index, 2);
+		const NameId t1 = c.Name(strain, "T1");
+		const auto scores = assignment.Scores();
+		const auto it = std::find_if(scores.begin(), scores.end(),
+		                             [&](const NameScore &s) { return s.rank == strain && s.name == t1; });
+		REQUIRE(it != scores.end());
+		CHECK(*it == NameScore {strain, t1, 3, 2, 2, 3});
+	}
+	// root(0) +-- a(1) +-- t3, t4
+	//         +-- t2
+	SECTION("none, when every candidate holds a genome without it") {
+		auto c = MakeCase({kNoParent, 0, 0, 1, 1}, {{3, under({"T1"})}, {4, under({})}, {2, under({})}});
+		const auto assignment = AssignNames(c.index, 2);
+		CHECK(AllNames(assignment, 5)[1].empty());
+		CHECK(assignment.NotPlaced() ==
+		      std::vector<NotPlacedName> {{strain, c.Name(strain, "T1"), 1, NotPlacedReason::kNoCladeOfItsOwn}});
+	}
+	SECTION("but a tip with no row is no genome without it") {
+		auto c = MakeCase({kNoParent, 0, 0, 1, 1}, {{3, under({"T1"})}, {2, under({})}});
+		const auto assignment = AssignNames(c.index, 2);
+		const NameId t1 = c.Name(strain, "T1");
+		CHECK(AllNames(assignment, 5)[1] == std::vector<NameScore> {{strain, t1, 1, 1, 1, 1}});
+		CHECK(assignment.NotPlaced().empty());
+	}
+}
+
 // Against brute force (naive_assign): eligibility, safety, contiguity and the fold applied at
 // every node directly, on random trees with chains, multifurcations, 50/50 splits and strains.
 // The brute force runs first over every case, so the coverage it requires is checked even
@@ -1666,6 +1714,35 @@ TEST_CASE("PromoteCommonNames leaves an inverted name where it was placed", "[ta
 		const auto labels = PromoteCommonNames(
 		    LabelsOf(store, 8, {{0, u}, {1, "c__C2"}, {2, "o__Ox; f__Fx"}, {5, "f__F9"}}), store, tree);
 		CHECK(LabelTexts(labels, store) == TextsOf(8, {{0, u}, {1, "c__C2"}, {2, "o__Ox; f__Fx"}, {5, "f__F9"}}));
+	}
+}
+
+// A strain is on the clade of the genomes that carry it, its name-holder for a strain of one, so
+// moving it up would give it to the other genomes there, which do not carry it. Promotion never
+// moves a strain, whatever is above it; a species still moves as tax2tree moves it. Without this
+// a strain on a holder, the lone labeled descendant of its species' node, would go up to that node
+// and to every genome of the species.
+TEST_CASE("PromoteCommonNames never moves a strain", "[taxonomy_decorator]") {
+	// r(0) +-- s(1) +-- h(2) --- t3
+	//      |        +-- t4
+	//      +-- q(5) +-- t6, t7
+	// q's species, unlike s's, keeps r's own promotion from taking what is below s.
+	const auto store = StoreOf({UnderF1({"G1", "S1", "T1"}), UnderF1({"G1", "S2"})});
+	const auto tree = TreeOf({kNoParent, 0, 1, 2, 1, 0, 5, 5});
+	const std::string to_g1 = "d__D1; p__P1; c__C1; o__O1; f__F1; g__G1";
+	SECTION("into a node named above it") {
+		const auto labels =
+		    PromoteCommonNames(LabelsOf(store, 8, {{0, to_g1}, {1, "s__S1"}, {2, "t__T1"}, {5, "s__S2"}}), store, tree);
+		CHECK(LabelTexts(labels, store) == TextsOf(8, {{0, to_g1}, {1, "s__S1"}, {2, "t__T1"}, {5, "s__S2"}}));
+	}
+	SECTION("through nodes with empty labels") {
+		const auto labels = PromoteCommonNames(LabelsOf(store, 8, {{2, "t__T1"}}), store, tree);
+		CHECK(LabelTexts(labels, store) == TextsOf(8, {{2, "t__T1"}}));
+	}
+	SECTION("while a species moves") {
+		const auto labels =
+		    PromoteCommonNames(LabelsOf(store, 8, {{0, to_g1}, {2, "s__S1"}, {5, "s__S2"}}), store, tree);
+		CHECK(LabelTexts(labels, store) == TextsOf(8, {{0, to_g1}, {1, "s__S1"}, {5, "s__S2"}}));
 	}
 }
 
@@ -2696,6 +2773,24 @@ TEST_CASE("Decorate places, backfills and promotes", "[taxonomy_decorator]") {
 	CHECK(result.inverted.empty());
 }
 
+// Strain-level decoration on a tree with a name-holder above every genome, the way the docs ask
+// for it: each strain stays on its genome's holder, and a genome of the same species without a
+// strain emits none.
+TEST_CASE("Decorate keeps each strain on the genomes that carry it", "[taxonomy_decorator]") {
+	// root(0) +-- x(1) +-- h3 --- t7   ...; S1; T1
+	//         |        +-- h4 --- t8   ...; S1
+	//         +-- y(2) +-- h5 --- t9   ...; S2
+	//                  +-- h6 --- t10  ...; S2
+	Lineages lineages;
+	Add(lineages, {"D1", "P1", "C1", "O1", "F1", "G1", "S1", "T1"}, {7});
+	Add(lineages, {"D1", "P1", "C1", "O1", "F1", "G1", "S1"}, {8});
+	Add(lineages, {"D1", "P1", "C1", "O1", "F1", "G1", "S2"}, {9, 10});
+	auto c = MakeCase({kNoParent, 0, 0, 1, 1, 2, 2, 3, 4, 5, 6}, lineages);
+	const auto result = Decorate(c.index, c.store, 2);
+	CHECK(LabelTexts(result.labels, c.store) ==
+	      TextsOf(11, {{0, "d__D1; p__P1; c__C1; o__O1; f__F1; g__G1"}, {1, "s__S1"}, {2, "s__S2"}, {3, "t__T1"}}));
+}
+
 // tax2tree's validate_all_paths, on our own output: on random trees, every label survives
 // FormatLabel and ParseNodeLabel, and wherever no inverted-rank backfill was recorded, each tip's
 // path holds every rank at most once, in order from the root, so EmitLineages records no repeat.
@@ -3171,6 +3266,25 @@ TEST_CASE("InjectPins injects below a species anchor", "[taxonomy_decorator]") {
 	CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 3 t"});
 	CHECK(LabelTexts(injection.labels, c.store) ==
 	      TextsOf(11, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar; t__Foo bar s1"}}));
+}
+
+// A strain is one genome's, or a few genomes', so another genome below the parent whose row names
+// no strain does not carry the pinned one: it names otherwise there, as a species' other genomes
+// do not when their rows stop above the species. A tip with no row is no genome to name otherwise.
+TEST_CASE("InjectPins does not inject a strain onto a parent holding a genome without it", "[taxonomy_decorator]") {
+	const Lineages pins {{5, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}};
+	const std::initializer_list<std::pair<uint32_t, std::string>> labels {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}};
+	SECTION("a genome whose row names no strain") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo", "Foo bar"})}, {6, UnderF1({"Foo", "Foo bar"})}}, pins);
+		const auto injection = InjectInto(c, labels);
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: others 3 t 6"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(11, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}}));
+	}
+	SECTION("but not a tip with no row") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo", "Foo bar"})}}, pins);
+		const auto injection = InjectInto(c, labels);
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 3 t"});
+	}
 }
 
 // A path that holds the pin needs nothing. Pins are injected one at a time, by ascending tip, each
