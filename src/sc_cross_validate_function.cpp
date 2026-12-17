@@ -3,6 +3,7 @@
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
 #include "sc_common.hpp"
+#include "rust_glue.hpp"
 #include "unifrac_function_common.hpp"
 #include "sc_coo_builder.hpp"
 #include "sc_rf_common.hpp"
@@ -194,6 +195,7 @@ void RunCrossValidation(ClientContext &context, const ScCvData &bind, ScCvGlobal
 	miint::ScContext ctx;
 	miint::OpenScContext(bind.threads, bind.caller, ctx);
 
+	miint_rust_glue_enter_thread();
 	sc_cv_result_t res {};
 	const auto st = sc_cross_validate(ctx.ptr, table->get(), targets.array(), targets.schema(), &bind.params, &res);
 	// Every field, including the probabilities and classes a regressor's rows do

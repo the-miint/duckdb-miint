@@ -3,6 +3,7 @@
 #include "catalog_utils.hpp"
 #include "sc_coo_builder.hpp"
 #include "sc_common.hpp"
+#include "rust_glue.hpp"
 #include "unifrac_function_common.hpp"
 #include "sc_rf_common.hpp"
 
@@ -189,6 +190,7 @@ void ScFitExecute(ClientContext &context, TableFunctionInput &input, DataChunk &
 
 	// sc borrows the table and the targets for the call and frees neither; both
 	// are released here on scope exit. Fit the model and serialize it into a blob.
+	miint_rust_glue_enter_thread();
 	miint::ScModel model;
 	const auto fit = bind.classification ? sc_fit_classifier : sc_fit_regressor;
 	if (auto st = fit(ctx.ptr, table->get(), targets.array(), targets.schema(), &params, &model.ptr); st != SC_OK) {

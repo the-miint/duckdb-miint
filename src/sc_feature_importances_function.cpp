@@ -3,6 +3,7 @@
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
 #include "sc_common.hpp"
+#include "rust_glue.hpp"
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/connection.hpp"
@@ -79,6 +80,7 @@ void ScImportancesExecute(ClientContext &context, TableFunctionInput &input, Dat
 		if (auto st = sc_model_feature_ids(model.ptr, ids.array(), ids.schema()); st != SC_OK) {
 			miint::ThrowSc("sc_model_feature_ids", nullptr, st);
 		}
+		miint_rust_glue_enter_thread();
 		miint::OwnedArrowArray weights;
 		if (auto st = sc_feature_importances(model.ptr, weights.array(), weights.schema()); st != SC_OK) {
 			miint::ThrowSc("sc_feature_importances", nullptr, st);

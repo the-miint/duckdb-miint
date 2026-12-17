@@ -112,10 +112,10 @@ void TakeArray(ArrowArray &src, ArrowSchema &src_schema, OwnedArrowArray &dst);
 //! rayon's global pool, sized to the machine, so only a caller that runs
 //! nothing in parallel passes 0.
 //!
-//! `n_threads` is ignored under Emscripten. DuckDB-Wasm has one thread, the
-//! global pool is seeded on it at load (miint_rust_glue_init), and a dedicated
-//! pool would need threads it cannot spawn. sc's results are identical at any
-//! thread count, so only speed differs.
+//! `n_threads` is ignored under Emscripten: a dedicated pool would need threads
+//! miint does not start in wasm (miint_rust_glue_enter_thread in rust_glue.hpp
+//! gives each calling thread a pool of its own instead). sc's results are
+//! identical at any thread count, so only speed differs.
 void OpenScContext(int32_t n_threads, const char *caller, ScContext &out);
 
 //! The `task` values a fit writes into its model row and bind reads back.

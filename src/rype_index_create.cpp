@@ -2,6 +2,7 @@
 #include "remote_file_helper.hpp"
 #include "catalog_utils.hpp"
 #include "rype_common.hpp"
+#include "rust_glue.hpp"
 
 // The chunk-table input is still exported through DuckDB's generic wrapper: it
 // feeds rype_index_create, not the (id, sequence) shape RypeInputStream builds.
@@ -363,6 +364,7 @@ unique_ptr<GlobalTableFunctionState> RypeIndexCreateTableFunction::InitGlobal(Cl
 	auto chunk_mux = make_uniq<WindowedChunkStream>(conn, chunk_quoted, std::move(windows), STANDARD_VECTOR_SIZE);
 
 	miint::LocalOutput output(FileSystem::GetFileSystem(context), context, bind_data.output_path);
+	miint_rust_glue_enter_thread();
 	int rc =
 	    rype_index_build_from_arrow(output.Path().c_str(), &chunk_mux->stream, &mapping_wrapper->stream,
 	                                static_cast<size_t>(bind_data.k), static_cast<size_t>(bind_data.w), bind_data.salt,

@@ -25,7 +25,8 @@ extern crate st3 as _;
 /// the thread count.
 ///
 /// Called once when the extension loads, before any rype or sc call. A no-op
-/// outside Emscripten, where rayon builds its default pool on first use.
+/// outside Emscripten, where rayon builds its default pool on first use. A
+/// thread other than the loading one needs miint_rust_glue_enter_thread too.
 #[no_mangle]
 pub extern "C" fn miint_rust_glue_init() {
     #[cfg(target_os = "emscripten")]
@@ -35,5 +36,39 @@ pub extern "C" fn miint_rust_glue_init() {
             .num_threads(1)
             .use_current_thread()
             .build_global();
+    }
+}
+
+/// Make the calling thread the one worker of a rayon pool of its own.
+///
+/// The global pool miint_rust_glue_init seeds has one worker, the thread that
+/// loaded miint, and rayon never has that thread pick up work that another
+/// thread sends it. DuckDB-Wasm's threads build calls in from several threads,
+/// so a rayon call from any of the others would wait forever. A thread that is
+/// the one worker of its own pool runs its rayon work inline instead, as the
+/// loading thread does, and no thread is started.
+///
+/// Called before any rype, sc or st3 call that does work, on the thread that
+/// makes it; after a thread's first call it only reads a thread-local. A no-op
+/// outside Emscripten, and on a thread that is already a rayon worker: the
+/// loading thread, which is every call's thread in a single-threaded build.
+#[no_mangle]
+pub extern "C" fn miint_rust_glue_enter_thread() {
+    #[cfg(target_os = "emscripten")]
+    {
+        if rayon::current_thread_index().is_none() {
+            // Cannot fail: a pool that takes over the current thread starts no
+            // thread, and its one error, that the thread is already a worker, is
+            // ruled out above.
+            if let Ok(pool) = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .use_current_thread()
+                .build()
+            {
+                // The thread stays registered as the pool's worker, so the pool
+                // must outlive every call on it: keep it for the thread's life.
+                std::mem::forget(pool);
+            }
+        }
     }
 }
