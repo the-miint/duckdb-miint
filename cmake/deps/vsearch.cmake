@@ -104,8 +104,8 @@ endif()
 list(APPEND MIINT_DEFINITIONS MIINT_HAS_VSEARCH)
 list(APPEND MIINT_INCLUDE_DIRS ${VSEARCH_SRC_DIR}/src)
 if(EMSCRIPTEN)
-  # SIMDe for a wrapper that includes a vsearch header reaching it (none does at
-  # the v2.32.0-miint pin).
+  # SIMDe on every miint TU's include path, so that a vsearch header that
+  # includes it compiles in the wrappers as it does in libvsearch.a.
   list(APPEND MIINT_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/ext/simde)
 endif()
 set(VSEARCH_SOURCES

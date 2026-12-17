@@ -224,10 +224,10 @@ CREATE TABLE queries_label_1023 AS
 SELECT repeat('X', 1022) || '1' AS read_id, sequence1
 FROM queries WHERE read_id = 'query_chimera1';
 
-query IT
-SELECT length(read_id), right(read_id, 2) FROM detect_chimera_uchime('queries_label_1023', db := 'refs');
+query ITT
+SELECT length(read_id), right(read_id, 2), flag FROM detect_chimera_uchime('queries_label_1023', db := 'refs');
 ----
-1023	X1
+1023	X1	Y
 
 statement ok
 CREATE TABLE queries_label_1024 AS
