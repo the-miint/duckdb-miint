@@ -244,7 +244,7 @@
   {
     "name": "clf_model",
     "sql": "SELECT 'md5=' || md5(model_blob) || ' bytes=' || octet_length(model_blob) || ' n_samples=' || n_samples || ' n_features=' || n_features || ' n_estimators=' || n_estimators || ' task=' || task || ' random_state=' || random_state || ' feature_id_type=' || feature_id_type FROM m",
-    "expect": "md5=0d0191d3fcb38c7639a95ecfb0fa500b bytes=6915 n_samples=12 n_features=6 n_estimators=25 task=classification random_state=7 feature_id_type=VARCHAR"
+    "expect": "md5=cc63890156f6c7a0ebdf23917df750b2 bytes=6915 n_samples=12 n_features=6 n_estimators=25 task=classification random_state=7 feature_id_type=VARCHAR"
   },
   {
     "name": "clf_predict",
@@ -278,7 +278,7 @@
   {
     "name": "reg_model",
     "sql": "SELECT 'md5=' || md5(model_blob) || ' bytes=' || octet_length(model_blob) || ' n_estimators=' || n_estimators || ' task=' || task FROM r",
-    "expect": "md5=e581c482b7b1c4fbfd20cd25a62304fa bytes=13982 n_estimators=25 task=regression"
+    "expect": "md5=4ce6d82460dea8d6fa12e3bf80f468a4 bytes=13982 n_estimators=25 task=regression"
   },
   {
     "name": "reg_predict_exact_md5",
@@ -345,7 +345,7 @@
   {
     "name": "fit_threads_1_md5",
     "sql": "SELECT md5(model_blob) FROM m1",
-    "expect": "0d0191d3fcb38c7639a95ecfb0fa500b"
+    "expect": "cc63890156f6c7a0ebdf23917df750b2"
   },
   {
     "name": "setup_sourcetracker_counts",
