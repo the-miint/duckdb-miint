@@ -36,8 +36,9 @@ auto RunInVsearchSession(Parameters &params, FN &&fn) -> decltype(fn()) {
 		// vsearch 2.32.0's VsearchSession switches the thread to throwing before it
 		// checks params, and a constructor that throws never runs the destructor that
 		// switches it back. The outer session, on parameters whose check cannot fail,
-		// switches it back on the way out. opt_threads = 1 spares its fixups counting
-		// the available cores on every call.
+		// switches it back on the way out (torognes/vsearch fixed the constructor in
+		// v2.33.0, 5dd9bf9a). opt_threads = 1 spares its fixups counting the
+		// available cores on every call.
 		Parameters outer_params;
 		outer_params.opt_threads = 1;
 		VsearchSession const outer(outer_params);

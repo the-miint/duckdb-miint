@@ -69,3 +69,27 @@ query_clean2	N	0.0	NULL	NULL
 query_divergent_chimera	Y	3.4385	ref1	ref2
 query_noparent	N	0.0	NULL	NULL
 query_short	N	0.0	NULL	NULL
+
+# Two search_sequences_vsearch calls in one statement, each against its own
+# database, both finish (#538's shape, with DuckDB free to run both at once).
+statement ok
+SET threads = 4;
+
+statement ok
+CREATE TABLE q538 AS SELECT 'q1' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGC' AS sequence1;
+
+statement ok
+CREATE TABLE d538_1 AS SELECT 'r1' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGC' AS sequence1;
+
+statement ok
+CREATE TABLE d538_2 AS SELECT 'r2' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGG' AS sequence1;
+
+query TT
+SELECT read_id, target_id FROM (
+    SELECT * FROM search_sequences_vsearch('q538', db := 'd538_1', id := 0.8)
+    UNION ALL
+    SELECT * FROM search_sequences_vsearch('q538', db := 'd538_2', id := 0.8))
+ORDER BY target_id;
+----
+q1	r1
+q1	r2
