@@ -5,6 +5,14 @@ Every contig in a myloasm output directory's GFA, with its FASTA header's values
 
 myloasm writes the GFA before its last filter, so a contig dropped after that is in the GFA and in no FASTA: `filtered`.
 
+<!-- manual:parameters -->
+##### `read_myloasm_contigs` parameters
+
+- `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
+
+<!-- manual:columns -->
+##### `read_myloasm_contigs` output columns
+
 - `contig_id` (VARCHAR), `contig_num` (BIGINT): The contig's name, e.g. `u491ctg`, and its number, `491`
 - `dereplication_status` (VARCHAR): `primary`, `alternate`, `duplicated` (which FASTA the contig is in) or `filtered` (none)
 - `fasta_id` (VARCHAR, nullable): The contig's FASTA record name, which is `read_fastx`'s `read_id`
@@ -17,7 +25,9 @@ myloasm writes the GFA before its last filter, so a contig dropped after that is
 - `secondary_to_contig_id` (VARCHAR, nullable), `secondary_to_contig_num` (BIGINT, nullable): For an alternate or duplicated contig, the contig myloasm compared it to and kept in its place. That contig can itself be an alternate.
 - `secondary_aligned_percent`, `secondary_ani_percent` (DOUBLE, nullable): The aligned fraction and ANI of that comparison, in percent
 
-**Example:**
+<!-- manual:examples -->
+##### `read_myloasm_contigs` example
+
 <!-- manual:example -->
 ```sql
 -- Primary contigs with their sequences

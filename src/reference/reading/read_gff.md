@@ -8,11 +8,13 @@ Read GFF3 (General Feature Format) annotation files. GFF is a standard format fo
 SELECT * FROM 'annotations.gff3';
 ```
 
-**Parameters:**
+<!-- manual:parameters -->
+#### GFF parameters
 
 - `path` (VARCHAR): Path to GFF/GFF3 file. gzip (`.gz`) and zstd (`.zst`) files are read as `read_csv` reads them; zstd is read through DuckDB's parquet extension, so parquet must be loaded or loadable.
 
-**Output schema:**
+<!-- manual:columns -->
+#### GFF output columns
 
 | Column | Type | Description |
 | --- | --- | --- |
@@ -26,7 +28,8 @@ SELECT * FROM 'annotations.gff3';
 | `phase` | INTEGER, nullable | CDS phase (0, 1, 2, or NULL if '.') |
 | `attributes` | MAP(VARCHAR, VARCHAR) | Parsed key-value attributes |
 
-**Behavior:**
+<!-- manual:notes -->
+#### How GFF files are read
 
 - Reads tab-delimited GFF3 format files
 - Skips comment and directive lines (those starting with '#'); a '#' later in a line is kept as data
@@ -37,7 +40,9 @@ SELECT * FROM 'annotations.gff3';
 - Percent-decodes (`%XX`) attribute keys and values per the GFF3 spec (e.g. `%3D` → `=`, `%2C` → `,`, `%3B` → `;`, `%26` → `&`); the value is everything after the first `=`, so a raw `=` inside a value is preserved rather than truncated
 - Supports standard GFF3 specification
 
-**Examples:**
+<!-- manual:examples -->
+#### Query GFF annotations
+
 <!-- manual:example -->
 ```sql
 -- Read a GFF file
@@ -105,6 +110,9 @@ JOIN read_gff('annotations.gff') t
   ON t.attributes['Parent'] = g.attributes['ID']
 WHERE g.type = 'gene' AND t.type = 'mRNA';
 ```
+
+<!-- manual:notes -->
+#### GFF3 attributes, format and compatibility
 
 **Attribute Parsing:**
 The `attributes` column is automatically parsed from GFF format (semicolon-separated key=value pairs) into a DuckDB MAP:

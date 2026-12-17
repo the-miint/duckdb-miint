@@ -10,14 +10,16 @@ Read Newick phylogenetic tree files and return a table with one row per node.
 SELECT * FROM 'tree.nwk';
 ```
 
-**Parameters:**
+<!-- manual:parameters -->
+#### Newick parameters
 
 - `filename` (VARCHAR or VARCHAR[]): Path to Newick file(s), glob pattern (e.g., `'data/*.nwk'`), or `-` / `/dev/stdin` for standard input
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
 
-**Output schema:**
+<!-- manual:columns -->
+#### Newick output columns
 
 | Column | Type | Description |
 | --- | --- | --- |
@@ -29,7 +31,8 @@ SELECT * FROM 'tree.nwk';
 | `is_tip` | BOOLEAN | Whether node is a tip/leaf (has no children) |
 | `filepath` | VARCHAR, optional | File path when include_filepath=true |
 
-**Behavior:**
+<!-- manual:notes -->
+#### How Newick files are read
 
 - Parses standard Newick format including:
     - Node names (quoted or unquoted)

@@ -5,6 +5,14 @@ Every breakpoint myloasm split a read at, from both cleaning rounds' logs.
 
 Only reads with a breakpoint are listed. `query_start` and `query_stop` are 1-based half-open on the original read as sequenced ([myloasm](#myloasm)).
 
+<!-- manual:parameters -->
+##### `read_myloasm_splits` parameters
+
+- `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
+
+<!-- manual:columns -->
+##### `read_myloasm_splits` output columns
+
 - `read_id` (VARCHAR): The read
 - `parent_split_suffix` (VARCHAR, nullable): The piece that was split, when round 2 split a round-1 piece; NULL when the read itself was split
 - `cleaning_round` (INTEGER): 1 or 2
@@ -12,7 +20,9 @@ Only reads with a breakpoint are listed. `query_start` and `query_stop` are 1-ba
 - `query_start`, `query_stop` (BIGINT): The bases myloasm discarded around the breakpoint, on the original read
 - `split_condition` (INTEGER): myloasm's code for why it split there, e.g. `1` for a low-depth stretch between well-covered ones, and negative codes for a read end (`-1`/`-4` unmapped, `-2`/`-3` low depth)
 
-**Example:**
+<!-- manual:examples -->
+##### `read_myloasm_splits` example
+
 <!-- manual:example -->
 ```sql
 -- Reads split inside, not only trimmed at an end, with their breakpoints in each cleaning round

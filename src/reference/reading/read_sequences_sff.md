@@ -10,7 +10,8 @@ Read SFF (Standard Flowgram Format) files from 454/Roche sequencing platforms.
 SELECT * FROM 'reads.sff';
 ```
 
-**Parameters:**
+<!-- manual:parameters -->
+#### SFF parameters
 
 - `filename` (VARCHAR or VARCHAR[]): Path to SFF file(s) or glob pattern (e.g., `'data/*.sff'`)
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
@@ -19,7 +20,8 @@ SELECT * FROM 'reads.sff';
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
 - `trim` (BOOLEAN, optional, default true): Apply quality and adapter clip positions from the SFF header to trim sequences and quality scores
 
-**Output schema:**
+<!-- manual:columns -->
+#### SFF output columns
 
 | Column | Type | Description |
 | --- | --- | --- |
@@ -32,7 +34,8 @@ SELECT * FROM 'reads.sff';
 | `qual2` | UINT8[], nullable | Always NULL (SFF is single-end only) |
 | `filepath` | VARCHAR, optional | File path when include_filepath=true |
 
-**Behavior:**
+<!-- manual:notes -->
+#### How SFF files are read
 
 - Schema matches `read_fastx` for `UNION ALL` compatibility
 - When `trim=true` (default), quality and adapter clip positions from the SFF header are applied. Overlapping clips produce an empty sequence
@@ -40,7 +43,9 @@ SELECT * FROM 'reads.sff';
 - SFF index blocks (if present) are automatically skipped
 - Supports parallel processing (up to 8 threads, one per file)
 
-**Examples:**
+<!-- manual:examples -->
+#### Query SFF reads
+
 <!-- manual:example -->
 ```sql
 -- Read a single SFF file
@@ -67,7 +72,8 @@ FROM read_sequences_sff('reads.sff')
 WHERE list_avg(qual1) >= 30;
 ```
 
-**Notes:**
+<!-- manual:notes -->
+#### SFF notes
 
 - The `comment`, `sequence2`, and `qual2` columns are always NULL for SFF files
 - The `sequence_index` resets to 1 for each file. Use `include_filepath=true` to distinguish sequences from different files

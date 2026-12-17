@@ -3,6 +3,14 @@
 <!-- manual:summary -->
 The myloasm contig graph's edges, from the GFA's `L` lines.
 
+<!-- manual:parameters -->
+##### `read_myloasm_links` parameters
+
+- `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
+
+<!-- manual:columns -->
+##### `read_myloasm_links` output columns
+
 - `from_contig_id` (VARCHAR), `from_contig_num` (BIGINT), `from_orientation` (VARCHAR), `to_contig_id` (VARCHAR), `to_contig_num` (BIGINT), `to_orientation` (VARCHAR): The edge
 - `overlap_length` (BIGINT): Overlap between the two contig ends, in bases
 - `shared_snpmers`, `differing_snpmers`, `shared_minimizers` (BIGINT): The overlap's evidence
@@ -11,7 +19,9 @@ The myloasm contig graph's edges, from the GFA's `L` lines.
 
 myloasm 0.6.0 writes `L` lines without these tags, so for its links every column after the edge is NULL. The overlap length is unknown there, not 0: the GFA's overlap field is a `0M` placeholder in every version. A link that has some of the tags but not all of them is an error, as is a tagless link whose overlap is not `0M` and a file with both tagged and tagless links.
 
-**Example:**
+<!-- manual:examples -->
+##### `read_myloasm_links` example
+
 <!-- manual:example -->
 ```sql
 -- A contig's neighbours in the assembly graph

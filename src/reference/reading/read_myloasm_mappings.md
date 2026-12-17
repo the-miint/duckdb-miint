@@ -7,6 +7,14 @@ It is the input to polishing.
 
 Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
 
+<!-- manual:parameters -->
+##### `read_myloasm_mappings` parameters
+
+- `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
+
+<!-- manual:columns -->
+##### `read_myloasm_mappings` output columns
+
 - `read_id` (VARCHAR), `split_suffix` (VARCHAR, nullable), `piece_offset` (BIGINT), `piece_length` (BIGINT): The read, and the piece of it that was mapped
 - `query_start`, `query_stop` (BIGINT): The aligned block on the original read
 - `strand` (VARCHAR): `+` or `-`
@@ -16,7 +24,9 @@ Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_posi
 
 myloasm's own SNPmer identity estimate for a mapping is `1 / (1 + differing_snpmers / shared_minimizers / c)`, with `c` from `read_myloasm_run`'s `compression`.
 
-**Examples:**
+<!-- manual:examples -->
+##### `read_myloasm_mappings` examples
+
 <!-- manual:example -->
 ```sql
 -- Reads a group of contigs was assembled from, gated on strain-level agreement

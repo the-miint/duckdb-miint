@@ -12,7 +12,8 @@ The SRA stores a run as *spots*: one spot is one sequenced fragment, with all it
 SELECT * FROM read_sra('SRR4424282.sra');
 ```
 
-**Parameters:**
+<!-- manual:parameters -->
+#### SRA parameters
 
 - `path` (VARCHAR or VARCHAR[]): Path to `.sra` file(s) or a glob pattern
     - **Glob patterns**: a single VARCHAR containing `*`, `?` or `[` is expanded and sorted alphabetically
@@ -25,7 +26,10 @@ SELECT * FROM read_sra('SRR4424282.sra');
 - `include_technical` (BOOLEAN, optional, default false): With `split => 'spot'`, also return technical reads (`--include-technical`). Combined with `'split_3'` it is an error: `fasterq-dump` switches to another layout in that case, with only a notice on stderr.
 - `include_filepath` (BOOLEAN, optional, default false): Add a `filepath` column
 
-**Output schema (`read_fastx`'s, with `read_ena_sequences`' `run_accession`):**
+<!-- manual:columns -->
+#### SRA output columns
+
+`read_fastx`'s columns, with `read_ena_sequences`' `run_accession`:
 
 - `sequence_index` (BIGINT): 1-based row number within its run, with no gaps, as in `read_fastx` and `read_ena_sequences`. It is not the spot number: a spot that yields no row leaves no gap, and under `'spot'` each read of a spot gets its own number. The spot number is in `read_id`.
 - `read_id` (VARCHAR): `<run>.<spot>` (`fasterq-dump`'s `$ac.$si`), the run taken from the file name with `.sra`/`.sralite` removed
@@ -38,7 +42,8 @@ SELECT * FROM read_sra('SRR4424282.sra');
 - `read_number` (UTINYINT, `'spot'` only): The read's position in its spot, 1-based, counting technical reads (`fasterq-dump`'s `/N` suffix)
 - `filepath` (VARCHAR, optional): The file each row came from, when `include_filepath => true`
 
-**Behavior:**
+<!-- manual:notes -->
+#### How SRA files are read
 
 - Runs are returned in the order given (globs sorted), spots in ascending order, decoded in parallel across threads. The unit of parallel work is a range of spots, 131072 by default; `SET miint_sra_spots_per_unit = n` changes it (0 restores the default)
 - Every stored checksum is verified, and the archive's structure is checked as it is read: a blob that fails its checksum, or damage that breaks the structure, raises an `IOException` naming the run. Not every column stores checksums and the spot-name index has none, so some damage changes reads without an error, as it does for `fasterq-dump`. To check a downloaded file whole, compare its md5 with the one NCBI's SRA Data Locator gives (`https://locate.ncbi.nlm.nih.gov/sdl/2/retrieve?acc=<run>`)

@@ -15,12 +15,16 @@ SELECT * FROM 'spectra.mzXML';
 SELECT * FROM read_mzml_chromatograms('spectra.mzML');
 ```
 
-**Parameters:**
+<!-- manual:parameters -->
+#### mzML and mzXML parameters
 
 Note the parameters for `read_mzml` and `read_mzxml` are the same.
 
 - `filename` (VARCHAR or VARCHAR[]): Path to mzML file(s) or glob pattern
 - `include_filepath` (BOOLEAN, default false): Add a `filepath` column
+
+<!-- manual:columns -->
+#### mzML and mzXML output columns
 
 **Output columns (27):**
 
@@ -70,7 +74,8 @@ Chromatogram output schema:
 | `time_array` | DOUBLE[] | Array of time values |
 | `intensity_array` | DOUBLE[] | Array of intensity values |
 
-**Examples:**
+<!-- manual:examples -->
+#### Query mzML and mzXML spectra
 
 The examples below are interchangeable with `read_mzxml`. 
 
@@ -91,6 +96,9 @@ FROM read_mzml('sample.mzML') s;
 -- Read multiple files
 SELECT * FROM read_mzml('data/mzml/*.mzML', include_filepath=true);
 ```
+
+<!-- manual:notes -->
+#### How mzML and mzXML files are read
 
 **Parallel reads and memory:**
 

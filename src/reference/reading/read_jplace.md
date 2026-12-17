@@ -16,11 +16,13 @@ SELECT * FROM 'placements.jplace';
 SELECT * FROM read_jplace_newick('placements.jplace');
 ```
 
-**Parameters:**
+<!-- manual:parameters -->
+#### jplace parameters
 
 - `path` (VARCHAR): Path to jplace file(s), supports glob patterns (e.g., `'data/*.jplace'`). gzip (`.gz`) and zstd (`.zst`) files are read as `read_json` reads them; zstd is read through DuckDB's parquet extension, so parquet must be loaded or loadable.
 
-**Output schema:**
+<!-- manual:columns -->
+#### jplace output columns
 
 For `read_jplace`, the output schema is:
 
@@ -42,7 +44,8 @@ For `read_jplace_newick`, the output schema is consistent with `read_newick`:
 - `is_tip` (BOOLEAN): Whether node is a tip/leaf
 - `filepath` (VARCHAR, optional): File path when include_filepath=true
 
-**Behavior:**
+<!-- manual:notes -->
+#### How jplace files are read
 
 `read_jplace` specific items:
 
@@ -60,7 +63,9 @@ General items:
 - Supports glob patterns for reading multiple files
 - Requires the json extension (automatically loaded)
 
-**Examples:**
+<!-- manual:examples -->
+#### Query jplace placements and trees
+
 <!-- manual:example -->
 ```sql
 -- Read a single jplace file
@@ -126,6 +131,9 @@ SELECT filepath, COUNT(*) AS num_nodes,
 FROM read_jplace_newick('results/*.jplace', include_filepath=true)
 GROUP BY filepath;
 ```
+
+<!-- manual:notes -->
+#### jplace format notes and compatibility
 
 **jplace Format Notes:**
 

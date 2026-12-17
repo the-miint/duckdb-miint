@@ -17,7 +17,8 @@ SELECT * FROM 'Pfam-A.hmm.gz';
 SELECT hmm_name, hmm_accession, hmm_length FROM read_hmm('models/*.hmm');
 ```
 
-**Parameters:**
+<!-- manual:parameters -->
+#### HMM parameters
 
 - `filename` (VARCHAR or VARCHAR[]): Path to model file(s), or a glob pattern (e.g., `'models/*.hmm'`)
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically

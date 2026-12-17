@@ -14,14 +14,16 @@ SELECT * FROM 'assembly_graph.gfa';
 
 #### `read_gfa(filename)`
 
-**Parameters:**
+<!-- manual:parameters -->
+##### `read_gfa` parameters
 
 - `filename` (VARCHAR or VARCHAR[]): Path to GFA file(s), or a glob pattern (e.g., `'graphs/*.gfa'`)
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `include_filepath` (BOOLEAN, optional, default false): Add a `filepath` column to the output
 
-**Output schema:**
+<!-- manual:columns -->
+##### `read_gfa` output columns
 
 - `line_number` (BIGINT): 1-based line of the record in its file. Comment lines are counted, so this matches what an editor shows; it is also the record order, which matters for records such as myloasm's read placements
 - `record_type` (VARCHAR): The first field: `H`, `S`, `L`, `C`, `P`, `W`, `J`, or any other printable text as written
@@ -39,7 +41,8 @@ SELECT * FROM 'assembly_graph.gfa';
 | `W` walk | sample, haplotype index, sequence name, start, end, walk |
 | `J` jump | from, from orientation, to, to orientation, distance (or `*`) |
 
-**Behavior:**
+<!-- manual:notes -->
+##### How `read_gfa` reads a file
 
 - Lines starting with `#` are comments and produce no row.
 - `fields` are the file's own text. No coordinate conversion is applied: a `W` walk's start and end, and a `C` containment's position, stay 0-based as GFA writes them. See [Coordinate conventions](#coordinate-conventions).
@@ -51,7 +54,9 @@ SELECT * FROM 'assembly_graph.gfa';
 
 **Malformed records fail the scan.** The error names the file, the line and the defect: a blank line, an empty record type, a record type that is not printable text (as when a gzipped file is named without `.gz`), a known record type with fewer positional fields than it needs, an `L`, `C` or `J` orientation other than `+` or `-`, a malformed or untyped tag, or a tag that appears twice on one line.
 
-**Examples:**
+<!-- manual:examples -->
+##### `read_gfa` examples
+
 <!-- manual:example -->
 ```sql
 -- Which record types a graph contains

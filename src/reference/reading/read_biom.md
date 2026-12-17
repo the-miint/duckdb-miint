@@ -13,14 +13,16 @@ Reading them needs a build that includes [HDF5 support](installation.md#optional
 SELECT * FROM 'observations.biom';
 ```
 
-**Parameters:**
+<!-- manual:parameters -->
+#### BIOM parameters
 
 - `filename` (VARCHAR or VARCHAR[]): Path to BIOM file(s) or glob pattern (e.g., `'data/*.biom'`)
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
 
-**Output schema:**
+<!-- manual:columns -->
+#### BIOM output columns
 
 | Column | Type | Description |
 | --- | --- | --- |
@@ -29,7 +31,8 @@ SELECT * FROM 'observations.biom';
 | `value` | DOUBLE | Abundance/count value |
 | `filepath` | VARCHAR, optional | File path when include_filepath=true |
 
-**Behavior:**
+<!-- manual:notes -->
+#### How BIOM files are read
 
 - Reads BIOM format v2.1 files (HDF5-based)
 - Returns data in sparse COO (coordinate) format: one row per non-zero (sample, feature, value) entry
@@ -38,7 +41,9 @@ SELECT * FROM 'observations.biom';
 - Supports reading multiple files which are concatenated in the output
 - A missing file and a file that is not BIOM are refused (`File not found: <file>`, `File is not a BIOM file: <file>`). A file HDF5 cannot open or read, being unreadable or damaged, is refused with the file and HDF5's reason (`read_biom: cannot read '<file>': H5Fopen failed: truncated file ...`)
 
-**Examples:**
+<!-- manual:examples -->
+#### Query BIOM tables
+
 <!-- manual:example -->
 ```sql
 -- Read single BIOM file
@@ -113,6 +118,9 @@ FROM read_biom(['batch1.biom', 'batch2.biom', 'batch3.biom'], include_filepath=t
 GROUP BY filepath, sample_id
 ORDER BY filepath, sample_id;
 ```
+
+<!-- manual:notes -->
+#### BIOM compatibility and performance
 
 **Compatibility:**
 

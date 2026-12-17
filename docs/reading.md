@@ -524,14 +524,14 @@ SELECT * FROM 'assembly_graph.gfa';
 
 #### `read_gfa(filename)`
 
-**Parameters:**
+##### `read_gfa` parameters
 
 - `filename` (VARCHAR or VARCHAR[]): Path to GFA file(s), or a glob pattern (e.g., `'graphs/*.gfa'`)
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `include_filepath` (BOOLEAN, optional, default false): Add a `filepath` column to the output
 
-**Output schema:**
+##### `read_gfa` output columns
 
 - `line_number` (BIGINT): 1-based line of the record in its file. Comment lines are counted, so this matches what an editor shows; it is also the record order, which matters for records such as myloasm's read placements
 - `record_type` (VARCHAR): The first field: `H`, `S`, `L`, `C`, `P`, `W`, `J`, or any other printable text as written
@@ -549,7 +549,7 @@ SELECT * FROM 'assembly_graph.gfa';
 | `W` walk | sample, haplotype index, sequence name, start, end, walk |
 | `J` jump | from, from orientation, to, to orientation, distance (or `*`) |
 
-**Behavior:**
+##### How `read_gfa` reads a file
 
 - Lines starting with `#` are comments and produce no row.
 - `fields` are the file's own text. No coordinate conversion is applied: a `W` walk's start and end, and a `C` containment's position, stay 0-based as GFA writes them. See [Coordinate conventions](#coordinate-conventions).
@@ -561,7 +561,8 @@ SELECT * FROM 'assembly_graph.gfa';
 
 **Malformed records fail the scan.** The error names the file, the line and the defect: a blank line, an empty record type, a record type that is not printable text (as when a gzipped file is named without `.gz`), a known record type with fewer positional fields than it needs, an `L`, `C` or `J` orientation other than `+` or `-`, a malformed or untyped tag, or a tag that appears twice on one line.
 
-**Examples:**
+##### `read_gfa` examples
+
 ```sql
 -- Which record types a graph contains
 SELECT record_type, count(*) AS n FROM read_gfa('assembly_graph.gfa') GROUP BY ALL;
@@ -578,6 +579,12 @@ WHERE record_type = 'P';
 
 Read the `S` (segment) records of a GFA file, with the specification's tags as typed columns.
 
+##### `read_gfa_segments` parameters
+
+- `path` (VARCHAR or VARCHAR[]): The paths `read_gfa` accepts: a path, a glob, or a list. For a `filepath` column, query `read_gfa` directly.
+
+##### `read_gfa_segments` output columns
+
 - `segment_id` (VARCHAR): Segment name
 - `sequence` (VARCHAR, nullable): Segment sequence; NULL when the file stores `*`
 - `tag_ln`, `tag_rc`, `tag_fc`, `tag_kc` (BIGINT, nullable): The specification's `LN` (segment length), `RC` (read count), `FC` (fragment count) and `KC` (k-mer count) tags
@@ -585,9 +592,10 @@ Read the `S` (segment) records of a GFA file, with the specification's tags as t
 - `tag_ur` (VARCHAR, nullable): `UR`, a URI or path for the sequence
 - `tags` (MAP(VARCHAR, VARCHAR)): The segment's other tags, e.g. an assembler's depth tags
 
-`read_gfa_segments` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A tag column is NULL when the segment does not carry the tag. An integer tag column (`tag_ln`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`) is an error naming the record. It accepts the same paths as `read_gfa` (a path, a glob, or a list); for a `filepath` column, query `read_gfa` directly.
+`read_gfa_segments` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A tag column is NULL when the segment does not carry the tag. An integer tag column (`tag_ln`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer (a file may give `LN` a type other than `i`) is an error naming the record.
 
-**Example:**
+##### `read_gfa_segments` example
+
 ```sql
 -- Segment lengths, from the sequence when it is stored and from the LN tag otherwise
 SELECT segment_id, coalesce(length(sequence), tag_ln) AS length
@@ -600,6 +608,12 @@ FROM read_gfa_segments('assembly_graph.gfa');
 
 Read the `L` (link) records of a GFA file, with the specification's tags as typed columns.
 
+##### `read_gfa_links` parameters
+
+- `path` (VARCHAR or VARCHAR[]): The paths `read_gfa` accepts: a path, a glob, or a list. For a `filepath` column, query `read_gfa` directly.
+
+##### `read_gfa_links` output columns
+
 - `from_segment` (VARCHAR), `from_orientation` (VARCHAR): The link's source segment and its orientation, `+` or `-`
 - `to_segment` (VARCHAR), `to_orientation` (VARCHAR): The link's target segment and its orientation
 - `overlap` (VARCHAR, nullable): The overlap CIGAR; NULL when the file stores `*`
@@ -607,9 +621,10 @@ Read the `L` (link) records of a GFA file, with the specification's tags as type
 - `tag_id` (VARCHAR, nullable): `ID`, the link's identifier
 - `tags` (MAP(VARCHAR, VARCHAR)): The link's other tags
 
-`read_gfa_links` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A tag column is NULL when the link does not carry the tag. An integer tag column (`tag_mq`, `tag_nm`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer is an error naming the record. It accepts the same paths as `read_gfa` (a path, a glob, or a list); for a `filepath` column, query `read_gfa` directly. The functions named `_miint_gfa_*` in `duckdb_functions()` are internal helpers.
+`read_gfa_links` reads through `read_gfa`, so a malformed record of any type fails it, as it fails `read_gfa`. A tag column is NULL when the link does not carry the tag. An integer tag column (`tag_mq`, `tag_nm`, `tag_rc`, `tag_fc`, `tag_kc`) read with a value that is not a 64-bit integer is an error naming the record. The functions named `_miint_gfa_*` in `duckdb_functions()` are internal helpers.
 
-**Example:**
+##### `read_gfa_links` example
+
 ```sql
 -- Every segment linked to one segment, in either direction
 SELECT DISTINCT CASE WHEN from_segment = 'contig_1' THEN to_segment ELSE from_segment END AS neighbour
@@ -662,6 +677,12 @@ Every contig in a myloasm output directory's GFA, with its FASTA header's values
 
 myloasm writes the GFA before its last filter, so a contig dropped after that is in the GFA and in no FASTA: `filtered`.
 
+##### `read_myloasm_contigs` parameters
+
+- `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
+
+##### `read_myloasm_contigs` output columns
+
 - `contig_id` (VARCHAR), `contig_num` (BIGINT): The contig's name, e.g. `u491ctg`, and its number, `491`
 - `dereplication_status` (VARCHAR): `primary`, `alternate`, `duplicated` (which FASTA the contig is in) or `filtered` (none)
 - `fasta_id` (VARCHAR, nullable): The contig's FASTA record name, which is `read_fastx`'s `read_id`
@@ -674,7 +695,8 @@ myloasm writes the GFA before its last filter, so a contig dropped after that is
 - `secondary_to_contig_id` (VARCHAR, nullable), `secondary_to_contig_num` (BIGINT, nullable): For an alternate or duplicated contig, the contig myloasm compared it to and kept in its place. That contig can itself be an alternate.
 - `secondary_aligned_percent`, `secondary_ani_percent` (DOUBLE, nullable): The aligned fraction and ANI of that comparison, in percent
 
-**Example:**
+##### `read_myloasm_contigs` example
+
 ```sql
 -- Primary contigs with their sequences
 SELECT c.contig_id, c.depth_identity_100, f.sequence1
@@ -692,6 +714,12 @@ Only backbone reads are listed, a small fraction of the reads; `read_myloasm_map
 
 Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
 
+##### `read_myloasm_layout` parameters
+
+- `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
+
+##### `read_myloasm_layout` output columns
+
 - `contig_id` (VARCHAR), `contig_num` (BIGINT), `layout_order` (BIGINT): The contig and the slice's 1-based place in it
 - `position`, `stop_position` (BIGINT): The slice on the unpolished contig. Consecutive slices abut, and the last stops at `unpolished_length + 1`. A slice can be empty when its neighbours cover the read entirely.
 - `read_id` (VARCHAR), `split_suffix` (VARCHAR, nullable), `piece_offset` (BIGINT), `piece_length` (BIGINT): The read, and the piece of it this is
@@ -700,7 +728,8 @@ Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_posi
 - `read_depth_identity_99`, `read_depth_identity_99_75`, `read_depth_identity_100` (DOUBLE): The read's minimum depth at each identity tier
 - `next_overlap_length`, `next_shared_snpmers`, `next_differing_snpmers` (BIGINT, nullable): The overlap with the next read in the layout. NULL on a contig's last read, where myloasm writes 0.
 
-**Example:**
+##### `read_myloasm_layout` example
+
 ```sql
 -- The backbone of one contig, read by read, in order
 SELECT layout_order, read_id, split_suffix, strand, position, stop_position
@@ -719,6 +748,12 @@ It is the input to polishing.
 
 Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_position` on the unpolished contig, `query_start` and `query_stop` on the original read as sequenced.
 
+##### `read_myloasm_mappings` parameters
+
+- `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
+
+##### `read_myloasm_mappings` output columns
+
 - `read_id` (VARCHAR), `split_suffix` (VARCHAR, nullable), `piece_offset` (BIGINT), `piece_length` (BIGINT): The read, and the piece of it that was mapped
 - `query_start`, `query_stop` (BIGINT): The aligned block on the original read
 - `strand` (VARCHAR): `+` or `-`
@@ -728,7 +763,8 @@ Intervals are 1-based half-open ([myloasm](#myloasm)): `position` and `stop_posi
 
 myloasm's own SNPmer identity estimate for a mapping is `1 / (1 + differing_snpmers / shared_minimizers / c)`, with `c` from `read_myloasm_run`'s `compression`.
 
-**Examples:**
+##### `read_myloasm_mappings` examples
+
 ```sql
 -- Reads a group of contigs was assembled from, gated on strain-level agreement
 SELECT DISTINCT read_id
@@ -759,6 +795,12 @@ JOIN read_fastx('reads.fastq.gz') r USING (read_id);
 
 The myloasm contig graph's edges, from the GFA's `L` lines.
 
+##### `read_myloasm_links` parameters
+
+- `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
+
+##### `read_myloasm_links` output columns
+
 - `from_contig_id` (VARCHAR), `from_contig_num` (BIGINT), `from_orientation` (VARCHAR), `to_contig_id` (VARCHAR), `to_contig_num` (BIGINT), `to_orientation` (VARCHAR): The edge
 - `overlap_length` (BIGINT): Overlap between the two contig ends, in bases
 - `shared_snpmers`, `differing_snpmers`, `shared_minimizers` (BIGINT): The overlap's evidence
@@ -767,7 +809,8 @@ The myloasm contig graph's edges, from the GFA's `L` lines.
 
 myloasm 0.6.0 writes `L` lines without these tags, so for its links every column after the edge is NULL. The overlap length is unknown there, not 0: the GFA's overlap field is a `0M` placeholder in every version. A link that has some of the tags but not all of them is an error, as is a tagless link whose overlap is not `0M` and a file with both tagged and tagless links.
 
-**Example:**
+##### `read_myloasm_links` example
+
 ```sql
 -- A contig's neighbours in the assembly graph
 SELECT DISTINCT CASE WHEN from_contig_id = 'u491ctg' THEN to_contig_id ELSE from_contig_id END AS neighbour
@@ -783,6 +826,12 @@ Every breakpoint myloasm split a read at, from both cleaning rounds' logs.
 
 Only reads with a breakpoint are listed. `query_start` and `query_stop` are 1-based half-open on the original read as sequenced ([myloasm](#myloasm)).
 
+##### `read_myloasm_splits` parameters
+
+- `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
+
+##### `read_myloasm_splits` output columns
+
 - `read_id` (VARCHAR): The read
 - `parent_split_suffix` (VARCHAR, nullable): The piece that was split, when round 2 split a round-1 piece; NULL when the read itself was split
 - `cleaning_round` (INTEGER): 1 or 2
@@ -790,7 +839,8 @@ Only reads with a breakpoint are listed. `query_start` and `query_stop` are 1-ba
 - `query_start`, `query_stop` (BIGINT): The bases myloasm discarded around the breakpoint, on the original read
 - `split_condition` (INTEGER): myloasm's code for why it split there, e.g. `1` for a low-depth stretch between well-covered ones, and negative codes for a read end (`-1`/`-4` unmapped, `-2`/`-3` low depth)
 
-**Example:**
+##### `read_myloasm_splits` example
+
 ```sql
 -- Reads split inside, not only trimmed at an end, with their breakpoints in each cleaning round
 SELECT read_id, cleaning_round, count(*) AS breakpoints
@@ -806,13 +856,20 @@ ORDER BY breakpoints DESC;
 
 One row per myloasm invocation, from its `myloasm*.log`; a resumed run has several.
 
+##### `read_myloasm_run` parameters
+
+- `dir` (VARCHAR): The myloasm output directory, its `-o`. It cannot be NULL or contain `*`, `?` or `[`.
+
+##### `read_myloasm_run` output columns
+
 - `log_file` (VARCHAR): The log's path
 - `started_at` (TIMESTAMP): When the invocation began, in the log's local time
 - `myloasm_version` (VARCHAR), `command` (VARCHAR): myloasm's version and command line
 - `kmer_size` (INTEGER), `compression` (INTEGER): The run's k-mer size k, and its compression ratio c: myloasm keeps 1 in c k-mers as minimizers. myloasm logs its command line, not these, so they are derived by its own rules, checked against real runs. Without `--nano-r9`, k is `-k`/`--kmer-size` (default 21) and c is the hidden `--c` (default 11). `--nano-r9` sets k = 17 and c = 7, overriding `-k` and `--c`. `-c`/`--compression` then sets c in every case. The log's "Setting -c to N" line prints c before `-c` is applied. Arguments containing spaces cannot be told apart in the logged command line.
 - `hifi` (BOOLEAN): Whether `--hifi` was given
 
-**Example:**
+##### `read_myloasm_run` example
+
 ```sql
 -- The settings of the latest invocation
 SELECT myloasm_version, kmer_size, compression, hifi
@@ -835,7 +892,7 @@ Read SFF (Standard Flowgram Format) files from 454/Roche sequencing platforms.
 SELECT * FROM 'reads.sff';
 ```
 
-**Parameters:**
+#### SFF parameters
 
 - `filename` (VARCHAR or VARCHAR[]): Path to SFF file(s) or glob pattern (e.g., `'data/*.sff'`)
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
@@ -844,7 +901,7 @@ SELECT * FROM 'reads.sff';
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
 - `trim` (BOOLEAN, optional, default true): Apply quality and adapter clip positions from the SFF header to trim sequences and quality scores
 
-**Output schema:**
+#### SFF output columns
 
 | Column | Type | Description |
 | --- | --- | --- |
@@ -857,7 +914,7 @@ SELECT * FROM 'reads.sff';
 | `qual2` | UINT8[], nullable | Always NULL (SFF is single-end only) |
 | `filepath` | VARCHAR, optional | File path when include_filepath=true |
 
-**Behavior:**
+#### How SFF files are read
 
 - Schema matches `read_fastx` for `UNION ALL` compatibility
 - When `trim=true` (default), quality and adapter clip positions from the SFF header are applied. Overlapping clips produce an empty sequence
@@ -865,7 +922,8 @@ SELECT * FROM 'reads.sff';
 - SFF index blocks (if present) are automatically skipped
 - Supports parallel processing (up to 8 threads, one per file)
 
-**Examples:**
+#### Query SFF reads
+
 ```sql
 -- Read a single SFF file
 SELECT * FROM read_sequences_sff('reads.sff');
@@ -891,7 +949,7 @@ FROM read_sequences_sff('reads.sff')
 WHERE list_avg(qual1) >= 30;
 ```
 
-**Notes:**
+#### SFF notes
 
 - The `comment`, `sequence2`, and `qual2` columns are always NULL for SFF files
 - The `sequence_index` resets to 1 for each file. Use `include_filepath=true` to distinguish sequences from different files
@@ -911,7 +969,7 @@ The SRA stores a run as *spots*: one spot is one sequenced fragment, with all it
 SELECT * FROM read_sra('SRR4424282.sra');
 ```
 
-**Parameters:**
+#### SRA parameters
 
 - `path` (VARCHAR or VARCHAR[]): Path to `.sra` file(s) or a glob pattern
     - **Glob patterns**: a single VARCHAR containing `*`, `?` or `[` is expanded and sorted alphabetically
@@ -924,7 +982,9 @@ SELECT * FROM read_sra('SRR4424282.sra');
 - `include_technical` (BOOLEAN, optional, default false): With `split => 'spot'`, also return technical reads (`--include-technical`). Combined with `'split_3'` it is an error: `fasterq-dump` switches to another layout in that case, with only a notice on stderr.
 - `include_filepath` (BOOLEAN, optional, default false): Add a `filepath` column
 
-**Output schema (`read_fastx`'s, with `read_ena_sequences`' `run_accession`):**
+#### SRA output columns
+
+`read_fastx`'s columns, with `read_ena_sequences`' `run_accession`:
 
 - `sequence_index` (BIGINT): 1-based row number within its run, with no gaps, as in `read_fastx` and `read_ena_sequences`. It is not the spot number: a spot that yields no row leaves no gap, and under `'spot'` each read of a spot gets its own number. The spot number is in `read_id`.
 - `read_id` (VARCHAR): `<run>.<spot>` (`fasterq-dump`'s `$ac.$si`), the run taken from the file name with `.sra`/`.sralite` removed
@@ -937,7 +997,7 @@ SELECT * FROM read_sra('SRR4424282.sra');
 - `read_number` (UTINYINT, `'spot'` only): The read's position in its spot, 1-based, counting technical reads (`fasterq-dump`'s `/N` suffix)
 - `filepath` (VARCHAR, optional): The file each row came from, when `include_filepath => true`
 
-**Behavior:**
+#### How SRA files are read
 
 - Runs are returned in the order given (globs sorted), spots in ascending order, decoded in parallel across threads. The unit of parallel work is a range of spots, 131072 by default; `SET miint_sra_spots_per_unit = n` changes it (0 restores the default)
 - Every stored checksum is verified, and the archive's structure is checked as it is read: a blob that fails its checksum, or damage that breaks the structure, raises an `IOException` naming the run. Not every column stores checksums and the spot-name index has none, so some damage changes reads without an error, as it does for `fasterq-dump`. To check a downloaded file whole, compare its md5 with the one NCBI's SRA Data Locator gives (`https://locate.ncbi.nlm.nih.gov/sdl/2/retrieve?acc=<run>`)
@@ -1002,12 +1062,14 @@ SELECT * FROM 'spectra.mzXML';
 SELECT * FROM read_mzml_chromatograms('spectra.mzML');
 ```
 
-**Parameters:**
+#### mzML and mzXML parameters
 
 Note the parameters for `read_mzml` and `read_mzxml` are the same.
 
 - `filename` (VARCHAR or VARCHAR[]): Path to mzML file(s) or glob pattern
 - `include_filepath` (BOOLEAN, default false): Add a `filepath` column
+
+#### mzML and mzXML output columns
 
 **Output columns (27):**
 
@@ -1057,7 +1119,7 @@ Chromatogram output schema:
 | `time_array` | DOUBLE[] | Array of time values |
 | `intensity_array` | DOUBLE[] | Array of intensity values |
 
-**Examples:**
+#### Query mzML and mzXML spectra
 
 The examples below are interchangeable with `read_mzxml`. 
 
@@ -1077,6 +1139,8 @@ FROM read_mzml('sample.mzML') s;
 -- Read multiple files
 SELECT * FROM read_mzml('data/mzml/*.mzML', include_filepath=true);
 ```
+
+#### How mzML and mzXML files are read
 
 **Parallel reads and memory:**
 
@@ -1110,14 +1174,14 @@ Reading them needs a build that includes [HDF5 support](installation.md#optional
 SELECT * FROM 'observations.biom';
 ```
 
-**Parameters:**
+#### BIOM parameters
 
 - `filename` (VARCHAR or VARCHAR[]): Path to BIOM file(s) or glob pattern (e.g., `'data/*.biom'`)
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
 
-**Output schema:**
+#### BIOM output columns
 
 | Column | Type | Description |
 | --- | --- | --- |
@@ -1126,7 +1190,7 @@ SELECT * FROM 'observations.biom';
 | `value` | DOUBLE | Abundance/count value |
 | `filepath` | VARCHAR, optional | File path when include_filepath=true |
 
-**Behavior:**
+#### How BIOM files are read
 
 - Reads BIOM format v2.1 files (HDF5-based)
 - Returns data in sparse COO (coordinate) format: one row per non-zero (sample, feature, value) entry
@@ -1135,7 +1199,8 @@ SELECT * FROM 'observations.biom';
 - Supports reading multiple files which are concatenated in the output
 - A missing file and a file that is not BIOM are refused (`File not found: <file>`, `File is not a BIOM file: <file>`). A file HDF5 cannot open or read, being unreadable or damaged, is refused with the file and HDF5's reason (`read_biom: cannot read '<file>': H5Fopen failed: truncated file ...`)
 
-**Examples:**
+#### Query BIOM tables
+
 ```sql
 -- Read single BIOM file
 SELECT * FROM read_biom('ogu_table.biom');
@@ -1210,6 +1275,8 @@ GROUP BY filepath, sample_id
 ORDER BY filepath, sample_id;
 ```
 
+#### BIOM compatibility and performance
+
 **Compatibility:**
 
 - Reads BIOM files created by:
@@ -1243,11 +1310,11 @@ SELECT * FROM 'placements.jplace';
 SELECT * FROM read_jplace_newick('placements.jplace');
 ```
 
-**Parameters:**
+#### jplace parameters
 
 - `path` (VARCHAR): Path to jplace file(s), supports glob patterns (e.g., `'data/*.jplace'`). gzip (`.gz`) and zstd (`.zst`) files are read as `read_json` reads them; zstd is read through DuckDB's parquet extension, so parquet must be loaded or loadable.
 
-**Output schema:**
+#### jplace output columns
 
 For `read_jplace`, the output schema is:
 
@@ -1269,7 +1336,7 @@ For `read_jplace_newick`, the output schema is consistent with `read_newick`:
 - `is_tip` (BOOLEAN): Whether node is a tip/leaf
 - `filepath` (VARCHAR, optional): File path when include_filepath=true
 
-**Behavior:**
+#### How jplace files are read
 
 `read_jplace` specific items:
 
@@ -1287,7 +1354,8 @@ General items:
 - Supports glob patterns for reading multiple files
 - Requires the json extension (automatically loaded)
 
-**Examples:**
+#### Query jplace placements and trees
+
 ```sql
 -- Read a single jplace file
 SELECT * FROM read_jplace('placements.jplace');
@@ -1353,6 +1421,8 @@ FROM read_jplace_newick('results/*.jplace', include_filepath=true)
 GROUP BY filepath;
 ```
 
+#### jplace format notes and compatibility
+
 **jplace Format Notes:**
 
 - Standard format for phylogenetic placement tools (pplacer, EPA-ng, etc.)
@@ -1382,14 +1452,14 @@ Read Newick phylogenetic tree files and return a table with one row per node.
 SELECT * FROM 'tree.nwk';
 ```
 
-**Parameters:**
+#### Newick parameters
 
 - `filename` (VARCHAR or VARCHAR[]): Path to Newick file(s), glob pattern (e.g., `'data/*.nwk'`), or `-` / `/dev/stdin` for standard input
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
 
-**Output schema:**
+#### Newick output columns
 
 | Column | Type | Description |
 | --- | --- | --- |
@@ -1401,7 +1471,7 @@ SELECT * FROM 'tree.nwk';
 | `is_tip` | BOOLEAN | Whether node is a tip/leaf (has no children) |
 | `filepath` | VARCHAR, optional | File path when include_filepath=true |
 
-**Behavior:**
+#### How Newick files are read
 
 - Parses standard Newick format including:
     - Node names (quoted or unquoted)
@@ -1534,11 +1604,11 @@ Read GFF3 (General Feature Format) annotation files. GFF is a standard format fo
 SELECT * FROM 'annotations.gff3';
 ```
 
-**Parameters:**
+#### GFF parameters
 
 - `path` (VARCHAR): Path to GFF/GFF3 file. gzip (`.gz`) and zstd (`.zst`) files are read as `read_csv` reads them; zstd is read through DuckDB's parquet extension, so parquet must be loaded or loadable.
 
-**Output schema:**
+#### GFF output columns
 
 | Column | Type | Description |
 | --- | --- | --- |
@@ -1552,7 +1622,7 @@ SELECT * FROM 'annotations.gff3';
 | `phase` | INTEGER, nullable | CDS phase (0, 1, 2, or NULL if '.') |
 | `attributes` | MAP(VARCHAR, VARCHAR) | Parsed key-value attributes |
 
-**Behavior:**
+#### How GFF files are read
 
 - Reads tab-delimited GFF3 format files
 - Skips comment and directive lines (those starting with '#'); a '#' later in a line is kept as data
@@ -1563,7 +1633,8 @@ SELECT * FROM 'annotations.gff3';
 - Percent-decodes (`%XX`) attribute keys and values per the GFF3 spec (e.g. `%3D` → `=`, `%2C` → `,`, `%3B` → `;`, `%26` → `&`); the value is everything after the first `=`, so a raw `=` inside a value is preserved rather than truncated
 - Supports standard GFF3 specification
 
-**Examples:**
+#### Query GFF annotations
+
 ```sql
 -- Read a GFF file
 SELECT * FROM read_gff('annotations.gff');
@@ -1630,6 +1701,8 @@ JOIN read_gff('annotations.gff') t
   ON t.attributes['Parent'] = g.attributes['ID']
 WHERE g.type = 'gene' AND t.type = 'mRNA';
 ```
+
+#### GFF3 attributes, format and compatibility
 
 **Attribute Parsing:**
 The `attributes` column is automatically parsed from GFF format (semicolon-separated key=value pairs) into a DuckDB MAP:
@@ -1704,7 +1777,7 @@ SELECT * FROM 'Pfam-A.hmm.gz';
 SELECT hmm_name, hmm_accession, hmm_length FROM read_hmm('models/*.hmm');
 ```
 
-**Parameters:**
+#### HMM parameters
 
 - `filename` (VARCHAR or VARCHAR[]): Path to model file(s), or a glob pattern (e.g., `'models/*.hmm'`)
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
