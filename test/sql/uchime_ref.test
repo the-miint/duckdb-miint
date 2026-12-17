@@ -214,6 +214,25 @@ WHERE read_id = 'query_chimera1';
 ----
 0.0	query_chimera1	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	0	0	0	0	0	0	NULL	N
 
+# --- A query label longer than 1023 characters ---
+# vsearch reports a query's label through a 1024-byte field, so a longer label
+# would come back cut short and no longer name its read. It is an error instead,
+# on the plain path and on the per-sample path.
+statement ok
+CREATE TABLE queries_long_label AS
+SELECT 'S1' AS sample, repeat('X', 1499) || '1' AS read_id, sequence1
+FROM queries WHERE read_id = 'query_chimera1';
+
+statement error
+SELECT * FROM detect_chimera_uchime('queries_long_label', db := 'refs');
+----
+detect_chimera_uchime: query: ID 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX...' exceeds 1023-character limit (got 1500)
+
+statement error
+SELECT * FROM detect_chimera_uchime('queries_long_label', db := 'refs', sample_id := 'sample');
+----
+detect_chimera_uchime: query: ID 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX...' exceeds 1023-character limit (got 1500)
+
 # --- An empty query sequence ---
 # vsearch refuses an empty query, so this function builds its row itself:
 # non-chimeric, nothing found.

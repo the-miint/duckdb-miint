@@ -297,6 +297,9 @@ void VsearchChimeraWrapper::detect_batch(const std::vector<std::string> &query_l
 	if (!state_) {
 		throw std::logic_error("detect_batch called before set_reference");
 	}
+	for (const auto &label : query_labels) {
+		validate_label_length(label, "query");
+	}
 
 	// The batch leaves out empty queries, which vsearch fatals on.
 	VsearchQueryBatch batch(query_labels, query_sequences);
