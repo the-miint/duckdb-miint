@@ -131,18 +131,12 @@ SELECT * FROM read_newick('/dev/stdin');
 SELECT * FROM read_newick('tree.nwk')
 WHERE parent_index IS NULL;
 
--- Calculate tree depth (number of edges from the root)
-WITH RECURSIVE node_depth AS (
-    SELECT node_index, name, parent_index, is_tip, 0 AS depth
-    FROM read_newick('tree.nwk')
-    WHERE parent_index IS NULL
-    UNION ALL
-    SELECT t.node_index, t.name, t.parent_index, t.is_tip, nd.depth + 1
-    FROM read_newick('tree.nwk') t
-    JOIN node_depth nd ON t.parent_index = nd.node_index
-)
-SELECT name, depth FROM node_depth
-WHERE is_tip ORDER BY depth DESC;
+-- Each tip's depth (number of edges from the root), deepest first
+CREATE TABLE tree AS SELECT * FROM read_newick('tree.nwk');
+SELECT t.name, d.depth
+FROM tree_node_depths('tree') d JOIN tree t USING (node_index)
+WHERE t.is_tip
+ORDER BY d.depth DESC;
 ```
 
 <!-- manual:notes -->

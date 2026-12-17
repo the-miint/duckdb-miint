@@ -620,7 +620,7 @@ WHERE 'contig_1' IN (from_segment, to_segment);
 
 ### myloasm
 
-Read one [myloasm](https://github.com/bluenote-1577/myloasm) output directory (its `-o`) as tables: which reads each contig is built from, where every read maps, how contigs connect, and where chimeric reads were split. Each function takes the directory and reads only the files it needs:
+Read one [myloasm](https://github.com/bluenote-1577/myloasm) output directory (its `-o`) as tables: which reads each contig is built from, where each mapped read maps, how contigs connect, and where chimeric reads were split. Each function takes the directory and reads only the files it needs:
 
 | Function | Reads | One row per |
 |---|---|---|
@@ -1501,18 +1501,12 @@ SELECT * FROM read_newick('/dev/stdin');
 SELECT * FROM read_newick('tree.nwk')
 WHERE parent_index IS NULL;
 
--- Calculate tree depth (number of edges from the root)
-WITH RECURSIVE node_depth AS (
-    SELECT node_index, name, parent_index, is_tip, 0 AS depth
-    FROM read_newick('tree.nwk')
-    WHERE parent_index IS NULL
-    UNION ALL
-    SELECT t.node_index, t.name, t.parent_index, t.is_tip, nd.depth + 1
-    FROM read_newick('tree.nwk') t
-    JOIN node_depth nd ON t.parent_index = nd.node_index
-)
-SELECT name, depth FROM node_depth
-WHERE is_tip ORDER BY depth DESC;
+-- Each tip's depth (number of edges from the root), deepest first
+CREATE TABLE tree AS SELECT * FROM read_newick('tree.nwk');
+SELECT t.name, d.depth
+FROM tree_node_depths('tree') d JOIN tree t USING (node_index)
+WHERE t.is_tip
+ORDER BY d.depth DESC;
 ```
 
 #### Newick standard input and format notes
