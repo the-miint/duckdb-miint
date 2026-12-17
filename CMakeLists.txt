@@ -669,6 +669,21 @@ foreach(target ${EXTENSION_NAME} ${LOADABLE_EXTENSION_NAME})
   miint_configure_target(${target})
   target_compile_definitions(${target} PRIVATE RYPE_ARROW MIINT_STATIC_BUILD)
 endforeach()
+# Under Emscripten the loadable extension is a static library, and the emcc
+# command that links the .wasm runs after that archive is built, so only when
+# one of its objects changes. An empty source regenerated whenever an archive in
+# MIINT_WASM_LIBS changes makes a change to any of them relink the .wasm too.
+# LINK_DEPENDS cannot: CMake ignores it for static libraries.
+if(EMSCRIPTEN)
+  set(MIINT_WASM_LIBS_STAMP
+      ${CMAKE_CURRENT_BINARY_DIR}/miint_wasm_libs_stamp.cpp)
+  add_custom_command(
+    OUTPUT ${MIINT_WASM_LIBS_STAMP}
+    COMMAND ${CMAKE_COMMAND} -E touch ${MIINT_WASM_LIBS_STAMP}
+    DEPENDS ${MIINT_WASM_LIBS}
+    COMMENT "Relinking the miint .wasm: a library it links changed")
+  target_sources(${LOADABLE_EXTENSION_NAME} PRIVATE ${MIINT_WASM_LIBS_STAMP})
+endif()
 # The loadable extension is dlopen'd at runtime. When the host DuckDB is loaded
 # via Python (RTLD_LOCAL), duckdb_je_* symbols from the host are not visible.
 # Link stubs that forward to system malloc so the .so is self-contained.
