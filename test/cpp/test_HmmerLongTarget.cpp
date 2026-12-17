@@ -55,6 +55,7 @@ using miint::hmmer::LongTargetSearcher;
 using miint::hmmer::SequenceError;
 using miint_test::ExpectThrows;
 using miint_test::Models;
+using miint_test::NearLog;
 using miint_test::SmallModel;
 #ifndef __EMSCRIPTEN__
 using miint::hmmer::BuildModel;
@@ -64,7 +65,6 @@ using miint::hmmer::Strand;
 using miint_test::FixtureModel;
 using miint_test::Integer;
 using miint_test::Near;
-using miint_test::NearLog;
 using miint_test::NearPosterior;
 using miint_test::OracleRow;
 using miint_test::ReadFasta;
@@ -578,6 +578,34 @@ TEST_CASE("HMMER long target - a target of 1 to 2147483647 residues is taken", "
 	                            "has 2147483648 residues; nhmmer's search takes at most 2147483647");
 	ExpectThrows<SequenceError>([] { CheckTargetLength(std::numeric_limits<uint64_t>::max()); },
 	                            "has 18446744073709551615 residues; nhmmer's search takes at most 2147483647");
+}
+
+// N is z megabases a strand, as nhmmer's -Z, however large z is: 1e13
+// megabases make 2e19 residues on both strands, more than a 64-bit integer
+// holds. A hit's E-value is its P-value times N / W, as
+// p7_tophits_ComputeNhmmerEvalues() computes it, in floats.
+TEST_CASE("HMMER long target - a z past a 64-bit count of residues gives E-values from its N", "[hmmer]") {
+	Initialize();
+	LongTargetOptions options;
+	options.z = 1e13;
+	const LongTargetModels models(Models({SmallModel("small", "DNA")}), options);
+	LongTargetHit hit {};
+	hit.bit_score = 300;
+	hit.log_pvalue = -100;
+	hit.pvalue = std::exp(-100.0);
+	hit.hmm_start = 1;
+	hit.hmm_stop = 3;
+	hit.position = hit.envelope_position = 1001;
+	hit.stop_position = hit.envelope_stop_position = 1003;
+	hit.strand = '+';
+	std::vector<LongTargetHit> hits {hit};
+	models.Finish(1000, hits); // z, not the residues, sets N
+	REQUIRE(hits.size() == 1);
+	const float n_over_w = static_cast<float>(2e19) / static_cast<float>(models.MaxLength(0));
+	const double expected = std::exp(-100.0 + std::log(static_cast<double>(n_over_w)));
+	INFO("evalue " << hits[0].evalue << ", expected " << expected);
+	CHECK(NearLog(hits[0].evalue, expected));
+	CHECK(hits[0].included);
 }
 
 #ifndef __EMSCRIPTEN__
