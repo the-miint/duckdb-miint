@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "HmmerModel.hpp"
+#include "HmmerSearch.hpp" // Cutoff, SequenceError
 
 // HMMER's nhmmer, in process: long sequences searched, both strands, against
 // DNA or RNA profile HMMs built from rows (HmmerModel.hpp). Nothing here exposes
@@ -20,14 +21,53 @@ namespace hmmer {
 enum class Strand { BOTH, PLUS, MINUS };
 
 // A long-target search's settings, each named for the search_sequences_nhmmer
-// parameter it comes from, but block_length, which only tests set.
+// parameter it comes from, but block_length, which only tests set. An optional
+// left empty takes nhmmer's default (nhmmer.c's options table); one that is set
+// was given, which matters for the options that exclude each other, as nhmmer's
+// do.
 struct LongTargetOptions {
-	std::optional<double> z;      // -Z, megabases per strand; without it, the residues searched
-	Strand strand = Strand::BOTH; // --watson (PLUS), --crick (MINUS)
+	std::optional<double> z;                     // -Z, megabases per strand; without it, the residues searched
+	Strand strand = Strand::BOTH;                // --watson (PLUS), --crick (MINUS)
+	std::optional<int64_t> seed;                 // --seed, 42
+	std::optional<double> max_evalue;            // -E, 10
+	std::optional<double> min_bit_score;         // -T
+	std::optional<double> include_max_evalue;    // --incE, 0.01
+	std::optional<double> include_min_bit_score; // --incT
+	Cutoff cutoff = Cutoff::NONE;                // --cut_ga, --cut_tc, --cut_nc
+	std::optional<bool> max_sensitivity;         // --max, false
+	std::optional<double> msv_threshold;         // --F1, 0.02
+	std::optional<double> viterbi_threshold;     // --F2, 0.003
+	std::optional<double> forward_threshold;     // --F3, 3e-5
+	std::optional<bool> bias_filter;             // true; false is --nobias
+	std::optional<bool> null2;                   // true; false is --nonull2
 	// The new residues of each block a target is cut into, as nhmmer's
 	// --block_length (NHMMER_MAX_RESIDUE_COUNT by default).
 	int64_t block_length = 262144;
 };
+
+// Checks a long-target search's settings as nhmmer checks its options, and
+// more strictly where noted, with CheckSearchOptions' rules and messages
+// (HmmerSearch.hpp):
+// - z, max_evalue and include_max_evalue are > 0;
+// - seed is > 0 (nhmmer takes 0 to mean an arbitrary seed);
+// - each filter threshold is in (0, 1] (nhmmer takes any real);
+// - max_evalue excludes min_bit_score, and include_max_evalue excludes
+//   include_min_bit_score;
+// - a cutoff excludes all four of those;
+// - max_sensitivity, when true, excludes the three filter thresholds and
+//   bias_filter.
+// Throws std::invalid_argument naming the parameter. A NULL parameter is the
+// caller's to refuse: an option here is given or not.
+void CheckLongTargetOptions(const LongTargetOptions &options);
+
+// Throws SequenceError for a target a long-target search can't take for its
+// length alone: an empty one ("is empty"), or one of more than 2147483647
+// residues ("has <length> residues; nhmmer's search takes at most
+// 2147483647"), as HMMER keeps a hit's positions in an int
+// (p7_tophits_RemoveDuplicates()). LongTargetSearcher::Search checks each
+// target; a caller that knows a target's length before it holds its residues
+// can check it first.
+void CheckTargetLength(uint64_t length);
 
 // One row of a long-target search: a hit nhmmer reports, one alignment of a
 // model to a target on one strand. Every interval is 1-based and half-open, on
@@ -64,7 +104,8 @@ public:
 	// Takes <models> as nhmmer takes its queries. Throws std::invalid_argument
 	// when a model is neither DNA nor RNA (naming the first such model), or when
 	// the models mix DNA and RNA (naming the first model and the first of the
-	// other alphabet). Each message starts "Model '<name>'", as BuildModel's do.
+	// other alphabet), or when <options>' cutoff is one a model lacks (naming the
+	// model). Each message starts "Model '<name>'", as BuildModel's do.
 	// A model without a MAXL (its row's max_instance_length NULL) gets the one
 	// nhmmer computes for it: p7_Builder_MaxLength() at nhmmer's default tail
 	// mass, p7_DEFAULT_WINDOW_BETA.
@@ -118,6 +159,10 @@ public:
 	// residues before them as context, on the top strand, then reverse
 	// complemented. Appends a LongTargetHit for each hit, model by model, in
 	// HMMER's order; LongTargetModels::Finish finishes them.
+	//
+	// Throws SequenceError for a target it can't take: for its length
+	// (CheckTargetLength), or for a character of the block's window outside the
+	// models' alphabet, at its position in the target (SequenceError's rule).
 	//
 	// Calls <check>, when given, once before the block: what it throws ends the
 	// search, with nothing of the block appended.

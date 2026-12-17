@@ -235,6 +235,14 @@ void AppendHit(P7_TOPHITS *th, const LongTargetHit &row) {
 
 } // namespace
 
+void CheckLongTargetOptions(const LongTargetOptions &) {
+	// A stub: checks nothing yet.
+}
+
+void CheckTargetLength(uint64_t) {
+	// A stub: checks nothing yet.
+}
+
 struct LongTargetModels::Parts {
 	// The models' alphabet, which every profile borrows: declared first,
 	// destroyed last.

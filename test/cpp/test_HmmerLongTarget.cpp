@@ -23,9 +23,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <functional>
+#include <limits>
 #include <map>
 #include <random>
 #include <sstream>
@@ -41,16 +44,20 @@
 #include "HmmerProfile.hpp"
 #include "hmmer_test_helpers.hpp"
 
+using miint::hmmer::CheckLongTargetOptions;
+using miint::hmmer::CheckTargetLength;
+using miint::hmmer::Cutoff;
 using miint::hmmer::Initialize;
+using miint::hmmer::LongTargetHit;
 using miint::hmmer::LongTargetModels;
 using miint::hmmer::LongTargetOptions;
+using miint::hmmer::LongTargetSearcher;
+using miint::hmmer::SequenceError;
 using miint_test::ExpectThrows;
 using miint_test::Models;
 using miint_test::SmallModel;
 #ifndef __EMSCRIPTEN__
 using miint::hmmer::BuildModel;
-using miint::hmmer::LongTargetHit;
-using miint::hmmer::LongTargetSearcher;
 using miint::hmmer::Model;
 using miint::hmmer::ModelRow;
 using miint::hmmer::Strand;
@@ -70,6 +77,10 @@ using miint_test::Stop;
 #endif
 
 namespace {
+
+void ExpectOptionsError(const LongTargetOptions &options, const std::string &message) {
+	ExpectThrows<std::invalid_argument>([&] { CheckLongTargetOptions(options); }, message);
+}
 
 #ifndef __EMSCRIPTEN__
 // read_hmm's row for the one model of a model file in data/hmmer/.
@@ -96,6 +107,11 @@ LongTargetOptions OptionsOf(const std::string &pair, const std::string &run) {
 	REQUIRE(row != OracleRows().end());
 	LongTargetOptions options;
 	std::istringstream in(row->at("options"));
+	const auto value = [&in]() {
+		std::string v;
+		REQUIRE(in >> v);
+		return std::stod(v);
+	};
 	std::string flag;
 	while (in >> flag) {
 		if (flag == "--watson") {
@@ -103,18 +119,62 @@ LongTargetOptions OptionsOf(const std::string &pair, const std::string &run) {
 		} else if (flag == "--crick") {
 			options.strand = Strand::MINUS;
 		} else if (flag == "-Z") {
-			double z;
-			REQUIRE(in >> z);
-			options.z = z;
+			options.z = value();
+		} else if (flag == "--seed") {
+			options.seed = static_cast<int64_t>(value());
+		} else if (flag == "-E") {
+			options.max_evalue = value();
+		} else if (flag == "-T") {
+			options.min_bit_score = value();
+		} else if (flag == "--incE") {
+			options.include_max_evalue = value();
+		} else if (flag == "--incT") {
+			options.include_min_bit_score = value();
+		} else if (flag == "--cut_ga") {
+			options.cutoff = Cutoff::GATHERING;
+		} else if (flag == "--cut_tc") {
+			options.cutoff = Cutoff::TRUSTED;
+		} else if (flag == "--cut_nc") {
+			options.cutoff = Cutoff::NOISE;
+		} else if (flag == "--max") {
+			options.max_sensitivity = true;
+		} else if (flag == "--F1") {
+			options.msv_threshold = value();
+		} else if (flag == "--F2") {
+			options.viterbi_threshold = value();
+		} else if (flag == "--F3") {
+			options.forward_threshold = value();
+		} else if (flag == "--nobias") {
+			options.bias_filter = false;
+		} else if (flag == "--nonull2") {
+			options.null2 = false;
 		} else if (flag == "--block_length") {
-			int64_t length;
-			REQUIRE(in >> length);
-			options.block_length = length;
+			options.block_length = static_cast<int64_t>(value());
 		} else {
 			FAIL("no setting stands for nhmmer's " << flag);
 		}
 	}
 	return options;
+}
+
+// A run's rows as the oracle's file gives them, every field but the run's
+// pair, name and options, in no particular order: two runs report the same
+// rows when these are equal.
+std::vector<std::string> OracleTexts(const std::string &pair, const std::string &run) {
+	std::vector<std::string> texts;
+	for (const auto &row : OracleRows()) {
+		if (row.at("pair") == pair && row.at("run") == run) {
+			std::string text;
+			for (const auto &field : row) {
+				if (field.first != "pair" && field.first != "run" && field.first != "options") {
+					text += field.first + "=" + field.second + " ";
+				}
+			}
+			texts.push_back(text);
+		}
+	}
+	std::sort(texts.begin(), texts.end());
+	return texts;
 }
 
 // A model file's one model, set up for a long-target search.
@@ -128,6 +188,9 @@ LongTargetModels ModelsOf(const std::string &model_file, const LongTargetOptions
 std::vector<Sequence> TargetsOf(const std::string &targets) {
 	if (targets == "dna_target") {
 		return ReadFasta("data/hmmer/dna_target.fa.gz");
+	}
+	if (targets == "ecoli_5S_regions" || targets == "ecoli_5S_reads") {
+		return ReadFasta("data/hmmer/" + targets + ".fa");
 	}
 	std::vector<Sequence> both = ReadFasta("data/hmmer/MADE1_dense.fa.gz");
 	REQUIRE(both.size() == 2);
@@ -348,6 +411,175 @@ TEST_CASE("HMMER long target - DNA and RNA models together are refused, naming o
 	    "Model 'rna_1' is RNA and model 'dna_1' is DNA: a search's models share one alphabet");
 }
 
+// search_sequences_nhmmer's parameters are nhmmer's options (nhmmer.c's options
+// table), checked by its ranges and exclusions, and by hmmsearch's search's
+// stricter rules for the seed and the filter thresholds (CheckSearchOptions),
+// in the same words.
+TEST_CASE("HMMER long target - settings are checked as nhmmer checks its options", "[hmmer]") {
+	CHECK_NOTHROW(CheckLongTargetOptions(LongTargetOptions {}));
+
+	// Each range.
+	const auto with = [](const std::function<void(LongTargetOptions &)> &change) {
+		LongTargetOptions options;
+		change(options);
+		return options;
+	};
+	ExpectOptionsError(with([](LongTargetOptions &o) { o.z = 0; }), "z must be > 0 (got 0)");
+	ExpectOptionsError(with([](LongTargetOptions &o) { o.z = -1; }), "z must be > 0 (got -1)");
+	ExpectOptionsError(with([](LongTargetOptions &o) { o.z = std::nan(""); }), "z must be > 0 (got nan)");
+	ExpectOptionsError(with([](LongTargetOptions &o) { o.max_evalue = 0; }), "max_evalue must be > 0 (got 0)");
+	ExpectOptionsError(with([](LongTargetOptions &o) { o.include_max_evalue = -0.5; }),
+	                   "include_max_evalue must be > 0 (got -0.5)");
+	for (int64_t seed : {int64_t(0), int64_t(-1)}) {
+		ExpectOptionsError(with([seed](LongTargetOptions &o) { o.seed = seed; }),
+		                   "seed must be > 0 (got " + std::to_string(seed) +
+		                       "): HMMER takes 0 to mean an arbitrary seed, so results would vary between runs");
+	}
+	ExpectOptionsError(with([](LongTargetOptions &o) { o.msv_threshold = 0; }),
+	                   "msv_threshold must be in (0, 1] (got 0)");
+	ExpectOptionsError(with([](LongTargetOptions &o) { o.viterbi_threshold = 1.5; }),
+	                   "viterbi_threshold must be in (0, 1] (got 1.5)");
+	ExpectOptionsError(with([](LongTargetOptions &o) { o.forward_threshold = -1e-5; }),
+	                   "forward_threshold must be in (0, 1] (got -1e-05)");
+
+	// The bounds themselves, and the thresholds by score, which take any real.
+	CHECK_NOTHROW(CheckLongTargetOptions(with([](LongTargetOptions &o) {
+		o.msv_threshold = 1;
+		o.viterbi_threshold = 1;
+		o.forward_threshold = 1;
+		o.min_bit_score = -5;
+		o.include_min_bit_score = -5;
+		o.seed = 1;
+	})));
+
+	// Each exclusion, as nhmmer's options exclude each other.
+	ExpectOptionsError(with([](LongTargetOptions &o) {
+		                   o.max_evalue = 1;
+		                   o.min_bit_score = 20;
+	                   }),
+	                   "max_evalue and min_bit_score exclude each other, as HMMER's -E and -T do");
+	ExpectOptionsError(
+	    with([](LongTargetOptions &o) {
+		    o.include_max_evalue = 1;
+		    o.include_min_bit_score = 20;
+	    }),
+	    "include_max_evalue and include_min_bit_score exclude each other, as HMMER's --incE and --incT do");
+	const std::vector<std::pair<std::string, std::function<void(LongTargetOptions &)>>> thresholds = {
+	    {"max_evalue",
+	     [](LongTargetOptions &o) {
+		     o.max_evalue = 1;
+	     }},
+	    {"min_bit_score",
+	     [](LongTargetOptions &o) {
+		     o.min_bit_score = 20;
+	     }},
+	    {"include_max_evalue",
+	     [](LongTargetOptions &o) {
+		     o.include_max_evalue = 1;
+	     }},
+	    {"include_min_bit_score",
+	     [](LongTargetOptions &o) {
+		     o.include_min_bit_score = 20;
+	     }},
+	};
+	for (const auto &threshold : thresholds) {
+		ExpectOptionsError(with([&threshold](LongTargetOptions &o) {
+			                   o.cutoff = Cutoff::TRUSTED;
+			                   threshold.second(o);
+		                   }),
+		                   "cutoff excludes " + threshold.first +
+		                       ": the model's cutoffs take the place of the reporting and inclusion thresholds");
+	}
+	const std::vector<std::pair<std::string, std::function<void(LongTargetOptions &)>>> filters = {
+	    {"msv_threshold",
+	     [](LongTargetOptions &o) {
+		     o.msv_threshold = 0.5;
+	     }},
+	    {"viterbi_threshold",
+	     [](LongTargetOptions &o) {
+		     o.viterbi_threshold = 0.5;
+	     }},
+	    {"forward_threshold",
+	     [](LongTargetOptions &o) {
+		     o.forward_threshold = 0.5;
+	     }},
+	    {"bias_filter",
+	     [](LongTargetOptions &o) {
+		     o.bias_filter = true;
+	     }},
+	};
+	for (const auto &filter : filters) {
+		ExpectOptionsError(with([&filter](LongTargetOptions &o) {
+			                   o.max_sensitivity = true;
+			                   filter.second(o);
+		                   }),
+		                   "max_sensitivity excludes " + filter.first + ": it turns every filter off");
+		// max_sensitivity false turns nothing off.
+		CHECK_NOTHROW(CheckLongTargetOptions(with([&filter](LongTargetOptions &o) {
+			o.max_sensitivity = false;
+			filter.second(o);
+		})));
+	}
+}
+
+// nhmmer fails on a model without the cutoff asked for (p7_pli_NewModel()); a
+// long-target search refuses one before any model is set up, naming it, in
+// hmmsearch's search's words.
+TEST_CASE("HMMER long target - a cutoff a model lacks is refused, naming the model", "[hmmer]") {
+	Initialize();
+	const std::vector<std::tuple<Cutoff, std::string, std::string>> cutoffs = {
+	    {Cutoff::GATHERING, "gathering", "gathering_threshold"},
+	    {Cutoff::TRUSTED, "trusted", "trusted_cutoff"},
+	    {Cutoff::NOISE, "noise", "noise_cutoff"},
+	};
+	for (const auto &cutoff : cutoffs) {
+		LongTargetOptions options;
+		options.cutoff = std::get<0>(cutoff);
+		const std::string column = std::get<2>(cutoff);
+		ExpectThrows<std::invalid_argument>(
+		    [&] { LongTargetModels models(Models({SmallModel("small", "DNA")}), options); },
+		    "Model 'small' has no " + std::get<1>(cutoff) + " cutoff: its " + column + "_sequence and " + column +
+		        "_domain are NULL");
+	}
+}
+
+// A target is refused as hmmsearch's search refuses a sequence (SequenceError):
+// when it is empty, or has a character outside the models' alphabet, given at
+// its position in the target, whichever block holds it.
+TEST_CASE("HMMER long target - an empty target, or a character outside the alphabet, is an error", "[hmmer]") {
+	Initialize();
+	LongTargetOptions options;
+	options.block_length = 1000;
+	const LongTargetModels models(Models({SmallModel("small", "DNA")}), options);
+	LongTargetSearcher searcher(models);
+	std::vector<LongTargetHit> hits;
+	ExpectThrows<SequenceError>([&] { searcher.Search("", 0, 0, hits); }, "is empty");
+	ExpectThrows<SequenceError>([&] { searcher.Search("ACG1T", 0, 0, hits); },
+	                            "has '1' at position 4, not a residue of alphabet DNA");
+	// Easel's alphabet takes either case, and DNA's ambiguity codes.
+	CHECK_NOTHROW(searcher.Search("acgtNRY", 0, 0, hits));
+	// In the second block, the position is the target's.
+	std::string target(2500, 'A');
+	target[1800] = 'E';
+	CHECK_NOTHROW(searcher.Search(target, 0, 0, hits));
+	ExpectThrows<SequenceError>([&] { searcher.Search(target, 0, 1, hits); },
+	                            "has 'E' at position 1801, not a residue of alphabet DNA");
+}
+
+// HMMER keeps a hit's positions in an int (p7_tophits_RemoveDuplicates()), so
+// past 2147483647 residues they would wrap. The length alone decides, so a
+// caller can check a target before it holds the residues, and this test needs
+// no 2 GB string.
+TEST_CASE("HMMER long target - a target of 1 to 2147483647 residues is taken", "[hmmer]") {
+	ExpectThrows<SequenceError>([] { CheckTargetLength(0); }, "is empty");
+	CHECK_NOTHROW(CheckTargetLength(1));
+	CHECK_NOTHROW(CheckTargetLength(2147483647));
+	ExpectThrows<SequenceError>([] { CheckTargetLength(2147483648); },
+	                            "has 2147483648 residues; nhmmer's search takes at most 2147483647");
+	ExpectThrows<SequenceError>([] { CheckTargetLength(std::numeric_limits<uint64_t>::max()); },
+	                            "has 18446744073709551615 residues; nhmmer's search takes at most 2147483647");
+}
+
 #ifndef __EMSCRIPTEN__
 TEST_CASE("HMMER long target - a model's MAXL is its row's max_instance_length", "[hmmer]") {
 	Initialize();
@@ -504,6 +736,119 @@ TEST_CASE("HMMER long target - the check runs once before each block, and what i
 	searcher.Search(target, 0, 1, hits, [&] { checks++; });
 	CHECK(checks == 2);
 	CHECK(hits.size() > found); // and its hit at 302390 in the second
+}
+
+// Each search_sequences_nhmmer parameter acts as the nhmmer flag it stands for
+// (SC-4): MADE1 against dna_target once per flag, and against dense with
+// another seed. Each run's rows differ from its pair's default run's, so a
+// setting the search ignored would fail. --max turns the bias filter off and
+// F2 and F3 to 1, and leaves F1 at nhmmer's 0.02: nhmmer sets that after the
+// pipeline is created (nhmmer.c:1021-1027), over the 0.3 p7_pipeline_Create()
+// gives long targets under --max.
+TEST_CASE("HMMER long target - each setting gives nhmmer's rows for its flag", "[hmmer]") {
+	Initialize();
+	const std::vector<std::pair<std::string, std::string>> runs = {
+	    {"dna_target", "max_evalue"},
+	    {"dna_target", "min_bit_score"},
+	    {"dna_target", "include_max_evalue"},
+	    {"dna_target", "include_min_bit_score"},
+	    {"dna_target", "max_sensitivity"},
+	    {"dna_target", "msv_threshold"},
+	    {"dna_target", "viterbi_threshold"},
+	    {"dna_target", "forward_threshold"},
+	    {"dna_target", "bias_filter"},
+	    {"dna_target", "null2"},
+	    {"dense", "seed"},
+	};
+	for (const auto &run : runs) {
+		INFO(run.first << " " << run.second);
+		const std::string pair = "MADE1-" + run.first;
+		REQUIRE(OracleTexts(pair, run.second) != OracleTexts(pair, "default"));
+		CHECK(RunDifference("MADE1", run.first, run.second) == "");
+	}
+}
+
+// A cutoff takes each model's own score thresholds for reporting and inclusion
+// (nhmmer's --cut_ga, --cut_tc, --cut_nc): RF00001_cutoffs's NC 40, GA 50 and
+// TC 55 fall among its hits on the reads, so each reports other rows. In one
+// search each model has its own: a copy whose gathering cutoff is above every
+// score reports nothing, and leaves the other's rows as they are alone.
+TEST_CASE("HMMER long target - a cutoff gives each model nhmmer's rows by its own cutoffs", "[hmmer]") {
+	Initialize();
+	for (const char *run : {"cutoff_gathering", "cutoff_trusted", "cutoff_noise"}) {
+		INFO(run);
+		CHECK(RunDifference("RF00001_cutoffs", "ecoli_5S_reads", run) == "");
+	}
+
+	ModelRow strict = FixtureRow("RF00001_cutoffs");
+	strict.hmm_name = "5S_rRNA_strict";
+	strict.gathering_threshold_sequence = 1000.0f;
+	strict.gathering_threshold_domain = 1000.0f;
+	std::vector<Model> both;
+	both.push_back(FixtureModel("RF00001_cutoffs"));
+	both.push_back(BuildModel(strict));
+	LongTargetOptions options;
+	options.cutoff = Cutoff::GATHERING;
+	const LongTargetModels models(std::move(both), options);
+	const std::vector<Sequence> targets = TargetsOf("ecoli_5S_reads");
+	CHECK(OracleDifference(models, Rows(models, targets, SearchInOrder(models, targets)),
+	                       "RF00001_cutoffs-ecoli_5S_reads", "cutoff_gathering") == "");
+}
+
+// nhmmer reads a target in its models' alphabet, so an RNA model reads a DNA
+// target's T as U. RF00001, the 5S rRNA model, against four regions of E.
+// coli's genome: two hits on the top strand and three on the bottom, two of
+// those in one region, 245 residues apart.
+TEST_CASE("HMMER long target - an RNA model gives nhmmer's rows in DNA, on both strands", "[hmmer]") {
+	Initialize();
+	CHECK(RunDifference("RF00001", "ecoli_5S_regions", "default") == "");
+	CHECK(RunDifference("RF00001", "ecoli_5S_regions", "strand_plus") == "");
+	CHECK(RunDifference("RF00001", "ecoli_5S_regions", "strand_minus") == "");
+}
+
+// Reads as targets: 312 of 150 residues, each one block and shorter than the
+// model's MAXL, so no window has context. N sums them, on each strand searched.
+TEST_CASE("HMMER long target - read-length targets give nhmmer's rows", "[hmmer]") {
+	Initialize();
+	CHECK(RunDifference("RF00001", "ecoli_5S_reads", "default") == "");
+	CHECK(RunDifference("RF00001", "ecoli_5S_reads", "strand_plus") == "");
+}
+
+// A block is searched against every model, each in its own window: the
+// block's new residues after that model's MAXL of context, not the longest
+// MAXL's. MADE1 with a copy whose MAXL is 2000, on dense cut every 50211
+// residues, where the windows decide some hits' values: MADE1's rows are the
+// oracle's, and the copy's are those it gives alone.
+TEST_CASE("HMMER long target - two models in one search: each gives the rows it gives alone", "[hmmer]") {
+	Initialize();
+	LongTargetOptions options;
+	options.block_length = 50211;
+	ModelRow longer = FixtureRow("MADE1");
+	longer.hmm_name = "MADE1_maxl_2000";
+	longer.max_instance_length = 2000;
+	std::vector<Model> both;
+	both.push_back(FixtureModel("MADE1"));
+	both.push_back(BuildModel(longer));
+	const LongTargetModels models(std::move(both), options);
+	REQUIRE(models.MaxLength(0) == 426);
+	REQUIRE(models.MaxLength(1) == 2000);
+	const std::vector<Sequence> targets = TargetsOf("dense");
+	std::vector<LongTargetHit> made1;
+	std::vector<LongTargetHit> copy;
+	for (const auto &hit : SearchInOrder(models, targets)) {
+		(hit.model == 0 ? made1 : copy).push_back(hit);
+	}
+	CHECK(OracleDifference(models, Rows(models, targets, made1), "MADE1-dense", "block_length_50211") == "");
+
+	std::vector<Model> one;
+	one.push_back(BuildModel(longer));
+	const LongTargetModels alone(std::move(one), options);
+	const std::vector<LongTargetHit> copy_alone = SearchInOrder(alone, targets);
+	REQUIRE(!copy_alone.empty());
+	for (auto &hit : copy) {
+		hit.model = 0;
+	}
+	CHECK(Texts(copy) == Texts(copy_alone));
 }
 #endif
 
