@@ -165,6 +165,19 @@ SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 
 ----
 fold_column 'age' is the target column
 
+# sample_id as the fold column would make every sample its own fold.
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := 'sample_id');
+----
+fold_column is 'sample_id', which makes every sample its own fold
+
+# The tuning search's inner folds are sc's stratified ones, which would split the groups.
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := 'fold',
+                                        parameter_tuning := true);
+----
+pass fold_column or parameter_tuning, not both
+
 statement error
 SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := 'nope');
 ----

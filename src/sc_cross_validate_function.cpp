@@ -161,6 +161,18 @@ unique_ptr<FunctionData> ScCvBind(ClientContext &context, TableFunctionBindInput
 		if (StringUtil::CIEquals(data->fold_column, data->target_column)) {
 			throw InvalidInputException("%s: fold_column '%s' is the target column", data->caller, data->fold_column);
 		}
+		if (StringUtil::CIEquals(data->fold_column, kSampleIdColumn)) {
+			throw InvalidInputException("%s: fold_column is '%s', which makes every sample its own fold; give the "
+			                            "samples that belong together one fold value",
+			                            data->caller, kSampleIdColumn);
+		}
+		// The tuning search inside each training fold draws sc's stratified folds,
+		// which would split the groups the fold column keeps together.
+		if (params.parameter_tuning) {
+			throw InvalidInputException("%s: pass fold_column or parameter_tuning, not both -- the tuning search's "
+			                            "inner folds would split the fold column's groups",
+			                            data->caller);
+		}
 	}
 	{
 		auto conn = MakeReadOnlyHelperConnection(context);
@@ -204,8 +216,10 @@ unique_ptr<FunctionData> ScCvBind(ClientContext &context, TableFunctionBindInput
 }
 
 //! Read each sample's fold from `fold_column`: its distinct values, in the
-//! column type's order, are folds 0..k-1. Returned in `sample_ids` order.
-std::vector<int64_t> ScanFolds(Connection &conn, const ScCvData &bind, const std::vector<std::string> &sample_ids) {
+//! column type's order, are folds 0..k-1. Returned in `sample_ids` order, with
+//! the fold count in `n_folds`.
+std::vector<int64_t> ScanFolds(Connection &conn, const ScCvData &bind, const std::vector<std::string> &sample_ids,
+                               int64_t &n_folds) {
 	const auto rel = SQLIdentifier::ToString(bind.metadata_relation);
 	const auto col = SQLIdentifier::ToString(bind.fold_column);
 	auto result = conn.Query(std::string("SELECT ") + kSampleIdColumn + ", " + col +
@@ -215,7 +229,7 @@ std::vector<int64_t> ScanFolds(Connection &conn, const ScCvData &bind, const std
 		                            bind.metadata_relation, result->GetError());
 	}
 	std::unordered_map<std::string, int64_t> fold_of;
-	int64_t n_folds = 0;
+	n_folds = 0;
 	while (auto chunk = result->Fetch()) {
 		for (idx_t row = 0; row < chunk->size(); row++) {
 			const auto sample = chunk->data[0].GetValue(row).ToString();
@@ -236,8 +250,16 @@ std::vector<int64_t> ScanFolds(Connection &conn, const ScCvData &bind, const std
 	std::vector<int64_t> folds;
 	folds.reserve(sample_ids.size());
 	for (const auto &s : sample_ids) {
-		// The target scan has already required the relations to hold the same samples.
-		folds.push_back(fold_of.at(s));
+		// The target scan required the relations to hold the same samples, but this
+		// is a second scan, and a relation that is not deterministic (a sample, a
+		// LIMIT without ORDER BY) can return other rows.
+		const auto it = fold_of.find(s);
+		if (it == fold_of.end()) {
+			throw InvalidInputException("%s: sample '%s' was not in '%s' when its fold_column was read; the metadata "
+			                            "relation returned different rows on a second read",
+			                            bind.caller, s, bind.metadata_relation);
+		}
+		folds.push_back(it->second);
 	}
 	return folds;
 }
@@ -265,8 +287,7 @@ void RunCrossValidation(ClientContext &context, const ScCvData &bind, ScCvGlobal
 	std::vector<int64_t> folds;
 	int64_t n_folds = bind.params.cv;
 	if (!bind.fold_column.empty()) {
-		folds = ScanFolds(conn, bind, gstate.sample_ids);
-		n_folds = *std::max_element(folds.begin(), folds.end()) + 1;
+		folds = ScanFolds(conn, bind, gstate.sample_ids, n_folds);
 	} else if (static_cast<size_t>(bind.params.cv) > n_samples) {
 		// Caught here rather than in sc, where the message would name a matrix rather
 		// than the relation the user passed.

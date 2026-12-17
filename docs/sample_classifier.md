@@ -88,6 +88,10 @@ SELECT * FROM fit_classifier('counts', 'meta', name := 'site', n_estimators := 5
 
 As in scikit-learn, integer versus float matters: `max_features := 10` means ten features, `0.3` means thirty percent.
 
+As in scikit-learn, each tree grows on the samples its bootstrap drew, each weighted by how many times it was drawn. So `min_samples_split` and `min_samples_leaf` count distinct samples, not draws, and a fraction of them is of all the samples, not of `max_samples`.
+
+A model fit with `class_weight := 'balanced'` is stored in sc's model format 2, which builds whose sc predates class weights cannot load. Every other model is stored in format 1.
+
 `max_features` is not a filter on the table. At every split of every tree, a fresh random set of that many candidate features is drawn and the best split among them is taken. That randomness decorrelates the trees, which is where a forest's advantage comes from; `'all'` removes it.
 
 ### Predicting
@@ -119,7 +123,7 @@ SELECT DISTINCT metric, mean_score, std_score, fold_scores FROM cv;
 |---|---|---|
 | `target_column` | auto | as at fit |
 | `n_folds` | 5 | at least 2; also accepted as `cv`, q2's and scikit-learn's name for it; passing both is an error |
-| `fold_column` | none | a metadata column whose values are the folds, instead of sc's stratified ones (see below); not with `n_folds` |
+| `fold_column` | none | a metadata column whose values are the folds, instead of sc's stratified ones (see below); not with `n_folds` or `parameter_tuning` |
 | `parameter_tuning` | false | see below |
 | `n_estimators`, `random_state`, `threads` and every forest parameter from [Fitting](#fitting) | as at fit | the recipe each fold's forest is fit with |
 
