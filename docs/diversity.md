@@ -1004,7 +1004,7 @@ FROM measurements;
 
 Which features' abundances differ with sample covariates, with log fold changes corrected for sampling-fraction bias; scikit-bio's `ancombc2`, natively.
 
-A plain per-feature fold change moves when sequencing depth differs, or when a few dominant features change and every other share shifts with them. ANCOM-BC2 (Lin and Peddada 2024) fits each feature's log abundance to the covariates and estimates, and removes, the bias each sample's sampling fraction and each covariate add to every feature at once. `ancombc2(counts, metadata)` is a port of scikit-bio 0.7.4's `ancombc2` (itself following the R package ANCOMBC 2.10) with no Python: it runs in every build, DuckDB-Wasm included. For its post-hoc tests (global, pairwise, Dunnett's, trend), use [`skb_ancombc`](scikit_bio.md#skb_ancombc).
+A plain per-feature fold change moves when sequencing depth differs, or when a few dominant features change and every other share shifts with them. ANCOM-BC2 (Lin and Peddada 2024) fits each feature's log abundance to the covariates and estimates, and removes, the bias each sample's sampling fraction and each covariate add to every feature at once. `ancombc2(counts, metadata)` is a port of scikit-bio 0.7.4's `ancombc2` (itself following the R package ANCOMBC 2.10) with no Python: it runs in every build, DuckDB-Wasm included. ANCOM-BC2's post-hoc tests (scikit-bio's `grouping`) are not ported. For global, pairwise and Dunnett's tests, [`skb_ancombc`](scikit_bio.md#skb_ancombc) runs ANCOM-BC (Lin and Peddada 2020), the earlier method, through scikit-bio; it has no trend test.
 
 ```sql
 SELECT feature_id, level, exp(log_fc) AS fold_change, q_value
@@ -1017,14 +1017,16 @@ ORDER BY q_value;
 
 | Parameter | Type and default | Description |
 | --- | --- | --- |
-| `counts` | VARCHAR | A long-form count relation `(sample_id, feature_id, value)`, as [`read_biom`](reading.md#biom) returns: raw (unrarefied) counts, zero cells absent or 0. |
-| `metadata` | VARCHAR | One row per sample: `sample_id` and the covariates. Every sample with counts needs a row, and every row needs counts. |
+| `counts` | VARCHAR | A long-form count relation `(sample_id, feature_id, value)`, as [`read_biom`](reading.md#biom) returns: raw (unrarefied) counts, zero cells absent or 0. `sample_id` and `feature_id` are VARCHAR, BIGINT or UUID. |
+| `metadata` | VARCHAR | One row per sample: `sample_id` (VARCHAR, BIGINT or UUID, matched to the counts' by its text) and the covariates. Every sample with counts needs a row, and every row needs counts. |
 | `covariates` | VARCHAR[], default every column but `sample_id` | The model's terms, in order: `~ c1 + c2 + ...` with an intercept. |
 | `pseudocount` | DOUBLE, default 0 | Added to every count before the log. 0 keeps zeros as missing values: each feature is fitted on the samples where it was observed. |
-| `p_adjust` | VARCHAR, default `'holm'` | The correction across features, within each term: `'holm'`, `'bh'`, `'bonferroni'` or `'by'`. |
+| `p_adjust` | VARCHAR, default `'holm'` | The correction across features, within each model coefficient (each `term` and `level`): `'holm'`, `'bh'`, `'bonferroni'` or `'by'`. A covariate with three or more levels is corrected per level. |
 | `alpha` | DOUBLE, default 0.05 | `significant` is `q_value <= alpha`. |
-| `var_quantile` | DOUBLE, default 0.05 | Adds this quantile of each term's coefficient variances to them all, so a tiny variance cannot make a rare feature significant (R's `s0_perc`); 0 turns it off. |
-| `max_iter`, `tol` | INTEGER 100, DOUBLE 1e-5 | The bias estimate's EM iterations and tolerance. |
+| `var_quantile` | DOUBLE, default 0.05 | Adds this quantile of each model coefficient's variances across features (per `term` and `level`) to them all, so a tiny variance cannot make a rare feature significant (R's `s0_perc`); 0 turns it off. Between 0 and 1. |
+| `max_iter`, `tol` | INTEGER 100, DOUBLE 1e-5 | The bias estimate's EM: at most `max_iter` iterations (at least 1), stopping once its parameters move less than `tol` (positive). |
+
+A NULL argument or parameter is an error.
 
 **Returns:** one row per feature and model coefficient: `feature_id` (the counts' type), `term`, `level`, `reference` VARCHAR, `log_fc`, `se`, `w`, `p_value`, `q_value` DOUBLE, `significant` BOOLEAN.
 
@@ -1037,11 +1039,11 @@ ORDER BY q_value;
 
 #### ANCOM-BC2 behavior
 
-- **Agreement with scikit-bio.** On the committed cases (test/sql/ancombc2_parity.test) every NaN, every call, and the estimates to 2e-8 and p-values to 2e-7 relative. The steps are scikit-bio's, but its sums and matrix products round in another order, and the iterative fits stop on tolerances, which carries last-bit differences that far. One case goes further: when a feature is absent from a non-reference level, its coefficient for that level is exactly 0 here and about 1e-17 in scikit-bio (LAPACK). If the bias EM then stops at `max_iter` without converging, that difference can sort features differently in its starting quantiles and end it elsewhere, moving that level's log fold changes by up to about 1e-3; calls can then differ when a q-value sits at `alpha`. Both answers are equally valid; the non-converged EM is the cause.
-- **Determinism.** Samples are ordered by their ids' text, and features by id in its type's order (text by its bytes, BIGINT by value), before fitting, so the result does not depend on how the relations were scanned.
-- **Differences.** scikit-bio 0.7.4 fails when every mixture component's density underflows for some coefficient (its issue #2631); here those responsibilities are computed from log densities instead.
-- **Errors** name the problem: a sample in one relation and not the other, a NULL or non-finite covariate, a categorical covariate with fewer than two levels, duplicate or negative counts, and a model in which no feature is estimable for some term.
-- **Cost.** One least-squares fit per feature on the observed samples (a singular value decomposition of the samples x terms design), and up to 20 passes over the table; single-threaded.
+- **Agreement with scikit-bio.** The tests hold estimates (`log_fc`, `se`, `w`) to within 1e-6 of scikit-bio's, absolute below 1 and relative above, and p- and q-values to 1e-5 relative, with the same NaNs and the same calls. When the bias EM stops at `max_iter` without converging, and a feature is absent from a non-reference level, that level's log fold changes can differ by up to about 1e-3, and a call whose q-value is near `alpha` can differ.
+- **Determinism.** Samples are ordered by their ids' text, and features by id in its type's order (VARCHAR and UUID by their text, BIGINT by value), before fitting, so the result does not depend on how the relations were scanned.
+- **Differences.** scikit-bio 0.7.4 fails when every mixture component's density underflows for some coefficient (its issue #2631); here those responsibilities are computed from log densities instead. A model with at least as many coefficients as samples is refused; scikit-bio 0.7.4 fits it and returns NaN p-values.
+- **Errors.** A value the model cannot use is an error that names the relation, column, sample or feature it is in; nothing is dropped to make the model fit. The one exception is the counts: a row with a NULL id or a NULL count is left out, as a zero cell is. The parameters, column types and id types are checked when the query is bound, the data when it runs.
+- **Cost.** With a pseudocount, or no zero counts, one singular value decomposition of the samples x coefficients design serves every feature. With zeros left in, each feature is fitted on its observed samples, a decomposition per feature, and that fit alternates with the samples' bias up to 20 times over the table. Each model coefficient's bias estimate is an EM of up to `max_iter` iterations, each with a Nelder-Mead search for two variances. Single-threaded.
 <!-- END REFERENCE: ancombc2 -->
 
 ---

@@ -2,6 +2,7 @@
 #include "ancombc2_function.hpp"
 
 #include "catalog_utils.hpp"
+#include "function_reference.hpp"
 #include "id_column_utils.hpp"
 #include "miint_named_parameter.hpp"
 #include "miint_streaming_query.hpp"
@@ -10,6 +11,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/connection.hpp"
@@ -34,7 +36,6 @@ using miint::ancombc::Options;
 using miint::ancombc::PAdjust;
 using unifrac_internal::ProbeFeatureTableIdType;
 using unifrac_internal::ReadFeatureTable;
-using unifrac_internal::ResolveSampleIdOutputType;
 
 constexpr const char *kCaller = "ancombc2";
 
@@ -91,27 +92,6 @@ PAdjust ParsePAdjust(const std::string &text) {
 	throw InvalidInputException("%s: p_adjust must be 'holm', 'bh', 'bonferroni' or 'by' (got '%s')", kCaller, text);
 }
 
-bool IsNumeric(LogicalTypeId id) {
-	switch (id) {
-	case LogicalTypeId::TINYINT:
-	case LogicalTypeId::SMALLINT:
-	case LogicalTypeId::INTEGER:
-	case LogicalTypeId::BIGINT:
-	case LogicalTypeId::HUGEINT:
-	case LogicalTypeId::UTINYINT:
-	case LogicalTypeId::USMALLINT:
-	case LogicalTypeId::UINTEGER:
-	case LogicalTypeId::UBIGINT:
-	case LogicalTypeId::UHUGEINT:
-	case LogicalTypeId::FLOAT:
-	case LogicalTypeId::DOUBLE:
-	case LogicalTypeId::DECIMAL:
-		return true;
-	default:
-		return false;
-	}
-}
-
 //! The coding a column of `type` gets; false when it is neither categorical nor numeric.
 bool TryResolveCovariate(const std::string &name, const LogicalType &type, Covariate &c) {
 	c.name = name;
@@ -128,7 +108,38 @@ bool TryResolveCovariate(const std::string &name, const LogicalType &type, Covar
 		}
 		return true;
 	default:
-		return IsNumeric(type.id());
+		return type.IsNumeric();
+	}
+}
+
+void RequireIdType(const std::string &relation, const char *column, const LogicalType &type) {
+	if (!IsAllowedIdType(type)) {
+		throw BinderException("%s: column '%s' of %s must be %s, but it is %s", kCaller, column, relation,
+		                      AllowedIdTypeList(), type.ToString());
+	}
+}
+
+//! The counts are read as text. A feature_id column whose type has changed since bind (a
+//! view over a rewritten file, under a prepared statement) can hold text the bound type
+//! does not parse; refuse it before the ids are sorted and emitted in that type.
+void CheckFeatureIdsParse(const std::vector<std::string> &ids, const LogicalType &type, const std::string &relation) {
+	for (const auto &id : ids) {
+		bool parses = true;
+		if (type.id() == LogicalTypeId::BIGINT) {
+			try {
+				parses = ::miint::ParseIdAsInt64(id).has_value();
+			} catch (const std::exception &) {
+				parses = false;
+			}
+		} else if (type.id() == LogicalTypeId::UUID) {
+			hugeint_t value;
+			parses = UUID::FromString(id, value);
+		}
+		if (!parses) {
+			throw InvalidInputException("%s: column 'feature_id' of counts relation '%s' was %s when the statement was "
+			                            "bound but now holds '%s'; run or prepare it again",
+			                            kCaller, relation, type.ToString(), id);
+		}
 	}
 }
 
@@ -184,10 +195,20 @@ unique_ptr<FunctionData> Ancombc2Bind(ClientContext &context, TableFunctionBindI
 			data->options.tol = kv.second.GetValue<double>();
 		}
 	}
+	try {
+		miint::ancombc::ValidateOptions(data->options);
+	} catch (const std::invalid_argument &e) {
+		throw BinderException("%s: %s", kCaller, e.what());
+	}
 
-	LogicalType feature_id_column_type;
-	ProbeFeatureTableIdType(context, data->counts_relation, kCaller, nullptr, &feature_id_column_type);
-	data->feature_id_type = ResolveSampleIdOutputType(feature_id_column_type);
+	// Ids take the id types, as in the other feature-table functions: feature_id comes back
+	// in its own type and is ordered by it; sample_id is matched between the relations by
+	// its text.
+	LogicalType counts_sample_id_type;
+	ProbeFeatureTableIdType(context, data->counts_relation, kCaller, &counts_sample_id_type, &data->feature_id_type);
+	const std::string counts_named = "counts relation '" + data->counts_relation + "'";
+	RequireIdType(counts_named, "feature_id", data->feature_id_type);
+	RequireIdType(counts_named, "sample_id", counts_sample_id_type);
 	const auto meta_cols = GetTableOrViewColumns(context, data->metadata_relation, "Metadata table");
 	if (!HasColumn(meta_cols, "sample_id")) {
 		throw BinderException("%s: metadata relation '%s' has no 'sample_id' column", kCaller, data->metadata_relation);
@@ -211,6 +232,8 @@ unique_ptr<FunctionData> Ancombc2Bind(ClientContext &context, TableFunctionBindI
 		throw BinderException("%s: the model needs at least one covariate; the metadata has none besides sample_id",
 		                      kCaller);
 	}
+	RequireIdType("metadata relation '" + data->metadata_relation + "'", "sample_id",
+	              meta_cols.types[find("sample_id")]);
 	std::set<std::string> seen;
 	for (const auto &name : requested) {
 		const idx_t i = find(name);
@@ -240,7 +263,11 @@ struct Metadata {
 
 //! Read once, at execution, streamed. The covariates are read as they are, not cast, so a
 //! column whose type no longer gives the coding Bind chose (a view over a rewritten file,
-//! under a prepared statement) is refused rather than coded the old way.
+//! under a prepared statement) is refused rather than coded the old way. Unlike
+//! ReadWideMetadata, which casts every column to text, skips a NULL sample_id and keeps
+//! a NULL value as the level '', a NULL here is an error: '' would be a level of the
+//! model, a numeric covariate has no value for NULL, and a sample left out of the
+//! metadata must also be left out of the counts.
 Metadata ReadMetadata(ClientContext &context, const Ancombc2BindData &data) {
 	auto conn = MakeReadOnlyHelperConnection(context);
 	std::string sql = "SELECT sample_id::VARCHAR";
@@ -263,6 +290,8 @@ Metadata ReadMetadata(ClientContext &context, const Ancombc2BindData &data) {
 		    now.enum_levels != bound.enum_levels) {
 			// the coding differs only when the type does, so this throws
 			CheckBoundType(kCaller, named, bound.name, read_type, bound.type);
+			throw InternalException("%s: covariate '%s' is coded differently from Bind's, but its type is the same",
+			                        kCaller, bound.name);
 		}
 	}
 	Metadata m;
@@ -338,6 +367,7 @@ unique_ptr<GlobalTableFunctionState> Ancombc2InitGlobal(ClientContext &context, 
 			features.push_back(cell.feature_id);
 		}
 	}
+	CheckFeatureIdsParse(features, data.feature_id_type, data.counts_relation);
 	SortIdsInTypeOrder(features, data.feature_id_type);
 	for (size_t f = 0; f < features.size(); ++f) {
 		feature_pos[features[f]] = f;
@@ -446,8 +476,7 @@ unique_ptr<GlobalTableFunctionState> Ancombc2InitGlobal(ClientContext &context, 
 	try {
 		fit = miint::ancombc::Ancombc2(counts, design, data.options);
 	} catch (const std::invalid_argument &e) {
-		const std::string what = e.what();
-		throw InvalidInputException("%s: %s", kCaller, what.rfind("ancombc2: ", 0) == 0 ? what.substr(10) : what);
+		throw InvalidInputException("%s: %s", kCaller, e.what());
 	}
 
 	gstate->rows.reserve(features.size() * static_cast<size_t>(p));
@@ -509,7 +538,7 @@ void RegisterAncombc2(ExtensionLoader &loader) {
 	AddNamedParameter(fn, "max_iter", LogicalType::INTEGER);
 	AddNamedParameter(fn, "tol", LogicalType::DOUBLE);
 	fn.order_preservation_type = OrderPreservationType::NO_ORDER;
-	loader.RegisterFunction(fn);
+	::miint::reference::Register(loader, std::move(fn));
 }
 
 } // namespace duckdb

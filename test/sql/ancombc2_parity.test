@@ -2,13 +2,10 @@
 # description: ancombc2 against scikit-bio 0.7.4's ancombc2 on the cases in data/ancombc2
 # group: [sql]
 
-# The inputs and goldens come from test/scripts/gen_ancombc2_oracle.py. miint sums and
-# multiplies in other orders than numpy and BLAS, and its singular value decompositions
-# are Eigen's, not LAPACK's, so inputs to the iterative steps differ in their last bits.
-# Those steps stop on tolerances (the zero-aware fit at 1e-2, the bias EM at 1e-5 and
-# its Nelder-Mead at 1e-8), which turns that into differences of up to ~2e-8 relative in
-# the estimates and ~2e-7 in the p-values (measured; the limits below leave room).
-# NaN patterns and every call must be the same.
+# The inputs and goldens come from test/scripts/gen_ancombc2_oracle.py
+# (data/ancombc2/README.md). Why miint's results differ from scikit-bio's in their last
+# bits, and how far that goes, is in src/ancombc2.cpp's header comment; the limits below
+# leave room over the measured differences. NaN patterns and every call must be the same.
 
 require miint
 
@@ -20,40 +17,47 @@ SELECT case_id, pseudocount::DOUBLE AS pseudocount, p_adjust, feature_id, term, 
 FROM read_csv('data/ancombc2/expected.csv.gz', all_varchar = true);
 
 statement ok
-CREATE TABLE dense_two_groups_counts AS SELECT * FROM read_csv('data/ancombc2/dense_two_groups_counts.csv', columns = {'sample_id': 'VARCHAR', 'feature_id': 'VARCHAR', 'value': 'DOUBLE'}, header = true);
+CREATE TABLE all_counts AS
+SELECT * FROM read_csv('data/ancombc2/counts.csv.gz', columns = {'case_id': 'VARCHAR', 'sample_id': 'VARCHAR', 'feature_id': 'VARCHAR', 'value': 'DOUBLE'}, header = true);
 
 statement ok
-CREATE TABLE zeros_three_groups_age_counts AS SELECT * FROM read_csv('data/ancombc2/zeros_three_groups_age_counts.csv', columns = {'sample_id': 'VARCHAR', 'feature_id': 'VARCHAR', 'value': 'DOUBLE'}, header = true);
+CREATE TABLE all_meta AS SELECT * FROM read_csv('data/ancombc2/metadata.csv.gz', all_varchar = true);
 
 statement ok
-CREATE TABLE two_factors_enum_counts AS SELECT * FROM read_csv('data/ancombc2/two_factors_enum_counts.csv', columns = {'sample_id': 'VARCHAR', 'feature_id': 'VARCHAR', 'value': 'DOUBLE'}, header = true);
+CREATE TABLE dense_two_groups_counts AS SELECT sample_id, feature_id, value FROM all_counts WHERE case_id = 'dense_two_groups';
 
 statement ok
-CREATE TABLE numeric_large_scale_counts AS SELECT * FROM read_csv('data/ancombc2/numeric_large_scale_counts.csv', columns = {'sample_id': 'VARCHAR', 'feature_id': 'VARCHAR', 'value': 'DOUBLE'}, header = true);
+CREATE TABLE zeros_three_groups_age_counts AS SELECT sample_id, feature_id, value FROM all_counts WHERE case_id = 'zeros_three_groups_age';
 
 statement ok
-CREATE TABLE small_sparse_counts AS SELECT * FROM read_csv('data/ancombc2/small_sparse_counts.csv', columns = {'sample_id': 'VARCHAR', 'feature_id': 'VARCHAR', 'value': 'DOUBLE'}, header = true);
+CREATE TABLE two_factors_enum_counts AS SELECT sample_id, feature_id, value FROM all_counts WHERE case_id = 'two_factors_enum';
 
 statement ok
-CREATE TABLE dense_two_groups_meta AS SELECT * FROM read_csv('data/ancombc2/dense_two_groups_metadata.csv', all_varchar = true);
+CREATE TABLE numeric_large_scale_counts AS SELECT sample_id, feature_id, value FROM all_counts WHERE case_id = 'numeric_large_scale';
+
+statement ok
+CREATE TABLE small_sparse_counts AS SELECT sample_id, feature_id, value FROM all_counts WHERE case_id = 'small_sparse';
+
+statement ok
+CREATE TABLE dense_two_groups_meta AS SELECT sample_id, "group" FROM all_meta WHERE case_id = 'dense_two_groups';
 
 statement ok
 CREATE TABLE zeros_three_groups_age_meta AS
-SELECT sample_id, "group", age::DOUBLE AS age FROM read_csv('data/ancombc2/zeros_three_groups_age_metadata.csv', all_varchar = true);
+SELECT sample_id, "group", age::DOUBLE AS age FROM all_meta WHERE case_id = 'zeros_three_groups_age';
 
 statement ok
 CREATE TYPE batch_level AS ENUM ('z', 'w', 'x', 'y');
 
 statement ok
 CREATE TABLE two_factors_enum_meta AS
-SELECT sample_id, site, batch::batch_level AS batch FROM read_csv('data/ancombc2/two_factors_enum_metadata.csv', all_varchar = true);
+SELECT sample_id, site, batch::batch_level AS batch FROM all_meta WHERE case_id = 'two_factors_enum';
 
 statement ok
 CREATE TABLE numeric_large_scale_meta AS
-SELECT sample_id, dose::DOUBLE AS dose FROM read_csv('data/ancombc2/numeric_large_scale_metadata.csv', all_varchar = true);
+SELECT sample_id, dose::DOUBLE AS dose FROM all_meta WHERE case_id = 'numeric_large_scale';
 
 statement ok
-CREATE TABLE small_sparse_meta AS SELECT * FROM read_csv('data/ancombc2/small_sparse_metadata.csv', all_varchar = true);
+CREATE TABLE small_sparse_meta AS SELECT sample_id, "group" FROM all_meta WHERE case_id = 'small_sparse';
 
 statement ok
 CREATE TABLE got AS
@@ -85,14 +89,14 @@ SELECT count(*) FROM got;
 ----
 1710
 
-# the same estimates (NaN where scikit-bio has NaN)
+# the same estimates (NaN where scikit-bio has NaN, in each column)
 query I
 SELECT count(*) FROM expected e JOIN got g
 ON e.case_id = g.case_id AND e.pseudocount = g.pseudocount AND e.p_adjust = g.p_adjust AND e.feature_id = g.feature_id AND e.term = g.term AND e.level IS NOT DISTINCT FROM g.level
-WHERE isnan(e.log_fc) <> isnan(g.log_fc)
-   OR NOT isnan(e.log_fc) AND NOT (abs(g.log_fc - e.log_fc) <= 1e-6 * greatest(abs(e.log_fc), 1)
-                                 AND abs(g.se - e.se) <= 1e-6 * greatest(abs(e.se), 1)
-                                 AND abs(g.w - e.w) <= 1e-6 * greatest(abs(e.w), 1));
+WHERE isnan(e.log_fc) <> isnan(g.log_fc) OR isnan(e.se) <> isnan(g.se) OR isnan(e.w) <> isnan(g.w)
+   OR NOT isnan(e.log_fc) AND NOT abs(g.log_fc - e.log_fc) <= 1e-6 * greatest(abs(e.log_fc), 1)
+   OR NOT isnan(e.se) AND NOT abs(g.se - e.se) <= 1e-6 * greatest(abs(e.se), 1)
+   OR NOT isnan(e.w) AND NOT abs(g.w - e.w) <= 1e-6 * greatest(abs(e.w), 1);
 ----
 0
 

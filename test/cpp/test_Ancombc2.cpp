@@ -81,7 +81,9 @@ TEST_CASE("AdjustPValues is scikit-bio's, NaN left out", "[ancombc2]") {
 	      {0.060000000000000005, 0.060000000000000005, kNaN, 0.060000000000000005, 0.24, 0.060000000000000005, 0.9});
 	check(PAdjust::Bonferroni, {0.06, 0.24, kNaN, 0.18, 1.0, 0.24, 1.0});
 	check(PAdjust::BenjaminiYekutieli, {0.147, 0.147, kNaN, 0.147, 0.588, 0.147, 1.0});
-	CHECK(std::isnan(AdjustPValues({kNaN, kNaN}, PAdjust::Holm)[1]));
+	const auto all_nan = AdjustPValues({kNaN, kNaN}, PAdjust::Holm);
+	REQUIRE(all_nan.size() == 2);
+	CHECK(std::isnan(all_nan[1]));
 }
 
 TEST_CASE("A feature with no counts in one group gets no estimate", "[ancombc2]") {
@@ -94,6 +96,12 @@ TEST_CASE("A feature with no counts in one group gets no estimate", "[ancombc2]"
 		counts(i, 3) = 35 - 2 * (i % 5);
 	}
 	const Result r = Ancombc2(counts, TwoGroups(6), {});
+	REQUIRE(r.log_fc.rows() == 4);
+	REQUIRE(r.log_fc.cols() == 2);
+	REQUIRE(r.p_value.rows() == 4);
+	REQUIRE(r.p_value.cols() == 2);
+	REQUIRE(r.significant.rows() == 4);
+	REQUIRE(r.significant.cols() == 2);
 	for (int c = 0; c < 2; ++c) {
 		CHECK(std::isnan(r.log_fc(2, c)));
 		CHECK(r.p_value(2, c) == 1.0);
@@ -113,4 +121,7 @@ TEST_CASE("Ancombc2 rejects bad input", "[ancombc2]") {
 	counts(0, 0) = kNaN;
 	CHECK_THROWS_WITH(Ancombc2(counts, d, {}), ContainsSubstring("finite"));
 	CHECK_THROWS_WITH(Ancombc2(Eigen::MatrixXd::Ones(4, 3), d, {}), ContainsSubstring("does not match"));
+	// two samples and two coefficients leave no residual degrees of freedom
+	CHECK_THROWS_WITH(Ancombc2(Eigen::MatrixXd::Constant(2, 3, 5.0), TwoGroups(1), {}),
+	                  ContainsSubstring("needs more samples than coefficients"));
 }

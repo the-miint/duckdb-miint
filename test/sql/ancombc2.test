@@ -1,5 +1,5 @@
 # name: test/sql/ancombc2.test
-# description: ancombc2's output columns, design coding and input checks
+# description: ancombc2's output columns, design coding, id types, parameters and input checks
 # group: [sql]
 
 # The numbers are checked against scikit-bio in test/sql/ancombc2_parity.test.
@@ -72,25 +72,29 @@ WHERE a.term = 'arm' AND a.feature_id = 'f1';
 ----
 true
 
-# feature ids keep their type and their values; as text, 10 would sort before 3
+# ---- id types ----
+
+# Feature ids keep their type and are ordered by it, BIGINT by value: as text, 10 would sort
+# before 3. The fit depends on the features' order in its last bits, so it equals, value for
+# value, the fit of VARCHAR ids whose text order is the BIGINTs' numeric order ('03' < '10').
 statement ok
 CREATE TABLE counts_bigint AS SELECT sample_id, substr(feature_id, 2)::BIGINT * 7 + 3 AS feature_id, value FROM counts;
 
+statement ok
+CREATE TABLE counts_padded AS SELECT sample_id, lpad(feature_id::VARCHAR, 2, '0') AS feature_id, value FROM counts_bigint;
+
 query T
-SELECT typeof(feature_id) FROM ancombc2('counts_bigint', 'meta', covariates := ['arm']) LIMIT 1;
+SELECT typeof(feature_id) FROM ancombc2('counts_bigint', 'meta') LIMIT 1;
 ----
 BIGINT
 
 query II
-SELECT feature_id, significant FROM ancombc2('counts_bigint', 'meta', covariates := ['arm'])
-WHERE term = 'arm' ORDER BY feature_id;
+SELECT count(*), count(*) FILTER (WHERE a.log_fc = b.log_fc AND a.se = b.se AND a.w = b.w AND a.p_value = b.p_value
+                                  AND a.q_value = b.q_value AND a.significant = b.significant)
+FROM ancombc2('counts_bigint', 'meta') a JOIN ancombc2('counts_padded', 'meta') b
+ON a.feature_id = b.feature_id::BIGINT AND a.term = b.term AND a.level IS NOT DISTINCT FROM b.level;
 ----
-3	true
-10	true
-17	false
-24	false
-31	false
-38	false
+24	24
 
 # every output id is an input id, compared as BIGINT
 query I
@@ -98,6 +102,86 @@ SELECT count(*) FROM (SELECT DISTINCT feature_id FROM ancombc2('counts_bigint', 
 JOIN (SELECT DISTINCT feature_id FROM counts_bigint) b ON a.feature_id = b.feature_id;
 ----
 6
+
+# UUID feature ids, in the same order as the VARCHAR ids they replace
+statement ok
+CREATE TABLE counts_uuid AS
+SELECT sample_id, ('00000000-0000-0000-0000-' || lpad(substr(feature_id, 2), 12, '0'))::UUID AS feature_id, value
+FROM counts;
+
+query T
+SELECT typeof(feature_id) FROM ancombc2('counts_uuid', 'meta') LIMIT 1;
+----
+UUID
+
+query II
+SELECT count(*), count(*) FILTER (WHERE a.log_fc = b.log_fc AND a.se = b.se AND a.w = b.w AND a.p_value = b.p_value
+                                  AND a.q_value = b.q_value AND a.significant = b.significant)
+FROM ancombc2('counts_uuid', 'meta') a JOIN ancombc2('counts', 'meta') b
+ON a.feature_id = ('00000000-0000-0000-0000-' || lpad(substr(b.feature_id, 2), 12, '0'))::UUID
+AND a.term = b.term AND a.level IS NOT DISTINCT FROM b.level;
+----
+24	24
+
+# Sample ids are matched between the relations by their text. BIGINT and UUID sample ids in
+# the same text order as the VARCHAR ones give the same fit.
+statement ok
+CREATE TABLE counts_sid_bigint AS SELECT 100 + substr(sample_id, 2)::BIGINT AS sample_id, feature_id, value FROM counts;
+
+statement ok
+CREATE TABLE meta_sid_bigint AS SELECT 100 + substr(sample_id, 2)::BIGINT AS sample_id, arm, age, even FROM meta;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE a.log_fc = b.log_fc AND a.se = b.se AND a.w = b.w AND a.p_value = b.p_value
+                                  AND a.q_value = b.q_value AND a.significant = b.significant)
+FROM ancombc2('counts_sid_bigint', 'meta_sid_bigint') a JOIN ancombc2('counts', 'meta') b
+ON a.feature_id = b.feature_id AND a.term = b.term AND a.level IS NOT DISTINCT FROM b.level;
+----
+24	24
+
+statement ok
+CREATE TABLE counts_sid_uuid AS
+SELECT ('00000000-0000-0000-0000-' || lpad(substr(sample_id, 2), 12, '0'))::UUID AS sample_id, feature_id, value
+FROM counts;
+
+statement ok
+CREATE TABLE meta_sid_uuid AS
+SELECT ('00000000-0000-0000-0000-' || lpad(substr(sample_id, 2), 12, '0'))::UUID AS sample_id, arm, age, even
+FROM meta;
+
+query II
+SELECT count(*), count(*) FILTER (WHERE a.log_fc = b.log_fc AND a.se = b.se AND a.w = b.w AND a.p_value = b.p_value
+                                  AND a.q_value = b.q_value AND a.significant = b.significant)
+FROM ancombc2('counts_sid_uuid', 'meta_sid_uuid') a JOIN ancombc2('counts', 'meta') b
+ON a.feature_id = b.feature_id AND a.term = b.term AND a.level IS NOT DISTINCT FROM b.level;
+----
+24	24
+
+# Other id types are refused at bind (EXPLAIN binds without executing); an INTEGER id
+# would otherwise come back as text and sort as text.
+statement ok
+CREATE TABLE counts_int AS SELECT sample_id, substr(feature_id, 2)::INTEGER AS feature_id, value FROM counts;
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts_int', 'meta');
+----
+ancombc2: column 'feature_id' of counts relation 'counts_int' must be VARCHAR, BIGINT, or UUID, but it is INTEGER
+
+statement ok
+CREATE TABLE counts_sid_int AS SELECT substr(sample_id, 2)::SMALLINT AS sample_id, feature_id, value FROM counts;
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts_sid_int', 'meta');
+----
+ancombc2: column 'sample_id' of counts relation 'counts_sid_int' must be VARCHAR, BIGINT, or UUID, but it is SMALLINT
+
+statement ok
+CREATE TABLE meta_sid_double AS SELECT substr(sample_id, 2)::DOUBLE AS sample_id, arm FROM meta;
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta_sid_double');
+----
+ancombc2: column 'sample_id' of metadata relation 'meta_sid_double' must be VARCHAR, BIGINT, or UUID, but it is DOUBLE
 
 # a level of the ENUM nobody has is not a level of the model
 statement ok
@@ -116,22 +200,26 @@ trt	ctrl
 statement ok
 CREATE TABLE run_plain AS SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm']);
 
-# The volatility sits in a column the reader must evaluate (an unreferenced nextval() would
-# be pruned), and it is inert: the answer must equal the plain run's.
+# The volatility sits in columns the reader must evaluate (an unreferenced nextval() would
+# be pruned), sample_id and a value column, and it is inert: the answer must equal the plain
+# run's.
 statement ok
 CREATE SEQUENCE counts_seq START 1;
 
 statement ok
-CREATE VIEW counts_volatile AS SELECT sample_id, feature_id, value + 0 * nextval('counts_seq') AS value FROM counts;
+CREATE VIEW counts_volatile AS
+SELECT concat(sample_id, repeat('x', 0 * nextval('counts_seq'))) AS sample_id, feature_id,
+       value + 0 * nextval('counts_seq') AS value
+FROM counts;
 
 statement ok
 CREATE TABLE run_counts_volatile AS SELECT * FROM ancombc2('counts_volatile', 'meta', covariates := ['arm']);
 
-# 72 cells (12 samples x 6 features), each evaluated once
+# 72 cells (12 samples x 6 features), each evaluated once: two nextval() calls a cell
 query I
 SELECT currval('counts_seq');
 ----
-72
+144
 
 # EXPLAIN binds without executing, and bind reads no rows
 statement ok
@@ -140,7 +228,7 @@ EXPLAIN SELECT * FROM ancombc2('counts_volatile', 'meta', covariates := ['arm'])
 query I
 SELECT currval('counts_seq');
 ----
-72
+144
 
 query I
 SELECT (SELECT count(*) FROM (FROM run_plain EXCEPT ALL FROM run_counts_volatile))
@@ -153,16 +241,18 @@ CREATE SEQUENCE meta_seq START 1;
 
 statement ok
 CREATE VIEW meta_volatile AS
-SELECT sample_id, concat(arm, repeat('x', 0 * nextval('meta_seq'))) AS arm FROM meta;
+SELECT concat(sample_id, repeat('x', 0 * nextval('meta_seq'))) AS sample_id,
+       concat(arm, repeat('x', 0 * nextval('meta_seq'))) AS arm
+FROM meta;
 
 statement ok
 CREATE TABLE run_meta_volatile AS SELECT * FROM ancombc2('counts', 'meta_volatile');
 
-# 12 metadata rows, each evaluated once
+# 12 metadata rows, each evaluated once: two nextval() calls a row
 query I
 SELECT currval('meta_seq');
 ----
-12
+24
 
 statement ok
 EXPLAIN SELECT * FROM ancombc2('counts', 'meta_volatile');
@@ -170,13 +260,32 @@ EXPLAIN SELECT * FROM ancombc2('counts', 'meta_volatile');
 query I
 SELECT currval('meta_seq');
 ----
-12
+24
 
 query I
 SELECT (SELECT count(*) FROM (FROM run_plain EXCEPT ALL FROM run_meta_volatile))
      + (SELECT count(*) FROM (FROM run_meta_volatile EXCEPT ALL FROM run_plain));
 ----
 0
+
+# The metadata relation's name and a covariate's name are quoted where the read's SQL is
+# built: each closes a quoted identifier and runs a second statement if spliced in as text.
+statement ok
+CREATE TABLE victim AS SELECT 1 AS x;
+
+statement ok
+CREATE TABLE "meta""; DROP TABLE victim; --" AS SELECT sample_id, arm AS "arm""; DROP TABLE victim; --" FROM meta;
+
+query II
+SELECT count(*), min(term) FILTER (WHERE term <> 'Intercept')
+FROM ancombc2('counts', 'meta"; DROP TABLE victim; --', covariates := ['arm"; DROP TABLE victim; --']);
+----
+12	arm"; DROP TABLE victim; --
+
+query I
+SELECT count(*) FROM victim;
+----
+1
 
 # A covariate whose type changes after the statement was prepared, so that it would be coded
 # another way, is refused (a view over a CSV file changes type without a catalog change).
@@ -202,6 +311,89 @@ statement error
 EXECUTE fit_prep;
 ----
 <REGEX>:.*ancombc2: column 'arm' of metadata relation 'meta_prep' is BIGINT now but was VARCHAR when the statement was bound.*
+
+# The counts are read as text, so a feature_id column that is no longer the type Bind saw
+# is refused when its text does not parse as that type.
+statement ok
+COPY counts_bigint TO '{TEST_DIR}/ancombc2_prep_counts.csv';
+
+statement ok
+CREATE VIEW counts_prep AS SELECT * FROM read_csv('{TEST_DIR}/ancombc2_prep_counts.csv');
+
+statement ok
+PREPARE fit_prep_counts AS SELECT count(*) FROM ancombc2('counts_prep', 'meta', covariates := ['arm']);
+
+query I
+EXECUTE fit_prep_counts;
+----
+12
+
+statement ok
+COPY counts TO '{TEST_DIR}/ancombc2_prep_counts.csv';
+
+statement error
+EXECUTE fit_prep_counts;
+----
+<REGEX>:.*ancombc2: column 'feature_id' of counts relation 'counts_prep' was BIGINT when the statement was bound but now holds 'f\d'; run or prepare it again.*
+
+# ---- parameters ----
+
+statement ok
+CREATE TABLE fit_default AS SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm', 'age']);
+
+statement ok
+CREATE TABLE fit_vq0 AS SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm', 'age'], var_quantile := 0);
+
+statement ok
+CREATE TABLE fit_vq AS SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm', 'age'], var_quantile := 0.3);
+
+# var_quantile adds that quantile of each design column's variances, which var_quantile 0
+# leaves as they are (se squared), to every feature's variance in the column; the estimates
+# stay as they are. Every se grows.
+query IIII
+WITH q AS (SELECT term, level, quantile_cont(se * se, 0.3) AS q FROM fit_vq0 GROUP BY ALL)
+SELECT count(*),
+       count(*) FILTER (WHERE abs(b.se * b.se - (a.se * a.se + q.q)) <= 1e-12 * (a.se * a.se + q.q)),
+       count(*) FILTER (WHERE b.se > a.se),
+       count(*) FILTER (WHERE b.log_fc = a.log_fc)
+FROM fit_vq0 a JOIN fit_vq b ON a.feature_id = b.feature_id AND a.term = b.term AND a.level IS NOT DISTINCT FROM b.level
+JOIN q ON q.term = a.term AND q.level IS NOT DISTINCT FROM a.level;
+----
+18	18	18	18
+
+# the default, 0.05, is not 0: every se differs
+query I
+SELECT count(*) FROM fit_vq0 a JOIN fit_default b
+ON a.feature_id = b.feature_id AND a.term = b.term AND a.level IS NOT DISTINCT FROM b.level
+WHERE b.se > a.se;
+----
+18
+
+# max_iter caps the bias EM's iterations: one iteration moves every estimate away from the
+# converged fit, and a cap of 1000 changes nothing, since the EM converges before 100
+statement ok
+CREATE TABLE fit_iter1 AS SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm', 'age'], max_iter := 1);
+
+statement ok
+CREATE TABLE fit_iter1000 AS SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm', 'age'], max_iter := 1000);
+
+query II
+SELECT count(*) FILTER (WHERE a.log_fc <> b.log_fc), count(*) FILTER (WHERE a.log_fc = c.log_fc AND a.se = c.se
+                                                                      AND a.p_value = c.p_value)
+FROM fit_default a
+JOIN fit_iter1 b ON a.feature_id = b.feature_id AND a.term = b.term AND a.level IS NOT DISTINCT FROM b.level
+JOIN fit_iter1000 c ON a.feature_id = c.feature_id AND a.term = c.term AND a.level IS NOT DISTINCT FROM c.level;
+----
+18	18
+
+# tol stops the EM once the parameters move less than it: a tol no first step can reach
+# stops after one iteration, as max_iter 1 does
+query II
+SELECT count(*), count(*) FILTER (WHERE a.log_fc = b.log_fc AND a.se = b.se AND a.p_value = b.p_value)
+FROM ancombc2('counts', 'meta', covariates := ['arm', 'age'], tol := 1e300) a
+JOIN fit_iter1 b ON a.feature_id = b.feature_id AND a.term = b.term AND a.level IS NOT DISTINCT FROM b.level;
+----
+18	18
 
 # ---- input checks ----
 
@@ -281,12 +473,129 @@ SELECT * FROM ancombc2('counts_neg', 'meta', covariates := ['arm']);
 ----
 counts must be finite and non-negative
 
-statement error
-SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], alpha := 1.5);
-----
-alpha must be between 0 and 1
+statement ok
+CREATE TABLE meta_inf AS SELECT sample_id, CASE WHEN sample_id = 's03' THEN 'inf'::DOUBLE ELSE age END AS age FROM meta;
 
 statement error
-SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], pseudocount := -1);
+SELECT * FROM ancombc2('counts', 'meta_inf');
 ----
-pseudocount must be a non-negative number
+ancombc2: covariate 'age' is not finite for sample 's03'
+
+# a model with a coefficient per sample leaves nothing for the residuals
+statement ok
+CREATE TABLE meta_each AS SELECT sample_id, sample_id AS label FROM meta;
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta_each');
+----
+ancombc2: the model has 12 coefficients (the intercept and each covariate's columns) but only 12 samples; it needs more samples than coefficients
+
+# Each feature is seen in one arm only, so with zeros left in no feature's fit has two arms.
+statement ok
+CREATE TABLE counts_split AS SELECT * FROM counts WHERE (sample_id < 's06') = (feature_id < 'f3');
+
+statement error
+SELECT * FROM ancombc2('counts_split', 'meta', covariates := ['arm']);
+----
+ancombc2: no estimable features remain for covariate 'Intercept'; a simpler model or a positive pseudocount may help
+
+statement ok
+CREATE TABLE meta_twice AS SELECT * FROM meta UNION ALL SELECT * FROM meta WHERE sample_id = 's04';
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta_twice', covariates := ['arm']);
+----
+ancombc2: sample 's04' appears more than once in metadata relation 'meta_twice'
+
+statement ok
+CREATE TABLE counts_empty AS SELECT * FROM counts LIMIT 0;
+
+statement error
+SELECT * FROM ancombc2('counts_empty', 'meta', covariates := ['arm']);
+----
+ancombc2: counts relation 'counts_empty' has no nonzero counts
+
+statement ok
+CREATE TABLE counts_no_sid AS SELECT feature_id, value FROM counts;
+
+statement error
+SELECT * FROM ancombc2('counts_no_sid', 'meta', covariates := ['arm']);
+----
+ancombc2: feature-table 'counts_no_sid' must expose (sample_id VARCHAR, feature_id VARCHAR, value DOUBLE)
+
+statement ok
+CREATE TABLE meta_no_sid AS SELECT arm FROM meta;
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta_no_sid');
+----
+ancombc2: metadata relation 'meta_no_sid' has no 'sample_id' column
+
+statement ok
+CREATE TABLE meta_null_sid AS SELECT CASE WHEN sample_id = 's02' THEN NULL ELSE sample_id END AS sample_id, arm FROM meta;
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta_null_sid');
+----
+ancombc2: metadata relation 'meta_null_sid' has a NULL sample_id
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm', NULL]);
+----
+ancombc2: covariates must not contain NULL
+
+statement error
+SELECT * FROM ancombc2('counts', 'meta', covariates := NULL);
+----
+ancombc2: covariates must not be NULL
+
+# The options are checked at bind: EXPLAIN binds without executing.
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], alpha := 1.5);
+----
+ancombc2: alpha must be between 0 and 1
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], alpha := 0);
+----
+ancombc2: alpha must be between 0 and 1
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], pseudocount := -1);
+----
+ancombc2: pseudocount must be a non-negative number
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], pseudocount := 'inf'::DOUBLE);
+----
+ancombc2: pseudocount must be a non-negative number
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], var_quantile := 1.5);
+----
+ancombc2: var_quantile must be between 0 and 1
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], var_quantile := -0.1);
+----
+ancombc2: var_quantile must be between 0 and 1
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], tol := 0);
+----
+ancombc2: tol must be positive
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], tol := 'nan'::DOUBLE);
+----
+ancombc2: tol must be positive
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], max_iter := 0);
+----
+ancombc2: max_iter must be at least 1
+
+statement error
+EXPLAIN SELECT * FROM ancombc2('counts', 'meta', covariates := ['arm'], p_adjust := NULL);
+----
+ancombc2: p_adjust must not be NULL

@@ -8,7 +8,10 @@
 // (both the simplex's spread and its values' spread within tolerance), and the 200
 // evaluation and 200 iteration caps (reaching the evaluation cap mid-iteration abandons
 // that iteration, as scipy's _MaxFuncCallError does). The arithmetic is written in
-// scipy's form so the trial points are the same doubles.
+// scipy's form, so under clang, where the pragma below turns off fused multiply-adds, the
+// trial points are the same doubles; GCC ignores the pragma and may fuse them.
+// NewickTree.cpp's nelder_mead_minimize is another variant (a fixed-step initial simplex,
+// a relative stopping rule, no bounds), so it does not take scipy's steps.
 
 #include <cmath>
 #include <limits>
@@ -93,9 +96,9 @@ double NelderMead1D(F &&f, double x0, double lower, double xatol, double fatol) 
 					sim[1] = xr;
 					fsim[1] = fxr;
 				}
-			} else if (fxr < fsim[0]) {
-				// fsim[-2] is fsim[0] for one variable: never reached, kept out of the port
 			} else {
+				// scipy's `elif fxr < fsim[-2]` is left out: for one variable fsim[-2] is
+				// fsim[0], which the branch above has tested
 				bool shrink = false;
 				if (fxr < fsim[1]) {
 					const double xc = detail::ClipLower((1 + psi * rho) * xbar - psi * rho * sim[1], lower);

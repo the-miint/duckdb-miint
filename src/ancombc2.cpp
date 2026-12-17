@@ -17,9 +17,19 @@
 // A port of scikit-bio 0.7.4's skbio/stats/composition/_ancombc.py (BSD-3-Clause), the
 // path `ancombc2(..., grouping=None)` takes: _ancombc_core with v2=True and
 // match_r=True. Function names below follow scikit-bio's, so the two read side by side.
-// The arithmetic is written in scikit-bio's order; sums and matrix products still round
-// differently from numpy's pairwise sums and BLAS, so results agree to floating-point
-// tolerance, not to the bit (test/sql/ancombc2_parity.test).
+//
+// The arithmetic is written in scikit-bio's order, but sums and matrix products still
+// round differently from numpy's pairwise sums and BLAS, and the singular value
+// decompositions are Eigen's, not LAPACK's. The iterative steps stop on tolerances (the
+// zero-aware fit at 1e-2, the bias EM at `tol`, its Nelder-Mead at 1e-8), which carries
+// those last-bit differences into the results: on the committed parity data, estimates
+// agree with scikit-bio's to about 2e-8 relative and p-values to about 2e-7 (measured).
+// One input goes further. When a feature is absent from a non-reference level, its
+// coefficient for that level is exactly 0 here and about 1e-17 in scikit-bio (LAPACK). If
+// the bias EM then stops at max_iter without converging, that difference can sort
+// features differently in its starting quantiles and end it elsewhere, moving that
+// level's log fold changes by up to about 1e-3; a call whose q-value is near alpha can
+// then differ.
 
 // numpy rounds every product, so under clang the port does too: no fused multiply-adds
 // in this file's own arithmetic. GCC ignores the pragma and may fuse them. File scope
@@ -135,10 +145,8 @@ struct FitInfo {
 FitInfo RFitInfo(const Design &design, const BoolMatrix &missing) {
 	const size_t n = static_cast<size_t>(missing.rows()), n_feats = static_cast<size_t>(missing.cols());
 	std::vector<bool> valid(n_feats);
-	bool checked = false;
 	for (size_t f = 0; f < n_feats; ++f) {
 		valid[f] = static_cast<size_t>(missing.col(f).count()) < n;
-		checked = checked || !valid[f];
 	}
 	FitInfo info;
 	for (const auto &factor : design.factors) {
@@ -155,7 +163,6 @@ FitInfo RFitInfo(const Design &design, const BoolMatrix &missing) {
 		for (size_t f = 0; f < n_feats; ++f) {
 			valid[f] = valid[f] && std::count(present[f].begin(), present[f].end(), true) >= 2;
 		}
-		checked = true;
 		// absent from the reference level: the first present level becomes the reference
 		Rebase rebase;
 		rebase.start = factor.start;
@@ -177,7 +184,7 @@ FitInfo RFitInfo(const Design &design, const BoolMatrix &missing) {
 			info.rebases.push_back(std::move(rebase));
 		}
 	}
-	if (checked && std::find(valid.begin(), valid.end(), false) != valid.end()) {
+	if (std::find(valid.begin(), valid.end(), false) != valid.end()) {
 		info.valid = std::move(valid);
 	}
 	return info;
@@ -500,6 +507,10 @@ Bias EstimateBiasEm(const std::vector<double> &beta, const std::vector<double> &
 		ratios[0][j] = beta[j] / var[j];
 	}
 	double loss = kInf;
+	// scikit-bio's `while loss > tol and it < max_iter`, under which a NaN loss ends the EM
+	// as convergence does. A component whose weight reaches 0 gives its mean 0/0, so the
+	// loss can be NaN while the parameters the bias estimate uses are finite; NaN mixture
+	// weights are refused by EstimateBiasVar, where scikit-bio's np.quantile raises.
 	for (int it = 0; loss > tol && it < max_iter; ++it) {
 		for (int c = 1; c < 3; ++c) {
 			for (size_t j = 0; j < n; ++j) {
@@ -595,30 +606,45 @@ Bias EstimateBiasEm(const std::vector<double> &beta, const std::vector<double> &
 
 void Validate(const MatrixXd &counts, const Design &design, const Options &options) {
 	if (counts.rows() < 1 || counts.cols() < 1) {
-		throw std::invalid_argument("ancombc2 needs at least one sample and one feature");
+		throw std::invalid_argument("the table needs at least one sample and one feature");
 	}
 	if (design.x.rows() != counts.rows() || design.x.cols() < 1 ||
 	    static_cast<size_t>(design.x.cols()) != design.names.size()) {
-		throw std::invalid_argument("ancombc2: the design does not match the table");
+		throw std::invalid_argument("the design does not match the table");
+	}
+	// Before any per-feature fit: with no more samples than coefficients nothing is left
+	// for the residuals, so no p-value can be computed.
+	if (design.x.cols() >= design.x.rows()) {
+		throw std::invalid_argument("the model has " + std::to_string(design.x.cols()) +
+		                            " coefficients (the intercept and each covariate's columns) but only " +
+		                            std::to_string(design.x.rows()) +
+		                            " samples; it needs more samples than coefficients");
 	}
 	if (!counts.allFinite() || (counts.array() < 0).any()) {
-		throw std::invalid_argument("ancombc2: counts must be finite and non-negative");
+		throw std::invalid_argument("counts must be finite and non-negative");
 	}
-	if (!(options.alpha > 0 && options.alpha < 1)) {
-		throw std::invalid_argument("ancombc2: alpha must be between 0 and 1");
-	}
-	if (!(options.var_quantile >= 0 && options.var_quantile <= 1)) {
-		throw std::invalid_argument("ancombc2: var_quantile must be between 0 and 1");
-	}
-	if (!(options.pseudocount >= 0) || !std::isfinite(options.pseudocount)) {
-		throw std::invalid_argument("ancombc2: pseudocount must be a non-negative number");
-	}
-	if (!(options.tol > 0) || options.max_iter < 1) {
-		throw std::invalid_argument("ancombc2: tol must be positive and max_iter at least 1");
-	}
+	ValidateOptions(options);
 }
 
 } // namespace
+
+void ValidateOptions(const Options &options) {
+	if (!(options.alpha > 0 && options.alpha < 1)) {
+		throw std::invalid_argument("alpha must be between 0 and 1");
+	}
+	if (!(options.var_quantile >= 0 && options.var_quantile <= 1)) {
+		throw std::invalid_argument("var_quantile must be between 0 and 1");
+	}
+	if (!(options.pseudocount >= 0) || !std::isfinite(options.pseudocount)) {
+		throw std::invalid_argument("pseudocount must be a non-negative number");
+	}
+	if (!(options.tol > 0)) {
+		throw std::invalid_argument("tol must be positive");
+	}
+	if (options.max_iter < 1) {
+		throw std::invalid_argument("max_iter must be at least 1");
+	}
+}
 
 std::vector<double> AdjustPValues(const std::vector<double> &p, PAdjust method) {
 	std::vector<double> out(p.size(), kNaN);
@@ -653,9 +679,10 @@ std::vector<double> AdjustPValues(const std::vector<double> &p, PAdjust method) 
 			a = std::min(a, 1.0);
 		}
 	} else {
-		// Benjamini-Hochberg as statsmodels' multipletests computes it, which scikit-bio
-		// calls: p / (k / n). stats::FdrBh is scipy's, p * (n / k), which rounds differently
-		// in the last bit; each matches its own reference to the bit.
+		// Benjamini-Hochberg (and Benjamini-Yekutieli from it) as scikit-bio's own
+		// _adjust_pvalues computes them: p / (k / n), its `values[order] / scale`.
+		// stats::FdrBh is scipy's, p * (n / k), which rounds differently in the last bit;
+		// each matches its own reference to the bit.
 		for (size_t k = 0; k < n; ++k) {
 			adjusted[k] = p[order[k]] / (static_cast<double>(k + 1) / total);
 		}

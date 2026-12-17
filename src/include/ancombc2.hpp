@@ -31,8 +31,9 @@ struct Factor {
 	std::vector<size_t> level;
 };
 
-//! The design matrix (n_samples x n_covariates, column 0 the intercept) and the factors
-//! among its columns. Columns not in a factor are numeric.
+//! The design matrix (n_samples x p design columns, column 0 the intercept) and the
+//! factors among its columns. A numeric covariate has one column, a categorical one a
+//! column per non-reference level; columns not in a factor are numeric.
 struct Design {
 	Eigen::MatrixXd x;
 	std::vector<Factor> factors;
@@ -45,7 +46,8 @@ enum class PAdjust { Holm, BenjaminiHochberg, Bonferroni, BenjaminiYekutieli };
 struct Options {
 	//! Added to every count before the log; 0 keeps zeros as missing values.
 	double pseudocount = 0.0;
-	//! Quantile of each covariate's coefficient variances added to them all (R's s0_perc).
+	//! Quantile of each design column's coefficient variances added to them all (R's
+	//! s0_perc): per level of a categorical covariate, not per covariate.
 	double var_quantile = 0.05;
 	//! The bias EM's absolute tolerance and iteration cap.
 	double tol = 1e-5;
@@ -54,8 +56,10 @@ struct Options {
 	double alpha = 0.05;
 };
 
-//! n_features x n_covariates each. A coefficient that is not estimable (a failed fit)
-//! has NaN log_fc, se and w, p_value 1, and is never significant.
+//! n_features x p design columns each. q_value adjusts each design column's p-values
+//! across features, so a covariate with three or more levels is adjusted per level. A
+//! coefficient that is not estimable (a failed fit) has NaN log_fc, se and w, p_value 1,
+//! and is never significant.
 struct Result {
 	Eigen::MatrixXd log_fc;
 	Eigen::MatrixXd se;
@@ -65,10 +69,15 @@ struct Result {
 	Eigen::Matrix<bool, Eigen::Dynamic, Eigen::Dynamic> significant;
 };
 
-//! Fit ANCOM-BC2. `counts` is n_samples x n_features, non-negative and finite. Throws
-//! std::invalid_argument on bad input (and when no feature can be estimated for some
-//! covariate).
+//! Fit ANCOM-BC2. `counts` is n_samples x n_features, non-negative and finite, and the
+//! design has fewer columns than samples. Throws std::invalid_argument on bad input, and
+//! when no feature can be estimated for some design column. Messages name no function;
+//! the caller adds its own name.
 Result Ancombc2(const Eigen::MatrixXd &counts, const Design &design, const Options &options);
+
+//! The checks Ancombc2 makes of `options`, for a caller that wants them before it reads
+//! any data. Throws std::invalid_argument as Ancombc2 does.
+void ValidateOptions(const Options &options);
 
 //! scikit-bio's `_adjust_pvalues` along one family: NaN p-values are left out (and stay
 //! NaN), as R's p.adjust does.
