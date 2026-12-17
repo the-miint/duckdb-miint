@@ -420,6 +420,21 @@ statement error
 SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', variant := 'not_a_variant', n_dims := 3, n_anchors := 15, batch_size := 12);
 ----
 
+# The output is always the anchor frame (progressive_pcoa_from_distances.test, THE
+# ANCHOR FRAME): global_rotation was removed before any release, and passing it is
+# DuckDB's own bind error rather than a silently ignored argument.
+statement error
+SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', n_dims := 3, n_anchors := 15, batch_size := 12, seed := 42,
+    global_rotation := true);
+----
+Invalid named parameter "global_rotation" for function progressive_pcoa_from_unifrac
+
+statement error
+SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', n_dims := 3, n_anchors := 15, batch_size := 12, seed := 42,
+    global_rotation := false);
+----
+Invalid named parameter "global_rotation" for function progressive_pcoa_from_unifrac
+
 # ── bypass_tips := true is refused, not approximated. It skips the tree's tip edges,
 #    and which edges are tips is decided after the tree is pruned to the features the
 #    computed table contains, so a block would measure a different distance than the
