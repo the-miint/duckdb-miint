@@ -476,5 +476,10 @@
     "name": "vsearch_mask_dust",
     "sql": "SELECT mask_dust(s) || ' ' || mask_dust(s, true) FROM (SELECT 'GCTGGCGGCAGGCCTAACACATGCAAGTCGAAC' || repeat('AT', 20) || 'GCTGGCGGCAGGCCTAACACATGCAAGTCGAAC' AS s)",
     "expect": "GCTGGCGGCAGGCCTAACACATGCAAGTCGAACatatatatatatatatatatatatatatatatatatatatGCTGGCGGCAGGCCTAACACATGCAAGTCGAAC GCTGGCGGCAGGCCTAACACATGCAAGTCGAACNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNGCTGGCGGCAGGCCTAACACATGCAAGTCGAAC"
+  },
+  {
+    "name": "vsearch_simde_row",
+    "sql": "SELECT ((SELECT count(*) FROM miint_versions() WHERE library = 'simde' AND version <> '') = (SELECT (platform LIKE 'wasm%')::INTEGER FROM pragma_platform()))::VARCHAR",
+    "expect": "true"
   }
 ]

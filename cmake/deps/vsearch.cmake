@@ -97,6 +97,10 @@ set_target_properties(vsearch PROPERTIES IMPORTED_LOCATION
 add_dependencies(vsearch vsearch_build)
 
 miint_git_version(VSEARCH ext/vsearch)
+if(EMSCRIPTEN)
+  # Only the wasm build compiles SIMDe in (see the header comment).
+  miint_git_version(SIMDE ext/simde)
+endif()
 list(APPEND MIINT_DEFINITIONS MIINT_HAS_VSEARCH)
 list(APPEND MIINT_INCLUDE_DIRS ${VSEARCH_SRC_DIR}/src)
 if(EMSCRIPTEN)

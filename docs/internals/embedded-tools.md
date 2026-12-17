@@ -98,6 +98,12 @@ Which ExternalProject sub-builds get a job count and this build's compilers or l
   - **No threads on wasm:** `dust_all`, `search_batch`, `chimera_detect_batch`, and `cluster_assign_batch` always start `opt_threads` worker threads (`std::thread`, even at `opt_threads == 1`), and a wasm build without `-pthread` cannot start any: `std::thread`'s constructor fails. `src/include/vsearch_serial.hpp` has same-signature serial stand-ins, selected by the wrappers' `params.serial` (default `kVsearchSerialByDefault`, true only there). `test/cpp/test_VsearchSerial.cpp` holds them to the threaded results natively.
   - Configure step `touch`es pre-generated autotools files (`aclocal.m4`, `configure`, `Makefile.in`, `config.h.in`, etc.) because fresh `git checkout` gives all files identical timestamps, which can trigger autotools regeneration rules — we don't want that.
 
+### SIMDe
+- **Location:** `ext/simde/` (submodule of `simd-everywhere/simde`, pinned at `cb5b957a`)
+- **Purpose:** header-only translation of x86 SIMD intrinsics to other targets; vsearch's wasm build compiles its SSE code to SIMD128 through it
+- **Build:** nothing to build. Only the Emscripten build uses it, on vsearch's include path through `CXXFLAGS` (vsearch's "Emscripten" bullet above); native builds use the CPU's own intrinsics
+- **Version:** `miint_versions()` has a `simde` row in wasm builds only, the only builds it is compiled into
+
 ### MAFFT PartTree
 - **Location:** `ext/mafft/core/`
 - **Purpose:** Multiple sequence alignment (PartTree algorithm)

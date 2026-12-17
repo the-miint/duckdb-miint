@@ -49,6 +49,15 @@ SELECT (SELECT COUNT(*) FROM miint_versions() WHERE library = 'st3')
 ----
 true
 
+# SIMDe is compiled in only where vsearch takes its SIMDe path: a wasm build.
+# Elsewhere a row would report a library the build does not contain.
+query I
+SELECT (SELECT COUNT(*) FROM miint_versions() WHERE library = 'simde')
+     = (SELECT ((SELECT platform LIKE 'wasm%' FROM pragma_platform())
+                AND EXISTS (SELECT 1 FROM duckdb_functions() WHERE function_name = 'search_sequences_vsearch'))::INTEGER);
+----
+true
+
 # Likewise HMMER and the Easel library inside it, present only when read_hmm is
 # (MIINT_ENABLE_HMMER: not on Windows). Each version is the pinned commit of its
 # fork in the-miint.
