@@ -65,11 +65,11 @@ SELECT DISTINCT m2 < 1e-9 FROM procrustes('ref_sq', 'oth_scaled', permutations :
 ----
 true
 
-# ── p-value: full case emits a non-NULL p-value; a perfect fit cannot be beaten
-#    by any permutation, so it sits at the floor (0 + 1)/(perms + 1) = 1/100
-#    (seed-independent here; seed reproducibility is covered by the C++ test) ──
+# ── p-value: a perfect fit ties only the identity permutation (ref_sq has no
+#    symmetry), and ties count, so the p-value is near 1/4! = 1/24 -- the
+#    smallest an exact test of four samples gives -- and not below it ──
 query T
-SELECT DISTINCT round(pvalue, 6) = round(1.0 / 100.0, 6) FROM procrustes('ref_sq', 'oth_copy', permutations := 99, seed := 42);
+SELECT DISTINCT abs(pvalue - 1.0 / 24.0) < 0.01 FROM procrustes('ref_sq', 'oth_copy', permutations := 9999, seed := 42);
 ----
 true
 

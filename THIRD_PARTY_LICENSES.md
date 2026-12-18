@@ -1739,7 +1739,8 @@ where a reference-only consultation is likewise recorded.
 All nine Python packages are distributed under the 3-clause BSD license; the
 shared license text appears once at the end of this section with each project's
 copyright notice listed alongside it. CPython, under the PSF License, carries
-its own text in its entry.
+its own text in its entry, and vegan, under the GPL, is identified by its SPDX
+expression (see the Policy at the top of this file).
 
 ### cogent3 (and its predecessor PyCogent)
 
@@ -2074,6 +2075,23 @@ products or services of Licensee, or any third party.
 8. By copying, installing or otherwise using Python, Licensee
 agrees to be bound by the terms and conditions of this License
 Agreement.
+
+### vegan (R package)
+
+Consulted as the reference for `procrustes`'s PROTEST p-value; no vegan code is
+vendored, translated, linked or executed by miint. As vegan's `protest` does,
+`procrustes` counts a permutation whose Procrustes correlation is within the
+square root of the double machine epsilon of the data's as at least as extreme.
+The rule is restated in miint's own words and code (`src/procrustes_core.cpp`).
+
+- Repository: https://github.com/vegandevs/vegan
+- License: `GPL-2.0-only` — the authoritative text is `LICENSE` / `COPYING`
+  in the vegan source distribution
+
+#### Citation
+
+Oksanen, J.; Simpson, G.L.; Blanchet, F.G.; et al. vegan: Community Ecology
+Package. R package. https://CRAN.R-project.org/package=vegan
 
 ### species_abund_sim / ord_survey (Kuczynski et al. 2010 reference code)
 

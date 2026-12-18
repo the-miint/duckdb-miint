@@ -17,6 +17,7 @@ namespace duckdb {
 namespace {
 
 using unifrac_internal::ReadDistanceTable;
+using unifrac_internal::ResolveThreadsParameter;
 
 struct ClusterUpgmaBindData : public TableFunctionData {
 	std::string table_name;
@@ -63,7 +64,9 @@ unique_ptr<GlobalTableFunctionState> ClusterUpgmaInitGlobal(ClientContext &conte
 	// completeness, n >= 2, and non-negative/finite distances (throwing a
 	// prefixed InvalidInputException), then hands back a dense fp32 matrix with
 	// lexicographically-sorted sample ids.
-	auto dist = ReadDistanceTable(context, data.table_name, "cluster_upgma");
+	// no `threads` parameter: the read follows DuckDB's thread count
+	auto dist = ReadDistanceTable(context, data.table_name, "cluster_upgma",
+	                              ResolveThreadsParameter(context, 0, "cluster_upgma"));
 	const uint32_t n = dist.n_samples;
 
 	std::vector<double> dmat(static_cast<size_t>(n) * n);

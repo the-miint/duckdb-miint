@@ -1,5 +1,6 @@
 #include "procrustes_core.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -21,6 +22,30 @@ namespace miint::procrustes {
 namespace {
 using RowMajorMatrix = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 using Eigen::Map;
+
+// vegan's tolerance for a permuted statistic equal to the observed one: the square
+// root of the double machine epsilon, 2^-26.
+constexpr double kPermutationTieTolerance = 0x1p-26;
+static_assert(kPermutationTieTolerance * kPermutationTieTolerance == std::numeric_limits<double>::epsilon(),
+              "kPermutationTieTolerance is sqrt(DBL_EPSILON)");
+
+// A uniform draw from [0, range) that every platform makes the same way: the
+// standard fixes mt19937_64's output, but not uniform_int_distribution's mapping.
+uint32_t Draw(std::mt19937_64 &rng, uint32_t range) {
+	const uint64_t limit = std::numeric_limits<uint64_t>::max() - std::numeric_limits<uint64_t>::max() % range;
+	uint64_t x;
+	do {
+		x = rng();
+	} while (x >= limit);
+	return static_cast<uint32_t>(x % range);
+}
+
+// Fisher-Yates over `values`, in place.
+void Shuffle(std::vector<uint32_t> &values, std::mt19937_64 &rng) {
+	for (size_t i = values.size(); i > 1; --i) {
+		std::swap(values[i - 1], values[Draw(rng, static_cast<uint32_t>(i))]);
+	}
+}
 } // namespace
 
 ProcrustesFit FitProcrustes(const double *ref_paired, const double *other_paired, uint32_t n_paired, uint32_t d) {
@@ -187,12 +212,12 @@ double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint
 	}
 	std::vector<double> shuffled(static_cast<std::size_t>(n) * d);
 
-	uint32_t below = 0;
+	// vegan's protest rule for which trials count, and why ties do: see
+	// MonteCarloPValue in procrustes_core.hpp.
+	const double cutoff = std::sqrt(std::max(0.0, 1.0 - true_m2)) - kPermutationTieTolerance;
+	uint32_t at_least = 0;
 	for (uint32_t trial = 0; trial < permutations; ++trial) {
-		for (uint32_t i = n; i > 1; --i) {
-			std::uniform_int_distribution<uint32_t> dist(0, i - 1);
-			std::swap(perm[i - 1], perm[dist(rng)]);
-		}
+		Shuffle(perm, rng);
 		for (uint32_t r = 0; r < n; ++r) {
 			const double *src = other + static_cast<std::size_t>(perm[r]) * d;
 			double *dst = shuffled.data() + static_cast<std::size_t>(r) * d;
@@ -200,11 +225,11 @@ double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint
 				dst[k] = src[k];
 			}
 		}
-		if (FullDisparity(ref, shuffled.data(), n, d) < true_m2) {
-			++below;
+		if (std::sqrt(std::max(0.0, 1.0 - FullDisparity(ref, shuffled.data(), n, d))) >= cutoff) {
+			++at_least;
 		}
 	}
-	return static_cast<double>(below + 1) / static_cast<double>(permutations + 1);
+	return static_cast<double>(at_least + 1) / static_cast<double>(permutations + 1);
 }
 
 } // namespace miint::procrustes
