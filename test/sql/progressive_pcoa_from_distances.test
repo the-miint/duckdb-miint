@@ -397,9 +397,9 @@ EXECUTE prog_twice;
 # ══════════════════════════════════════════════════════════════════════════════
 
 # There is one frame, so there is no option to choose another. global_rotation,
-# which rotated the finished output onto its own principal axes, was removed before
-# any release: passing it is DuckDB's own bind error, never a silently ignored
-# argument that leaves a caller thinking the output was rotated.
+# which rotated the finished output onto its own principal axes, is removed (it was
+# in releases up to v1.2.1): passing it is DuckDB's own bind error, never a
+# silently ignored argument that leaves a caller thinking the output was rotated.
 statement error
 SELECT * FROM progressive_pcoa_from_distances('dcoo', n_dims := 3, n_anchors := 15, batch_size := 12, seed := 42,
     global_rotation := true);

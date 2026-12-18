@@ -140,7 +140,7 @@ SELECT * FROM progressive_pcoa_from_features('ft', 'bray_curtis', n_anchors := 1
 anchors must not be NULL
 
 # The output is always the anchor frame (progressive_pcoa_from_distances.test, THE
-# ANCHOR FRAME): global_rotation was removed before any release, and passing it is
+# ANCHOR FRAME): global_rotation (up to v1.2.1) is removed, and passing it is
 # DuckDB's own bind error rather than a silently ignored argument.
 statement error
 SELECT * FROM progressive_pcoa_from_features('ft', 'bray_curtis', n_dims := 3, n_anchors := 15, batch_size := 12,
