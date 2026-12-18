@@ -25,7 +25,7 @@ SELECT kind, count(*) FROM tree_decorate_diagnostics('backbone', 'taxonomy') GRO
 | `taxonomy_without_tip` | taxonomy row whose `feature_id` is no tip's name | `feature_id` | |
 | `tip_without_taxonomy` | tip with no taxonomy row | `feature_id` | |
 | `internal_label_discarded` | non-empty internal `name`, and non-empty `label`, the input held | `node_index` | the text |
-| `name_not_placed` | name no node was given | `rank`, `name` | `never eligible` (no node holds enough of its tips), `never rank-safe` (wherever it is eligible, another name of its rank is too), or `blocked by contiguity` (rank-safe where eligible, but the node's run of ranks ended above it) |
+| `name_not_placed` | name no node was given | `rank`, `name` | `never eligible` (no node holds enough of its tips), `never rank-safe` (wherever it is eligible, another name of its rank is too), `blocked by contiguity` (rank-safe where eligible, but the node's run of ranks ended above it), or `no clade of its own` (a strain, and each node that picked it holds an informative tip without it) |
 | `inverted_rank_backfill` | node placed at a rank its named ancestor already reaches past | `node_index`, `rank`, `name` (the node's own) | the ancestor's node and deepest rank: `its nearest named ancestor, node 6, is named at order` |
 | `name_recovered` | name recovery replaced | `node_index`, `rank`, `name` (the new name) | the old name |
 | `label_removed` | label correction removed | `node_index`, `rank` (the first rank the path disagrees at), `name` (the label's deepest name) | the label, then the conflict: `c__C2: P2 expected, P1 at node 6` (a different name), `g__G1: O1 expected, none on the path` (no name), or `c__C2: already held, C1 at node 6` (the rank held twice) |
@@ -40,7 +40,7 @@ SELECT kind, count(*) FROM tree_decorate_diagnostics('backbone', 'taxonomy') GRO
 Every node is named by its `node_index`, in `node_index` and in `detail`, and a tip in `detail` by its name. A pin held as written has no row. In `pin_not_held`'s `detail`, the pin is as cleaning left it, the lineage as `tree_decorate` emits it (numbers included, `none` for no name), and the reason is one of:
 
 - `not injected: the path names g__Bar at node 6`: the path disagrees with the pin at or above its anchor; `node_index` is that node.
-- `not injected: the parent holds tips of other names, first T5 at species; insert name-holders`: another tip below the parent names otherwise; `node_index` is the parent.
+- `not injected: the parent holds tips of other names, first T5 at species; insert name-holders`: another tip below the parent names otherwise, at the strain rank a tip whose row names no strain included; `node_index` is the parent.
 - `not injected: node 3 below the parent would lose g__Bacillus_A`: a label below the parent names otherwise; `node_index` is that node.
 - `not injected: the tip is the root`; `node_index` is NULL.
 - `correction removed node 6's label, ` then `label_removed`'s detail: a label on the path was removed; `node_index` is that node.
