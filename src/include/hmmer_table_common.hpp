@@ -10,13 +10,15 @@
 #include <exception>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
 // What the HMMER search table functions share: the relation and parameter
-// checks, the models table, setup across DuckDB's threads, and the search's
-// async tasks. <fn>, where a function takes it, is the table function's name,
-// which starts each error message.
+// checks, the parameters both take, the output's declaration, the models
+// table, setup across DuckDB's threads, and the search's async tasks. <fn>,
+// where a function takes it, is the table function's name, which starts each
+// error message.
 
 namespace duckdb {
 namespace hmmer_table {
@@ -28,8 +30,32 @@ std::string RelationName(const char *fn, TableFunctionBindInput &input, idx_t i,
 // A named parameter's value, or null when it isn't given. A NULL is refused.
 const Value *Parameter(const char *fn, TableFunctionBindInput &input, const char *name);
 
-// The cutoff parameter's value: 'gathering', 'trusted' or 'noise'.
-miint::hmmer::Cutoff ParseCutoff(const char *fn, const Value &value);
+// Sets <out> to the named parameter's value when it is given (Parameter).
+template <class T>
+void SetFromParameter(const char *fn, TableFunctionBindInput &input, const char *name, std::optional<T> &out) {
+	if (const Value *value = Parameter(fn, input, name)) {
+		out = value->GetValue<T>();
+	}
+}
+
+// Registers the named parameters of the options both searches take
+// (miint::hmmer::PipelineOptions), after the function's own.
+void AddPipelineParameters(TableFunction &tf);
+
+// Sets <options> from each of AddPipelineParameters' parameters that is given;
+// 'cutoff' is 'gathering', 'trusted' or 'noise'. The caller checks the options
+// as its search does.
+void ParsePipelineOptions(const char *fn, TableFunctionBindInput &input, miint::hmmer::PipelineOptions &options);
+
+// A column of a search's output.
+struct OutputColumn {
+	const char *name;
+	LogicalType type;
+};
+
+// Declares <columns>, in order, as the function's output.
+void DeclareColumns(const std::vector<OutputColumn> &columns, vector<LogicalType> &return_types,
+                    vector<Identifier> &names);
 
 // The columns of the models table a search reads, each with read_hmm's type:
 // hmmsearch's are the ones BuildModel reads but max_instance_length, which

@@ -38,11 +38,7 @@ using miint::hmmer::Strand;
 constexpr const char *FN = "search_sequences_nhmmer";
 
 // The output's columns; read_id's type is the sequences table's.
-struct OutputColumn {
-	const char *name;
-	LogicalType type;
-};
-std::vector<OutputColumn> OutputColumns(const LogicalType &read_id_type) {
+std::vector<hmmer_table::OutputColumn> OutputColumns(const LogicalType &read_id_type) {
 	return {
 	    {"hmm_name", LogicalType::VARCHAR},
 	    {"hmm_accession", LogicalType::VARCHAR},
@@ -129,36 +125,11 @@ Strand ParseStrand(const Value &value) {
 
 LongTargetOptions ParseOptions(TableFunctionBindInput &input) {
 	LongTargetOptions options;
-	const auto real = [&input](const char *name, std::optional<double> &out) {
-		if (const Value *value = Parameter(FN, input, name)) {
-			out = value->GetValue<double>();
-		}
-	};
-	const auto boolean = [&input](const char *name, std::optional<bool> &out) {
-		if (const Value *value = Parameter(FN, input, name)) {
-			out = value->GetValue<bool>();
-		}
-	};
-	real("z", options.z);
+	hmmer_table::SetFromParameter(FN, input, "z", options.z);
 	if (const Value *value = Parameter(FN, input, "strand")) {
 		options.strand = ParseStrand(*value);
 	}
-	if (const Value *value = Parameter(FN, input, "seed")) {
-		options.seed = value->GetValue<int32_t>();
-	}
-	real("max_evalue", options.max_evalue);
-	real("min_bit_score", options.min_bit_score);
-	real("include_max_evalue", options.include_max_evalue);
-	real("include_min_bit_score", options.include_min_bit_score);
-	if (const Value *value = Parameter(FN, input, "cutoff")) {
-		options.cutoff = hmmer_table::ParseCutoff(FN, *value);
-	}
-	boolean("max_sensitivity", options.max_sensitivity);
-	real("msv_threshold", options.msv_threshold);
-	real("viterbi_threshold", options.viterbi_threshold);
-	real("forward_threshold", options.forward_threshold);
-	boolean("bias_filter", options.bias_filter);
-	boolean("null2", options.null2);
+	hmmer_table::ParsePipelineOptions(FN, input, options);
 	try {
 		miint::hmmer::CheckLongTargetOptions(options);
 	} catch (const std::invalid_argument &e) {
@@ -295,12 +266,7 @@ unique_ptr<FunctionData> SearchSequencesNhmmerTableFunction::Bind(ClientContext 
 
 	data->options = ParseOptions(input);
 
-	vector<string> column_names;
-	for (const auto &column : OutputColumns(data->schema.id_type)) {
-		column_names.push_back(column.name);
-		return_types.push_back(column.type);
-	}
-	names = StringsToIdentifiers(column_names);
+	hmmer_table::DeclareColumns(OutputColumns(data->schema.id_type), return_types, names);
 	return std::move(data);
 }
 
@@ -391,18 +357,7 @@ TableFunction SearchSequencesNhmmerTableFunction::GetFunction() {
 	tf.GetSignature().GetParameter(1).SetName("models");
 	AddNamedParameter(tf, "z", LogicalType::DOUBLE);
 	AddNamedParameter(tf, "strand", LogicalType::VARCHAR);
-	AddNamedParameter(tf, "seed", LogicalType::INTEGER);
-	AddNamedParameter(tf, "max_evalue", LogicalType::DOUBLE);
-	AddNamedParameter(tf, "min_bit_score", LogicalType::DOUBLE);
-	AddNamedParameter(tf, "include_max_evalue", LogicalType::DOUBLE);
-	AddNamedParameter(tf, "include_min_bit_score", LogicalType::DOUBLE);
-	AddNamedParameter(tf, "cutoff", LogicalType::VARCHAR);
-	AddNamedParameter(tf, "max_sensitivity", LogicalType::BOOLEAN);
-	AddNamedParameter(tf, "msv_threshold", LogicalType::DOUBLE);
-	AddNamedParameter(tf, "viterbi_threshold", LogicalType::DOUBLE);
-	AddNamedParameter(tf, "forward_threshold", LogicalType::DOUBLE);
-	AddNamedParameter(tf, "bias_filter", LogicalType::BOOLEAN);
-	AddNamedParameter(tf, "null2", LogicalType::BOOLEAN);
+	hmmer_table::AddPipelineParameters(tf);
 	return tf;
 }
 

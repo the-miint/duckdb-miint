@@ -1,6 +1,7 @@
 #include "hmmer_table_common.hpp"
 
 #include "catalog_utils.hpp"
+#include "miint_named_parameter.hpp"
 #include "read_hmm.hpp"
 #include "tree_function_utils.hpp"
 #include "duckdb/common/exception.hpp"
@@ -227,6 +228,21 @@ private:
 	const RangeWork &work;
 };
 
+// The cutoff parameter's value.
+miint::hmmer::Cutoff ParseCutoff(const char *fn, const Value &value) {
+	const std::string cutoff = StringValue::Get(value);
+	if (cutoff == "gathering") {
+		return miint::hmmer::Cutoff::GATHERING;
+	}
+	if (cutoff == "trusted") {
+		return miint::hmmer::Cutoff::TRUSTED;
+	}
+	if (cutoff == "noise") {
+		return miint::hmmer::Cutoff::NOISE;
+	}
+	throw BinderException("%s: cutoff must be 'gathering', 'trusted' or 'noise' (got '%s')", fn, cutoff);
+}
+
 } // namespace
 
 std::string RelationName(const char *fn, TableFunctionBindInput &input, idx_t i, const char *what) {
@@ -249,18 +265,48 @@ const Value *Parameter(const char *fn, TableFunctionBindInput &input, const char
 	return &it->second;
 }
 
-miint::hmmer::Cutoff ParseCutoff(const char *fn, const Value &value) {
-	const std::string cutoff = StringValue::Get(value);
-	if (cutoff == "gathering") {
-		return miint::hmmer::Cutoff::GATHERING;
+void AddPipelineParameters(TableFunction &tf) {
+	AddNamedParameter(tf, "seed", LogicalType::INTEGER);
+	AddNamedParameter(tf, "max_evalue", LogicalType::DOUBLE);
+	AddNamedParameter(tf, "min_bit_score", LogicalType::DOUBLE);
+	AddNamedParameter(tf, "include_max_evalue", LogicalType::DOUBLE);
+	AddNamedParameter(tf, "include_min_bit_score", LogicalType::DOUBLE);
+	AddNamedParameter(tf, "cutoff", LogicalType::VARCHAR);
+	AddNamedParameter(tf, "max_sensitivity", LogicalType::BOOLEAN);
+	AddNamedParameter(tf, "msv_threshold", LogicalType::DOUBLE);
+	AddNamedParameter(tf, "viterbi_threshold", LogicalType::DOUBLE);
+	AddNamedParameter(tf, "forward_threshold", LogicalType::DOUBLE);
+	AddNamedParameter(tf, "bias_filter", LogicalType::BOOLEAN);
+	AddNamedParameter(tf, "null2", LogicalType::BOOLEAN);
+}
+
+void ParsePipelineOptions(const char *fn, TableFunctionBindInput &input, miint::hmmer::PipelineOptions &options) {
+	if (const Value *value = Parameter(fn, input, "seed")) {
+		options.seed = value->GetValue<int32_t>();
 	}
-	if (cutoff == "trusted") {
-		return miint::hmmer::Cutoff::TRUSTED;
+	SetFromParameter(fn, input, "max_evalue", options.max_evalue);
+	SetFromParameter(fn, input, "min_bit_score", options.min_bit_score);
+	SetFromParameter(fn, input, "include_max_evalue", options.include_max_evalue);
+	SetFromParameter(fn, input, "include_min_bit_score", options.include_min_bit_score);
+	if (const Value *value = Parameter(fn, input, "cutoff")) {
+		options.cutoff = ParseCutoff(fn, *value);
 	}
-	if (cutoff == "noise") {
-		return miint::hmmer::Cutoff::NOISE;
+	SetFromParameter(fn, input, "max_sensitivity", options.max_sensitivity);
+	SetFromParameter(fn, input, "msv_threshold", options.msv_threshold);
+	SetFromParameter(fn, input, "viterbi_threshold", options.viterbi_threshold);
+	SetFromParameter(fn, input, "forward_threshold", options.forward_threshold);
+	SetFromParameter(fn, input, "bias_filter", options.bias_filter);
+	SetFromParameter(fn, input, "null2", options.null2);
+}
+
+void DeclareColumns(const std::vector<OutputColumn> &columns, vector<LogicalType> &return_types,
+                    vector<Identifier> &names) {
+	vector<string> column_names;
+	for (const auto &column : columns) {
+		column_names.push_back(column.name);
+		return_types.push_back(column.type);
 	}
-	throw BinderException("%s: cutoff must be 'gathering', 'trusted' or 'noise' (got '%s')", fn, cutoff);
+	names = StringsToIdentifiers(column_names);
 }
 
 void CheckModelsTable(const char *fn, ClientContext &context, const std::string &models, ModelColumns which) {
