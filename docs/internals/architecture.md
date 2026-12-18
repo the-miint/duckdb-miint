@@ -98,6 +98,7 @@ Unit tests for core components using Catch2 — e.g. `test_SequenceReader.cpp`, 
 ## Important Implementation Details
 
 ### Thread Safety
+- **WASM**: miint starts no threads of its own in any WASM build ([embedded-tools.md, "Threads in WASM"](embedded-tools.md#threads-in-wasm))
 - **SAMReader / SequenceReader**: NOT thread-safe for concurrent calls on the same instance
 - **Multiple reader instances**: thread-safe (each has independent file handles)
 - **GlobalState**: uses a mutex for file iteration coordination

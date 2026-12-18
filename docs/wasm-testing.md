@@ -36,9 +36,9 @@ Catches: linker errors, missing symbols, `-fPIC` issues, Rust PIC problems.
 
 This runs `make wasm_eh` which builds the extension as a WASM side module.
 The output is `build/wasm_eh/extension/miint/miint.duckdb_extension.wasm`.
-`--threads` builds `wasm_threads` instead, in `build/wasm_threads/`, with
-vcpkg's `wasm32-emscripten-threads` triplet as CI uses, and runs the same
-Level 2 checks.
+`--threads` builds `wasm_threads` instead, in `build/wasm_threads/`, with the
+`wasm32-emscripten-threads` triplet CI uses (miint's copy, in
+`custom-triplets/`), and runs the same Level 2 checks.
 
 DuckDB 2.0 takes its version from `DUCKDB_VERSION`. Unless it is set, the
 script sets it to the `duckdb_version` CI builds
@@ -212,7 +212,7 @@ instead. Every response then carries `Cross-Origin-Opener-Policy: same-origin`
 and `Cross-Origin-Embedder-Policy: require-corp`, so the page is cross-origin
 isolated, and the bundle's files are served from the page's origin, each
 fetched once from the CDN. The run fails unless duckdb-wasm picked its threads
-module and reports `wasm_threads`. DuckDB runs its tasks on several threads
+module, reports `wasm_threads` and runs DuckDB on more than one thread. DuckDB runs its tasks on several threads
 there, while miint starts none of its own
 ([Threads in WASM](internals/embedded-tools.md#threads-in-wasm)), so this is
 the only WASM check that runs miint's code on threads other than the one that

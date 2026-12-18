@@ -212,7 +212,7 @@ CREATE VIEW common AS
 - **Cancelling:** Ctrl-C and a `max_execution_time` deadline stop a function while it reads its data relation, and `shap` between batches too; `fit_*` and `cross_validate_*` cannot be stopped once sc is running.
 - **Very large values are refused.** A regression target above about 1e154 in magnitude overflows sc's node statistics, and a feature value beyond the float32 range (about ±3.4e38) cannot be split on, so the fit errors and asks you to rescale. scikit-learn fits the first; it refuses the second too.
 - **`shap`** holds the input table in full, as prediction does, plus one batch of attributions (see `max_attributions` under [Explaining a prediction](#explaining-a-prediction)); fewer features is the way to go further.
-- **DuckDB-Wasm** gives DuckDB and the extension one 4 GiB memory, and sc runs on the calling thread alone, so expect a much lower ceiling than native. `threads` has no effect there; results are the same as native. `cross_validate_*` needs a build with wasm-native exceptions, which `wasm_eh` and `wasm_threads` are, and refuses to run in one without them.
+- **DuckDB-Wasm** gives DuckDB and the extension one 4 GiB memory, and sc runs on the calling thread alone, so expect a much lower ceiling than native. `threads` has no effect there; results are the same as native. `cross_validate_*` needs a build with wasm-native exceptions, which `wasm_eh` and `wasm_threads` are (`PRAGMA platform` names the one you are on), and refuses to run in one without them.
 
 ### Citations
 
