@@ -50,7 +50,7 @@
 	branch = master
 [submodule "ext/sc"]
 	path = ext/sc
-	url = https://github.com/the-miint/sc.git
+	url = https://github.com/michaeliter/sc.git
 [submodule "ext/st3"]
 	path = ext/st3
 	url = https://github.com/the-miint/st3.git
