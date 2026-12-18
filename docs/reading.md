@@ -1600,7 +1600,7 @@ SELECT parse_gff_attributes('ID=gene1;Name=TEST1;biotype=protein_coding');
 
 Read the profile HMMs in a HMMER model file, as `hmmbuild` writes it and as Pfam and Dfam distribute it, through the `read_hmm` table function, or by naming a `.hmm` or `.hmm.gz` file in `FROM` ([Reading a file by its name](#reading-a-file-by-its-name)). Each row is one whole model: its header, its E-value statistics, its emission and transition probabilities, and its per-node annotation lines.
 
-A table or view of these rows is what [`search_sequences_hmmsearch`](search.md#profile-hmm-search) searches sequences against, as HMMER's `hmmsearch` does: select the models you want, and search only those.
+A table or view of these rows is what [`search_sequences_hmmsearch`](search.md#profile-hmm-search) searches sequences against, as HMMER's `hmmsearch` does, and, for DNA and RNA models, [`search_sequences_nhmmer`](search.md#nucleotide-profile-hmm-search), as `nhmmer` does: select the models you want, and search only those.
 
 **Basic example:**
 
@@ -1759,11 +1759,11 @@ SELECT hmm_name, read_id, sequence_evalue FROM search_sequences_hmmsearch('prote
 
 #### References
 
-`position` / `stop_position` are used by `read_alignments`, `align_minimap2` / `align_bowtie2` and friends, `alignment_slice`, `compute_coverage_depth`, `genome_coverage` / `genome_coverage_per_sample`, `read_gff`, `read_ncbi_annotation`, `read_paf`, `read_myloasm_layout`, `read_myloasm_mappings` and `search_sequences_hmmsearch`.
+`position` / `stop_position` are used by `read_alignments`, `align_minimap2` / `align_bowtie2` and friends, `alignment_slice`, `compute_coverage_depth`, `genome_coverage` / `genome_coverage_per_sample`, `read_gff`, `read_ncbi_annotation`, `read_paf`, `read_myloasm_layout`, `read_myloasm_mappings`, `search_sequences_hmmsearch` and `search_sequences_nhmmer`.
 
 | Source convention | Formats | How miint converts it |
 |---|---|---|
-| 1-based closed `[start, end]` | GFF3, NCBI annotation, HMMER's from–to coordinates (`search_sequences_hmmsearch`, which converts `hmm_stop` the same way) | `position = start`, `stop_position = end + 1` |
+| 1-based closed `[start, end]` | GFF3, NCBI annotation, HMMER's from–to coordinates (`search_sequences_hmmsearch` and `search_sequences_nhmmer`, which convert `hmm_stop` the same way; `nhmmer` prints a reverse-strand hit's from–to descending, and the lesser is `start`) | `position = start`, `stop_position = end + 1` |
 | 0-based half-open `[start, end)` | PAF target columns | `position = start + 1`, `stop_position = end + 1` |
 | 1-based `POS` plus the CIGAR's reference span | SAM / BAM | `position = POS`, `stop_position = POS + span` |
 

@@ -280,8 +280,8 @@ pipeline task waits on. In detail:
 
 ### A table function's async tasks
 
-Verified on DuckDB 2.0 (`d54cbbe`). `search_sequences_hmmsearch` uses it
-(`src/search_sequences_hmmsearch.cpp`).
+Verified on DuckDB 2.0 (`d54cbbe`). `search_sequences_hmmsearch` and `search_sequences_nhmmer`
+use it (`src/hmmer_table_common.cpp`).
 
 **A table function can hand work to the scheduler and be called again once it is done.** It
 puts `AsyncResult(tasks, pool)` in `async_result` through `input.HandleBlocked(...)` and returns
