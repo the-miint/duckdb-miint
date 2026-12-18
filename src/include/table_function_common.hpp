@@ -91,6 +91,11 @@ std::vector<std::string> ParseAccessionList(const Value &arg, const std::string 
 // and remote paths are not checked: they are opened when the scan starts.
 void RequireLocalFilesExist(FileSystem &fs, const std::vector<std::string> &paths);
 
+// Refuses, with InvalidInputException naming function_name and `table` (a path or a relation), a table with
+// more ids on either axis than an INTEGER position can number.
+void CheckPositionsFitInteger(const std::string &function_name, const std::string &table, size_t n_samples,
+                              size_t n_features);
+
 // The files a reader that refuses stdin reads, from its first argument: the paths ExpandPathArgument gives, after
 // throwing InvalidInputException("<function_name>: stdin is not supported") for a stdin path and
 // RequireLocalFilesExist's IOException for a missing local file.

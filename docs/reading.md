@@ -26,6 +26,7 @@ A reader expands each path it is given as DuckDB's own readers do: a `file:` URI
 - [SRA](#sra) - NCBI SRA archives (`.sra`), read as fasterq-dump reads them.
 - [mzML / mzXML](#mzml-and-mzxml) - mzML and mzXML files.
 - [BIOM](#biom) - BIOM-Format v2.1 files.
+    - [`read_biom_ids(path)`](#read_biom_idspath) - A table's sample and observation ids in its file's order.
 - [jplace](#jplace) - jplace formatted files.
 - [Newick](#newick) - Phylogenies in Newick.
 - [GFFv3](#gff) - GFF formatted annotation data.
@@ -1030,6 +1031,7 @@ SELECT * FROM 'observations.biom';
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
+- `include_index` (BOOLEAN, optional, default false): Add `sample_index` and `feature_index`, each cell's 0-based positions in its file's sample and feature id lists (as [`read_biom_ids`](#read_biom_idspath) gives them). Only the columns a query reads are built, so selecting the indices in place of the ids skips the id text
 
 **Output schema:**
 
@@ -1038,16 +1040,16 @@ SELECT * FROM 'observations.biom';
 | `sample_id` | VARCHAR | Sample identifier |
 | `feature_id` | VARCHAR | Feature/OGU/OTU/ASV identifier |
 | `value` | DOUBLE | Abundance/count value |
+| `sample_index`, `feature_index` | INTEGER, optional | Positions in the file's id lists when include_index=true |
 | `filepath` | VARCHAR, optional | File path when include_filepath=true |
 
 **Behavior:**
 
 - Reads BIOM format v2.1 files (HDF5-based)
-- Returns data in sparse COO (coordinate) format: one row per non-zero (sample, feature, value) entry
+- Returns data in sparse COO (coordinate) format: one row per (sample, feature, value) entry the file stores, as it stores it. A table biom-format writes stores only nonzero counts; an explicit zero or a cell stored twice, as another writer may store them, is returned as stored, not dropped or summed
 - Reads up to 4 files at a time, one thread per file
-- Zero values are not returned (sparse representation)
 - Supports reading multiple files which are concatenated in the output
-- A missing file and a file that is not BIOM are refused (`File not found: <file>`, `File is not a BIOM file: <file>`). A file HDF5 cannot open or read, being unreadable or damaged, is refused with the file and HDF5's reason (`read_biom: cannot read '<file>': H5Fopen failed: truncated file ...`)
+- A missing file and a file that is not BIOM are refused (`File not found: <file>`, `File is not a BIOM file: <file>`), and so is stdin (`read_biom: stdin is not supported`): HDF5 reads a file at random offsets. A file HDF5 cannot open or read, being unreadable or damaged, is refused with the file and HDF5's reason (`read_biom: cannot read '<file>': H5Fopen failed: truncated file ...`)
 
 **Examples:**
 ```sql
@@ -1138,7 +1140,31 @@ ORDER BY filepath, sample_id;
 
 - Efficiently handles large sparse matrices
 - Parallel processing enabled by default
-- Only non-zero values are read/returned, optimizing memory usage
+- Only the stored entries are read, not the dense matrix
+
+<!-- BEGIN REFERENCE: read_biom_ids -->
+#### `read_biom_ids(path)`
+
+List one BIOM table's sample and observation ids in its file's order, those with no counts included.
+
+```sql
+SELECT id FROM read_biom_ids('table.biom') WHERE axis = 'sample' ORDER BY position;
+```
+
+| Parameter | Type | Default | Purpose |
+| --- | --- | --- | --- |
+| `path` | `VARCHAR` | Required | One BIOM table, a BIOM 2.x HDF5 file as [`read_biom`](#biom) reads. The path is expanded as `read_biom` expands one (a `file:` URI, a leading `~`, a glob), and must name one file: a glob matching several is an error. NULL and stdin are errors. |
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `axis` | `VARCHAR` | `'sample'` or `'observation'`. |
+| `position` | `INTEGER` | 0-based position in that axis's id list. |
+| `id` | `VARCHAR` | The id. |
+
+Every sample comes first, then every observation, each in the file's order. A sample or observation with no stored entry is listed too, which a long-form `read_biom` read cannot show. Joined on the positions to `read_biom(path, include_index := true)`, it rebuilds the table's matrix and its id lists: the ids in the file's order, those with no counts included. The matrix is the one `read_biom` returns, one row for each entry the file stores, as it stores it: an explicit zero or a cell stored twice is not dropped or summed.
+
+Only the id lists are read, not the matrix. A table with more ids on an axis than an `INTEGER` position can number is refused.
+<!-- END REFERENCE: read_biom_ids -->
 
 ### jplace
 

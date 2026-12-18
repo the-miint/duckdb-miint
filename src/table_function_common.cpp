@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 
 namespace duckdb {
 
@@ -201,6 +202,16 @@ void RequireLocalFilesExist(FileSystem &fs, const std::vector<std::string> &path
 		if (!IsStdinPath(path) && !miint::RemoteFileHelper::IsRemotePath(path) && !fs.FileExists(path)) {
 			throw IOException("File not found: " + path);
 		}
+	}
+}
+
+void CheckPositionsFitInteger(const std::string &function_name, const std::string &table, size_t n_samples,
+                              size_t n_features) {
+	constexpr auto max_ids = static_cast<size_t>(std::numeric_limits<int32_t>::max());
+	if (std::max(n_samples, n_features) > max_ids) {
+		throw InvalidInputException("%s: '%s' has more than %d sample or feature ids, past the INTEGER positions "
+		                            "that number them",
+		                            function_name, table, std::numeric_limits<int32_t>::max());
 	}
 }
 
