@@ -233,7 +233,7 @@ TEST_CASE("procrustes FullDisparity equals the fit/apply/score pipeline", "[proc
 	REQUIRE(full <= 1.0 + 1e-9);
 }
 
-TEST_CASE("procrustes Monte Carlo p-value: determinism, range, and perfect-fit floor", "[procrustes]") {
+TEST_CASE("procrustes Monte Carlo p-value: determinism, range, and the exact-test floor", "[procrustes]") {
 	const double c = std::cos(0.6), s = std::sin(0.6);
 	const double rot[4] = {c, -s, s, c};
 	const double t[2] = {7.0, -3.0};
@@ -247,9 +247,17 @@ TEST_CASE("procrustes Monte Carlo p-value: determinism, range, and perfect-fit f
 	const double p2 = MonteCarloPValue(kRef5.data(), image.data(), 5, 2, true_m2, perms, 123);
 	REQUIRE(p1 == p2);
 
-	// A perfect fit cannot be beaten by any row permutation, so zero trials fall
-	// strictly below true_m2 and the p-value sits at its floor (0 + 1)/(perms + 1).
-	REQUIRE(p1 == Approx(1.0 / (perms + 1)).margin(1e-12));
+	// A perfect fit ties the trials that draw the identity or a symmetry of the
+	// points, and those count: the p-value is the share of permutations that fit
+	// as well, never below the 1/n! of an exact test.
+	const uint32_t many = 11999;
+	// kRef5 is mirror-symmetric (x -> 1 - x swaps two pairs): 2 of the 5! fit
+	const double mirrored = MonteCarloPValue(kRef5.data(), image.data(), 5, 2, true_m2, many, 7);
+	REQUIRE(mirrored == Approx(2.0 / 120.0).margin(0.004)); // Monte Carlo SE ~0.0012
+	// an asymmetric five: only the identity fits, 1/5!
+	const std::vector<double> lopsided = {0.0, 0.0, 1.0, 0.0, 0.3, 1.4, 1.2, 0.8, 2.1, -0.4};
+	const double one = MonteCarloPValue(lopsided.data(), lopsided.data(), 5, 2, 0.0, many, 7);
+	REQUIRE(one == Approx(1.0 / 120.0).margin(0.003)); // SE ~0.0008
 
 	// Range is (0, 1].
 	REQUIRE(p1 > 0.0);

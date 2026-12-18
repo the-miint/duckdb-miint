@@ -86,12 +86,20 @@ AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *other
 // randomization test of Jackson (1995), Écoscience 2(3), 297-303; see also
 // Peres-Neto & Jackson (2001), Oecologia 129(2), 169-178. Permutes `other`'s rows
 // `permutations` times, recomputes the full-overlap disparity each trial, counts
-// trials whose disparity is strictly below `true_m2`, and returns
+// trials that fit at least as well as the data, and returns
 // (count + 1)/(permutations + 1) — the +1 avoids a zero p-value (scikit-bio
-// convention). `ref`/`other` are the (n x d) row-major clouds the true fit used.
-// Reproducible given `seed` within one C++ standard library; the exact draw
-// sequence is NOT portable across libstdc++/libc++/MSVC because
-// std::uniform_int_distribution's algorithm is implementation-defined.
+// convention). As vegan's protest, a trial counts when its Procrustes
+// correlation t = sqrt(1 - M^2) is at least the data's less sqrt(DBL_EPSILON),
+// an absolute tolerance on t, so ties count: a permutation that reproduces the
+// data, or one of its symmetries, is as extreme as the data, and without them a
+// few samples would give p-values below the 1/n! an exact test allows. The
+// tolerance absorbs the last bits the trial's path and the fit's differ in.
+// `ref`/`other` are the (n x d) row-major clouds the true fit used.
+// A `seed` gives the same permutations on any platform: the shuffles draw from
+// mt19937_64 through a portable bounded draw (procrustes_core.cpp), not
+// std::uniform_int_distribution, whose mapping is implementation-defined. It gives
+// the same p-value wherever the trials compare the same with the cutoff: a trial
+// whose t is within rounding of it can fall on either side on another platform.
 // `permutations == 0` returns NaN.
 //
 // NOTE: this is an independent implementation of the published test, not a port.
