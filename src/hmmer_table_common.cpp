@@ -25,7 +25,8 @@ using miint::hmmer::TRANSITION_FIELDS;
 using miint::hmmer::TransitionsRow;
 
 // The columns of the models table a search reads (the ones BuildModel reads),
-// in read_hmm's order. Each must have read_hmm's type.
+// in read_hmm's order but the last, which only nhmmer's search reads. Each must
+// have read_hmm's type.
 enum ModelColumn : idx_t {
 	NAME,
 	ACCESSION,
@@ -51,6 +52,7 @@ enum ModelColumn : idx_t {
 	NODE0_TRANSITIONS,
 	COMPOSITION,
 	MODEL_MASK,
+	MAX_INSTANCE_LENGTH,
 	MODEL_COLUMN_COUNT
 };
 constexpr const char *MODEL_COLUMNS[] = {
@@ -78,8 +80,14 @@ constexpr const char *MODEL_COLUMNS[] = {
     "node0_transitions",
     "composition",
     "model_mask",
+    "max_instance_length",
 };
 static_assert(sizeof(MODEL_COLUMNS) / sizeof(MODEL_COLUMNS[0]) == MODEL_COLUMN_COUNT, "a name per ModelColumn");
+
+// How many of MODEL_COLUMNS, from the first, <which> search reads.
+idx_t ColumnCount(ModelColumns which) {
+	return which == ModelColumns::NHMMER ? MODEL_COLUMN_COUNT : MAX_INSTANCE_LENGTH;
+}
 
 // --- A model row, from a chunk of the models table ---
 
@@ -186,6 +194,9 @@ ModelRow RowAt(const std::vector<RecursiveUnifiedVectorFormat> &columns, idx_t i
 	row.node0_transitions = TransitionsAt(columns[NODE0_TRANSITIONS], i);
 	row.composition = FloatListAt(columns[COMPOSITION], i);
 	row.model_mask = TextAt(columns[MODEL_MASK].unified, i);
+	if (columns.size() > MAX_INSTANCE_LENGTH) {
+		row.max_instance_length = ValueAt<int64_t>(columns[MAX_INSTANCE_LENGTH].unified, i);
+	}
 	return row;
 }
 
@@ -252,9 +263,10 @@ miint::hmmer::Cutoff ParseCutoff(const char *fn, const Value &value) {
 	throw BinderException("%s: cutoff must be 'gathering', 'trusted' or 'noise' (got '%s')", fn, cutoff);
 }
 
-void CheckModelsTable(const char *fn, ClientContext &context, const std::string &models) {
+void CheckModelsTable(const char *fn, ClientContext &context, const std::string &models, ModelColumns which) {
 	const auto columns = GetTableOrViewColumns(context, models, "Models table");
-	for (const char *column : MODEL_COLUMNS) {
+	for (idx_t c = 0; c < ColumnCount(which); c++) {
+		const char *column = MODEL_COLUMNS[c];
 		LogicalType type;
 		if (!FindColumnType(columns, column, type)) {
 			throw BinderException("%s: models table '%s' has no column '%s'", fn, models, column);
@@ -280,15 +292,16 @@ void ForEachItem(ClientContext &context, size_t n, const RangeWork &work) {
 	executor.WorkOnTasks();
 }
 
-std::vector<Model> ReadModels(const char *fn, ClientContext &context, const std::string &models_table) {
+std::vector<Model> ReadModels(const char *fn, ClientContext &context, const std::string &models_table,
+                              ModelColumns which) {
 	std::vector<std::pair<std::string, LogicalType>> read;
-	for (const char *column : MODEL_COLUMNS) {
-		read.emplace_back(column, ReadHmmTableFunction::ColumnType(column));
+	for (idx_t c = 0; c < ColumnCount(which); c++) {
+		read.emplace_back(MODEL_COLUMNS[c], ReadHmmTableFunction::ColumnType(MODEL_COLUMNS[c]));
 	}
 	std::vector<Model> models;
-	std::vector<RecursiveUnifiedVectorFormat> columns(MODEL_COLUMN_COUNT);
+	std::vector<RecursiveUnifiedVectorFormat> columns(ColumnCount(which));
 	auto consume = [&](DataChunk &chunk) {
-		for (idx_t c = 0; c < MODEL_COLUMN_COUNT; c++) {
+		for (idx_t c = 0; c < columns.size(); c++) {
 			columns[c] = RecursiveUnifiedVectorFormat();
 			Vector::RecursiveToUnifiedFormat(chunk.data[c], columns[c]);
 		}

@@ -222,7 +222,7 @@ unique_ptr<FunctionData> SearchSequencesHmmsearchTableFunction::Bind(ClientConte
 	data->schema.has_qual1 = false;
 	data->schema.has_qual2 = false;
 
-	hmmer_table::CheckModelsTable(FN, context, data->models);
+	hmmer_table::CheckModelsTable(FN, context, data->models, hmmer_table::ModelColumns::HMMSEARCH);
 
 	data->options = ParseOptions(input);
 
@@ -240,7 +240,7 @@ unique_ptr<GlobalTableFunctionState> SearchSequencesHmmsearchTableFunction::Init
 	auto &bind = input.bind_data->Cast<BindData>();
 	auto gstate = make_uniq<GlobalState>();
 
-	std::vector<Model> models = hmmer_table::ReadModels(FN, context, bind.models);
+	std::vector<Model> models = hmmer_table::ReadModels(FN, context, bind.models, hmmer_table::ModelColumns::HMMSEARCH);
 	if (models.empty()) {
 		return std::move(gstate);
 	}

@@ -109,7 +109,11 @@ public:
 	// A model without a MAXL (its row's max_instance_length NULL) gets the one
 	// nhmmer computes for it: p7_Builder_MaxLength() at nhmmer's default tail
 	// mass, p7_DEFAULT_WINDOW_BETA.
-	explicit LongTargetModels(std::vector<Model> models, const LongTargetOptions &options = {});
+	// Sets the models up in the ranges of models <for_each> gives (without it,
+	// in one range on the calling thread), after the checks above, and frees
+	// each model once its profile is set up.
+	explicit LongTargetModels(std::vector<Model> models, const LongTargetOptions &options = {},
+	                          const ForEach &for_each = {});
 	LongTargetModels(LongTargetModels &&other) noexcept;
 	LongTargetModels &operator=(LongTargetModels &&other) noexcept;
 	~LongTargetModels();

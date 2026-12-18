@@ -232,6 +232,7 @@ list(
   src/HmmerProfile.cpp
   src/HmmerModel.cpp
   src/HmmerSearch.cpp
+  src/HmmerLongTarget.cpp
   src/read_hmm.cpp
   src/hmmer_table_common.cpp
   src/search_sequences_hmmsearch.cpp

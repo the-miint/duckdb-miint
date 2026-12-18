@@ -31,15 +31,22 @@ const Value *Parameter(const char *fn, TableFunctionBindInput &input, const char
 // The cutoff parameter's value: 'gathering', 'trusted' or 'noise'.
 miint::hmmer::Cutoff ParseCutoff(const char *fn, const Value &value);
 
-// Checks, at bind, that the models table has each column a search reads
-// (the ones BuildModel reads), with read_hmm's type.
-void CheckModelsTable(const char *fn, ClientContext &context, const std::string &models);
+// The columns of the models table a search reads, each with read_hmm's type:
+// hmmsearch's are the ones BuildModel reads but max_instance_length, which
+// only nhmmer's reads (it sizes nhmmer's windows).
+enum class ModelColumns { HMMSEARCH, NHMMER };
 
-// Every model of the models table, each row checked and built. One streamed
-// read: only a chunk of rows is held at a time, besides the models. A chunk's
-// rows are built across threads, each row's error kept in its place, so that
-// the first bad row in the table's order is the one reported.
-std::vector<miint::hmmer::Model> ReadModels(const char *fn, ClientContext &context, const std::string &models_table);
+// Checks, at bind, that the models table has each column <which> search reads,
+// with read_hmm's type.
+void CheckModelsTable(const char *fn, ClientContext &context, const std::string &models, ModelColumns which);
+
+// Every model of the models table, each row checked and built from the columns
+// <which> search reads. One streamed read: only a chunk of rows is held at a
+// time, besides the models. A chunk's rows are built across threads, each row's
+// error kept in its place, so that the first bad row in the table's order is
+// the one reported.
+std::vector<miint::hmmer::Model> ReadModels(const char *fn, ClientContext &context, const std::string &models_table,
+                                            ModelColumns which);
 
 // Runs <work> over [0, n), one item at a time, on DuckDB's threads (the calling
 // one too), checking for an interrupt before each item; throws the first error

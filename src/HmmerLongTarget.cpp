@@ -269,7 +269,7 @@ struct LongTargetModels::Parts {
 	int64_t longest = 0; // the longest MAXL
 };
 
-LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOptions &options)
+LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOptions &options, const ForEach &for_each)
     : parts(std::make_unique<Parts>()) {
 	CheckModels(models, options);
 	if (options.block_length <= 0) {
@@ -291,43 +291,56 @@ LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOp
 	if (!bg) {
 		ThrowOutOfMemory();
 	}
-	for (auto &each : models) {
-		// Freed once set up: the search needs only its profile.
-		Model model = std::move(each);
-		P7_HMM &hmm = model.Hmm();
-		// As nhmmer gives a model without a MAXL one (nhmmer.c:941). BuildModel
-		// leaves -1 for no MAXL, and any other value is in range. The only
-		// failure in reach is memory's: eslERANGE needs a MAXL above the bound
-		// the computation starts from.
-		if (hmm.max_length == -1 && p7_Builder_MaxLength(&hmm, p7_DEFAULT_WINDOW_BETA) != eslOK) {
-			ThrowOutOfMemory();
+	// Each range writes only its own models' places; every range only reads
+	// the background.
+	parts->profiles.resize(models.size());
+	parts->score_data.resize(models.size());
+	const auto set_up = [&](size_t begin, size_t end) {
+		for (size_t m = begin; m < end; m++) {
+			// Freed once set up: the search needs only its profile.
+			Model model = std::move(models[m]);
+			P7_HMM &hmm = model.Hmm();
+			// As nhmmer gives a model without a MAXL one (nhmmer.c:941). BuildModel
+			// leaves -1 for no MAXL, and any other value is in range. The only
+			// failure in reach is memory's: eslERANGE needs a MAXL above the bound
+			// the computation starts from.
+			if (hmm.max_length == -1 && p7_Builder_MaxLength(&hmm, p7_DEFAULT_WINDOW_BETA) != eslOK) {
+				ThrowOutOfMemory();
+			}
+			// As nhmmer sets up each query (nhmmer.c:983-1012): a profile for local
+			// multihit alignment, its optimized form, and its score data, completed
+			// here from the profile before Settle, as the pipeline completes it at
+			// its first window (p7_hmm_ScoreDataComputeRest()), before any domain
+			// definition.
+			std::unique_ptr<P7_PROFILE, ProfileDestroyer> gm(p7_profile_Create(hmm.M, parts->abc.get()));
+			OptimizedProfile om(p7_oprofile_Create(hmm.M, parts->abc.get()));
+			if (!gm || !om) {
+				ThrowOutOfMemory();
+			}
+			if (p7_ProfileConfig(&hmm, bg.get(), gm.get(), 100, p7_LOCAL) != eslOK ||
+			    p7_oprofile_Convert(gm.get(), om.get()) != eslOK) {
+				ThrowOutOfMemory();
+			}
+			ScoreData data(p7_hmm_ScoreDataCreate(om.get(), nullptr));
+			if (!data || p7_hmm_ScoreDataComputeRest(om.get(), data.get()) != eslOK) {
+				ThrowOutOfMemory();
+			}
+			// Without null2, the pipeline never rescales a profile, so nhmmer
+			// searches every window with the profile as built.
+			if (options.null2.value_or(true)) {
+				Settle(om.get(), bg.get());
+			}
+			parts->profiles[m] = std::move(om);
+			parts->score_data[m] = std::move(data);
 		}
-		// As nhmmer sets up each query (nhmmer.c:983-1012): a profile for local
-		// multihit alignment, its optimized form, and its score data, completed
-		// here from the profile before Settle, as the pipeline completes it at
-		// its first window (p7_hmm_ScoreDataComputeRest()), before any domain
-		// definition.
-		std::unique_ptr<P7_PROFILE, ProfileDestroyer> gm(p7_profile_Create(hmm.M, parts->abc.get()));
-		OptimizedProfile om(p7_oprofile_Create(hmm.M, parts->abc.get()));
-		if (!gm || !om) {
-			ThrowOutOfMemory();
-		}
-		if (p7_ProfileConfig(&hmm, bg.get(), gm.get(), 100, p7_LOCAL) != eslOK ||
-		    p7_oprofile_Convert(gm.get(), om.get()) != eslOK) {
-			ThrowOutOfMemory();
-		}
-		ScoreData data(p7_hmm_ScoreDataCreate(om.get(), nullptr));
-		if (!data || p7_hmm_ScoreDataComputeRest(om.get(), data.get()) != eslOK) {
-			ThrowOutOfMemory();
-		}
-		// Without null2, the pipeline never rescales a profile, so nhmmer searches
-		// every window with the profile as built.
-		if (options.null2.value_or(true)) {
-			Settle(om.get(), bg.get());
-		}
+	};
+	if (for_each) {
+		for_each(models.size(), set_up);
+	} else {
+		set_up(0, models.size());
+	}
+	for (const auto &om : parts->profiles) {
 		parts->longest = std::max<int64_t>(parts->longest, om->max_length);
-		parts->profiles.push_back(std::move(om));
-		parts->score_data.push_back(std::move(data));
 	}
 }
 
