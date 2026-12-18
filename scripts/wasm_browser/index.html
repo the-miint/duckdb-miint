@@ -52,13 +52,17 @@ async function boot(expectedVersion, threads) {
   const platform = (await conn.query('PRAGMA platform')).toArray()[0].platform;
   const expectedPlatform = threads ? 'wasm_threads' : 'wasm_eh';
   if (platform !== expectedPlatform) throw new Error(`expected platform ${expectedPlatform}, got ${platform}`);
+  const nThreads = Number((await conn.query("SELECT current_setting('threads')::INTEGER AS n")).toArray()[0].n);
+  // At one thread every step runs on the loading thread, and would pass whether or
+  // not miint starts threads of its own or calls rype off the loading thread.
+  if (threads && !(nThreads > 1)) throw new Error(`the threads bundle runs DuckDB at ${nThreads} thread(s); the check needs more than one`);
   const v = (await conn.query('SELECT library_version, source_id FROM pragma_version()')).toArray()[0];
   const bare = s => String(s).replace(/^v/, '');
   if (bare(v.library_version) !== bare(expectedVersion)) {
     throw new Error(`duckdb-wasm runs DuckDB ${v.library_version}, but the extension targets ${expectedVersion}; `
       + 'bump the @duckdb/duckdb-wasm pin in scripts/wasm_browser/index.html');
   }
-  return { ok: true, mainModule: bundle.mainModule, platform, version: `${v.library_version} @ ${v.source_id}` };
+  return { ok: true, mainModule: bundle.mainModule, platform, threads: nThreads, version: `${v.library_version} @ ${v.source_id}` };
 }
 
 window.__boot = async (expectedVersion, threads) => {

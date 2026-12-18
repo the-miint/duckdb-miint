@@ -292,7 +292,7 @@ async function runWasm(wasmFile, chrome, duckdbVersion, threads) {
       aborted = `boot: ${boot.error}`;
       return;
     }
-    console.log(`duckdb-wasm ${boot.version}, platform ${boot.platform}, bundle ${boot.mainModule}`);
+    console.log(`duckdb-wasm ${boot.version}, platform ${boot.platform}, ${boot.threads} threads, bundle ${boot.mainModule}`);
     const load = await page.evaluate(u => window.__load(u), `${base}/miint.duckdb_extension.wasm`);
     if (!load.ok) {
       aborted = `LOAD: ${load.error}`;
