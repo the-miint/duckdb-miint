@@ -31,27 +31,7 @@ void RequireProbability(const std::optional<double> &value, const char *name) {
 // options (src/p7_pipeline.c). <pli> holds p7_pipeline_Create()'s defaults,
 // which are hmmsearch's.
 void Configure(P7_PIPELINE *pli, const SearchOptions &options) {
-	if (options.max_evalue) {
-		pli->E = *options.max_evalue;
-	}
-	if (options.min_bit_score) {
-		pli->T = *options.min_bit_score;
-		pli->by_E = FALSE;
-	}
-	if (options.include_max_evalue) {
-		pli->incE = *options.include_max_evalue;
-	}
-	if (options.include_min_bit_score) {
-		pli->incT = *options.include_min_bit_score;
-		pli->inc_by_E = FALSE;
-	}
-	if (options.cutoff != Cutoff::NONE) {
-		pli->T = pli->domT = 0.0;
-		pli->by_E = pli->dom_by_E = FALSE;
-		pli->incT = pli->incdomT = 0.0;
-		pli->inc_by_E = pli->incdom_by_E = FALSE;
-		pli->use_bit_cutoffs = NameOf(options.cutoff).flag;
-	}
+	ConfigurePipeline(pli, options);
 	// Without z, a Searcher raises Z to its own count of the sequences it has
 	// searched, a lower bound on the final Z, as hmmsearch's worker threads
 	// count theirs; SearchModels::Threshold sets the final Z.
@@ -75,17 +55,6 @@ void Configure(P7_PIPELINE *pli, const SearchOptions &options) {
 		pli->do_max = TRUE;
 		pli->do_biasfilter = FALSE;
 		pli->F1 = pli->F2 = pli->F3 = 1.0;
-	}
-	if (!options.null2.value_or(true)) {
-		pli->do_null2 = FALSE;
-	}
-	if (!options.bias_filter.value_or(true)) {
-		pli->do_biasfilter = FALSE;
-	}
-	// The domain definition shares this generator, and reseeds it with this
-	// seed before each sequence's stochastic traceback.
-	if (options.seed) {
-		esl_randomness_Init(pli->r, static_cast<uint32_t>(*options.seed));
 	}
 }
 
@@ -217,6 +186,41 @@ void CheckCutoff(const std::vector<Model> &models, Cutoff cutoff) {
 			throw std::invalid_argument(std::string("Model '") + hmm.name + "' has no " + name.name + " cutoff: its " +
 			                            name.columns + "_sequence and " + name.columns + "_domain are NULL");
 		}
+	}
+}
+
+void ConfigurePipeline(P7_PIPELINE *pli, const PipelineOptions &options) {
+	if (options.max_evalue) {
+		pli->E = *options.max_evalue;
+	}
+	if (options.min_bit_score) {
+		pli->T = *options.min_bit_score;
+		pli->by_E = FALSE;
+	}
+	if (options.include_max_evalue) {
+		pli->incE = *options.include_max_evalue;
+	}
+	if (options.include_min_bit_score) {
+		pli->incT = *options.include_min_bit_score;
+		pli->inc_by_E = FALSE;
+	}
+	if (options.cutoff != Cutoff::NONE) {
+		pli->T = pli->domT = 0.0;
+		pli->by_E = pli->dom_by_E = FALSE;
+		pli->incT = pli->incdomT = 0.0;
+		pli->inc_by_E = pli->incdom_by_E = FALSE;
+		pli->use_bit_cutoffs = NameOf(options.cutoff).flag;
+	}
+	if (!options.null2.value_or(true)) {
+		pli->do_null2 = FALSE;
+	}
+	if (!options.bias_filter.value_or(true)) {
+		pli->do_biasfilter = FALSE;
+	}
+	// The domain definition shares this generator, and reseeds it with this
+	// seed before each sequence's (nhmmer: each window's) stochastic traceback.
+	if (options.seed) {
+		esl_randomness_Init(pli->r, static_cast<uint32_t>(*options.seed));
 	}
 }
 

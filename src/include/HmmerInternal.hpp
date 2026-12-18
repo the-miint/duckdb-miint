@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "HmmerProfile.hpp"
-#include "HmmerSearch.hpp" // Cutoff, Model
+#include "HmmerSearch.hpp" // Cutoff, Model, PipelineOptions
 
 extern "C" {
 #include "hmmer.h"
@@ -108,6 +108,12 @@ CutoffName NameOf(Cutoff cutoff);
 // Throws std::invalid_argument when <cutoff> isn't NONE and a model lacks it,
 // naming the first such model.
 void CheckCutoff(const std::vector<Model> &models, Cutoff cutoff);
+
+// Sets <pli>'s fields as p7_pipeline_Create() sets them from the options both
+// searches take: the reporting and inclusion thresholds, or a model's cutoffs in
+// their place; null2, the bias filter and the seed. Each search sets the rest,
+// the filter thresholds and max_sensitivity's among them, which differ.
+void ConfigurePipeline(P7_PIPELINE *pli, const PipelineOptions &options);
 
 } // namespace hmmer
 } // namespace miint

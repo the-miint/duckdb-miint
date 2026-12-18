@@ -89,27 +89,7 @@ void Settle(P7_OPROFILE *om, P7_BG *bg) {
 // p7_pipeline_Create()'s defaults without options, which are hmmsearch's where
 // nhmmer's differ.
 void Configure(P7_PIPELINE *pli, const LongTargetOptions &options) {
-	if (options.max_evalue) {
-		pli->E = *options.max_evalue;
-	}
-	if (options.min_bit_score) {
-		pli->T = *options.min_bit_score;
-		pli->by_E = FALSE;
-	}
-	if (options.include_max_evalue) {
-		pli->incE = *options.include_max_evalue;
-	}
-	if (options.include_min_bit_score) {
-		pli->incT = *options.include_min_bit_score;
-		pli->inc_by_E = FALSE;
-	}
-	if (options.cutoff != Cutoff::NONE) {
-		pli->T = pli->domT = 0.0;
-		pli->by_E = pli->dom_by_E = FALSE;
-		pli->incT = pli->incdomT = 0.0;
-		pli->inc_by_E = pli->incdom_by_E = FALSE;
-		pli->use_bit_cutoffs = NameOf(options.cutoff).flag;
-	}
+	ConfigurePipeline(pli, options);
 	// nhmmer's own F1, set after the pipeline is created whenever --F1 isn't
 	// given (nhmmer.c:1021-1027): so under --max too, over the 0.3
 	// p7_pipeline_Create() gives long targets. Each threshold is in (0, 1]
@@ -122,17 +102,6 @@ void Configure(P7_PIPELINE *pli, const LongTargetOptions &options) {
 		pli->do_max = TRUE;
 		pli->do_biasfilter = FALSE;
 		pli->F2 = pli->F3 = 1.0;
-	}
-	if (!options.null2.value_or(true)) {
-		pli->do_null2 = FALSE;
-	}
-	if (!options.bias_filter.value_or(true)) {
-		pli->do_biasfilter = FALSE;
-	}
-	// The domain definition shares this generator, and reseeds it with this
-	// seed before each window's stochastic traceback.
-	if (options.seed) {
-		esl_randomness_Init(pli->r, static_cast<uint32_t>(*options.seed));
 	}
 	pli->block_length = static_cast<int>(options.block_length);
 	switch (options.strand) {
@@ -226,19 +195,8 @@ void CheckLongTargetOptions(const LongTargetOptions &options) {
 	// nhmmer's options are hmmsearch's but --domZ, with the same ranges and
 	// exclusions, so hmmsearch's search checks them, in its words.
 	SearchOptions search;
+	static_cast<PipelineOptions &>(search) = options;
 	search.z = options.z;
-	search.seed = options.seed;
-	search.max_evalue = options.max_evalue;
-	search.min_bit_score = options.min_bit_score;
-	search.include_max_evalue = options.include_max_evalue;
-	search.include_min_bit_score = options.include_min_bit_score;
-	search.cutoff = options.cutoff;
-	search.max_sensitivity = options.max_sensitivity;
-	search.msv_threshold = options.msv_threshold;
-	search.viterbi_threshold = options.viterbi_threshold;
-	search.forward_threshold = options.forward_threshold;
-	search.bias_filter = options.bias_filter;
-	search.null2 = options.null2;
 	CheckSearchOptions(search);
 }
 

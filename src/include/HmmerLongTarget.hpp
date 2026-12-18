@@ -20,26 +20,13 @@ namespace hmmer {
 // The strands a long-target search searches: nhmmer's default, --watson, --crick.
 enum class Strand { BOTH, PLUS, MINUS };
 
-// A long-target search's settings, each named for the search_sequences_nhmmer
-// parameter it comes from, but block_length, which only tests set. An optional
-// left empty takes nhmmer's default (nhmmer.c's options table); one that is set
-// was given, which matters for the options that exclude each other, as nhmmer's
-// do.
-struct LongTargetOptions {
-	std::optional<double> z;                     // -Z, megabases per strand; without it, the residues searched
-	Strand strand = Strand::BOTH;                // --watson (PLUS), --crick (MINUS)
-	std::optional<int64_t> seed;                 // --seed, 42
-	std::optional<double> max_evalue;            // -E, 10
-	std::optional<double> min_bit_score;         // -T
-	std::optional<double> include_max_evalue;    // --incE, 0.01
-	std::optional<double> include_min_bit_score; // --incT
-	Cutoff cutoff = Cutoff::NONE;                // --cut_ga, --cut_tc, --cut_nc
-	std::optional<bool> max_sensitivity;         // --max, false
-	std::optional<double> msv_threshold;         // --F1, 0.02
-	std::optional<double> viterbi_threshold;     // --F2, 0.003
-	std::optional<double> forward_threshold;     // --F3, 3e-5
-	std::optional<bool> bias_filter;             // true; false is --nobias
-	std::optional<bool> null2;                   // true; false is --nonull2
+// A long-target search's settings: the pipeline's (HmmerSearch.hpp), at
+// nhmmer's defaults (nhmmer.c's options table), and nhmmer's own, each named
+// for the search_sequences_nhmmer parameter it comes from, but block_length,
+// which only tests set.
+struct LongTargetOptions : PipelineOptions {
+	std::optional<double> z;      // -Z, megabases per strand; without it, the residues searched
+	Strand strand = Strand::BOTH; // --watson (PLUS), --crick (MINUS)
 	// The new residues of each block a target is cut into, as nhmmer's
 	// --block_length (NHMMER_MAX_RESIDUE_COUNT by default).
 	int64_t block_length = 262144;
