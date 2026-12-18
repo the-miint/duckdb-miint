@@ -166,7 +166,7 @@ std::optional<Unit> NextUnit(GlobalState &gstate) {
 				continue;
 			}
 			for (size_t block = 0; block < blocks; block++) {
-				gstate.units.push_back({{target, block}});
+				gstate.units.push_back(Unit {Piece {target, block}});
 			}
 		}
 		if (!short_targets.empty()) {
