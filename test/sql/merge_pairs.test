@@ -240,10 +240,11 @@ FROM mp_nullrows ORDER BY id;
 #   awk 'NR%4==0{gsub(/./,"]")}1' data/merge/ltp_50_R1.fq > r1_q60.fq
 #   vsearch --fastq_mergepairs r1_q60.fq --reverse data/merge/ltp_50_R2.fq \
 #     --fastq_qmax 93 --fastq_qmaxout 41 --fastqout data/merge/ltp_50_merged_fwd_q60.fq
+#   gzip -9n data/merge/ltp_50_merged_fwd_q60.fq
 # Result: 50/50 pairs merged.
 statement ok
 CREATE TABLE q60_merged AS
-SELECT read_id, sequence1, qual1 FROM read_fastx('data/merge/ltp_50_merged_fwd_q60.fq');
+SELECT read_id, sequence1, qual1 FROM read_fastx('data/merge/ltp_50_merged_fwd_q60.fq.gz');
 
 query III
 SELECT count(*),
@@ -342,14 +343,15 @@ true
 # Ground truth: the vsearch CLI at tag v2.32.0-miint (e9ab32be), Linux x86_64, 2026-12-13:
 #   vsearch --fastq_mergepairs data/merge/long_10k_R1.fq \
 #     --reverse data/merge/long_10k_R2.fq --fastqout data/merge/long_10k_merged.fq
+#   gzip -9n data/merge/long_10k_R1.fq data/merge/long_10k_R2.fq data/merge/long_10k_merged.fq
 # Result: merged, 10,000 bases, equal to seq.
 query IIII
 SELECT (mo.m).merged, length((mo.m).sequence), (mo.m).sequence = v.sequence1, (mo.m).quality = v.qual1
 FROM (
     SELECT a.read_id, merge_pairs_vsearch(a.sequence1, a.qual1, b.sequence1, b.qual1) AS m
-    FROM read_fastx('data/merge/long_10k_R1.fq') a
-    JOIN read_fastx('data/merge/long_10k_R2.fq') b ON a.read_id = b.read_id
+    FROM read_fastx('data/merge/long_10k_R1.fq.gz') a
+    JOIN read_fastx('data/merge/long_10k_R2.fq.gz') b ON a.read_id = b.read_id
 ) mo
-JOIN read_fastx('data/merge/long_10k_merged.fq') v ON mo.read_id = v.read_id;
+JOIN read_fastx('data/merge/long_10k_merged.fq.gz') v ON mo.read_id = v.read_id;
 ----
 true	10000	true	true
