@@ -240,7 +240,8 @@ SELECT inf_warnings() - (SELECT any_inf FROM warn_before),
 
 # A query that reads into the last batches is warned, even when it stops there: here
 # a LIMIT of exactly the run's 8 rows. One that stops within the anchor rows, before
-# any batch is placed, is not: the run streams, so it never places that batch.
+# any batch is placed, is not: the run streams, so it never places the batches
+# whose leverage is +inf.
 statement ok
 CREATE OR REPLACE TABLE warn_before AS SELECT inf_warnings() AS any_inf;
 

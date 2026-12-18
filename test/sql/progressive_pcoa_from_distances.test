@@ -387,19 +387,25 @@ EXECUTE prog_twice;
 # Every batch is fitted into the anchor ordination's frame, and that frame is the
 # output: its axes are the anchor ordination's principal axes, which eigenvalue and
 # proportion_explained describe. A sample's coordinates never wait for, or depend
-# on, the samples placed after it, so the run streams and the anchors' coordinates
-# are the same whichever batches follow them.
+# on, the samples placed after it, so the run streams, and the anchors' coordinates
+# are the same whichever other samples there are and however they are batched.
 #
-# threads := 1 on every run here: above one thread skbb's centering reduction sums
-# in thread-count-dependent order and coordinates drift in their last bits (see the
-# reproducibility note in docs/diversity.md), which would break the exact
-# comparison below for a reason unrelated to the frame.
+# threads := 1 on every run here: above one thread the order in which skbb's
+# centering reduction sums is not fixed from run to run, so two runs' coordinates
+# can differ in their last bits (effect 3 of the reproducibility note in
+# docs/diversity.md), which would break the exact comparisons below for a reason
+# unrelated to the frame.
+#
+# n_dims := 2 on every run here. dcoo is exactly three-dimensional, so at
+# n_dims := 3 every placement is exact and a frame computed from the finished output
+# barely depends on the batching: rotating the output onto its own principal axes
+# moved the anchors by at most 5.5e-7 between batch_size 10 and 25. At n_dims := 2
+# it moved them by up to 0.051.
 # ══════════════════════════════════════════════════════════════════════════════
 
-# There is one frame, so there is no option to choose another. global_rotation,
-# which rotated the finished output onto its own principal axes, is removed (it was
-# in releases up to v1.2.1): passing it is DuckDB's own bind error, never a
-# silently ignored argument that leaves a caller thinking the output was rotated.
+# global_rotation is not a parameter: passing it is DuckDB's own bind error rather
+# than a silently ignored argument that leaves a caller thinking the output was
+# rotated.
 statement error
 SELECT * FROM progressive_pcoa_from_distances('dcoo', n_dims := 3, n_anchors := 15, batch_size := 12, seed := 42,
     global_rotation := true);
@@ -413,44 +419,88 @@ SELECT * FROM progressive_pcoa_from_distances('dcoo', n_dims := 3, n_anchors := 
 Invalid named parameter "global_rotation" for function progressive_pcoa_from_distances
 
 statement ok
-CREATE TABLE frame_b10 AS SELECT sample_id, axis, coordinate
-FROM progressive_pcoa_from_distances('dcoo', n_dims := 3, n_anchors := 15, batch_size := 10, seed := 42, threads := 1)
+CREATE TABLE frame_b10 AS SELECT sample_id, axis, coordinate, eigenvalue
+FROM progressive_pcoa_from_distances('dcoo', n_dims := 2, n_anchors := 15, batch_size := 10, seed := 42, threads := 1)
 WHERE batch IS NULL;
 
 statement ok
-CREATE TABLE frame_b25 AS SELECT sample_id, axis, coordinate
-FROM progressive_pcoa_from_distances('dcoo', n_dims := 3, n_anchors := 15, batch_size := 25, seed := 42, threads := 1)
+CREATE TABLE frame_b25 AS SELECT sample_id, axis, coordinate, eigenvalue
+FROM progressive_pcoa_from_distances('dcoo', n_dims := 2, n_anchors := 15, batch_size := 25, seed := 42, threads := 1)
 WHERE batch IS NULL;
 
 # The anchor rows are a PCoA's own coordinates, so they carry its two signatures:
-# every axis is centred, and the axes are uncorrelated. Any rotation or shift of
-# the output onto other axes breaks both, which is what makes these the test that
-# the output is the anchor frame. Here the anchor frame gives |mean| / sd 2.1e-17
-# and |r| 1.4e-7 (the ordination is fp32); rotating the whole output onto its own
-# principal axes gives 0.24 and 0.21.
+# every axis is centred, and the axes are uncorrelated. A shift of the output breaks
+# the first and a rotation onto other axes the second; the removed global rotation
+# did both. Here the anchor frame gives |mean| / sd 3.8e-17 and |r| 4.1e-8 (the
+# ordination is fp32); rotating the whole output onto its own principal axes gave
+# 0.21 and 0.12. Both bounds sit far from either, so another platform's rounding
+# does not reach them.
 query II
 SELECT count(*), count(*) FILTER (WHERE abs(m) > 1e-9 * s)
 FROM (SELECT axis, avg(coordinate) AS m, stddev_pop(coordinate) AS s FROM frame_b10 GROUP BY axis);
 ----
-3	0
+2	0
 
 query II
-SELECT count(*), count(*) FILTER (WHERE abs(r) > 1e-6)
+SELECT count(*), count(*) FILTER (WHERE abs(r) > 1e-4)
 FROM (SELECT a.axis AS axis_a, b.axis AS axis_b, corr(a.coordinate, b.coordinate) AS r
       FROM frame_b10 a JOIN frame_b10 b ON a.sample_id = b.sample_id AND a.axis < b.axis
       GROUP BY a.axis, b.axis);
 ----
-3	0
+1	0
+
+# eigenvalue describes the axis it is reported on. The coordinates are standardized
+# (the anchor rows' squares sum to 1 over all n_dims axes), so each axis's sum of
+# squares is its eigenvalue times one constant, the same on every axis, and the
+# eigenvalue descends with the axis. Swapping or rotating the axes breaks the
+# constant: here it agrees across the axes to 1.6e-7, and under the removed rotation
+# it differed by 29%.
+query II
+SELECT max(ratio) / min(ratio) - 1 < 1e-4,
+       (SELECT bool_and(eig_next < eig)
+        FROM (SELECT eigenvalue AS eig, lead(eigenvalue) OVER (ORDER BY axis) AS eig_next
+              FROM (SELECT DISTINCT axis, eigenvalue FROM frame_b10))
+        WHERE eig_next IS NOT NULL)
+FROM (SELECT sum(coordinate * coordinate) / any_value(eigenvalue) AS ratio FROM frame_b10 GROUP BY axis);
+----
+true	true
 
 # The anchors' coordinates do not depend on how the other samples are batched: all
-# 45 anchor rows are identical at batch_size 10 and 25. A frame computed from the
-# finished output would move them with every batch.
+# 30 anchor rows are identical at batch_size 10 and 25. A frame computed from the
+# finished output moves them whenever the batching changes.
 query II
 SELECT (SELECT count(*) FROM frame_b10),
        (SELECT count(*) FROM ((SELECT * FROM frame_b10 EXCEPT SELECT * FROM frame_b25)
                               UNION ALL (SELECT * FROM frame_b25 EXCEPT SELECT * FROM frame_b10)));
 ----
-45	0
+30	0
+
+# Nor on which other samples there are. With the same explicit anchors, dropping
+# s30 to s49 from the table leaves all 30 anchor rows identical, and the 20 rows of
+# batch 0, whose samples are s15 to s24 in both runs, too. Under the removed
+# rotation the anchor rows moved by up to 0.21.
+statement ok
+CREATE TABLE dcoo_first30 AS SELECT * FROM dcoo
+WHERE CAST(substr(sample_a, 2) AS INTEGER) < 30 AND CAST(substr(sample_b, 2) AS INTEGER) < 30;
+
+statement ok
+CREATE TABLE frame_all AS SELECT sample_id, axis, coordinate, batch
+FROM progressive_pcoa_from_distances('dcoo', n_dims := 2,
+    anchors := ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 's12', 's13', 's14'], batch_size := 10, seed := 42, threads := 1)
+WHERE batch IS NULL OR batch = 0;
+
+statement ok
+CREATE TABLE frame_first30 AS SELECT sample_id, axis, coordinate, batch
+FROM progressive_pcoa_from_distances('dcoo_first30', n_dims := 2,
+    anchors := ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 's12', 's13', 's14'], batch_size := 10, seed := 42, threads := 1)
+WHERE batch IS NULL OR batch = 0;
+
+query II
+SELECT (SELECT count(*) FROM frame_all),
+       (SELECT count(*) FROM ((SELECT * FROM frame_all EXCEPT SELECT * FROM frame_first30)
+                              UNION ALL (SELECT * FROM frame_first30 EXCEPT SELECT * FROM frame_all)));
+----
+50	0
 
 # ── max_execution_time stops a run before it ends ───────────────────────────────
 # The run checks the query's deadline between waves and before every batch, so a
@@ -459,9 +509,12 @@ SELECT (SELECT count(*) FROM frame_b10),
 # honours the deadline, not which check did; test/cpp/test_ProgressivePcoa.cpp
 # ("a progressive run can be interrupted between batches") pins the per-batch
 # poll. 1500 samples in batches of 2 against 1200 anchors take about a second on
-# one thread, twenty times the 50 ms deadline. One axis keeps the output to one
-# chunk, so DuckDB's own deadline check is unlikely to end the query in the run's
-# place (docs/testing.md).
+# one thread, twenty times the 50 ms deadline. The output is a few chunks: the 1200
+# anchor rows (one axis) come back first, before any batch is placed, and each wave
+# of batches adds one, so two where memory_limit lets all 750 batches form one wave
+# and a few more where it does not. DuckDB reads the clock on only every 256th check
+# on a thread (docs/internals/duckdb-engine-notes.md), so it rarely gets the chance
+# to end the query in the run's place (docs/testing.md).
 statement ok
 CREATE TABLE big_pts AS
 SELECT i AS idx, 'b' || i AS id, sin(i * 1.1) AS x, cos(i * 0.7) AS y, sin(i * 0.37 + 2.0) AS z
