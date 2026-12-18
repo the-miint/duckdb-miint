@@ -46,7 +46,7 @@
   },
   {
     "name": "community_distances_threads",
-    "sql": "SELECT count(*) || ' pairs, md5=' || md5(string_agg(sample_a || '|' || sample_b || '=' || distance::VARCHAR, ',' ORDER BY sample_a, sample_b)) FROM community_distances('counts', 'bray_curtis', threads := 2)",
+    "sql": "SELECT count(*) || ' pairs, md5=' || md5(string_agg(sample_a || '|' || sample_b || '=' || distance::VARCHAR, ',' ORDER BY sample_a, sample_b)) FROM community_distances('counts', 'bray_curtis', threads := 16)",
     "expect": "66 pairs, md5=b95857101bcb56c8b527759f9c8c3e03"
   },
   {
