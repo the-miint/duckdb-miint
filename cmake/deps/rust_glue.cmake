@@ -38,6 +38,9 @@ set(GLUE_CONFIGURE_CMD "")
 # MIINT_WASM_RUST_TOOLCHAIN above); propagated to the build via
 # RUSTUP_TOOLCHAIN.
 set(GLUE_RUSTUP_TOOLCHAIN "")
+# Whether the glue's cargo build rebuilds std from source with unstable flags
+# (set for some wasm builds, below).
+set(GLUE_BUILD_STD OFF)
 if(EMSCRIPTEN)
   # Match the C++ side's exception model: docs/internals/embedded-tools.md,
   # "Emscripten exceptions", says why. The flag, not the platform name, decides:
@@ -62,6 +65,13 @@ if(EMSCRIPTEN)
         "-fwasm-exceptions, so the Rust glue would be built with JS exceptions. extension-ci-tools "
         "sets the flag in WASM_CXX_EH_FLAGS; configure wasm_eh through its makefile (make wasm_eh)."
     )
+  endif()
+  # Wasm-native exceptions, and the atomics that wasm_threads' shared memory
+  # needs, take flags the pinned rustc accepts only as unstable ones, with std
+  # rebuilt from its source (rust-src). They are added after GLUE_RUSTFLAGS_LIST
+  # is set up.
+  if(MIINT_WASM_NATIVE_EH OR EMSCRIPTEN_THREAD_CFLAGS)
+    set(GLUE_BUILD_STD ON)
   endif()
   find_program(RUSTUP rustup)
   set(GLUE_CARGO_TARGET_FLAG "--target" "wasm32-unknown-emscripten")
@@ -91,7 +101,7 @@ fi
     # ExternalProject re-runs this step when its command changes but not when
     # the script's contents do.
     set(GLUE_RUST_SRC_ARG "")
-    if(MIINT_WASM_NATIVE_EH OR EMSCRIPTEN_THREAD_CFLAGS)
+    if(GLUE_BUILD_STD)
       set(GLUE_RUST_SRC_ARG "rust-src")
     endif()
     set(GLUE_CONFIGURE_CMD sh ${GLUE_WASM_RUST_PIN_SH}
@@ -101,20 +111,14 @@ fi
       STATUS
         "Rust glue: pinning WASM build to toolchain ${MIINT_WASM_RUST_TOOLCHAIN}"
     )
-  elseif(EMSCRIPTEN_THREAD_CFLAGS)
+  elseif(GLUE_BUILD_STD)
     message(
       FATAL_ERROR
-        "wasm_threads links with shared memory, so the Rust glue and its std must be built with "
-        "atomics, which takes unstable flags on the pinned toolchain ${MIINT_WASM_RUST_TOOLCHAIN} "
-        "with its rust-src component. rustup was not found to provide them. Install rustup "
-        "(https://rustup.rs) and reconfigure.")
-  elseif(MIINT_WASM_NATIVE_EH)
-    message(
-      FATAL_ERROR
-        "The C++ uses wasm-native exceptions (-fwasm-exceptions), so the Rust glue must too, "
-        "which takes unstable flags on the pinned toolchain ${MIINT_WASM_RUST_TOOLCHAIN} with "
-        "its rust-src component. rustup was not found to provide them. Install rustup "
-        "(https://rustup.rs) and reconfigure.")
+        "The Rust glue and its std must be built with wasm-native exceptions, as the C++ uses "
+        "-fwasm-exceptions, or with atomics, as wasm_threads links with shared memory. That takes "
+        "unstable flags on the pinned toolchain ${MIINT_WASM_RUST_TOOLCHAIN} with its rust-src "
+        "component. rustup was not found to provide them. Install rustup (https://rustup.rs) and "
+        "reconfigure.")
   endif()
   message(STATUS "Rust glue cross-compiling for wasm32-unknown-emscripten")
 elseif(WIN32)
@@ -172,27 +176,26 @@ if(EMSCRIPTEN)
   list(APPEND GLUE_RUSTFLAGS_LIST "-C" "link-arg=-sSIDE_MODULE=2")
 endif()
 
-# Wasm-native exceptions (MIINT_WASM_NATIVE_EH, above). The pinned rustc offers
-# them only as an unstable flag, which needs std rebuilt from source (rust-src)
-# and RUSTC_BOOTSTRAP to accept -Z on a stable toolchain.
+# std rebuilt from source (GLUE_BUILD_STD, above), with the panic runtime that
+# unwinds, under the exception model the C++ uses. RUSTC_BOOTSTRAP, set with the
+# build environment below, lets the stable toolchain accept the -Z flags.
 set(GLUE_CARGO_UNSTABLE_ARGS "")
-if(EMSCRIPTEN AND MIINT_WASM_NATIVE_EH)
-  list(APPEND GLUE_RUSTFLAGS_LIST "-Zemscripten-wasm-eh")
+if(GLUE_BUILD_STD)
   set(GLUE_CARGO_UNSTABLE_ARGS "-Zbuild-std=std,panic_unwind")
-  message(
-    STATUS
-      "Rust glue: wasm-native exceptions, matching the C++ (-fwasm-exceptions)")
-endif()
-
-# wasm_threads (EMSCRIPTEN_THREAD_CFLAGS, cmake/miint_helpers.cmake) links with
-# shared memory, and wasm-ld refuses any object built without atomics and
-# bulk-memory, the prebuilt std and compiler_builtins included. So the glue gets
-# both features, and std is rebuilt from source with them, as above: the same
-# panic runtime, under the exception model the C++ uses (MIINT_WASM_NATIVE_EH).
-if(EMSCRIPTEN AND EMSCRIPTEN_THREAD_CFLAGS)
-  list(APPEND GLUE_RUSTFLAGS_LIST "-C" "target-feature=+atomics,+bulk-memory")
-  set(GLUE_CARGO_UNSTABLE_ARGS "-Zbuild-std=std,panic_unwind")
-  message(STATUS "Rust glue: atomics and bulk-memory, for wasm_threads")
+  if(MIINT_WASM_NATIVE_EH)
+    list(APPEND GLUE_RUSTFLAGS_LIST "-Zemscripten-wasm-eh")
+    message(
+      STATUS
+        "Rust glue: wasm-native exceptions, matching the C++ (-fwasm-exceptions)"
+    )
+  endif()
+  # wasm_threads (EMSCRIPTEN_THREAD_CFLAGS, cmake/miint_helpers.cmake) links
+  # with shared memory, and wasm-ld refuses any object built without atomics and
+  # bulk-memory, the prebuilt std and compiler_builtins included.
+  if(EMSCRIPTEN_THREAD_CFLAGS)
+    list(APPEND GLUE_RUSTFLAGS_LIST "-C" "target-feature=+atomics,+bulk-memory")
+    message(STATUS "Rust glue: atomics and bulk-memory, for wasm_threads")
+  endif()
 endif()
 
 if(WIN32 AND MINGW)
@@ -221,7 +224,7 @@ if(GLUE_RUSTUP_TOOLCHAIN)
   # Force cargo (the rustup shim) onto the pinned toolchain for this build.
   list(APPEND GLUE_ENV_ARGS "RUSTUP_TOOLCHAIN=${GLUE_RUSTUP_TOOLCHAIN}")
 endif()
-if(EMSCRIPTEN AND (MIINT_WASM_NATIVE_EH OR EMSCRIPTEN_THREAD_CFLAGS))
+if(GLUE_BUILD_STD)
   list(APPEND GLUE_ENV_ARGS "RUSTC_BOOTSTRAP=1")
 endif()
 set(GLUE_BUILD_ENV ${CMAKE_COMMAND} -E env ${GLUE_ENV_ARGS})
