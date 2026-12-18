@@ -5,7 +5,7 @@
 #   - emscripten (emsdk) installed and activated
 #   - VCPKG_TOOLCHAIN_PATH set (or vcpkg/ symlink in repo root)
 #   - rustup: the build installs the pinned toolchain, its wasm32-unknown-emscripten
-#     target and, for wasm_eh, its rust-src component
+#     target and, for wasm_eh and wasm_threads, its rust-src component
 #   - Node.js (for import verification)
 #
 # Usage:

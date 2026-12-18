@@ -5,8 +5,9 @@
 // dust_all(), search_batch(), chimera_detect_batch() and cluster_assign_batch()
 // each pthread_create opt_threads workers, even when opt_threads is 1. Where no
 // thread can be started (a wasm build without -pthread) that is fatal: vsearch's
-// fatal() calls exit(1); in a wasm build with -pthread it can hang (see
-// kVsearchSerialByDefault in vsearch_utils.hpp). Each stand-in takes the same
+// fatal() calls exit(1); in a wasm build with -pthread it would start threads,
+// which miint does not do in wasm (see kVsearchSerialByDefault in
+// vsearch_utils.hpp). Each stand-in takes the same
 // arguments as the function it replaces and does the same work on the calling
 // thread, in input order, calling the per-item function each worker calls.
 // Wrappers select them through their params' `serial` flag (default:

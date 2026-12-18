@@ -74,8 +74,8 @@ unique_ptr<FunctionData> ScCvBind(ClientContext &context, TableFunctionBindInput
 #if defined(__EMSCRIPTEN__) && !defined(__wasm_exception_handling__)
 	// Without wasm-native exceptions the Rust glue unwinds through duckdb-wasm's
 	// JS invoke_* path, where cross-validation traps or returns wrong scores.
-	throw NotImplementedException("%s needs a DuckDB-Wasm build with wasm-native exceptions (wasm_eh), and this one "
-	                              "has none",
+	throw NotImplementedException("%s needs a DuckDB-Wasm build with wasm-native exceptions (wasm_eh or "
+	                              "wasm_threads), and this one has none",
 	                              data->caller);
 #endif
 	data->classification = classification;

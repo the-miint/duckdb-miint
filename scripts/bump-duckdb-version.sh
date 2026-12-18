@@ -11,7 +11,7 @@
 # stops being a human transcription exercise.
 #
 # It stages only the two submodule pins, which check-duckdb-version.sh reads
-# from the index, and deliberately does NOT commit. Review `git diff --cached`
+# from the index, and does not commit. Review `git diff --cached`
 # and `git diff`, build, test, then commit
 # yourself — a version bump can break the C++ build (DuckDB's internal C++ API
 # is not stable across releases), so a script that committed for you would be

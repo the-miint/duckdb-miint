@@ -257,9 +257,8 @@ unique_ptr<FunctionData> SourcetrackerBind(ClientContext &context, TableFunction
 	// st3's own `jobs = 0` means every core; DuckDB's thread count decides here.
 	int jobs = ResolveThreadsParameter(context, threads, kCaller);
 #ifdef __EMSCRIPTEN__
-	// st3 builds a rayon pool per call whenever jobs != 1, and there are no
-	// worker threads to build it from under wasm (unifrac_omp_scope.cpp does the
-	// same for OpenMP).
+	// st3 builds a rayon pool per call whenever jobs != 1, and miint starts no
+	// threads in wasm (docs/internals/embedded-tools.md, "Threads in WASM").
 	jobs = 1;
 #endif
 	c.jobs = jobs;

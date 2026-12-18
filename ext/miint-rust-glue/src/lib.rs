@@ -2,7 +2,8 @@
 // crates as rlib dependencies, rustc emits one staticlib that links them through
 // a single Rust std, and their `#[no_mangle] extern "C"` symbols survive into
 // the archive's export table. `extern crate ... as _` forces the linkage without
-// exposing names. The only code of its own is miint_rust_glue_init below.
+// exposing names. Its own code is miint_rust_glue_init and
+// miint_rust_glue_enter_thread below.
 
 extern crate rype as _;
 
@@ -14,15 +15,17 @@ extern crate sc_capi as _;
 #[cfg(feature = "with-st3")]
 extern crate st3 as _;
 
-/// Seed rayon's global thread pool for a build that cannot spawn threads.
+/// Seed rayon's global thread pool with the calling thread, in WASM, where
+/// miint starts no threads (docs/internals/embedded-tools.md, "Threads in
+/// WASM").
 ///
-/// rype and sc run their parallel work on rayon's global pool. DuckDB-Wasm's
-/// single-threaded builds have no threads to give it, and Emscripten's
-/// `pthread_create` stub reports EAGAIN rather than "unsupported" -- the one
-/// error rayon falls back to the calling thread on -- so the first parallel
-/// call into either crate panics instead. A one-thread pool that *is* the
-/// calling thread runs the same work inline, and sc's results do not depend on
-/// the thread count.
+/// rype and sc run their parallel work on rayon's global pool. In a WASM build
+/// without threads, Emscripten's `pthread_create` stub reports EAGAIN rather
+/// than "unsupported" -- the one error rayon falls back to the calling thread
+/// on -- so the first parallel call into either crate would panic; in
+/// wasm_threads, a thread rayon started could hang. A one-thread pool that *is*
+/// the calling thread runs the same work inline, and sc's results do not depend
+/// on the thread count.
 ///
 /// Called once when the extension loads, before any rype or sc call. A no-op
 /// outside Emscripten, where rayon builds its default pool on first use. A

@@ -52,7 +52,7 @@ void EmitWarning(duckdb::ClientContext &ctx, const std::string &msg) {
 	try {
 		auto &logger = duckdb::LogManager::Get(ctx).GlobalLogger();
 		logger.WriteLog(MiintWarningLogType::NAME, MiintWarningLogType::LEVEL, msg);
-		// InMemoryLogStorage buffers writes up to STANDARD_VECTOR_SIZE entries
+		// InMemoryLogSink buffers writes up to STANDARD_VECTOR_SIZE entries
 		// before flushing to the ColumnDataCollection that duckdb_logs() scans.
 		// Our warnings are rare, so a single unflushed entry would sit invisible
 		// until the next 2047 warnings arrived. Flush on every emit so

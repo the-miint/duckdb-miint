@@ -39,8 +39,9 @@ sylph = { path = "../sylph", default-features = false, features = ["arrow-ffi"],
 # directory, whenever the C API's sources, the crate version or SC_HEADER_DIR
 # change, so the header the C++ side includes follows the linked symbols.
 sc-capi = { path = "../sc/crates/sc-capi" }
-# Only for miint_rust_glue_init (src/lib.rs), which seeds the global pool that
-# rype and sc share. Already in the graph through both, so no new crate.
+# Only for miint_rust_glue_init and miint_rust_glue_enter_thread (src/lib.rs),
+# which give rype, sc and st3 their pools in WASM. Already in the graph through
+# rype and sc, so no new crate.
 rayon = "1"
 # st3-capi is the C ABI crate of the st3 workspace; its Arrow C Data Interface
 # entry points are what sourcetracker() calls.

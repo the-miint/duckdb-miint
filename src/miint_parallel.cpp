@@ -35,9 +35,9 @@ WorkerPool::WorkerPool(int n_threads) {
 	// In wasm a thread is a Web Worker that may not start while the thread that
 	// asked for it waits on it, and a build without -pthread has no threads to
 	// create at all: there std::thread's constructor aborts rather than throwing,
-	// so the catch below could not save us. Stay serial: Threads() reads
-	// workers_.size() + 1, which is 1. WASM is a first-class CORRECTNESS target for
-	// this code; it is deliberately not a performance one.
+	// which the catch below cannot handle. Stay serial: Threads() reads
+	// workers_.size() + 1, which is 1. WASM is a correctness target for this code,
+	// not a performance one.
 	return;
 #else
 	// One fewer than the budget: the calling thread is the last worker.

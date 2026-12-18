@@ -16,8 +16,8 @@
 #
 #   tagged  — the latest push run of a release tag (CI builds tags matching
 #             v[0-9]+*), published if it passed. Tag runs additionally carry
-#             the wasm_eh build, so this stream is what serves the in-browser
-#             DuckDB-Wasm console.
+#             the wasm_eh and wasm_threads builds, so this stream is what
+#             serves the in-browser DuckDB-Wasm console.
 #             Published, keyed by DuckDB version (latest tag wins), to:
 #                 $DEST_BASE/tagged/<duckdb_version>
 #

@@ -112,9 +112,11 @@ endif()
 # Toolchain, system libraries and embedded dependencies
 # ---------------------------------------------------------------------------
 # wasm_threads: wasm-native exceptions, as duckdb-wasm's threads module uses and
-# wasm_eh is built. extension-ci-tools gives wasm_threads no exception flag, and
-# without one Emscripten compiles every catch block out.
-# cmake/deps/rust_glue.cmake reads the flag to build the glue to match.
+# wasm_eh is built. extension-ci-tools gives wasm_threads no exception flag: its
+# WASM_CXX_THREADS_FLAGS starts with $(WASM_COMPILE_TIME_EH_FLAGS), which
+# nothing defines (makefiles/duckdb_extension.Makefile:245 at e97b2bf). Without
+# one, Emscripten compiles every catch block out. cmake/deps/rust_glue.cmake
+# reads the flag to build the glue to match.
 if(EMSCRIPTEN
    AND DUCKDB_EXPLICIT_PLATFORM STREQUAL "wasm_threads"
    AND NOT CMAKE_CXX_FLAGS MATCHES "-fwasm-exceptions")

@@ -21,12 +21,12 @@
 # `curl_version` was present as an import, while statically-linked `zlibVersion`
 # was not.
 #
-# This supersedes a narrower wasm_threads-only disable, whose reason still holds
-# and is worth keeping on record: vcpkg's libcurl port for wasm32-emscripten is
-# not built with -pthread, so its objects lack atomics/bulk-memory and wasm-ld
-# rejects them against wasm_threads' --shared-memory. wasm_eh / wasm_mvp linked
-# fine, which is exactly why the unresolved-import fault reached them and not
-# wasm_threads.
+# This supersedes a narrower wasm_threads-only disable. Its reason was that
+# libcurl built with the wasm32-emscripten triplet lacks -pthread, so wasm-ld
+# rejected its objects against wasm_threads' --shared-memory; wasm_threads now
+# builds with the wasm32-emscripten-threads triplet, which adds -pthread.
+# wasm_eh / wasm_mvp linked fine, which is why the unresolved-import fault
+# reached them and not wasm_threads.
 
 # Try VCPKG-style CONFIG package first (production builds), fall back to the
 # system FindCURL Module (apt-installed libcurl4-openssl-dev, macOS Homebrew,

@@ -74,7 +74,7 @@ jobs:
       # Always exclude: windows MSVC (broken), windows_amd64_rtools (broken),
       # windows_amd64_mingw (not shipped), osx_amd64 (Intel mac, sunsetting), wasm_mvp
       # (not shipped).
-      # WASM (wasm_eh, wasm_threads) is an expensive build, so it runs ONLY on tag
+      # WASM (wasm_eh, wasm_threads) is an expensive build, so it runs only on tag
       # pushes: excluded on branch pushes, and tag builds drop both from the exclude
       # list, so release artifacts carry them and a wasm_threads break shows here
       # before the community build (docs/internals/releasing.md). A pull request
@@ -459,9 +459,9 @@ jobs:
     # was built against. This job is seconds long and turns that class of drift
     # into a red check.
     steps:
-      # No submodules: the check reads the duckdb gitlink straight out of the
-      # tree and resolves the target tag with `git ls-remote`, so it needs
-      # neither a submodule clone nor a token.
+      # No submodules: the check reads the duckdb gitlink from the index and
+      # resolves the target tag with `git ls-remote`, so it needs neither a
+      # submodule clone nor a token.
       - uses: actions/checkout@v4
 
       - name: Check every DuckDB version reference agrees

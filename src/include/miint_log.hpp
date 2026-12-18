@@ -30,8 +30,8 @@ void RegisterMiintLogType(duckdb::DatabaseInstance &db);
 //   2. Printer::Print (stderr, matches today's interactive visibility)
 //
 // The MutableLogger writes unconditionally, so miint_warnings() returns rows
-// regardless of the user's enable_logging / logging_storage settings (as long
-// as the default in-memory storage is kept).
+// regardless of the user's enable_logging / logging_sink settings (as long as
+// the default in-memory sink is kept).
 void EmitWarning(duckdb::ClientContext &ctx, const std::string &msg);
 
 template <typename... Args>
