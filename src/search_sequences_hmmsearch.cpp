@@ -117,20 +117,12 @@ void SearchUntilDone(ClientContext &context, GlobalState &gstate, miint::hmmer::
 			if (gstate.tasks.failed) {
 				return;
 			}
-			// The stream gives a NULL sequence2 as empty.
-			if (batch.is_paired && !batch.sequences2[s].empty()) {
-				throw InvalidInputException("%s: sequence '%s' has a sequence2; a search takes one sequence per row",
-				                            FN, batch.read_ids[s]);
-			}
+			hmmer_table::RefuseSequence2(FN, batch, s);
 			const size_t before = hits.size();
 			try {
 				searcher.Search(batch.sequences1[s], read_ids.size(), hits, check);
-			} catch (const miint::hmmer::SequenceError &e) {
-				throw InvalidInputException("%s: sequence '%s' %s", FN, batch.read_ids[s], e.what());
-			} catch (const Exception &) {
-				throw; // the check's: a cancel or the deadline, not the sequence's
-			} catch (const std::runtime_error &e) {
-				throw InvalidInputException("%s: sequence '%s': %s", FN, batch.read_ids[s], e.what());
+			} catch (...) {
+				hmmer_table::RethrowForSequence(FN, batch.read_ids[s]);
 			}
 			if (hits.size() > before) {
 				read_ids.push_back(std::move(batch.read_ids[s]));

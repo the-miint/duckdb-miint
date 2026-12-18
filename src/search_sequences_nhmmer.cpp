@@ -150,16 +150,12 @@ std::optional<Unit> NextUnit(GlobalState &gstate) {
 		auto batch = gstate.stream->FetchSubBatch();
 		Unit short_targets;
 		for (idx_t s = 0; s < batch.size(); s++) {
-			// The stream gives a NULL sequence2 as empty.
-			if (batch.is_paired && !batch.sequences2[s].empty()) {
-				throw InvalidInputException("%s: sequence '%s' has a sequence2; a search takes one sequence per row",
-				                            FN, batch.read_ids[s]);
-			}
+			hmmer_table::RefuseSequence2(FN, batch, s);
 			const size_t length = batch.sequences1[s].size();
 			try {
 				miint::hmmer::CheckTargetLength(length);
-			} catch (const miint::hmmer::SequenceError &e) {
-				throw InvalidInputException("%s: sequence '%s' %s", FN, batch.read_ids[s], e.what());
+			} catch (...) {
+				hmmer_table::RethrowForSequence(FN, batch.read_ids[s]);
 			}
 			auto target = std::make_shared<const Target>(
 			    Target {std::move(batch.read_ids[s]), std::move(batch.sequences1[s]), gstate.targets++});
@@ -221,12 +217,8 @@ private:
 				const size_t before = rows.hits.size();
 				try {
 					searcher.Search(target.residues, target.index, piece.block, rows.hits, check);
-				} catch (const miint::hmmer::SequenceError &e) {
-					throw InvalidInputException("%s: sequence '%s' %s", FN, target.read_id, e.what());
-				} catch (const Exception &) {
-					throw; // the check's: a cancel or the deadline, not the target's
-				} catch (const std::runtime_error &e) {
-					throw InvalidInputException("%s: sequence '%s': %s", FN, target.read_id, e.what());
+				} catch (...) {
+					hmmer_table::RethrowForSequence(FN, target.read_id);
 				}
 				if (rows.hits.size() > before) {
 					rows.read_ids.emplace_back(target.index, target.read_id);

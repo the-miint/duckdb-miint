@@ -325,6 +325,25 @@ void CheckModelsTable(const char *fn, ClientContext &context, const std::string 
 	}
 }
 
+void RefuseSequence2(const char *fn, const miint::SequenceRecordBatch &batch, idx_t row) {
+	if (batch.is_paired && !batch.sequences2[row].empty()) {
+		throw InvalidInputException("%s: sequence '%s' has a sequence2; a search takes one sequence per row", fn,
+		                            batch.read_ids[row]);
+	}
+}
+
+void RethrowForSequence(const char *fn, const std::string &read_id) {
+	try {
+		throw;
+	} catch (const miint::hmmer::SequenceError &e) {
+		throw InvalidInputException("%s: sequence '%s' %s", fn, read_id, e.what());
+	} catch (const Exception &) {
+		throw; // an interrupt check's: a cancel or the deadline, not the sequence's
+	} catch (const std::runtime_error &e) {
+		throw InvalidInputException("%s: sequence '%s': %s", fn, read_id, e.what());
+	}
+}
+
 void ForEachItem(ClientContext &context, size_t n, const RangeWork &work) {
 	// Before the executor, whose destructor waits for the tasks that use it.
 	std::atomic<size_t> next {0};

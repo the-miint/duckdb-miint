@@ -2,6 +2,7 @@
 
 #include "HmmerModel.hpp"
 #include "HmmerSearch.hpp"
+#include "SequenceRecord.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parallel/async_result.hpp"
@@ -16,7 +17,8 @@
 
 // What the HMMER search table functions share: the relation and parameter
 // checks, the parameters both take, the output's declaration, the models
-// table, setup across DuckDB's threads, and the search's async tasks. <fn>,
+// table, setup across DuckDB's threads, a sequence's errors, and the search's
+// async tasks. <fn>,
 // where a function takes it, is the table function's name, which starts each
 // error message.
 
@@ -73,6 +75,17 @@ void CheckModelsTable(const char *fn, ClientContext &context, const std::string 
 // the one reported.
 std::vector<miint::hmmer::Model> ReadModels(const char *fn, ClientContext &context, const std::string &models_table,
                                             ModelColumns which);
+
+// Throws when row <row> of <batch> has a sequence2: a search takes one sequence
+// per row. The stream gives a NULL sequence2 as empty.
+void RefuseSequence2(const char *fn, const miint::SequenceRecordBatch &batch, idx_t row);
+
+// Throws again, from a catch block, the exception a search of the sequence
+// <read_id> threw, as the function's: a SequenceError as "sequence '<read_id>'
+// <what>" and another std::runtime_error as "sequence '<read_id>': <what>",
+// each an InvalidInputException; a DuckDB exception (an interrupt check's: a
+// cancel or the deadline, not the sequence's) and anything else as it is.
+[[noreturn]] void RethrowForSequence(const char *fn, const std::string &read_id);
 
 // Runs <work> over [0, n), one item at a time, on DuckDB's threads (the calling
 // one too), checking for an interrupt before each item; throws the first error
