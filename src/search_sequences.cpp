@@ -2,6 +2,7 @@
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
 #include "table_function_common.hpp"
+#include "vsearch_error.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/vector_size.hpp"
@@ -172,7 +173,7 @@ unique_ptr<GlobalTableFunctionState> SearchSequencesTableFunction::InitGlobal(Cl
 	gstate->wrapper = miint::VsearchSearchWrapper(data.params);
 
 	auto ref = LoadSingleEndSequences(context, data.ref_table, "search_sequences_vsearch");
-	gstate->wrapper.set_database(ref.labels, ref.sequences);
+	CallVsearchWrapper("search_sequences_vsearch", [&] { gstate->wrapper.set_database(ref.labels, ref.sequences); });
 
 	// Lazy streaming reader — one STANDARD_VECTOR_SIZE chunk per Execute call.
 	gstate->query_stream =
@@ -207,7 +208,9 @@ void SearchSequencesTableFunction::Execute(ClientContext &context, TableFunction
 		}
 
 		// 3. Search entire chunk via vsearch's internal thread pool.
-		gstate.wrapper.search_batch(query_batch.read_ids, query_batch.sequences1, gstate.result_buffer);
+		CallVsearchWrapper("search_sequences_vsearch", [&] {
+			gstate.wrapper.search_batch(query_batch.read_ids, query_batch.sequences1, gstate.result_buffer);
+		});
 	}
 }
 

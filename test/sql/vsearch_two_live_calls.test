@@ -1,0 +1,95 @@
+# name: test/sql/vsearch_two_live_calls.test
+# description: two vsearch functions live in one statement must both finish
+# group: [sql]
+
+require miint
+
+require-env VSEARCH_AVAILABLE
+
+# A statement in which one vsearch function reads a source that calls another
+# must finish: chimera detection loads its references, then streams its input,
+# whose clustering call runs while the first is still live. A process-wide lock
+# held from setup to the query's end would make it wait on itself forever. The
+# result must equal the one computed over a materialized copy of the input.
+#
+# The view calls cluster_sequences_vsearch only so that a second vsearch function
+# is live. Clustering returns every input read, so the view passes all 8 queries
+# through unchanged.
+
+statement ok
+CREATE TABLE refs AS SELECT read_id, sequence1 FROM read_fastx('data/uchime/chimera_ref.fasta');
+
+statement ok
+CREATE TABLE q AS SELECT read_id, sequence1 FROM read_fastx('data/uchime/chimera_queries.fasta');
+
+statement ok
+CREATE VIEW clustered_q AS
+  SELECT 'A' AS sample, read_id, sequence1 FROM q
+  WHERE read_id IN (SELECT read_id FROM cluster_sequences_vsearch('q', id := 1.0));
+
+# The view really does pass every query through.
+query I
+SELECT count(*) FROM clustered_q;
+----
+8
+
+# Expected rows: detect_chimera_uchime over a table materialized from the view,
+# where only one vsearch function is live at a time. Flags, scores and parents
+# agree with the vsearch CLI at the-miint/vsearch tag v2.32.0-miint (e9ab32be),
+# run on Linux x86_64 on 2026-12-13: vsearch --uchime_ref
+# data/uchime/chimera_queries.fasta --db data/uchime/chimera_ref.fasta
+# --uchimeout out.tsv
+
+# Per-sample path: discovers samples and streams each sample's rows in Execute.
+query TTTRTT
+SELECT sample, read_id, flag, round(score, 4), parent_a_id, parent_b_id
+FROM detect_chimera_uchime('clustered_q', db := 'refs', sample_id := 'sample')
+ORDER BY read_id;
+----
+A	query_chimera1	Y	16.5019	ref1	ref2
+A	query_chimera2	Y	13.9509	ref3	ref4
+A	query_chimera3	Y	13.8466	ref5	ref6
+A	query_clean1	N	0.0	NULL	NULL
+A	query_clean2	N	0.0	NULL	NULL
+A	query_divergent_chimera	Y	3.4385	ref1	ref2
+A	query_noparent	N	0.0	NULL	NULL
+A	query_short	N	0.0	NULL	NULL
+
+# Plain path: streams the whole input in Execute.
+query TTRTT
+SELECT read_id, flag, round(score, 4), parent_a_id, parent_b_id
+FROM detect_chimera_uchime('clustered_q', db := 'refs')
+ORDER BY read_id;
+----
+query_chimera1	Y	16.5019	ref1	ref2
+query_chimera2	Y	13.9509	ref3	ref4
+query_chimera3	Y	13.8466	ref5	ref6
+query_clean1	N	0.0	NULL	NULL
+query_clean2	N	0.0	NULL	NULL
+query_divergent_chimera	Y	3.4385	ref1	ref2
+query_noparent	N	0.0	NULL	NULL
+query_short	N	0.0	NULL	NULL
+
+# Two search_sequences_vsearch calls in one statement, each against its own
+# database, both finish.
+statement ok
+SET threads = 4;
+
+statement ok
+CREATE TABLE q_two AS SELECT 'q1' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGC' AS sequence1;
+
+statement ok
+CREATE TABLE db_a AS SELECT 'r1' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGC' AS sequence1;
+
+statement ok
+CREATE TABLE db_b AS SELECT 'r2' AS read_id, 'ACGTACGTTAGCATCGATCGATCGGATCGATCGATTAGG' AS sequence1;
+
+query TT
+SELECT read_id, target_id FROM (
+    SELECT * FROM search_sequences_vsearch('q_two', db := 'db_a', id := 0.8)
+    UNION ALL
+    SELECT * FROM search_sequences_vsearch('q_two', db := 'db_b', id := 0.8))
+ORDER BY target_id;
+----
+q1	r1
+q1	r2
