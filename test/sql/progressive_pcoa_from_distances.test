@@ -433,8 +433,8 @@ WHERE batch IS NULL;
 # the first and a rotation onto other axes the second; the removed global rotation
 # did both. Here the anchor frame gives |mean| / sd 3.8e-17 and |r| 4.1e-8 (the
 # ordination is fp32); rotating the whole output onto its own principal axes gave
-# 0.21 and 0.12. Both bounds sit far from either, so another platform's rounding
-# does not reach them.
+# 0.21 and 0.12 (measured on macOS arm64). Both bounds sit far from either, to
+# leave room for another platform's rounding.
 query II
 SELECT count(*), count(*) FILTER (WHERE abs(m) > 1e-9 * s)
 FROM (SELECT axis, avg(coordinate) AS m, stddev_pop(coordinate) AS s FROM frame_b10 GROUP BY axis);
@@ -501,6 +501,21 @@ SELECT (SELECT count(*) FROM frame_all),
                               UNION ALL (SELECT * FROM frame_first30 EXCEPT SELECT * FROM frame_all)));
 ----
 50	0
+
+# With every sample an anchor there is no batch to place: the run returns the anchor
+# rows alone and ends, rather than reading as not started once it has finished and
+# returning them again. With one sample fewer, that sample's batch follows.
+query III
+SELECT count(*), count(*) FILTER (WHERE batch IS NOT NULL), count(DISTINCT sample_id)
+FROM progressive_pcoa_from_distances('dcoo', n_dims := 2, n_anchors := 50, batch_size := 10, seed := 42, threads := 1);
+----
+100	0	50
+
+query III
+SELECT count(*), count(*) FILTER (WHERE batch IS NOT NULL), count(DISTINCT sample_id)
+FROM progressive_pcoa_from_distances('dcoo', n_dims := 2, n_anchors := 49, batch_size := 10, seed := 42, threads := 1);
+----
+100	2	50
 
 # ── max_execution_time stops a run before it ends ───────────────────────────────
 # The run checks the query's deadline between waves and before every batch, so a
