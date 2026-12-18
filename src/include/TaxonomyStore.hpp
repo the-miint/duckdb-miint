@@ -101,7 +101,9 @@ inline constexpr size_t kSpeciesRank = 6;
 static_assert(kLineageRanks[kSpeciesRank].letter == 's', "kSpeciesRank is the species");
 
 // The rank (a kLineageRanks index) of strains, the last. A strain names one genome or a few, so
-// decoration gives it only to a clade whose genomes all carry it.
+// decoration gives it only to a clade whose informative tips all carry it, and never moves or
+// renames it: AssignNames, PromoteCommonNames, RecoverPolyphyleticNames and InjectPins each keep to
+// that.
 inline constexpr size_t kStrainRank = kLineageRanks.size() - 1;
 static_assert(kLineageRanks[kStrainRank].letter == 't', "kStrainRank is the strain");
 

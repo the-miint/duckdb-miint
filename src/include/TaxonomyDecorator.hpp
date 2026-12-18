@@ -208,11 +208,10 @@ private:
 // name_node_score_fold). A node's candidates are its picked ranks (PickedRanks of its
 // RankSafeMasks entry), each for the one name eligible there. A name's best candidate has the
 // highest F1 (F1Score::Compare), then the fewest tips (TipCount), then is the latest in
-// postorder, children visited in ascending index as TreeIndex visits them. At the strain rank, the
-// last, only a candidate whose informative tips all carry the strain (c == m) may take it: a
-// strain names one genome or a few, so a node holding a genome without it is not its clade, and
-// the strain would reach that genome. A strain with candidates but no such one is placed nowhere
-// (kNoCladeOfItsOwn). Throws std::invalid_argument when min_count is 0.
+// postorder, children visited in ascending index as TreeIndex visits them. At the strain rank
+// (kStrainRank), only a candidate whose informative tips all carry the strain (c == m) may take
+// it; a strain with candidates but no such one is placed nowhere (kNoCladeOfItsOwn). Throws
+// std::invalid_argument when min_count is 0.
 NameAssignment AssignNames(const CladeCountIndex &index, uint32_t min_count);
 
 // A name on a node at a rank (a kLineageRanks index).
@@ -287,8 +286,7 @@ bool EqualIgnoringPolyphyly(size_t rank, std::string_view a, std::string_view b)
 //     node, so an inverted name stays on the node it was placed on, and an inverted-rank node takes
 //     no name at a rank its path holds above it. tax2tree appends the name, which moves an inverted
 //     name up, or gives a label two names at one rank or a shallower name after deeper ones.
-//   - A strain stops the node's promotion: it is on the clade of the genomes that carry it, and
-//     moving it up would give it to the other genomes there. tax2tree has no strain rank.
+//   - A strain stops the node's promotion (kStrainRank). tax2tree has no strain rank.
 // Labels stay by ascending rank. `labels` must come from BackfillNames over `tree` and `store`.
 std::vector<NodeLabel> PromoteCommonNames(std::vector<NodeLabel> labels, const TaxonomyStore &store,
                                           const TreeIndex &tree);
@@ -360,8 +358,8 @@ struct Injection {
 // parent's label when the path holds, at every rank from the domain to the anchor, a name that
 // holds the pin's (HoldsPinnedName), and every other tip below the parent agrees with the names: a
 // pinned tip's pin names each of them, and an unpinned tip's row names nothing at their ranks or a
-// name that holds them, except that an informative row naming no strain does not carry a strain
-// to inject (a strain names one genome or a few; a tip with no row is no genome). Then no label
+// name that holds them, except that an informative row naming no strain disagrees with a strain
+// (kStrainRank); a tip with no row, or an uninformative one, names nothing. Then no label
 // below the parent may lose a name (kBelowHoldsOtherNames): it may hold the very names at those
 // ranks, which correction removes as a second holder, but not another, a form of them included,
 // and, if it holds one of them, no name deeper than the pin's. A tip whose path holds no name gets
@@ -422,7 +420,8 @@ struct Recovery {
 // holds at r a name M other than N whose PolyphyleticBase in kLetters is N: with one such M among
 // them all, N becomes M; with two or more, the M of the candidate nearest by path length, then the
 // smallest. Every node reads the labels as they were before the stage, so no replacement depends on
-// the order nodes are visited in. The root has no candidates, so its names never change.
+// the order nodes are visited in. The root has no candidates, so its names never change, and a
+// strain is never renamed (kStrainRank).
 //
 // `lengths` holds the length of the edge above each node, the root's ignored; the path between two
 // nodes is the edges above each up to their lowest common ancestor, negative lengths summed as
@@ -432,8 +431,8 @@ struct Recovery {
 // letter, the M by name. `node_ids` (optional, as TreeIndex::Build's) names nodes in errors. Throws
 // std::invalid_argument when `labels`, `lengths` or `node_ids` differ in size from `tree`.
 // tax2tree measures the path to every candidate holding a form of N, even when they all hold the
-// same one, raises on any missing length on a measured path (scikit-bio's NoLengthError), and fails
-// on a root holding a name with a polyphyletic form elsewhere.
+// same one, reads a missing length as 0 (the t2t command's Newick reader writes 0 for one), and
+// fails on a root holding a name with a polyphyletic form elsewhere. It has no strain rank.
 // `labels` has one entry per node of `tree`, each a label of names in `store` by ascending rank.
 Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
                                   const std::vector<std::optional<double>> &lengths,

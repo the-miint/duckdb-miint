@@ -4,6 +4,8 @@ One case for each claim the user docs make about tax2tree in their "Differences 
 lists: `docs/taxonomy.md`'s list for `tree_decorate`, `docs/phylogeny.md`'s list for `tree_reroot`,
 and its paragraph for `tree_promote_to_multifurcation`. Each case records what tax2tree itself does
 on the case's inputs: what its `t2t` command writes, or the exception it raises, and what it prints.
+The tree reaches tax2tree as its Newick reader would give it: a missing length is 0 below the root,
+and a missing edge id is 0.
 `test/sql/tax2tree_differences.test` runs the documented miint function on the same inputs, checks
 miint's result, then checks this record for the value the claim names.
 
@@ -11,12 +13,11 @@ A case is named by its list, bullet and claim: `decorate-11c` is the third claim
 the decorate list's eleventh bullet, `reroot-6b` the second in the reroot list's sixth, and
 `promote-1a` the first in the promote paragraph's first sentence. `decorate-02a-reordered` and
 `decorate-12a-reordered` rerun `decorate-02a` and `decorate-12a` on reordered input, since their
-claims are about what changes with the order.
+claims are about what changes with the order; `decorate-01b` reruns `decorate-01a` with another
+row first, for the same reason.
 
-Three claims have no case and are read from tax2tree's source: the decorate list's "skips the root"
-(11f; the root has no ancestors, so no case can tell it from 11b), and the reroot list's names
-moving with edges (1a) and `--out-of-target` (5b), which depend on the scikit-bio version (see the
-generator).
+Two claims have no case and are read from tax2tree's source: the reroot list's names moving with
+edges (1a) and `--out-of-target` (5b), which depend on the scikit-bio version (see the generator).
 
 ## Files
 
@@ -33,7 +34,7 @@ case. Empty fields are NULL; booleans are `true` and `false`.
 | `t2t_labels.tsv.gz` | `case, node_index, label`: each named internal node's name as tax2tree leaves it, after `decorate` (numbers kept) or `promote-multifurcation` |
 | `t2t_lineages.tsv.gz` | `case, feature_id, lineage`: each tip's consensus string as `decorate` writes it (`d__X; p__Y; c__; ...`) |
 | `t2t_rerooted.tsv.gz` | `case, clade, parent_clade, name, branch_length, edge_id`: each node of the tree `reroot` writes, in preorder; a node's clade is its tips' names, sorted and joined by commas (a tip's is its name) |
-| `t2t_errors.tsv.gz` | `case, error, message`: the exception's type and text, for a case that raises |
+| `t2t_errors.tsv.gz` | `case, error, raised_in, message`: the exception's type, the innermost function of tax2tree's `t2t` package it passed through, and its text, for a case that raises |
 | `t2t_printed.tsv.gz` | `case, line, text`: what the command prints, such as correction's `AFFECTED ... OBSERVED ... EXPECTED` lines, which show a label's path before correction removes it. `text` keeps the tabs tax2tree prints, so read each line whole and split it after the case and the line number |
 | `provenance.txt` | the tax2tree commit, the scikit-bio, numpy and Python versions, each case's outcome, and the command |
 
@@ -44,5 +45,5 @@ conda run -n miint-beta-oracle python -I test/scripts/gen_tax2tree_differences.p
 ```
 
 It replays each case's `t2t` command from a clean tax2tree checkout and stops, writing nothing, when
-a case raises where it should finish or finishes where it should raise. The same inputs give the
-same bytes.
+a case raises where it should finish, finishes where it should raise, or raises outside tax2tree's
+`t2t` package. With the versions `provenance.txt` records, the same inputs give the same bytes.

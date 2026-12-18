@@ -12,16 +12,16 @@ result, then checks this fixture's record of tax2tree's for the value the claim 
 
 Each case runs tax2tree's own code, the body of the scripts/t2t command it names (decorate, reroot
 or promote-multifurcation), statement for statement, from the state a new process starts in. Only
-the inputs arrive differently: the tree is built from the case's rows instead of parsed from
-Newick by `bp`, which the generating environment lacks (and scikit-bio's Newick reader would turn
-underscores into spaces), and the taxonomy, pins, tips and fragments are lists of lines instead of
-files. A case records what the command writes, or the exception it raises, and what it prints:
+the inputs arrive differently: the tree is built from the case's rows as `bp`, which the command
+parses Newick with, would give it (see build_tree), and the taxonomy, pins, tips and fragments
+are lists of lines instead of files. A case records what the command writes, or the exception it raises, and what it prints:
 for decorate, each internal node's label and each tip's consensus string; for reroot, the rerooted
 tree; for promote-multifurcation, each internal node's name.
 
 tax2tree is never a build- or test-time dependency: the outputs are committed. The script stops
 with an error, before writing anything, when the tax2tree checkout has tracked changes, or when a
-case raises where it expects tax2tree to finish, or finishes where it expects an exception.
+case raises where it expects tax2tree to finish, finishes where it expects an exception, or raises
+outside tax2tree's t2t package.
 
 Outputs, under data/tax2tree/differences/, each table gzip-compressed with no timestamp or file
 name in its header, so the same tables give the same bytes; booleans are `true` and `false`:
@@ -43,7 +43,8 @@ name in its header, so the same tables give the same bytes; booleans are `true` 
                       tree reroot writes, in preorder; a node's clade is its tips' names, sorted
                       and joined by commas (a tip's is its name), and the root's parent_clade is
                       empty
-  t2t_errors.tsv.gz   case, error, message: the exception's type and text
+  t2t_errors.tsv.gz   case, error, raised_in, message: the exception's type, the innermost
+                      function of tax2tree's t2t package it passed through, and its text
   t2t_printed.tsv.gz  case, line, text: what the command prints, line by line; text keeps the
                       tabs tax2tree prints
   provenance.txt      the tax2tree commit, the versions, each case's outcome, the command
@@ -57,6 +58,7 @@ import contextlib
 import io
 import os
 import sys
+import traceback
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # -I leaves the script's directory off sys.path; importing the other generator must not leave a
@@ -67,9 +69,10 @@ import gen_tax2tree_assign_names_oracle as base  # noqa: E402
 
 OUTDIR = os.path.normpath(os.path.join(HERE, "..", "..", "data", "tax2tree", "differences"))
 SCRIPT = "test/scripts/gen_tax2tree_differences.py"
-# nlevel.RANK_ORDER as a new process imports it; determine_rank_order rebinds it.
-INITIAL_RANK_ORDER = ["d", "p", "c", "o", "f", "g", "s"]
-RANK_LETTERS = "dpcofgst"
+# The rank letters of the eight lineage columns: tax2tree's seven, then the strain's, as miint's
+# kLineageRanks gives it.
+LINEAGE_LETTERS = base.RANK_LETTERS + "t"
+assert len(LINEAGE_LETTERS) == len(base.COLUMNS)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -79,8 +82,9 @@ RANK_LETTERS = "dpcofgst"
 
 def parse_newick(text):
     """Rows (node_index, parent_index, name, branch_length, edge_id, is_tip) of a Newick tree,
-    numbered in postorder, children left to right. Names are kept as written; a quoted name
-    ('...') may hold any character but a quote. An edge id follows the length, in braces."""
+    numbered in postorder, children left to right, as read_newick numbers them. Names are kept as
+    written, unquoted. An edge id follows the length, in braces, which scikit-bio's Newick reader
+    does not read (and it turns underscores into spaces)."""
     pos = 0
 
     def peek():
@@ -104,12 +108,7 @@ def parse_newick(text):
                 children.append(node())
             assert peek() == ")", text[pos:]
             pos += 1
-        if peek() == "'":
-            pos += 1
-            name = take("'")
-            pos += 1
-        else:
-            name = take("(),:;{")
+        name = take("(),:;{")
         length = None
         if peek() == ":":
             pos += 1
@@ -138,14 +137,15 @@ def parse_newick(text):
 
 
 def build_tree(skbio, rows):
-    """An skbio TreeNode from rows, each node's index in attribute `idx` and its edge id, when
-    it has one, in `edge_num`, where tax2tree's reroot reads it."""
+    """An skbio TreeNode from rows, each node's index in attribute `idx`, as scripts/t2t's
+    bp.to_skbio_treenode(bp.parse_newick(...)) gives it (iow 1.0.8, probed on 2026-12-18): a
+    node with no length has 0.0, but the root None, and a node with no edge id has edge_num 0
+    (`edge_num` is where tax2tree's reroot reads it)."""
     nodes = {}
-    for idx, _, name, length, edge_id, _ in rows:
-        node = skbio.TreeNode(name=name, length=length)
+    for idx, parent, name, length, edge_id, _ in rows:
+        node = skbio.TreeNode(name=name, length=0.0 if length is None and parent is not None else length)
         node.idx = idx
-        if edge_id is not None:
-            node.edge_num = edge_id
+        node.edge_num = 0 if edge_id is None else edge_id
         nodes[idx] = node
     root = None
     # Postorder puts a node's children in ascending index order, left to right.
@@ -196,7 +196,9 @@ class Case:
 
 def consensus(rows):
     """tax2tree's input lines for (id, names) rows: "id<TAB>d__X; p__Y; c__; ..."."""
-    return [f"{tip}\t" + "; ".join(f"{RANK_LETTERS[r]}__{name}" for r, name in enumerate(names)) for tip, names in rows]
+    return [
+        f"{tip}\t" + "; ".join(f"{LINEAGE_LETTERS[r]}__{name}" for r, name in enumerate(names)) for tip, names in rows
+    ]
 
 
 BACILLI = "Bacteria; Bacillota; Bacilli"
@@ -218,6 +220,9 @@ VIENNENSIS = (
     "Nitrososphaera; Nitrososphaera viennensis"
 )
 OUTGROUPS = [("e1 e2", ECOLI), ("z1 z2", SMITHII), ("w1 w2", VIENNENSIS)]
+# Beside a genus and its form, Kurthia's clade keeps promotion from merging the two at their parent,
+# so the stages after it see both.
+KURTHIA = ("k1 k2", f"{BACILLACEAE}; Kurthia; ")
 
 
 def two_domains(clade):
@@ -248,6 +253,20 @@ CASES = [
             *OUTGROUPS,
         ],
         raises=True,
+    ),
+    Case(
+        "decorate-01b",
+        "tax2tree's correction does not fail on the empty rank when the rows come in another order",
+        "decorate",
+        # 01a with a1's row first.
+        two_domains("(((b1,b2),(a1,x1)),(s1,s2))"),
+        [
+            ("a1", f"{BACILLI}; uncultured; Bacillaceae; Bacillus; "),
+            ("b1 b2", f"{BACILLACEAE}; Bacillus; "),
+            ("x1", f"{PLANOCOCCACEAE}; Planococcus; "),
+            ("s1 s2", STREPTOCOCCUS),
+            *OUTGROUPS,
+        ],
     ),
     Case(
         "decorate-02a",
@@ -384,7 +403,7 @@ CASES = [
         [
             ("p1", f"{BACILLACEAE}; ; "),
             ("x1 x2", f"{BACILLACEAE}; Bacillus_A; "),
-            ("k1 k2", f"{BACILLACEAE}; Kurthia; "),
+            KURTHIA,
         ],
         pins=[("p1", f"{BACILLACEAE}; Bacillus; Bacillus subtilis")],
         raises=True,
@@ -394,13 +413,11 @@ CASES = [
         "decorate-08b",
         "tax2tree's recovery measures the path to a form that is the only candidate",
         "decorate",
-        # Kurthia's clade keeps promotion from merging the genus and its form at their parent
-        # before recovery runs.
         two_domains("(((b1:1,b2:1):1,(x1:1,x2:1):1,(k1:1,k2:1):1):1,(c1:1,c2:1):1)"),
         [
             ("b1 b2", f"{BACILLACEAE}; Bacillus; "),
             ("x1 x2", f"{BACILLACEAE}; Bacillus_A; "),
-            ("k1 k2", f"{BACILLACEAE}; Kurthia; "),
+            KURTHIA,
             ("c1 c2", f"{PLANOCOCCACEAE}; Planococcus; "),
             *OUTGROUPS,
         ],
@@ -408,19 +425,16 @@ CASES = [
     ),
     Case(
         "decorate-08c",
-        "tax2tree's recovery fails on a missing length on a path it measures",
+        "tax2tree's recovery measures a missing length as 0",
         "decorate",
-        # Kurthia's clade keeps promotion from merging the genus and its form at their parent
-        # before recovery runs.
         two_domains("(((b1:1,b2:1):1,(x1:1,x2:1),(k1:1,k2:1):1):1,(c1:1,c2:1):1)"),
         [
             ("b1 b2", f"{BACILLACEAE}; Bacillus; "),
             ("x1 x2", f"{BACILLACEAE}; Bacillus_A; "),
-            ("k1 k2", f"{BACILLACEAE}; Kurthia; "),
+            KURTHIA,
             ("c1 c2", f"{PLANOCOCCACEAE}; Planococcus; "),
             *OUTGROUPS,
         ],
-        raises=True,
         recover_polyphyletic=True,
     ),
     Case(
@@ -496,13 +510,11 @@ CASES = [
         "decorate-10d",
         "tax2tree's recovery reads g__Candidatus_Foo as a form of g__Candidatus",
         "decorate",
-        # Kurthia's clade keeps promotion from merging the genus and its form at their parent
-        # before recovery runs.
         two_domains("(((b1:1,b2:1):1,(x1:1,x2:1):1,(k1:1,k2:1):1):1,(c1:1,c2:1):1)"),
         [
             ("b1 b2", f"{BACILLACEAE}; Candidatus; "),
             ("x1 x2", f"{BACILLACEAE}; Candidatus_Foo; "),
-            ("k1 k2", f"{BACILLACEAE}; Kurthia; "),
+            KURTHIA,
             ("c1 c2", f"{PLANOCOCCACEAE}; Planococcus; "),
             *OUTGROUPS,
         ],
@@ -526,14 +538,12 @@ CASES = [
         "decorate-11a",
         "tax2tree numbers names before binomial correction, so a number can land inside a binomial",
         "decorate",
-        # Kurthia's clade keeps promotion from merging the genus and its form at their parent
-        # before recovery runs.
         two_domains("((((b1:1,b2:1):1,(b3:1,b4:1):1):1,(x1:1,x2:1):1,(k1:1,k2:1):1):1,(c1:1,c2:1):1)"),
         [
             ("b1 b2", f"{BACILLACEAE}; Bacillus; Bacillus subtilis"),
             ("b3 b4", f"{BACILLACEAE}; Bacillus; Bacillus velezensis"),
             ("x1 x2", f"{BACILLACEAE}; Bacillus_A; Bacillus_A cereus"),
-            ("k1 k2", f"{BACILLACEAE}; Kurthia; "),
+            KURTHIA,
             ("c1 c2", f"{PLANOCOCCACEAE}; Planococcus; "),
             *OUTGROUPS,
         ],
@@ -544,13 +554,11 @@ CASES = [
         "decorate-11b",
         "tax2tree's binomial correction reads the genus from a node's ancestors only, not its own label",
         "decorate",
-        # Kurthia's clade keeps promotion from merging the genus and its form at their parent
-        # before recovery runs.
         two_domains("(((b1,b2),(x1,x2),(k1,k2)),(c1,c2))"),
         [
             ("b1 b2", f"{BACILLACEAE}; Bacillus; Bacillus subtilis"),
             ("x1 x2", f"{BACILLACEAE}; Bacillus_A; Bacillus cereus"),
-            ("k1 k2", f"{BACILLACEAE}; Kurthia; "),
+            KURTHIA,
             ("c1 c2", f"{PLANOCOCCACEAE}; Planococcus; "),
             *OUTGROUPS,
         ],
@@ -601,13 +609,11 @@ CASES = [
         "decorate-12a",
         "tax2tree's uniquing appends each node's id, which depends on how the tree is numbered",
         "decorate",
-        # Kurthia's clade keeps promotion from merging the genus and its form at their parent
-        # before recovery runs.
         two_domains("(((b1:1,b2:1):1,(x1:1,x2:1):1,(k1:1,k2:1):1):1,(c1:1,c2:1):1)"),
         [
             ("b1 b2", f"{BACILLACEAE}; Bacillus; "),
             ("x1 x2", f"{BACILLACEAE}; Bacillus_A; "),
-            ("k1 k2", f"{BACILLACEAE}; Kurthia; "),
+            KURTHIA,
             ("c1 c2", f"{PLANOCOCCACEAE}; Planococcus; "),
             *OUTGROUPS,
         ],
@@ -621,7 +627,7 @@ CASES = [
         [
             ("b1 b2", f"{BACILLACEAE}; Bacillus; "),
             ("x1 x2", f"{BACILLACEAE}; Bacillus_A; "),
-            ("k1 k2", f"{BACILLACEAE}; Kurthia; "),
+            KURTHIA,
             ("c1 c2", f"{PLANOCOCCACEAE}; Planococcus; "),
             *OUTGROUPS,
         ],
@@ -679,7 +685,7 @@ CASES = [
     ),
     Case(
         "decorate-17a",
-        "tax2tree's injection starts at the species: it cannot take a pin with a strain",
+        "tax2tree's pins stop at the species: a pin with a strain fails to load",
         "decorate",
         two_domains("(((p1),b1,b2),(s1,s2))"),
         [("p1 b1 b2", f"{BACILLACEAE}; Bacillus; Bacillus subtilis"), ("s1 s2", STREPTOCOCCUS), *OUTGROUPS],
@@ -914,9 +920,11 @@ def clade(node):
     return node.name if node.is_tip() else ",".join(sorted(t.name for t in node.tips()))
 
 
-def run_case(nl, ut, skbio, case, out):
-    """Runs one case, adding its rows to `out`; returns a one-line outcome for provenance.txt."""
-    nl.RANK_ORDER = list(INITIAL_RANK_ORDER)
+def run_case(nl, ut, skbio, case, out, rank_order):
+    """Runs one case, adding its rows to `out`; returns a one-line outcome for provenance.txt.
+    `rank_order` is nlevel.RANK_ORDER as a new process imports it: determine_rank_order rebinds
+    it."""
+    nl.RANK_ORDER = list(rank_order)
     printed = io.StringIO()
     try:
         with contextlib.redirect_stdout(printed):
@@ -929,7 +937,11 @@ def run_case(nl, ut, skbio, case, out):
     except Exception as e:  # noqa: BLE001 -- the record is whatever tax2tree raised
         if not case.raises:
             raise RuntimeError(f"{case.name}: tax2tree raised where the case expects it to finish") from e
-        out["errors"].append((case.name, type(e).__name__, str(e)))
+        package = os.path.dirname(os.path.abspath(nl.__file__)) + os.sep
+        frames = [f for f in traceback.extract_tb(e.__traceback__) if os.path.abspath(f.filename).startswith(package)]
+        if not frames:
+            raise RuntimeError(f"{case.name}: raised outside tax2tree's t2t package") from e
+        out["errors"].append((case.name, type(e).__name__, frames[-1].name, str(e)))
         outcome = f"raised {type(e).__name__}"
     else:
         if case.raises:
@@ -965,8 +977,7 @@ def main():
     parser.add_argument("--tax2tree", required=True, help="a checkout of tax2tree")
     args = parser.parse_args()
     tax2tree = os.path.abspath(os.path.expanduser(args.tax2tree))
-    if base.git(["status", "--porcelain", "--untracked-files=no"], tax2tree):
-        sys.exit(f"{tax2tree} has tracked changes; generate from a clean checkout")
+    base.require_generating_environment(tax2tree)
     names = [case.name for case in CASES]
     assert len(names) == len(set(names)), "case names repeat"
     sys.path.insert(0, tax2tree)
@@ -975,11 +986,12 @@ def main():
     import t2t.nlevel as nl
     import t2t.util as ut
 
+    rank_order = list(nl.RANK_ORDER)
     out = {key: [] for key in ("labels", "lineages", "rerooted", "errors", "printed")}
-    outcomes = [run_case(nl, ut, skbio, case, out) for case in CASES]
+    outcomes = [run_case(nl, ut, skbio, case, out, rank_order) for case in CASES]
 
     def padded(names):
-        return [*names, *[None] * (8 - len(names))]
+        return [*names, *[None] * (len(base.COLUMNS) - len(names))]
 
     os.makedirs(OUTDIR, exist_ok=True)
     tables = {
@@ -1012,7 +1024,7 @@ def main():
         "t2t_labels": (["case", "node_index", "label"], out["labels"]),
         "t2t_lineages": (["case", "feature_id", "lineage"], out["lineages"]),
         "t2t_rerooted": (["case", "clade", "parent_clade", "name", "branch_length", "edge_id"], out["rerooted"]),
-        "t2t_errors": (["case", "error", "message"], out["errors"]),
+        "t2t_errors": (["case", "error", "raised_in", "message"], out["errors"]),
         "t2t_printed": (["case", "line", "text"], out["printed"]),
     }
     for table, (header, rows) in tables.items():

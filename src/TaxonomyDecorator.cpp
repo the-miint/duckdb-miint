@@ -18,6 +18,12 @@ namespace {
 constexpr size_t kRanks = kLineageRanks.size();
 static_assert(kRanks <= 8, "a rank mask is one byte");
 
+// Whether a tip's row, if it has one, kept a lineage after cleaning. Placement counts only such
+// tips, and injection reads only such a row as naming no strain, so the two agree on them.
+bool HasInformativeRow(const TaxonomyStore &store, const std::optional<size_t> &row) {
+	return row && store.IsInformative(*row);
+}
+
 // See F1Score::Threshold for why min_count 0 is rejected.
 void RequireMinCount(const char *caller, uint32_t min_count) {
 	if (min_count == 0) {
@@ -120,7 +126,7 @@ CladeCountIndex::CladeCountIndex(TreeIndex tree, const TaxonomyStore &store,
 	}
 
 	auto informative = [&](uint32_t v) {
-		return row_of_node[v] && store.IsInformative(*row_of_node[v]);
+		return HasInformativeRow(store, row_of_node[v]);
 	};
 	// Calls f(rank, name) for each named rank of v's row, if v is an informative tip.
 	auto for_each_name = [&](uint32_t v, auto &&f) {
@@ -570,7 +576,7 @@ std::vector<NodeLabel> PromoteCommonNames(std::vector<NodeLabel> labels, const T
 		}
 		for (bool more = !descendants.empty(); more;) {
 			const auto name = AgreedName(descendants, labels, store);
-			// A strain stays on the clade of the genomes that carry it.
+			// A strain never moves (kStrainRank).
 			if (!name || name->rank < bound || name->rank == kStrainRank) {
 				break;
 			}
@@ -772,7 +778,7 @@ private:
 					at.other_named = v;
 					at.other_name = name;
 				} else if (!pinned && name == kMissingName && r == kStrainRank && at.strainless == kNone &&
-				           row_of_node_[v] && store_.IsInformative(*row_of_node_[v])) {
+				           HasInformativeRow(store_, row_of_node_[v])) {
 					at.strainless = v;
 				}
 			}
@@ -1010,6 +1016,10 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 		const uint32_t p = tree.parent(v);
 		group[v] = labels[p].empty() ? group[p] : p;
 		for (const auto &[rank, name] : labels[v]) {
+			// A strain has no forms here, so none is renamed (kStrainRank).
+			if (rank == kStrainRank) {
+				continue;
+			}
 			const std::string &text = store.NameText(rank, name);
 			const std::string_view base = PolyphyleticBase(text, SuffixClass::kLetters);
 			if (base.size() != text.size()) {

@@ -483,11 +483,10 @@ WHERE kind = 'name_not_placed' AND name = 'C2';
 C2	never rank-safe
 
 # =============================================================================
-# Strains. A strain names a genome, or a few genomes of one strain, so it labels a node only when
-# every genome below it carries it: a genome whose row names no strain is not of that strain,
-# though it counts for nothing at a species' rank the same way. A strain no node can take is
-# placed nowhere, rather than on a clade whose other genomes would emit it. Pins follow the same
-# rule. Name-holders give a strain of one genome its clade.
+# Strains. A strain labels a node only when every informative tip below it carries it: a tip whose
+# row names another strain, or none, would emit it there. A strain no node can take is placed
+# nowhere. Pins follow the same rule, and recovery never renames a strain. Name-holders give a
+# strain of one genome its clade.
 # =============================================================================
 
 statement ok
@@ -569,6 +568,21 @@ query I
 SELECT count(*) FROM tree_decorate_diagnostics('strain_held', 'strain_tax', pins := 'strain_pins') WHERE rank = 'strain';
 ----
 0
+
+# Recovery never renames a strain: a2's strain is 168_A, a polyphyletic form of a1's 168 by its
+# suffix, and a1 still emits its own.
+statement ok
+CREATE TABLE strain_forms_tax AS
+SELECT * REPLACE (CASE WHEN feature_id = 'a2' THEN 'Bacillus subtilis 168_A' ELSE strain END AS strain) FROM strain_tax;
+
+statement ok
+CREATE TABLE strain_forms_dec AS SELECT * FROM tree_decorate('strain_held', 'strain_forms_tax', recover_polyphyletic := true);
+
+query TT
+SELECT feature_id, strain FROM tree_lineages('strain_forms_dec') WHERE feature_id LIKE 'a%' ORDER BY feature_id;
+----
+a1	Bacillus subtilis 168
+a2	Bacillus subtilis 168_A
 
 # =============================================================================
 # An inversion: a class placed inside a clade already named down to an order. Backfill keeps the

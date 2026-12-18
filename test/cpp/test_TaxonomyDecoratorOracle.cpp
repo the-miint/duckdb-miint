@@ -110,7 +110,7 @@ totals AS (SELECT rank, name, count(*) AS total FROM tip_name GROUP BY rank, nam
 )";
 
 // After kCounts: rank safety, the contiguity rule and the fold. MIN_COUNT is replaced by the
-// case's min_count. Strain is rank 7.
+// case's min_count, and each STRAIN_RANK by kStrainRank.
 //
 // The fold orders by F1 as a double, which is exact here: 2c and total + m are integers of at
 // most 100, division is correctly rounded, so equal fractions give equal doubles, and two
@@ -130,7 +130,7 @@ internal AS (SELECT DISTINCT parent AS node FROM tree WHERE parent IS NOT NULL),
 eligible AS (
     SELECT counts.node, counts.rank, counts.name, counts.c, totals.total
     FROM counts JOIN totals USING (rank, name)
-    WHERE counts.c >= greatest(CASE WHEN counts.rank = 7 THEN 1 ELSE MIN_COUNT END, (totals.total + 1) // 2)
+    WHERE counts.c >= greatest(CASE WHEN counts.rank = STRAIN_RANK THEN 1 ELSE MIN_COUNT END, (totals.total + 1) // 2)
 ),
 safe AS (
     SELECT node, rank, any_value(name) AS name FROM eligible
@@ -153,7 +153,7 @@ winners AS (
     JOIN tips USING (node)
     JOIN post USING (node)
     -- A strain only on a node whose informative tips all carry it.
-    WHERE picked.rank <> 7 OR eligible.c = informative.m
+    WHERE picked.rank <> STRAIN_RANK OR eligible.c = informative.m
     QUALIFY row_number() OVER (
         PARTITION BY picked.rank, picked.name
         ORDER BY (2 * eligible.c)::DOUBLE / (eligible.total + informative.m) DESC, tips.tip_count ASC,
@@ -175,13 +175,17 @@ WHERE NOT EXISTS (SELECT 1 FROM winners w WHERE w.rank = t.rank AND w.name = t.n
 ORDER BY t.rank, t.name
 )";
 
-// kAssign with its one MIN_COUNT replaced.
+// kAssign with its one MIN_COUNT replaced, and each STRAIN_RANK.
 std::string WithMinCount(std::string sql, uint32_t min_count) {
 	const std::string token = "MIN_COUNT";
 	const auto at = sql.find(token);
 	REQUIRE(at != std::string::npos);
 	REQUIRE(sql.find(token, at + 1) == std::string::npos);
 	sql.replace(at, token.size(), std::to_string(min_count));
+	const std::string strain = "STRAIN_RANK";
+	for (auto pos = sql.find(strain); pos != std::string::npos; pos = sql.find(strain, pos)) {
+		sql.replace(pos, strain.size(), std::to_string(kStrainRank));
+	}
 	return sql;
 }
 

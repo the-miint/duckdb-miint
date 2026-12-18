@@ -121,8 +121,7 @@ decorate-12a-reordered	2	true	false	true
 # =============================================================================
 
 # -----------------------------------------------------------------------------
-# 1. A name with a bad-name token drops every rank below it too, so a lineage never has a gap;
-#    tax2tree drops only that rank, and its correction then fails on the empty rank.
+# Bullet 1.
 # -----------------------------------------------------------------------------
 
 # decorate-01a: a1's order is `uncultured`. miint cuts a1's lineage there, so a1's family and genus
@@ -146,14 +145,45 @@ SELECT node_index, clade_count, informative_tip_count, total FROM tree_decorate_
 
 # tax2tree keeps a1's family and genus under an empty order; backfill writes the empty order into
 # a label's path, and correction fails on it.
-query TT
-SELECT error, message FROM t2t_errors WHERE "case" = 'decorate-01a';
+query TTT
+SELECT error, raised_in, message FROM t2t_errors WHERE "case" = 'decorate-01a';
 ----
-ValueError	o__ | o__Bacillales
+ValueError	equal_ignoring_polyphyletic	o__ | o__Bacillales
+
+# decorate-01b: 01a with a1's row first. miint's result does not depend on the order of the rows.
+statement ok
+INSERT INTO tested VALUES ('decorate-01b');
+CREATE OR REPLACE TABLE tree AS FROM case_tree('decorate-01b');
+CREATE OR REPLACE TABLE taxonomy AS FROM case_taxonomy('decorate-01b');
+
+query TTTT
+SELECT kind, rank, feature_id, detail FROM tree_decorate_diagnostics('tree', 'taxonomy', correct_binomials := false)
+WHERE kind = 'lineage_truncated';
+----
+lineage_truncated	order	a1	uncultured
+
+query IIII
+SELECT node_index, clade_count, informative_tip_count, total FROM tree_decorate_scores('tree', 'taxonomy',
+    correct_binomials := false) WHERE rank = 'genus' AND name = 'Bacillus';
+----
+2	2	2	2
+
+# tax2tree's consensus tree now has Bacillaceae under the empty order, so its correction does not
+# fail: it removes every label below the class on the Bacillales clade, valid ones included, and
+# b1 and b2 lose their order, family and genus.
+query I
+SELECT count(*) FROM t2t_errors WHERE "case" = 'decorate-01b';
+----
+0
+
+query TT
+SELECT feature_id, lineage FROM t2t_lineages WHERE "case" = 'decorate-01b' AND feature_id IN ('b1', 'b2') ORDER BY feature_id;
+----
+b1	d__Bacteria; p__Bacillota; c__Bacilli; o__; f__; g__; s__
+b2	d__Bacteria; p__Bacillota; c__Bacilli; o__; f__; g__; s__
 
 # -----------------------------------------------------------------------------
-# 2. A name under two parents is an error naming taxonomy_violations; tax2tree backfills such a
-#    name with one of its parents, which one depending on the order of the rows.
+# Bullet 2.
 # -----------------------------------------------------------------------------
 
 # decorate-02a, and decorate-02a-reordered with the first two rows swapped: Bacillus is under
@@ -190,8 +220,7 @@ SELECT count(*) FROM t2t_labels WHERE "case" IN ('decorate-02a', 'decorate-02a-r
 0
 
 # -----------------------------------------------------------------------------
-# 3. F-measures are compared exactly; tax2tree compares floating-point values, which can split an
-#    exact tie.
+# Bullet 3.
 # -----------------------------------------------------------------------------
 
 # decorate-03a: Nnn has 5 tips. Node 5 holds 3 of its 4 informative tips and node 10 holds 4 of 7:
@@ -221,12 +250,14 @@ SELECT node_index, label FROM t2t_labels WHERE "case" = 'decorate-03a' AND label
 10	g__Nnn
 
 # -----------------------------------------------------------------------------
-# 4. The strain rank uses min_count 1, and a strain goes only to a node whose informative tips all
-#    carry it; tax2tree has no strain rank of its own.
+# Bullet 4.
 # -----------------------------------------------------------------------------
 
 # decorate-04a: a1's strain is on one genome, under its name-holder (node 1); a2 is of the same
-# species with no strain. miint names node 1 alone with the strain, so a2 emits none.
+# species with no strain. miint names node 1 alone with the strain, so a2 emits none. That a node
+# takes a strain only when every informative tip below carries it is held by the unit test
+# "AssignNames takes a strain only where every informative tip below carries it" and by
+# tree_decorate.test's Strains section.
 statement ok
 INSERT INTO tested VALUES ('decorate-04a');
 CREATE OR REPLACE TABLE tree AS FROM case_tree('decorate-04a');
@@ -254,9 +285,7 @@ a1	d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae; g__Baci
 a2	d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae; g__Bacillus; s__Bacillus subtilis; t__
 
 # -----------------------------------------------------------------------------
-# 5. A node with no named ancestor, the root included, takes every rank up to the domain; tax2tree
-#    leaves it only its deepest name, which its correction then removes unless the node is the
-#    root.
+# Bullet 5.
 # -----------------------------------------------------------------------------
 
 # decorate-05a: the archaeal clade is labeled d__Archaea and the root, holding two domains, is
@@ -301,9 +330,7 @@ SELECT node_index, label FROM t2t_labels WHERE "case" = 'decorate-05b' AND node_
 6	c__Bacilli
 
 # -----------------------------------------------------------------------------
-# 6. A node at an inverted rank keeps its name through backfill, reported as inverted_rank_backfill,
-#    and correction then usually removes it, the path above already holding that rank; tax2tree
-#    clears it at backfill, unless the name is a domain.
+# Bullet 6.
 # -----------------------------------------------------------------------------
 
 # decorate-06a: the root takes g__Bacillus, and the archaeal pair (node 2) its phylum, below it.
@@ -347,17 +374,17 @@ WHERE node_index = 2 ORDER BY kind;
 inverted_rank_backfill	domain	Archaea	2	its nearest named ancestor, node 8, is named at genus
 label_removed	domain	Archaea	2	d__Archaea: already held, Bacteria at node 8
 
-# tax2tree's backfill never compares a domain, so node 2 keeps d__Archaea, and its correction,
-# which leaves the root out of every path, keeps it too.
+# tax2tree's root, node 8, holds g__Bacillus, so node 2's d__Archaea is inverted there too. Its
+# backfill never compares a domain, so node 2 keeps d__Archaea, and its correction, which leaves the
+# root out of every path, keeps it too.
 query IT
-SELECT node_index, label FROM t2t_labels WHERE "case" = 'decorate-06b' AND node_index = 2;
+SELECT node_index, label FROM t2t_labels WHERE "case" = 'decorate-06b' AND node_index IN (2, 8) ORDER BY node_index;
 ----
 2	d__Archaea
+8	g__Bacillus
 
 # -----------------------------------------------------------------------------
-# 7. Promotion merges a name only with its own forms (Baci and Bacillus_A are two names), and never
-#    puts a name above a deeper one on the path; tax2tree matches names by substring, and can write
-#    a label out of rank order (g__Y; d__Z).
+# Bullet 7.
 # -----------------------------------------------------------------------------
 
 # decorate-07a: (a1,a2) holds g__Baci and (b1,b2) g__Bacillus_A. miint leaves each on its clade.
@@ -399,16 +426,14 @@ SELECT node_index, label FROM t2t_labels WHERE "case" = 'decorate-07b';
 7	g__Bacillus; d__Archaea
 
 # -----------------------------------------------------------------------------
-# 8. Recovery never changes the root, measures paths only to choose between two or more different
-#    forms, and a missing length on such a path is an error; tax2tree fails on a root holding a
-#    name with a form elsewhere, measures every candidate, and fails on a missing length on any path
-#    it measures.
+# Bullet 8.
 # -----------------------------------------------------------------------------
 
 # decorate-08a: p1 hangs from the root, pinned to Bacillus, while (x1,x2) holds g__Bacillus_A.
 # Decoration alone never leaves a name on the root while a form of it is placed, and miint does not
 # inject this pin there either: k1, below the root, names Kurthia. So tree_decorate fails on the
-# pin not held, and recovery never meets such a root.
+# pin not held, and recovery never meets such a root; that recovery never changes the root's names
+# is held by the unit test "RecoverPolyphyleticNames never changes the root's names".
 statement ok
 INSERT INTO tested VALUES ('decorate-08a');
 CREATE OR REPLACE TABLE tree AS FROM case_tree('decorate-08a');
@@ -422,10 +447,10 @@ SELECT kind, node_index, split_part(detail, '; pin:', 1) FROM tree_decorate_diag
 pin_not_held	7	not injected: the parent holds tips of other names, first k1 at genus; insert name-holders
 
 # tax2tree injects the pin into the root's label, and its recovery fails there.
-query TT
-SELECT error, message FROM t2t_errors WHERE "case" = 'decorate-08a';
+query TTT
+SELECT error, raised_in, message FROM t2t_errors WHERE "case" = 'decorate-08a';
 ----
-AttributeError	'NoneType' object has no attribute 'preorder'
+AttributeError	_named_siblings	'NoneType' object has no attribute 'preorder'
 
 # decorate-08b: (b1,b2) holds g__Bacillus, and Bacillus_A, its one form, is on (x1,x2). miint
 # recovers it without measuring a path.
@@ -459,17 +484,15 @@ SELECT kind, rank, name, node_index, detail FROM tree_decorate_diagnostics('tree
 ----
 name_recovered	genus	Bacillus_A	2	Bacillus
 
-query TT
-SELECT error, message FROM t2t_errors WHERE "case" = 'decorate-08c';
+# tax2tree's Newick reader gives (x1,x2)'s edge a length of 0, so the path it measures is 1, where
+# 08b's is 2.
+query T
+SELECT text FROM t2t_printed WHERE "case" = 'decorate-08c';
 ----
-NoLengthError	Nodes without branch length are encountered.
+mapping (node id: 6; 1.000000) g__Bacillus -> g__Bacillus_A
 
 # -----------------------------------------------------------------------------
-# 9. Correction compares rank by rank, the root's label included, against the path as corrected
-#    above the node; tax2tree compares by position and leaves out the root's label, which deletes
-#    valid labels on any path that does not start at the domain, and compares every node with the
-#    paths as they were before any removal, so a label can survive below a removed one and its tips
-#    get a lineage with a gap.
+# Bullet 9.
 # -----------------------------------------------------------------------------
 
 # decorate-09a: ((a1,a2),(s1,s2)), one domain, so the root holds the domain and the two clades'
@@ -536,11 +559,7 @@ SELECT lineage FROM t2t_lineages WHERE "case" = 'decorate-09b' AND feature_id = 
 d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__; g__Bacillus; s__
 
 # -----------------------------------------------------------------------------
-# 10. A suffix is read at the end of a name only, and every name parses: g__Candidatus_Foo has none,
-#     and g__[Eubacterium] is a name; tax2tree's correction cuts a name at its first underscore and
-#     fails on one it cannot read, and its promotion, recovery and binomial correction read a
-#     suffix wherever an underscore is followed by a capital, so to them g__Candidatus_Foo is a form
-#     of g__Candidatus.
+# Bullet 10.
 # -----------------------------------------------------------------------------
 
 # decorate-10a: (f1,f2), node 2, holds a species of Candidatus_Foo below node 8, labeled
@@ -574,10 +593,10 @@ SELECT node_index, label FROM tree_decorate('tree', 'taxonomy', correct_binomial
 ----
 2	g__[Eubacterium]
 
-query TT
-SELECT error, message FROM t2t_errors WHERE "case" = 'decorate-10b';
+query TTT
+SELECT error, raised_in, message FROM t2t_errors WHERE "case" = 'decorate-10b';
 ----
-ValueError	g__[Eubacterium] | d__Bacteria
+ValueError	equal_ignoring_polyphyletic	g__[Eubacterium] | d__Bacteria
 
 # decorate-10c: (a1,a2) holds g__Candidatus and (b1,b2) g__Candidatus_Foo. miint's promotion reads
 # two names, and leaves each on its clade.
@@ -638,17 +657,13 @@ SELECT count(*) FROM tree_decorate_diagnostics('tree', 'taxonomy') WHERE kind = 
 
 # tax2tree's binomial correction reads g__Candidatus_Foo as a form of g__Candidatus (its pattern
 # stops at _F), then fails taking the suffix out with a pattern that wants all of it in capitals.
-query TT
-SELECT error, message FROM t2t_errors WHERE "case" = 'decorate-10e';
+query TTT
+SELECT error, raised_in, message FROM t2t_errors WHERE "case" = 'decorate-10e';
 ----
-AttributeError	'NoneType' object has no attribute 'groups'
+AttributeError	normalize_species_binomial	'NoneType' object has no attribute 'groups'
 
 # -----------------------------------------------------------------------------
-# 11. Binomial correction runs before uniquing, reads the genus on the node's own label too,
-#     compares bases exactly, skips a species with no space and includes the root; tax2tree numbers
-#     first (so a number can land inside a binomial), reads ancestors only, matches bases by
-#     substring, fails on a species with no space, and on one such as s__Candidatus bar below
-#     g__Candidatus_Foo.
+# Bullet 11.
 # -----------------------------------------------------------------------------
 
 # decorate-11a: recovery renames (b1,b2,b3,b4)'s g__Bacillus to Bacillus_A, the form on (x1,x2), so
@@ -722,10 +737,10 @@ SELECT node_index, label FROM tree_decorate('tree', 'taxonomy') WHERE node_index
 ----
 2	s__Bacillussubtilis
 
-query TT
-SELECT error, message FROM t2t_errors WHERE "case" = 'decorate-11d';
+query TTT
+SELECT error, raised_in, message FROM t2t_errors WHERE "case" = 'decorate-11d';
 ----
-ValueError	not enough values to unpack (expected 2, got 1)
+ValueError	normalize_species_binomial	not enough values to unpack (expected 2, got 1)
 
 # decorate-11e: decorate-10e's input, s__Candidatus bar below g__Candidatus_Foo. miint leaves the
 # species; tax2tree fails, as in 10e.
@@ -739,14 +754,13 @@ SELECT node_index, label FROM tree_decorate('tree', 'taxonomy') WHERE node_index
 ----
 2	s__Candidatus bar
 
-query TT
-SELECT error, message FROM t2t_errors WHERE "case" = 'decorate-11e';
+query TTT
+SELECT error, raised_in, message FROM t2t_errors WHERE "case" = 'decorate-11e';
 ----
-AttributeError	'NoneType' object has no attribute 'groups'
+AttributeError	normalize_species_binomial	'NoneType' object has no attribute 'groups'
 
 # -----------------------------------------------------------------------------
-# 12. Uniquing numbers 1, 2, ... in preorder; tax2tree appends each node's id, which depends on how
-#     the tree is numbered.
+# Bullet 12.
 # -----------------------------------------------------------------------------
 
 # decorate-12a, and decorate-12a-reordered with every node's children in the other order: recovery
@@ -783,8 +797,7 @@ decorate-12a-reordered	18	g__Bacillus_A_17
 decorate-12a-reordered	21	g__Bacillus_A_18
 
 # -----------------------------------------------------------------------------
-# 13. Each tip's lineage has NULL where no label names a rank; tax2tree writes the rank's bare
-#     prefix, such as s__.
+# Bullet 13.
 # -----------------------------------------------------------------------------
 
 # decorate-13a: (a1,a2) is named down to the genus.
@@ -805,9 +818,7 @@ SELECT lineage FROM t2t_lineages WHERE "case" = 'decorate-13a' AND feature_id = 
 d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae; g__Bacillus; s__
 
 # -----------------------------------------------------------------------------
-# 14. A pin binds every rank from the domain to its deepest, so one that disagrees with the path at
-#     or above its anchor is not injected, and is not held; tax2tree injects the ranks below the
-#     anchor without comparing those above.
+# Bullet 14.
 # -----------------------------------------------------------------------------
 
 # decorate-14a: p1's holder (node 1) sits in Bacillaceae's clade, whose genera split it, so the
@@ -831,7 +842,7 @@ SELECT node_index, label FROM t2t_labels WHERE "case" = 'decorate-14a' AND node_
 8	o__Bacillales; f__Bacillaceae
 
 # -----------------------------------------------------------------------------
-# 15. Pins must be compatible with the taxonomy; tax2tree accepts any secondary taxonomy.
+# Bullet 15.
 # -----------------------------------------------------------------------------
 
 # decorate-15a: the taxonomy puts Bacillus under Bacillaceae, and p1's pin under Planococcaceae.
@@ -859,8 +870,7 @@ SELECT count(*) FROM t2t_errors WHERE "case" = 'decorate-15a';
 0
 
 # -----------------------------------------------------------------------------
-# 16. Correction judges a label whose deepest name only a pin gives against the hierarchy the
-#     taxonomy and the pins form; tax2tree's correction skips such a label.
+# Bullet 16.
 # -----------------------------------------------------------------------------
 
 # decorate-16a: p1's holder (node 1) sits in Bacillus's clade, and p1's pin names Peribacillus and
@@ -889,9 +899,7 @@ SELECT node_index, label FROM t2t_labels WHERE "case" = 'decorate-16a' AND node_
 8	o__Bacillales; f__Bacillaceae; g__Bacillus
 
 # -----------------------------------------------------------------------------
-# 17. Injection fills the ranks below the anchor down to the pin's deepest, whatever the anchor's
-#     rank, so a strain pin under a species adds the strain; tax2tree's pins stop at the species (a
-#     pin with a strain fails to load), and it skips a tip whose path already ends in a species.
+# Bullet 17.
 # -----------------------------------------------------------------------------
 
 # decorate-17a: p1's holder (node 1) is in Bacillus subtilis's clade, and p1 is pinned to the strain
@@ -915,10 +923,10 @@ p1	Bacillus subtilis 168
 
 # tax2tree reads the pins with seven ranks, before it reads the rank order, and fails on the eighth,
 # with an empty message (an empty field, read as NULL).
-query TT
-SELECT error, message FROM t2t_errors WHERE "case" = 'decorate-17a';
+query TTT
+SELECT error, raised_in, message FROM t2t_errors WHERE "case" = 'decorate-17a';
 ----
-ValueError	NULL
+ValueError	load_consensus_map	NULL
 
 # decorate-17b: the same tree, p1 pinned to Bacillus velezensis, where the path ends in
 # s__Bacillus subtilis (node 4). miint refuses the pin too, but because the path names another
@@ -943,7 +951,7 @@ SELECT (SELECT count(*) FROM t2t_labels WHERE "case" = 'decorate-17b' AND node_i
 0	0
 
 # -----------------------------------------------------------------------------
-# 18. A tip with no name on its path gets its whole pin; tax2tree skips it.
+# Bullet 18.
 # -----------------------------------------------------------------------------
 
 # decorate-18a: p1's holder (node 1) hangs from the unlabeled root. miint injects the whole pin
@@ -966,9 +974,7 @@ SELECT count(*) FROM t2t_labels WHERE "case" = 'decorate-18a' AND node_index = 1
 0
 
 # -----------------------------------------------------------------------------
-# 19. Every other tip below the parent must agree with the names injected, pinned or not, and no
-#     label below the parent may lose a name; tax2tree refuses only a parent whose pinned tips have
-#     more than one deepest name, and reads no taxonomy row and no label below.
+# Bullet 19.
 # -----------------------------------------------------------------------------
 
 # decorate-19a: (p1,p2), node 2, with p1 pinned to Bacillus subtilis and p2 to Bacillus velezensis.
@@ -1041,8 +1047,7 @@ AND contains(text, 'EXAMPLE: u1');
 's__Bacillus subtilis', 's__Bacillus velezensis'
 
 # -----------------------------------------------------------------------------
-# 20. Each pin is checked after the last stage, and one not held is an error, or a pin_not_held row;
-#     tax2tree checks none.
+# Bullet 20.
 # -----------------------------------------------------------------------------
 
 # decorate-20a: decorate-16a's input. p1's lineage ends in g__Bacillus, where its pin names
@@ -1083,7 +1088,7 @@ SELECT count(*) FROM t2t_errors WHERE "case" = 'decorate-20a';
 # what scikit-bio's rerooting does with names depends on its version (see the README).
 
 # -----------------------------------------------------------------------------
-# 2. A split edge with no length has none on either half; tax2tree gives the upper half 0.
+# Bullet 2.
 # -----------------------------------------------------------------------------
 
 # reroot-2a: (((a:1,b:1)X,c:1)Y:1,(d:1,e:1)Z:1) rooted on a and b, whose edge, X's, has no length.
@@ -1107,15 +1112,15 @@ d	d,e	d	1.0	NULL
 d,e	c,d,e	Z	2.0	NULL
 e	d,e	e	1.0	NULL
 
+# tax2tree's Newick reader gives X's edge a length of 0, so both halves have 0.
 query TTR
 SELECT clade, name, branch_length FROM t2t_rerooted WHERE "case" = 'reroot-2a' AND clade IN ('a,b', 'c,d,e') ORDER BY clade;
 ----
-a,b	X	NULL
+a,b	X	0.0
 c,d,e	Y	0.0
 
 # -----------------------------------------------------------------------------
-# 3. Only the old root is spliced out; tax2tree removes every node with one child, name-holders
-#    included.
+# Bullet 3.
 # -----------------------------------------------------------------------------
 
 # reroot-3a: ((((a:1)Ha:0,b:1)X:1,c:1)Y:1,(d:1,e:1)Z:1) rooted on d and e. miint keeps Ha, a's
@@ -1146,7 +1151,7 @@ SELECT clade, parent_clade FROM t2t_rerooted WHERE "case" = 'reroot-3a' AND (nam
 a	a,b
 
 # -----------------------------------------------------------------------------
-# 4. New edge ids only on a tree numbered on every node; tax2tree numbers every node without one.
+# Bullet 4.
 # -----------------------------------------------------------------------------
 
 # reroot-4a: (((a:1{0},b:1{1})X:1{2},c:1)Y:1{3},(d:1{4},e:1)Z:1{5}) rooted on a and b; c, e and the
@@ -1170,17 +1175,18 @@ d	d,e	d	1.0	4
 d,e	c,d,e	Z	2.0	5
 e	d,e	e	1.0	NULL
 
+# tax2tree's Newick reader gives c and e edge id 0, and its reroot numbers only the new root, 6.
 query TI
 SELECT clade, edge_id FROM t2t_rerooted WHERE "case" = 'reroot-4a' AND clade IN ('a,b,c,d,e', 'c', 'c,d,e', 'e') ORDER BY clade;
 ----
-a,b,c,d,e	8
-c	7
+a,b,c,d,e	6
+c	0
 c,d,e	3
-e	9
+e	0
 
 # -----------------------------------------------------------------------------
-# 5. When the tips' LCA is the root, the other tips' LCA chooses the edge; tax2tree fails. (The
-#    bullet's second claim, about --out-of-target, has no case: it is read from tax2tree's source.)
+# Bullet 5.
+# Its second claim, about --out-of-target, has no case: it is read from tax2tree's source.
 # -----------------------------------------------------------------------------
 
 # reroot-5a: a, b and c on ((a:1,b:1)X:1,(c:1,d:1)Y:1) have the root as their LCA, so miint roots on
@@ -1202,15 +1208,13 @@ b	a,b	b	1.0	NULL
 c	a,b,c	c	1.0	NULL
 d	a,b,c,d	d	0.5	NULL
 
-query TT
-SELECT error, message FROM t2t_errors WHERE "case" = 'reroot-5a';
+query TTT
+SELECT error, raised_in, message FROM t2t_errors WHERE "case" = 'reroot-5a';
 ----
-AttributeError	'NoneType' object has no attribute 'remove'
+AttributeError	reroot	'NoneType' object has no attribute 'remove'
 
 # -----------------------------------------------------------------------------
-# 6. Tips that would not be a clade are an error unless allow_nonmonophyletic := true, and a name
-#    that is no tip's is an error unless ignore_missing := true; tax2tree roots there, and drops the
-#    name, without saying so.
+# Bullet 6.
 # -----------------------------------------------------------------------------
 
 # reroot-6a: (((a:1,b:1)X:1,c:1)Y:1,(d:1,e:1)Z:1) rooted on a and c, which would be a clade only
@@ -1225,17 +1229,17 @@ SELECT * FROM tree_reroot('tree', 'tips');
 ----
 <REGEX>:.*the targets are not monophyletic: 1 foreign tip\(s\) \(non-targets on the targets' side\): 'b'.*allow_nonmonophyletic.*
 
-# tax2tree roots on their LCA, (a,b,c), and raises nothing.
+# tax2tree roots on their LCA, (a,b,c), and neither raises nor prints anything.
 query T
 SELECT clade FROM t2t_rerooted WHERE "case" = 'reroot-6a' AND parent_clade = 'a,b,c,d,e' ORDER BY clade;
 ----
 a,b,c
 d,e
 
-query I
-SELECT count(*) FROM t2t_errors WHERE "case" = 'reroot-6a';
+query II
+SELECT (SELECT count(*) FROM t2t_errors WHERE "case" = 'reroot-6a'), (SELECT count(*) FROM t2t_printed WHERE "case" = 'reroot-6a');
 ----
-0
+0	0
 
 # reroot-6b: the same tree rooted on a, b and nosuch, which is no tip's name.
 statement ok
@@ -1248,26 +1252,24 @@ SELECT * FROM tree_reroot('tree', 'tips');
 ----
 <REGEX>:.*1 requested tip name\(s\) not found as tips in the tree: 'nosuch'.*
 
-# tax2tree roots on a and b, and raises nothing.
+# tax2tree roots on a and b, and neither raises nor prints anything.
 query T
 SELECT clade FROM t2t_rerooted WHERE "case" = 'reroot-6b' AND parent_clade = 'a,b,c,d,e' ORDER BY clade;
 ----
 a,b
 c,d,e
 
-query I
-SELECT count(*) FROM t2t_errors WHERE "case" = 'reroot-6b';
+query II
+SELECT (SELECT count(*) FROM t2t_errors WHERE "case" = 'reroot-6b'), (SELECT count(*) FROM t2t_printed WHERE "case" = 'reroot-6b');
 ----
-0
+0	0
 
 # =============================================================================
 # tree_promote_to_multifurcation (docs/phylogeny.md, "Differences from tax2tree")
 # =============================================================================
 
 # -----------------------------------------------------------------------------
-# 1. Every internal label is read strictly before any label moves: one it cannot read (a support
-#    value such as 95, a word such as gamma) is an error naming the node, where tax2tree skips a
-#    name that does not start with a rank letter and moves one that does.
+# Bullet 1.
 # -----------------------------------------------------------------------------
 
 # promote-1a: (((x1,x2)95,f1),(y1,y2)), f1 a fragment, 95 on node 2.
@@ -1310,8 +1312,7 @@ SELECT text FROM t2t_printed WHERE "case" = 'promote-1b';
 Promoted: gamma
 
 # -----------------------------------------------------------------------------
-# 2. A fragment id that is no tip's name is an error unless ignore_missing := true, where tax2tree
-#    ignores it.
+# Bullet 2.
 # -----------------------------------------------------------------------------
 
 # promote-2a: (((x1,x2)g__Foo,f1),(y1,y2)), with fragments f1 and nosuch.
@@ -1347,4 +1348,4 @@ SELECT "case" FROM cases EXCEPT SELECT "case" FROM tested;
 query II
 SELECT count(*), count(DISTINCT "case") FROM tested;
 ----
-48	48
+49	49
