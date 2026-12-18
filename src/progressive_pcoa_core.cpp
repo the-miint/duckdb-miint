@@ -19,8 +19,6 @@
 #include "unifrac_omp_scope.hpp" // ComputeCallScope — per-call OpenMP pin + non-negative seed
 
 #include <Eigen/Core>
-#include <Eigen/Eigenvalues>
-#include <Eigen/LU>  // determinant(), for the parity check in Rotation()
 #include <Eigen/SVD> // JacobiSVD, for each batch's fp32 floor (BlockAnchorSpan)
 
 namespace miint::progressive {

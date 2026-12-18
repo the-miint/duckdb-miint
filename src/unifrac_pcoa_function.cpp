@@ -28,7 +28,6 @@
 #include "unifrac_support_biom.hpp"
 
 #include "duckdb/common/types/uuid.hpp"
-#include "duckdb/common/types/column/column_data_collection.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -64,9 +63,8 @@ using unifrac_internal::ResolveThreadsParameter;
 
 // The per-batch values a progressive row carries after `batch`, one per output column
 // (batch_anchor_m2, batch_scale, batch_leverage, batch_anchor_rank): the part of its
-// batch's BatchDiagnostic that is emitted. Kept as one value so that a row's batch
-// values are set in one assignment wherever rows are built (AppendPcoaRows,
-// RefillFromStaged).
+// batch's BatchDiagnostic that is emitted. Kept as one value so that AppendPcoaRows
+// sets a row's batch values in one assignment.
 struct PcoaBatchValues {
 	double anchor_m2 = 0.0;
 	double scale = 0.0;
@@ -2392,9 +2390,7 @@ struct ProgressivePcoaGlobalState : public GlobalTableFunctionState {
 	// closures hold it), so this is also what bounds the source's lifetime.
 	unique_ptr<miint::progressive::ProgressivePcoaRun> run;
 	// The current wave's rows and how far Execute has paged into them. One wave, not
-	// the run — that is the whole point. With global_rotation on this holds one
-	// STAGED chunk's rows instead of one wave's; either way it is bounded and
-	// EmitPcoaChunk drains it the same way.
+	// the run — that is the whole point.
 	std::vector<PcoaRow> rows;
 	size_t cursor = 0;
 	LogicalType sample_id_type = LogicalType::VARCHAR;
@@ -2644,9 +2640,8 @@ unique_ptr<miint::progressive::ProgressivePcoaRun> MakeProgressiveRun(ClientCont
 
 // Warn, once per run, that a block's ordination returned an axis with a negative
 // eigenvalue; `batch` is -1 for the anchor reference ordination. The axis number is
-// the block's own, which is an output axis only for the reference under
-// global_rotation := false: a batch's block is fitted into the reference frame by a
-// rotation, and global_rotation rotates the reference frame itself.
+// the block's own, which is an output axis only for the reference: a batch's block
+// is fitted into the reference frame by a rotation.
 void WarnIfNegativeAxisOnce(ClientContext &context, const ProgressivePcoaData &data, ProgressivePcoaGlobalState &gstate,
                             const miint::progressive::NegativeAxis &neg, int32_t batch) {
 	if (neg.axis < 0 || gstate.warned_negative_axis) {
