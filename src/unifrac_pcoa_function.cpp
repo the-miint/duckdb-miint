@@ -2386,9 +2386,13 @@ unique_ptr<FunctionData> ProgressivePcoaFromFeaturesBind(ClientContext &context,
 // was emitted until the last batch finished, and there was no point at which a
 // multi-hour run could notice it had been cancelled.
 struct ProgressivePcoaGlobalState : public GlobalTableFunctionState {
-	// Null until the first Execute. The run owns its block source (the provider
-	// closures hold it), so this is also what bounds the source's lifetime.
+	// Null until the first Execute, and again once the run has finished. The run owns
+	// its block source (the provider closures hold it), so this is also what bounds
+	// the source's lifetime.
 	unique_ptr<miint::progressive::ProgressivePcoaRun> run;
+	// Set when the last wave's rows have been copied out and the run released: a null
+	// `run` alone would read as "not started" and start the run again.
+	bool finished = false;
 	// The current wave's rows and how far Execute has paged into them. One wave, not
 	// the run — that is the whole point.
 	std::vector<PcoaRow> rows;
@@ -2693,6 +2697,9 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
                            ProgressivePcoaGlobalState &gstate) {
 	gstate.rows.clear();
 	gstate.cursor = 0;
+	if (gstate.finished) {
+		return false;
+	}
 	try {
 		if (!gstate.run) {
 			gstate.run = MakeProgressiveRun(context, data);
@@ -2725,8 +2732,15 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 				++gstate.n_infinite_leverage;
 			}
 		}
-		if (!wave.empty() && gstate.run->Done()) {
-			WarnIfInfiniteLeverage(context, data, gstate);
+		if (gstate.run->Done()) {
+			if (!wave.empty()) {
+				WarnIfInfiniteLeverage(context, data, gstate);
+			}
+			// The rows are copied out, so the run, and the last wave's blocks its source
+			// still holds, go now rather than when DuckDB tears the query down, which is
+			// after a parent ORDER BY's later pipelines have run.
+			gstate.run.reset();
+			gstate.finished = true;
 		}
 	} catch (const std::invalid_argument &e) {
 		// The core's own guards (see RunProgressivePcoa) — a bad anchor set, a provider
