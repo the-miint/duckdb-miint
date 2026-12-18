@@ -105,7 +105,7 @@ Unrecognized option "bogus"
 
 # DuckDB's own options that the formats SequenceCopyPlan plans do not support are refused with DuckDB's messages, naming
 # the format as the statement does, not the writer it binds (FORMAT FASTA binds _miint_fasta). File rotation among them:
-# DuckDB writes a rotating COPY on all threads, which would drop an ORDER BY.
+# no miint writer has been checked under it, though DuckDB 2.0.1 keeps a sorted source's order across rotated files.
 statement error
 COPY (SELECT read_id, sequence1, qual1 FROM fq) TO '{TEST_DIR}/rotate_fq' (FORMAT FASTQ, ROW_GROUPS_PER_FILE 2);
 ----
