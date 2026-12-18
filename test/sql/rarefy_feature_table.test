@@ -59,7 +59,7 @@ SELECT count(*) FROM rarefy_feature_table('ft', depth := 3, seed := 42) WHERE sa
 # ── RNG-INDEPENDENT ORACLE, depth 10: drawing 10 items WITHOUT replacement from a
 #    sample holding exactly 10 is not a random choice — it must return every item.
 #    So at depth 10 the whole output is determined: the input minus s1, unchanged.
-#    This pins the draw's correctness without depending on libssu's generator, and
+#    This pins the draw's correctness without depending on the sampler's generator, and
 #    would catch a draw that loses or duplicates counts. ──
 query I
 SELECT count(*) FROM (
@@ -96,10 +96,7 @@ JOIN ft USING (sample_id, feature_id) WHERE r.value > ft.value;
 ----
 0
 
-# ── reproducibility: same seed → identical draw. `threads` is fixed because a
-#    seeded libssu draw reproduces per thread count, not across thread counts
-#    (see docs/diversity.md#subsample-thread-count) — leaving it unset would make
-#    this test's meaning depend on the host's core count. ──
+# ── reproducibility: same seed → identical draw (and at any thread count, below). ──
 statement ok
 CREATE TABLE r1 AS SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := 42, threads := 1);
 
@@ -160,6 +157,54 @@ FROM rarefy_feature_table('ft_bigint', depth := 3, seed := 42);
 ----
 BIGINT	BIGINT
 
+# the values come back too, compared as BIGINT (no cast to a common type): at depth 10 every kept sample is
+# drawn whole, so the output is the input without s1 (sample 101)
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM rarefy_feature_table('ft_bigint', depth := 10, seed := 7)
+     EXCEPT ALL SELECT * FROM ft_bigint WHERE sample_id <> 101)
+    UNION ALL
+    (SELECT * FROM ft_bigint WHERE sample_id <> 101
+     EXCEPT ALL SELECT * FROM rarefy_feature_table('ft_bigint', depth := 10, seed := 7)));
+----
+0
+
+# ids past a DOUBLE's 2^53 and at BIGINT's ends, which a round trip through a float or a narrower integer
+# would change; each sample drawn whole
+statement ok
+CREATE TABLE ft_bigint_edges AS SELECT * FROM (VALUES
+    (9007199254740993::BIGINT, -1::BIGINT, 4.0),
+    (CAST('-9223372036854775808' AS BIGINT), 9223372036854775807::BIGINT, 4.0)
+) t(sample_id, feature_id, value);
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM rarefy_feature_table('ft_bigint_edges', depth := 4, seed := 7) EXCEPT ALL SELECT * FROM ft_bigint_edges)
+    UNION ALL
+    (SELECT * FROM ft_bigint_edges EXCEPT ALL SELECT * FROM rarefy_feature_table('ft_bigint_edges', depth := 4, seed := 7)));
+----
+0
+
+# UUID ids keep their type and value, the high-bit one included (DuckDB stores a UUID with its top bit flipped)
+statement ok
+CREATE TABLE ft_uuid AS SELECT * FROM (VALUES
+    ('00000000-0000-0000-0000-000000000001'::UUID, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::UUID, 4.0),
+    ('80000000-0000-0000-0000-000000000000'::UUID, '00000000-0000-0000-0000-000000000002'::UUID, 4.0)
+) t(sample_id, feature_id, value);
+
+query TT
+SELECT DISTINCT typeof(sample_id), typeof(feature_id) FROM rarefy_feature_table('ft_uuid', depth := 4, seed := 7);
+----
+UUID	UUID
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM rarefy_feature_table('ft_uuid', depth := 4, seed := 7) EXCEPT ALL SELECT * FROM ft_uuid)
+    UNION ALL
+    (SELECT * FROM ft_uuid EXCEPT ALL SELECT * FROM rarefy_feature_table('ft_uuid', depth := 4, seed := 7)));
+----
+0
+
 # ── unseeded runs still work (just not reproducible) ──
 query I
 SELECT DISTINCT total FROM (
@@ -203,3 +248,419 @@ statement error
 SELECT * FROM rarefy_feature_table('ft', depth := 100000);
 ----
 rarefy_feature_table
+
+# ── a seed fixes the draw whatever the thread count: each sample draws from a generator seeded from the
+#    seed and its own id. A larger fixture, so that a draw that moved between threads would show. ──
+statement ok
+CREATE TABLE ft_big AS
+SELECT 's' || s AS sample_id, 'f' || f AS feature_id, ((s * 7919 + f * 104729) % 97 + 1)::DOUBLE AS value
+FROM range(40) a(s), range(60) b(f) WHERE (s + f) % 3 <> 0;
+
+statement ok
+CREATE TABLE t1 AS SELECT * FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, threads := 1);
+
+statement ok
+CREATE TABLE t4 AS SELECT * FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, threads := 4);
+
+query I
+SELECT count(*) FROM ((SELECT * FROM t1 EXCEPT ALL SELECT * FROM t4) UNION ALL (SELECT * FROM t4 EXCEPT ALL SELECT * FROM t1));
+----
+0
+
+# a sample's draw does not depend on the other samples, or on the order rows arrive in
+statement ok
+CREATE TABLE ft_some AS SELECT * FROM ft_big WHERE sample_id IN ('s3', 's17', 's30') ORDER BY feature_id DESC, sample_id DESC;
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM rarefy_feature_table('ft_some', depth := 500, seed := 9)
+     EXCEPT ALL SELECT * FROM t1 WHERE sample_id IN ('s3', 's17', 's30'))
+    UNION ALL
+    (SELECT * FROM t1 WHERE sample_id IN ('s3', 's17', 's30')
+     EXCEPT ALL SELECT * FROM rarefy_feature_table('ft_some', depth := 500, seed := 9)));
+----
+0
+
+# another seed, another draw
+query I
+SELECT count(*) > 0 FROM (SELECT * FROM t1 EXCEPT SELECT * FROM rarefy_feature_table('ft_big', depth := 500, seed := 10));
+----
+true
+
+# ── n_iterations: that many independent draws, told apart by a 0-based `iteration` column; iteration 0
+#    is the draw without n_iterations ──
+statement ok
+CREATE TABLE it5 AS SELECT * FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, n_iterations := 5);
+
+query T
+SELECT string_agg(column_name, ',' ORDER BY column_index) FROM duckdb_columns() WHERE table_name = 'it5';
+----
+iteration,sample_id,feature_id,value
+
+query II
+SELECT min(iteration), max(iteration) FROM it5;
+----
+0	4
+
+query I
+SELECT DISTINCT total FROM (SELECT iteration, sample_id, sum(value) AS total FROM it5 GROUP BY ALL);
+----
+500
+
+query I
+SELECT count(*) FROM ((SELECT sample_id, feature_id, value FROM it5 WHERE iteration = 0 EXCEPT ALL SELECT * FROM t1)
+    UNION ALL (SELECT * FROM t1 EXCEPT ALL SELECT sample_id, feature_id, value FROM it5 WHERE iteration = 0));
+----
+0
+
+# the iterations differ from one another
+query I
+SELECT count(DISTINCT h) FROM (SELECT iteration, hash(list(value ORDER BY sample_id, feature_id)) AS h FROM it5 GROUP BY iteration);
+----
+5
+
+# n_iterations := 1 still adds the column
+query I
+SELECT count(DISTINCT iteration) FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, n_iterations := 1);
+----
+1
+
+# ── the draws are hypergeometric: a feature's count, averaged over many draws, is depth times its share ──
+statement ok
+CREATE TABLE ft_mean AS SELECT * FROM (VALUES ('s', 'a', 100.0), ('s', 'b', 300.0), ('s', 'c', 600.0)) t(sample_id, feature_id, value);
+
+query T
+SELECT bool_and(abs(m - expected) < 5 * sd / sqrt(2000)) FROM (
+    SELECT feature_id, avg(value) AS m, max(e) AS expected, max(sd) AS sd
+    FROM rarefy_feature_table('ft_mean', depth := 200, seed := 1, n_iterations := 2000)
+    JOIN (VALUES ('a', 20.0, 3.80), ('b', 60.0, 5.80), ('c', 120.0, 6.20)) e(feature_id, e, sd) USING (feature_id)
+    GROUP BY feature_id);
+----
+true
+
+# ── counts are whole: a fractional value is not a number of reads (a relative abundance, a normalised
+#    value), and no rounding rule turns it back into one, so it is an error naming its cell rather than a
+#    count truncated into a draw the table does not describe ──
+statement ok
+CREATE TABLE ft_frac AS SELECT * FROM (VALUES ('x', 'a', 2.9), ('x', 'b', 1.0), ('y', 'a', 3.0)) t(sample_id, feature_id, value);
+
+statement error
+SELECT * FROM rarefy_feature_table('ft_frac', depth := 3, seed := 1);
+----
+rarefy_feature_table: feature-table 'ft_frac' cell (sample 'x', feature 'a') is 2.9, not a whole count
+
+# the cell is refused even in a sample the depth would drop, and with replacement too
+statement error
+SELECT * FROM rarefy_feature_table('ft_frac', depth := 4, with_replacement := true, seed := 1);
+----
+cell (sample 'x', feature 'a') is 2.9, not a whole count
+
+# a whole number in a DOUBLE column is a count
+statement ok
+CREATE TABLE ft_whole AS SELECT * FROM (VALUES ('x', 'a', 2.0::DOUBLE), ('x', 'b', 1.0), ('y', 'a', 3.0)) t(sample_id, feature_id, value);
+
+query TTR
+SELECT * FROM rarefy_feature_table('ft_whole', depth := 3, seed := 1) ORDER BY ALL;
+----
+x	a	2.0
+x	b	1.0
+y	a	3.0
+
+# duplicate (sample, feature) rows are summed before the draw
+statement ok
+CREATE TABLE ft_dup AS SELECT * FROM (VALUES ('x', 'a', 2.0), ('x', 'a', 2.0), ('x', 'b', 1.0)) t(sample_id, feature_id, value);
+
+query TTR
+SELECT * FROM rarefy_feature_table('ft_dup', depth := 5, seed := 1) ORDER BY ALL;
+----
+x	a	4.0
+x	b	1.0
+
+# each row must be whole, not just its duplicates' sum: 0.5 + 0.5 is two halves, not a read
+statement ok
+CREATE TABLE ft_fdup AS SELECT * FROM (VALUES ('x', 'a', 0.5), ('x', 'a', 0.5), ('x', 'b', 1.0)) t(sample_id, feature_id, value);
+
+statement error
+SELECT * FROM rarefy_feature_table('ft_fdup', depth := 2, seed := 1);
+----
+cell (sample 'x', feature 'a') is 0.5, not a whole count
+
+# a sample past 10^12 reads is not counts (and would overflow the samplers' precision)
+statement ok
+CREATE TABLE ft_huge AS SELECT * FROM (VALUES ('x', 'a', 6e11), ('x', 'b', 6e11)) t(sample_id, feature_id, value);
+
+statement error
+SELECT * FROM rarefy_feature_table('ft_huge', depth := 2, seed := 1);
+----
+rarefy_feature_table: sample 'x' in 'ft_huge' totals more than 1000000000000
+
+# many iterations stream in batches: the row count and every iteration's total come out whole
+query II
+SELECT count(DISTINCT iteration), count(DISTINCT total) FROM (
+    SELECT iteration, sample_id, sum(value) AS total
+    FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, n_iterations := 1000) GROUP BY ALL);
+----
+1000	1
+
+statement ok
+CREATE TABLE ft_neg AS SELECT * FROM (VALUES ('x', 'a', 5.0), ('x', 'b', -1.0)) t(sample_id, feature_id, value);
+
+statement error
+SELECT * FROM rarefy_feature_table('ft_neg', depth := 1);
+----
+rarefy_feature_table: feature-table 'ft_neg' cell (sample 'x', feature 'b') is -1.0; counts must be finite and non-negative
+
+statement ok
+CREATE TABLE ft_inf AS SELECT * FROM (VALUES ('x', 'a', 5.0), ('x', 'b', 'inf'::DOUBLE)) t(sample_id, feature_id, value);
+
+statement error
+SELECT * FROM rarefy_feature_table('ft_inf', depth := 1);
+----
+rarefy_feature_table: feature-table 'ft_inf' cell (sample 'x', feature 'b') is inf; counts must be finite and non-negative
+
+statement error
+SELECT * FROM rarefy_feature_table('ft', depth := 3, n_iterations := 0);
+----
+n_iterations must be >= 1
+
+statement error
+SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := NULL);
+----
+rarefy_feature_table: seed cannot be NULL
+
+# -1 is the one negative seed: any other is refused, not taken as a request for entropy
+statement error
+SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := -2);
+----
+rarefy_feature_table: seed must be -1 (system entropy) or >= 0 (got -2)
+
+# ── include_index: each row's sample and feature as 0-based ranks among the input's distinct ids, sorted
+#    as text (dropped samples included), for callers that keep their own id tables ──
+statement ok
+CREATE TABLE ix AS SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := 42, include_index := true);
+
+query T
+SELECT string_agg(column_name, ',' ORDER BY column_index) FROM duckdb_columns() WHERE table_name = 'ix';
+----
+sample_id,feature_id,value,sample_index,feature_index
+
+# s1 (index 0) is dropped; s2..s5 are 1..4 and f1..f3 are 0..2
+query I
+SELECT count(*) FROM ix WHERE sample_index <> CAST(substr(sample_id, 2) AS INTEGER) - 1
+    OR feature_index <> CAST(substr(feature_id, 2) AS INTEGER) - 1;
+----
+0
+
+query II
+SELECT min(sample_index), max(sample_index) FROM ix;
+----
+1	4
+
+# the same draw as without include_index
+query I
+SELECT count(*) FROM ((SELECT sample_id, feature_id, value FROM ix
+    EXCEPT ALL SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := 42))
+    UNION ALL (SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := 42)
+    EXCEPT ALL SELECT sample_id, feature_id, value FROM ix));
+----
+0
+
+# with n_iterations, after iteration's place at the front
+query T
+SELECT string_agg(name, ',') FROM (DESCRIBE SELECT * FROM rarefy_feature_table('ft', depth := 3, seed := 1, n_iterations := 2, include_index := true)) t(name);
+----
+iteration,sample_id,feature_id,value,sample_index,feature_index
+
+# ids sort as text: 's10' comes before 's9'
+statement ok
+CREATE TABLE ft_text AS SELECT * FROM (VALUES ('s9', 'b', 4.0), ('s10', 'a', 4.0), ('s10', 'b', 4.0)) t(sample_id, feature_id, value);
+
+query TI
+SELECT DISTINCT sample_id, sample_index FROM rarefy_feature_table('ft_text', depth := 4, seed := 1, include_index := true) ORDER BY 2;
+----
+s10	0
+s9	1
+
+# BIGINT ids are numbered in their text order too, as documented: -5, 10, 100, 9
+statement ok
+CREATE TABLE ft_bigint_order AS SELECT * FROM (VALUES
+    (9::BIGINT, 1::BIGINT, 4.0), (10::BIGINT, 1::BIGINT, 4.0), (100::BIGINT, 1::BIGINT, 4.0), (-5::BIGINT, 1::BIGINT, 4.0)
+) t(sample_id, feature_id, value);
+
+query II
+SELECT DISTINCT sample_id, sample_index FROM rarefy_feature_table('ft_bigint_order', depth := 4, seed := 1, include_index := true) ORDER BY 2;
+----
+-5	0
+10	1
+100	2
+9	3
+
+# any subset of the columns, in any order, gives the same rows (only the columns asked for are built)
+query I
+SELECT count(*) FROM ((SELECT value, feature_index, iteration, sample_index
+    FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, n_iterations := 3, include_index := true)
+    EXCEPT ALL SELECT value, feature_index, iteration, sample_index FROM rarefy_feature_table('ft_big', depth := 500,
+        seed := 9, n_iterations := 3, include_index := true) WHERE sample_id IS NOT NULL)
+    UNION ALL (SELECT value, feature_index, iteration, sample_index FROM rarefy_feature_table('ft_big', depth := 500,
+        seed := 9, n_iterations := 3, include_index := true) WHERE sample_id IS NOT NULL
+    EXCEPT ALL SELECT value, feature_index, iteration, sample_index
+    FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, n_iterations := 3, include_index := true)));
+----
+0
+
+query I
+SELECT count(*) = (SELECT count(*) FROM it5) FROM rarefy_feature_table('ft_big', depth := 500, seed := 9, n_iterations := 5);
+----
+true
+
+# ids only on zero rows are not numbered: s1 appears with 0.0 alone, so s2 is rank 0
+statement ok
+CREATE TABLE ft_zero AS SELECT * FROM (VALUES ('s1', 'f1', 0.0), ('s2', 'f1', 5.0), ('s2', 'f2', 5.0)) t(sample_id, feature_id, value);
+
+query TI
+SELECT DISTINCT sample_id, sample_index FROM rarefy_feature_table('ft_zero', depth := 5, seed := 1, include_index := true);
+----
+s2	0
+
+statement error
+SELECT * FROM rarefy_feature_table('ft', depth := 3, include_index := NULL);
+----
+rarefy_feature_table: include_index cannot be NULL
+
+# ── an unseeded call draws its entropy each time it runs, not once when it is bound: a prepared statement run
+#    twice makes two draws. $1 is typed so that executing it again does not rebind it. ──
+statement ok
+CREATE TABLE unseeded (run INTEGER, sample_id VARCHAR, feature_id VARCHAR, value DOUBLE);
+
+statement ok
+PREPARE unseeded_draw AS INSERT INTO unseeded SELECT $1::INTEGER, * FROM rarefy_feature_table('ft_big', depth := 500);
+
+statement ok
+EXECUTE unseeded_draw(1);
+
+statement ok
+EXECUTE unseeded_draw(2);
+
+query I
+SELECT count(*) > 0 FROM (SELECT sample_id, feature_id, value FROM unseeded WHERE run = 1
+    EXCEPT ALL SELECT sample_id, feature_id, value FROM unseeded WHERE run = 2);
+----
+true
+
+# ── a sample whose stored cells times n_iterations pass the batch cap (2^20 cells, at any depth, with
+#    replacement or without) is drawn alone, a range of iterations at a time, from one generator kept across the
+#    ranges, so its draws are those of a sample drawn whole. At 2000 stored cells and 1200 iterations, x's
+#    ranges are iterations 0-523, 524-1047 and 1048-1199; w and y, around it, are drawn in batches. No call can
+#    draw x's later iterations whole at that cap, so the oracle is a sample that draws from the same generator
+#    in the same sequence with fewer cells: with replacement, each read is a uniform pick among the sample's
+#    `total` reads whatever their features, so x as 2000 features of one read each, f0000..f1999, draws the same
+#    reads as x as 10 features of 200 reads each, g0..g9, where g<k> holds the reads of f<200k>..f<200k+199>.
+#    Summing the wide draw over each group of 200 features gives the narrow draw (10 x 1200 cells, never split)
+#    iteration by iteration. A generator reseeded per range would repeat iteration 0 at 524 and differ from the
+#    narrow draw there. ──
+statement ok
+CREATE TABLE ft_around AS SELECT * FROM (VALUES ('w', 'a', 30.0), ('w', 'b', 10.0), ('y', 'a', 5.0), ('y', 'c', 25.0)) t(sample_id, feature_id, value);
+
+statement ok
+CREATE TABLE ft_wide AS
+SELECT 'x' AS sample_id, printf('f%04d', i) AS feature_id, 1.0 AS value FROM range(2000) t(i)
+UNION ALL SELECT * FROM ft_around;
+
+statement ok
+CREATE TABLE ft_narrow AS
+SELECT 'x' AS sample_id, 'g' || i AS feature_id, 200.0 AS value FROM range(10) t(i)
+UNION ALL SELECT * FROM ft_around;
+
+statement ok
+CREATE TABLE wide_draw AS SELECT * FROM rarefy_feature_table('ft_wide', depth := 20, with_replacement := true, seed := 3, n_iterations := 1200);
+
+statement ok
+CREATE TABLE narrow_draw AS SELECT * FROM rarefy_feature_table('ft_narrow', depth := 20, with_replacement := true, seed := 3, n_iterations := 1200);
+
+query II
+SELECT count(DISTINCT iteration), count(DISTINCT sample_id) FROM wide_draw;
+----
+1200	3
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM narrow_draw
+     EXCEPT ALL SELECT iteration, sample_id, feature_id, sum(value) FROM (
+         SELECT iteration, sample_id,
+                CASE WHEN sample_id = 'x' THEN 'g' || (CAST(substr(feature_id, 2) AS INTEGER) // 200) ELSE feature_id END
+                    AS feature_id, value
+         FROM wide_draw) GROUP BY ALL)
+    UNION ALL
+    (SELECT iteration, sample_id, feature_id, sum(value) FROM (
+         SELECT iteration, sample_id,
+                CASE WHEN sample_id = 'x' THEN 'g' || (CAST(substr(feature_id, 2) AS INTEGER) // 200) ELSE feature_id END
+                    AS feature_id, value
+         FROM wide_draw) GROUP BY ALL
+     EXCEPT ALL SELECT * FROM narrow_draw));
+----
+0
+
+# without replacement, the first range is the draw of a call whose 500 iterations fit the cap (2000 x 500 cells),
+# and every iteration, in each range, is a draw of its own
+statement ok
+CREATE TABLE wide_wor AS SELECT * FROM rarefy_feature_table('ft_wide', depth := 20, seed := 3, n_iterations := 1200) WHERE sample_id = 'x';
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM wide_wor WHERE iteration < 500
+     EXCEPT ALL SELECT * FROM rarefy_feature_table('ft_wide', depth := 20, seed := 3, n_iterations := 500) WHERE sample_id = 'x')
+    UNION ALL
+    (SELECT * FROM rarefy_feature_table('ft_wide', depth := 20, seed := 3, n_iterations := 500) WHERE sample_id = 'x'
+     EXCEPT ALL SELECT * FROM wide_wor WHERE iteration < 500));
+----
+0
+
+query II
+SELECT count(DISTINCT h), count(*) FILTER (WHERE total <> 20) FROM (
+    SELECT iteration, hash(list(feature_id ORDER BY feature_id)) AS h, sum(value) AS total FROM wide_wor GROUP BY iteration);
+----
+1200	0
+
+# ── the streamed read past its first chunk: 3 samples x 1,600 features in feature order (4,800 rows), so every
+#    id recurs in every chunk, and f0000..f0099 come again at the end, to be summed with their first rows. Each
+#    sample totals 1,600, so at depth 1,600 the draw is the whole sample: the output is the input summed ──
+statement ok
+CREATE TABLE ft_chunks AS
+SELECT * FROM (
+    SELECT 's' || s AS sample_id, printf('f%04d', f) AS feature_id, 1.0 AS value, 0 AS pass, f, s
+    FROM range(1500) a(f), range(3) b(s)
+    UNION ALL
+    SELECT 's' || s, printf('f%04d', f), 1.0, 1, f, s FROM range(100) a(f), range(3) b(s))
+ORDER BY pass, f, s;
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM rarefy_feature_table('ft_chunks', depth := 1600, seed := 5)
+     EXCEPT ALL SELECT sample_id, feature_id, sum(value) FROM ft_chunks GROUP BY ALL)
+    UNION ALL
+    (SELECT sample_id, feature_id, sum(value) FROM ft_chunks GROUP BY ALL
+     EXCEPT ALL SELECT * FROM rarefy_feature_table('ft_chunks', depth := 1600, seed := 5)));
+----
+0
+
+query II
+SELECT count(DISTINCT sample_id), count(*) FROM rarefy_feature_table('ft_chunks', depth := 1600, seed := 5);
+----
+3	4500
+
+# ── the feature table is read once, when the call is bound (a LIMIT 0 probe reads no row). The view draws one
+#    sequence value per row in its WHERE clause, which every read evaluates whatever columns it selects, so the
+#    draws count the rows read: ft has 10 rows ──
+statement ok
+CREATE SEQUENCE rarefy_rows;
+
+statement ok
+CREATE VIEW ft_counted AS SELECT * FROM ft WHERE nextval('rarefy_rows') > 0;
+
+statement ok
+CREATE TABLE once_rarefied AS SELECT * FROM rarefy_feature_table('ft_counted', depth := 3, seed := 42, n_iterations := 3);
+
+query I
+SELECT nextval('rarefy_rows') - 1;
+----
+10

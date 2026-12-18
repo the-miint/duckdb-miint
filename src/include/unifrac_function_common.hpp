@@ -65,6 +65,22 @@ std::vector<miint::unifrac::CooRow> ReadFeatureTable(ClientContext &context, con
                                                      LogicalType *sample_id_type = nullptr,
                                                      LogicalType *feature_id_type = nullptr);
 
+// A feature table's cells with their ids coded: cell i is (sample_ids[sample[i]],
+// feature_ids[feature[i]], value[i]). Ids are numbered in the order first seen.
+struct CodedFeatureTable {
+	std::vector<std::string> sample_ids;
+	std::vector<std::string> feature_ids;
+	std::vector<uint32_t> sample;
+	std::vector<uint32_t> feature;
+	std::vector<double> value;
+};
+
+// ReadFeatureTable's rows, read in one streaming pass that keeps each distinct id
+// once: 16 bytes a cell, where CooRow's two strings take 56 or more.
+CodedFeatureTable ReadCodedFeatureTable(ClientContext &context, const std::string &table_name,
+                                        const std::string &caller_name, LogicalType *sample_id_type = nullptr,
+                                        LogicalType *feature_id_type = nullptr);
+
 // A dense, symmetric, zero-diagonal fp32 distance matrix materialized from a
 // condensed COO distance relation (`sample_a, sample_b, distance`). This is the
 // metric-agnostic input shape shared by the `pcoa` and `permanova` table
