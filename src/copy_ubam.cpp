@@ -1,5 +1,5 @@
 #include "copy_ubam.hpp"
-#include "copy_format_common.hpp" // ResolveSequenceRecordId, SequenceCopyPlan, RecordPrepareBatch/RecordFlushBatch
+#include "copy_format_common.hpp" // such as SequenceCopyFormatFunction, RecordPrepareBatch/RecordFlushBatch
 #include "copy_option_parsing.hpp"
 #include "htslib_raii.hpp"
 #include "QualScore.hpp"       // MAX_PHRED_QUALITY
@@ -212,9 +212,7 @@ static unique_ptr<FunctionData> UBAMCopyBind(ClientContext &context, CopyFunctio
 	}
 
 	// Types.
-	if (!IsAllowedIdType(sql_types[result->read_id_idx])) {
-		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
-	}
+	CheckReadIdType(sql_types[result->read_id_idx]);
 	result->read_id_type = sql_types[result->read_id_idx];
 	if (sql_types[result->sequence1_idx].id() != LogicalTypeId::VARCHAR) {
 		throw BinderException("Column 'sequence1' must be VARCHAR");
@@ -336,14 +334,15 @@ public:
 
 private:
 	// Reads row `row` of the chunk into the members below. Every data error a row can have is raised here, naming the
-	// row's read_id as FORMAT FASTQ's errors do.
+	// row's read_id (ReadIdName).
 	void Read(idx_t row);
 	int32_t TagValue(idx_t t, idx_t idx) const;
 	template <class T>
 	int32_t WideTagValue(idx_t t, idx_t idx) const;
 
-	string ReadId() const {
-		return string(id_ptr, id_size);
+	// How a data error names the row's record (ReadIdName); a NULL read_id is refused before anything names it.
+	string RecordName() const {
+		return ReadIdName(string(id_ptr, id_size));
 	}
 
 	const UBAMCopyBindData &fdata;
@@ -373,8 +372,8 @@ int32_t UBAMRecordEncoder::WideTagValue(idx_t t, idx_t idx) const {
 	}
 	auto &tag = fdata.tags[t];
 	throw InvalidInputException(
-	    "Column '%s' (tag '%s') is %s for read '%s', outside the 32-bit signed range of a SAM integer tag",
-	    fdata.names[tag.col_idx], tag.tag, std::to_string(v), ReadId());
+	    "Column '%s' (tag '%s') is %s for %s, outside the 32-bit signed range of a SAM integer tag",
+	    fdata.names[tag.col_idx], tag.tag, std::to_string(v), RecordName());
 }
 
 // A tag cell as a SAM integer tag's 32-bit signed value; one outside that range is an error rather than a value cut to
@@ -406,30 +405,30 @@ int32_t UBAMRecordEncoder::TagValue(idx_t t, idx_t idx) const {
 void UBAMRecordEncoder::Read(idx_t row) {
 	// read_id -> QNAME, unchanged. NULL is an error: a record needs a name.
 	if (!read_id_data.validity.RowIsValid(read_id_data.sel->get_index(row))) {
-		throw InvalidInputException("NULL value in read_id column");
+		ThrowNullReadId();
 	}
 	ResolveSequenceRecordId(read_id_data, row, fdata.read_id_type, id_buf, id_ptr, id_size);
 	CheckBAMReadName(id_ptr, id_size);
 
 	auto seq_row = seq1_data.sel->get_index(row);
 	if (!seq1_data.validity.RowIsValid(seq_row)) {
-		ThrowNullColumn("sequence1", ReadId());
+		ThrowNullColumn("sequence1", RecordName());
 	}
 	auto &seq = UnifiedVectorFormat::GetData<string_t>(seq1_data)[seq_row];
 	seq_ptr = seq.GetData();
 	seq_size = seq.GetSize();
 	if (seq_size == 0) {
-		throw InvalidInputException("Column 'sequence1' is empty for read '%s': a BAM record without bases reads as "
-		                            "one whose sequence was left out",
-		                            ReadId());
+		throw InvalidInputException("Column 'sequence1' is empty for %s: a BAM record without bases reads as one "
+		                            "whose sequence was left out",
+		                            RecordName());
 	}
 
 	// qual1: raw Phred scores, one per base, none NULL.
 	auto qual_row = qual1.data.sel->get_index(row);
 	if (!qual1.data.validity.RowIsValid(qual_row)) {
-		ThrowNullColumn("qual1", ReadId());
+		ThrowNullColumn("qual1", RecordName());
 	}
-	auto &entry = qual1.Check(qual_row, seq_size, "qual1", "", [&]() { return ReadId(); });
+	auto &entry = qual1.Check(qual_row, seq_size, "qual1", "", [&]() { return RecordName(); });
 	qual_ptr = qual1.scores + entry.offset;
 	uint8_t max_score = 0;
 	for (idx_t k = 0; k < seq_size; k++) {
@@ -440,8 +439,8 @@ void UBAMRecordEncoder::Read(idx_t row) {
 		auto first =
 		    *std::find_if(qual_ptr, qual_ptr + seq_size, [](uint8_t q) { return q > miint::MAX_PHRED_QUALITY; });
 		throw InvalidInputException(
-		    "Column 'qual1' has a quality score of %d for read '%s', past %d, the highest SAM text can show",
-		    static_cast<int64_t>(first), ReadId(), static_cast<int64_t>(miint::MAX_PHRED_QUALITY));
+		    "Column 'qual1' has a quality score of %d for %s, past %d, the highest SAM text can show",
+		    static_cast<int64_t>(first), RecordName(), static_cast<int64_t>(miint::MAX_PHRED_QUALITY));
 	}
 
 	for (idx_t t = 0; t < fdata.tags.size(); t++) {
@@ -460,7 +459,7 @@ void UBAMRecordEncoder::Encode(idx_t row, RecordBuffer &out) {
 	if (bam_set1(record.get(), id_size, id_ptr, BAM_FUNMAP, /*tid*/ -1, /*pos*/ -1, /*mapq*/ 255, /*n_cigar*/ 0,
 	             /*cigar*/ nullptr, /*mtid*/ -1, /*mpos*/ -1, /*isize*/ 0, seq_size, seq_ptr,
 	             reinterpret_cast<const char *>(qual_ptr), /*l_aux*/ 0) < 0) {
-		throw IOException("Failed to build uBAM record for read: " + ReadId());
+		throw IOException("Failed to build uBAM record for " + RecordName());
 	}
 
 	// Per-record RG:Z (matches the @RG ID) so pbbam-based tools (lima) accept it.
@@ -522,8 +521,8 @@ static void UBAMCopyFinalize(ClientContext &context, FunctionData &bind_data, Gl
 //===--------------------------------------------------------------------===//
 // Registration
 //===--------------------------------------------------------------------===//
-// FORMAT UBAM is two registrations: the public one ("ubam") declares the options, the extension and a plan callback,
-// which rebinds the statement as the writer ("_miint_ubam"). See SequenceCopyPlan.
+// FORMAT UBAM is two registrations: the public one ("ubam"), built by SequenceCopyFormatFunction, and the writer
+// ("_miint_ubam") its plan callback rebinds the statement as.
 static constexpr const char *UBAM_WRITER_FORMAT = "_miint_ubam";
 
 // READ_GROUP and TAGS are structs, checked by ParseReadGroup and ParseTags. REFERENCE_LENGTHS is
@@ -542,11 +541,7 @@ static BoundStatement UBAMCopyPlan(Binder &binder, CopyStatement &stmt) {
 // A uBAM is a BAM file, so files DuckDB names end in .bam. A .bam path with no FORMAT still binds FORMAT BAM: DuckDB
 // takes a missing format from the path's extension, by name.
 CopyFunction CopyUBAMFunction::GetFunction() {
-	CopyFunction function("ubam");
-	function.copy_options = UBAMCopyOptions;
-	function.plan = UBAMCopyPlan;
-	function.extension = "bam";
-	return function;
+	return SequenceCopyFormatFunction("ubam", "bam", UBAMCopyOptions, UBAMCopyPlan);
 }
 
 // FORMAT _miint_ubam: the writer. Named directly, it writes without the default batch cap.

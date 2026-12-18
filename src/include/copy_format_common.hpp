@@ -158,9 +158,35 @@ CopyFunctionExecutionMode SequenceCopyExecutionMode(bool preserve_insertion_orde
 // PRESERVE_ORDER.
 BoundStatement SequenceCopyPlan(Binder &binder, CopyStatement &stmt, const string &writer_format);
 
-// The data error for a NULL in `column`, naming the row's read_id.
-[[noreturn]] inline void ThrowNullColumn(const char *column, const string &read_id) {
-	throw InvalidInputException("NULL value in %s column (read_id '%s')", column, read_id);
+// The public registration of COPY format `name` ("fasta"): the options, `plan` (which calls SequenceCopyPlan to rebind
+// the statement as the writer) and `extension`, which ends the names of the files EXPORT DATABASE writes.
+CopyFunction SequenceCopyFormatFunction(const char *name, const char *extension, copy_options_t options,
+                                        copy_to_plan_t plan);
+
+// Refuses a read_id column of a type no writer names a record by (IsAllowedIdType: VARCHAR, BIGINT or UUID).
+inline void CheckReadIdType(const LogicalType &read_id_type) {
+	if (!IsAllowedIdType(read_id_type)) {
+		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
+	}
+}
+
+// How a data error names a record by its read_id: "read_id '<id>'", or NULL_READ_ID_NAME for a NULL one (SAM writes it
+// as '*', which is also a name a user can give).
+static constexpr const char *NULL_READ_ID_NAME = "read_id NULL";
+inline string ReadIdName(const string &read_id) {
+	return "read_id '" + read_id + "'";
+}
+
+// The data error for a NULL read_id in a writer that cannot write a record without a name: FASTA and FASTQ have no way
+// to spell a missing one, and UBAM refuses one. SAM and BAM write '*' instead.
+[[noreturn]] inline void ThrowNullReadId() {
+	throw InvalidInputException("NULL value in read_id column");
+}
+
+// The data error for a NULL in `column`, naming the record as `record` (ReadIdName, unless the writer names it by
+// another id); `hint`, if any, follows.
+[[noreturn]] inline void ThrowNullColumn(const char *column, const string &record, const char *hint = "") {
+	throw InvalidInputException("NULL value in %s column (%s)%s", column, record, hint);
 }
 
 // A UTINYINT[] quality column of one chunk: raw Phred scores, one per base, none NULL.
@@ -180,21 +206,20 @@ struct QualColumn {
 	}
 
 	// The scores of row `qual_row` (a list cell that is not NULL), checked against a sequence of `seq_size` bases: one
-	// score per base, and none NULL. Errors name `column` and the read, `read_id()`, called only for an error; `suffix`
-	// follows the read in the length error (" (R2)" for FASTQ's mate).
-	template <class READ_ID>
+	// score per base, and none NULL. Errors name `column` and the read, `record()` (as ThrowNullColumn's `record`),
+	// called only for an error; `suffix` follows the read in the length error (" (R2)" for FASTQ's mate).
+	template <class RECORD>
 	const list_entry_t &Check(idx_t qual_row, idx_t seq_size, const char *column, const char *suffix,
-	                          READ_ID &&read_id) const {
+	                          RECORD &&record) const {
 		auto &entry = UnifiedVectorFormat::GetData<list_entry_t>(data)[qual_row];
 		if (entry.length != seq_size) {
-			throw InvalidInputException(
-			    "Quality score length (%llu) does not match sequence length (%llu) for read_id '%s'%s", entry.length,
-			    seq_size, read_id(), suffix);
+			throw InvalidInputException("Quality score length (%llu) does not match sequence length (%llu) for %s%s",
+			                            entry.length, seq_size, record(), suffix);
 		}
 		if (has_null_score) {
 			for (idx_t k = 0; k < entry.length; k++) {
 				if (!score_validity->RowIsValid(entry.offset + k)) {
-					throw InvalidInputException("NULL quality score in %s (read_id '%s')", column, read_id());
+					throw InvalidInputException("NULL quality score in %s (%s)", column, record());
 				}
 			}
 		}
@@ -284,9 +309,8 @@ inline void CheckBAMReadName(const char *name, idx_t size) {
 		throw InvalidInputException("Column 'read_id' is empty, and a BAM record cannot hold an empty name");
 	}
 	if (size > BAM_MAX_READ_NAME_BYTES) {
-		throw InvalidInputException(
-		    "Column 'read_id' is %llu bytes for read '%s', past %llu, the longest a BAM record holds", size,
-		    string(name, size), BAM_MAX_READ_NAME_BYTES);
+		throw InvalidInputException("Column 'read_id' is %llu bytes for %s, past %llu, the longest a BAM record holds",
+		                            size, ReadIdName(string(name, size)), BAM_MAX_READ_NAME_BYTES);
 	}
 }
 

@@ -57,20 +57,8 @@ static unique_ptr<FunctionData> FastaCopyBind(ClientContext &context, CopyFuncti
 	// Detect and store column indices (computed once at bind time)
 	result->indices.FindIndices(IdentifiersToStrings(names));
 
-	bool has_sequence1 = result->indices.sequence1_idx != DConstants::INVALID_INDEX;
 	bool has_sequence2 = result->indices.sequence2_idx != DConstants::INVALID_INDEX;
-	bool has_read_id = result->indices.read_id_idx != DConstants::INVALID_INDEX;
 	bool has_sequence_index = result->indices.sequence_index_idx != DConstants::INVALID_INDEX;
-
-	// Validate required columns
-	ValidateRequiredColumns(has_read_id, has_sequence1, "FASTA");
-
-	// read_id may be VARCHAR, BIGINT, or UUID (mirrors COPY FORMAT SAM); ValidateSequenceColumnTypes says why types are
-	// checked at bind.
-	if (!IsAllowedIdType(sql_types[result->indices.read_id_idx])) {
-		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
-	}
-	result->read_id_type = sql_types[result->indices.read_id_idx];
 
 	// Column presence only; whether each record is actually paired is decided per-row at write
 	// time from sequence2 NULL-ness (read_fastx always emits sequence2, NULL for single-end).
@@ -86,6 +74,8 @@ static unique_ptr<FunctionData> FastaCopyBind(ClientContext &context, CopyFuncti
 	result->compression = common_params.compression;
 	AddGzipFileExtension(input, result->compression);
 	result->compression_level = common_params.compression_level;
+
+	result->read_id_type = BindRequiredColumns(result->indices, sql_types, result->id_as_sequence_index, "FASTA");
 
 	for (auto &option : input.info.options) {
 		if (option.first == "line_width") {
@@ -219,7 +209,7 @@ static BoundStatement FastaCopyPlan(Binder &binder, CopyStatement &stmt) {
 }
 
 CopyFunction CopyFastaFunction::GetFunction() {
-	return SequenceCopyFormatFunction("fasta", FastaCopyOptions, FastaCopyPlan);
+	return SequenceCopyFormatFunction("fasta", "fasta", FastaCopyOptions, FastaCopyPlan);
 }
 
 void CopyFastaFunction::Register(ExtensionLoader &loader) {

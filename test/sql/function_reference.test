@@ -87,3 +87,56 @@ FROM duckdb_functions()
 WHERE extension_name = 'miint' AND function_name = 'read_sam';
 ----
 true
+
+# The reading page's other readers: .manual sends each to the section that documents it, and shows that
+# section's first example. A heading renamed in a fragment moves its anchor, and an example moved between
+# fragments changes which function shows it; both fail here. A fragment's names (read_mzml's three,
+# read_jplace's two) share its section and examples. read_biom and read_hmm, which a build without HDF5 or
+# HMMER does not register, are checked in function_reference_hdf5.test and function_reference_hmmer.test.
+query TII
+SELECT function_name,
+       starts_with(split_part(description, 'Full documentation: ', 2), 'https://')
+           AND ends_with(description, '/reading/#' || anchor),
+       starts_with(examples[1], first_example)
+FROM duckdb_functions()
+JOIN (VALUES
+    ('read_gfa', 'gfa', 'SELECT * FROM ''assembly_graph.gfa'';'),
+    ('read_gfa_links', 'read_gfa_linksfilename', '-- Every segment linked to one segment, in either direction'),
+    ('read_gfa_segments', 'read_gfa_segmentsfilename', '-- Segment lengths, from the sequence when it is stored and from the LN tag otherwise'),
+    ('read_gff', 'gff', 'SELECT * FROM ''annotations.gff3'';'),
+    ('read_jplace', 'jplace', 'SELECT * FROM ''placements.jplace'';'),
+    ('read_jplace_newick', 'jplace', 'SELECT * FROM ''placements.jplace'';'),
+    ('read_myloasm_contigs', 'read_myloasm_contigsdir', '-- Primary contigs with their sequences'),
+    ('read_myloasm_layout', 'read_myloasm_layoutdir', '-- The backbone of one contig, read by read, in order'),
+    ('read_myloasm_links', 'read_myloasm_linksdir', '-- A contig''s neighbours in the assembly graph'),
+    ('read_myloasm_mappings', 'read_myloasm_mappingsdir', '-- Reads a group of contigs was assembled from, gated on strain-level agreement'),
+    ('read_myloasm_run', 'read_myloasm_rundir', '-- The settings of the latest invocation'),
+    ('read_myloasm_splits', 'read_myloasm_splitsdir', '-- Reads split inside, not only trimmed at an end, with their breakpoints in each cleaning round'),
+    ('read_mzml', 'mzml-and-mzxml', 'SELECT * FROM ''spectra.mzML'';'),
+    ('read_mzml_chromatograms', 'mzml-and-mzxml', 'SELECT * FROM ''spectra.mzML'';'),
+    ('read_mzxml', 'mzml-and-mzxml', 'SELECT * FROM ''spectra.mzML'';'),
+    ('read_newick', 'newick', 'SELECT * FROM ''tree.nwk'';'),
+    ('read_sequences_sff', 'sff', 'SELECT * FROM ''reads.sff'';'),
+    ('read_sra', 'sra', 'SELECT * FROM read_sra(''SRR4424282.sra'');')
+) AS reference(function_name, anchor, first_example) USING (function_name)
+WHERE extension_name = 'miint'
+ORDER BY function_name;
+----
+read_gfa	true	true
+read_gfa_links	true	true
+read_gfa_segments	true	true
+read_gff	true	true
+read_jplace	true	true
+read_jplace_newick	true	true
+read_myloasm_contigs	true	true
+read_myloasm_layout	true	true
+read_myloasm_links	true	true
+read_myloasm_mappings	true	true
+read_myloasm_run	true	true
+read_myloasm_splits	true	true
+read_mzml	true	true
+read_mzml_chromatograms	true	true
+read_mzxml	true	true
+read_newick	true	true
+read_sequences_sff	true	true
+read_sra	true	true

@@ -420,6 +420,61 @@ statement error
 SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', variant := 'not_a_variant', n_dims := 3, n_anchors := 15, batch_size := 12);
 ----
 
+# global_rotation is not a parameter: passing it is DuckDB's own bind error rather
+# than a silently ignored argument that leaves a caller thinking the output was
+# rotated.
+statement error
+SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', n_dims := 3, n_anchors := 15, batch_size := 12, seed := 42,
+    global_rotation := true);
+----
+Invalid named parameter "global_rotation" for function progressive_pcoa_from_unifrac
+
+statement error
+SELECT * FROM progressive_pcoa_from_unifrac('ft', 'tree', n_dims := 3, n_anchors := 15, batch_size := 12, seed := 42,
+    global_rotation := false);
+----
+Invalid named parameter "global_rotation" for function progressive_pcoa_from_unifrac
+
+# ── The frame depends on the anchors alone, even when the other samples decide how
+#    the tree is sheared. s30 to s39 are the only samples with GG_OTU_4 and GG_OTU_5,
+#    so dropping them drops those tips from the tree the run computes on. With the
+#    same explicit anchors and threads := 1, the 30 anchor rows and the 20 rows of
+#    batch 0 (s15 to s24 in both runs) stay identical. Under the removed rotation the
+#    anchor rows moved by up to 0.69. ──
+statement ok
+CREATE TABLE ft_tips AS
+SELECT 's' || s AS sample_id, 'GG_OTU_' || (f + 1) AS feature_id, (1 + (s * 7 + f * 13) % 11)::DOUBLE AS value
+FROM range(40) t(s), range(5) u(f)
+WHERE f < 3 OR s >= 30
+ORDER BY sample_id;
+
+statement ok
+CREATE TABLE ft_tips_first30 AS SELECT * FROM ft_tips WHERE CAST(substr(sample_id, 2) AS INTEGER) < 30 ORDER BY sample_id;
+
+query II
+SELECT (SELECT count(DISTINCT feature_id) FROM ft_tips), (SELECT count(DISTINCT feature_id) FROM ft_tips_first30);
+----
+5	3
+
+statement ok
+CREATE TABLE tips_all AS SELECT sample_id, axis, coordinate, batch
+FROM progressive_pcoa_from_unifrac('ft_tips', 'tree', n_dims := 2,
+    anchors := ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 's12', 's13', 's14'], batch_size := 10, seed := 42, threads := 1)
+WHERE batch IS NULL OR batch = 0;
+
+statement ok
+CREATE TABLE tips_first30 AS SELECT sample_id, axis, coordinate, batch
+FROM progressive_pcoa_from_unifrac('ft_tips_first30', 'tree', n_dims := 2,
+    anchors := ['s0', 's1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 's12', 's13', 's14'], batch_size := 10, seed := 42, threads := 1)
+WHERE batch IS NULL OR batch = 0;
+
+query II
+SELECT (SELECT count(*) FROM tips_all),
+       (SELECT count(*) FROM ((SELECT * FROM tips_all EXCEPT SELECT * FROM tips_first30)
+                              UNION ALL (SELECT * FROM tips_first30 EXCEPT SELECT * FROM tips_all)));
+----
+50	0
+
 # ── bypass_tips := true is refused, not approximated. It skips the tree's tip edges,
 #    and which edges are tips is decided after the tree is pruned to the features the
 #    computed table contains, so a block would measure a different distance than the

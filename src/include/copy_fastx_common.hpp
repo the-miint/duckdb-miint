@@ -10,7 +10,8 @@ namespace duckdb {
 // COPY FORMAT FASTA and FASTQ
 //===--------------------------------------------------------------------===//
 // What the two writers share. Each format's own bind and records are in copy_fasta.cpp and copy_fastq.cpp; what they
-// share with the other writers (SequenceCopyPlan, QualColumn, CopyFileHandle) is in copy_format_common.hpp.
+// share with the other writers (such as SequenceCopyPlan, SequenceCopyFormatFunction and QualColumn) is in
+// copy_format_common.hpp.
 
 // FASTQ/FASTA gzip level when COMPRESSION_LEVEL is not given. COPY usually writes whole read sets,
 // such as every read that survives a host filter; there, level 1 compressed about three times as fast
@@ -55,7 +56,12 @@ void DeclareSequenceCopyOptions(CopyOptionsInput &input);
 //===--------------------------------------------------------------------===//
 // Common Validation Functions
 //===--------------------------------------------------------------------===//
-void ValidateRequiredColumns(bool has_read_id, bool has_sequence1, const string &format_name);
+// Checks the columns that name and hold each record: sequence1 is required, and read_id unless ID_AS_SEQUENCE_INDEX
+// writes the sequence_index in its place. Returns read_id's type, one CheckReadIdType accepts
+// (ValidateSequenceColumnTypes says why types are checked at bind), or INVALID without a read_id column. Call it after
+// the COPY options are parsed.
+LogicalType BindRequiredColumns(const ColumnIndices &indices, const vector<LogicalType> &sql_types,
+                                bool id_as_sequence_index, const string &format_name);
 
 // Validate the storage type of every column the FASTA/FASTQ writers read with a typed
 // accessor: sequence1/sequence2/comment via GetData<string_t>, sequence_index via
@@ -80,8 +86,7 @@ void ValidateRequiredColumns(bool has_read_id, bool has_sequence1, const string 
 // sequence1/sequence2 are always read when present, so they are always validated.
 // Consequently this must be called after the COPY options have been parsed.
 //
-// read_id is not checked here -- callers validate it via IsAllowedIdType because they also
-// need to capture the resolved type.
+// read_id is checked by BindRequiredColumns, which returns its type.
 void ValidateSequenceColumnTypes(const ColumnIndices &indices, const vector<LogicalType> &sql_types,
                                  bool validate_quals, bool validate_comment, bool validate_sequence_index);
 // Resolves the output structure from the path + INTERLEAVE option. The presence of the
@@ -179,7 +184,10 @@ class SequenceChunkReader {
 public:
 	SequenceChunkReader(const SequenceCopyBindData &fdata_p, DataChunk &input) : fdata(fdata_p) {
 		auto &indices = fdata.indices;
-		input.data[indices.read_id_idx].ToUnifiedFormat(read_id_data);
+		has_read_id_column = indices.read_id_idx != DConstants::INVALID_INDEX; // optional with ID_AS_SEQUENCE_INDEX
+		if (has_read_id_column) {
+			input.data[indices.read_id_idx].ToUnifiedFormat(read_id_data);
+		}
 		if (fdata.id_as_sequence_index) {
 			input.data[indices.sequence_index_idx].ToUnifiedFormat(sequence_index_data);
 		}
@@ -194,20 +202,21 @@ public:
 	}
 
 	// The row's header: the id written for it and its comment (none when there is no comment, or it is NULL). The id
-	// stays valid until the next call. A NULL read_id, or a NULL sequence_index when that is the id, is an error.
+	// stays valid until the next call. A NULL id is an error: the read_id, or the sequence_index with
+	// ID_AS_SEQUENCE_INDEX, where the read_id, not written, may be NULL or left out.
 	void Header(idx_t row, const char *&id, idx_t &id_size, const char *&comment, idx_t &comment_size) {
-		if (!read_id_data.validity.RowIsValid(read_id_data.sel->get_index(row))) {
-			throw InvalidInputException("NULL value in read_id column");
-		}
 		if (fdata.id_as_sequence_index) {
-			auto seq_idx_row = sequence_index_data.sel->get_index(row);
-			if (!sequence_index_data.validity.RowIsValid(seq_idx_row)) {
+			int64_t sequence_index;
+			if (!SequenceIndex(row, sequence_index)) {
 				ThrowNull("sequence_index", row);
 			}
-			id_buf = to_string(UnifiedVectorFormat::GetData<int64_t>(sequence_index_data)[seq_idx_row]);
+			id_buf = to_string(sequence_index);
 			id = id_buf.data();
 			id_size = id_buf.size();
 		} else {
+			if (!HasReadId(row)) {
+				ThrowNullReadId();
+			}
 			ResolveSequenceRecordId(read_id_data, row, fdata.read_id_type, id_buf, id, id_size);
 		}
 		comment = nullptr;
@@ -258,26 +267,45 @@ public:
 		batch.saw_paired = true;
 		if (!fdata.split_output && !fdata.interleave) {
 			throw InvalidInputException(
-			    "Record read_id '%s' has paired-end data (sequence2 is set) but the output is a single file. Use the "
+			    "Record %s has paired-end data (sequence2 is set) but the output is a single file. Use the "
 			    "{ORIENTATION} placeholder in the output path to write split R1/R2 files, or set INTERLEAVE=true to "
 			    "interleave R1/R2 into one file.",
-			    ReadId(row));
+			    RecordName(row));
 		}
 		stream = fdata.split_output ? SequenceStream::R2 : SequenceStream::R1;
 		return true;
 	}
 
-	// The row's read_id as text, for a data error to name.
-	string ReadId(idx_t row) const;
+	// How a data error names the row's record: ReadIdName of its read_id; with ID_AS_SEQUENCE_INDEX and no read_id
+	// (NULL, or no column), "sequence_index <n>", the id the record is written under (NULL_READ_ID_NAME when it has
+	// neither).
+	string RecordName(idx_t row) const;
 
-	// The data error for a NULL in `column`, naming the row's read_id.
+	// The data error for a NULL in `column`, naming the row's record.
 	[[noreturn]] void ThrowNull(const char *column, idx_t row) const {
-		ThrowNullColumn(column, ReadId(row));
+		ThrowNullColumn(column, RecordName(row));
 	}
 
 private:
+	// Whether the row has a read_id: false without a read_id column.
+	bool HasReadId(idx_t row) const {
+		return has_read_id_column && read_id_data.validity.RowIsValid(read_id_data.sel->get_index(row));
+	}
+
+	// The row's sequence_index (with ID_AS_SEQUENCE_INDEX only); false when it is NULL.
+	bool SequenceIndex(idx_t row, int64_t &value) const {
+		D_ASSERT(fdata.id_as_sequence_index); // else sequence_index_data was never set
+		auto seq_idx_row = sequence_index_data.sel->get_index(row);
+		if (!sequence_index_data.validity.RowIsValid(seq_idx_row)) {
+			return false;
+		}
+		value = UnifiedVectorFormat::GetData<int64_t>(sequence_index_data)[seq_idx_row];
+		return true;
+	}
+
 	const SequenceCopyBindData &fdata;
 	UnifiedVectorFormat read_id_data, sequence_index_data, comment_data, seq1_data, seq2_data;
+	bool has_read_id_column;
 	bool has_comment;
 	string id_buf; // a BIGINT/UUID read_id or a sequence_index as text
 };
@@ -373,11 +401,8 @@ void SequenceFlushBatch(ClientContext &context, SequenceCopyGlobalState &gstate,
 //===--------------------------------------------------------------------===//
 // Registering FASTA and FASTQ
 //===--------------------------------------------------------------------===//
-// Each format is two registrations, which differ between FASTA and FASTQ only in what these take.
-
-// The public COPY format `name` ("fasta"), which is also its file extension: the options and `plan`, which calls
-// SequenceCopyPlan to rebind the statement as the writer.
-CopyFunction SequenceCopyFormatFunction(const char *name, copy_options_t options, copy_to_plan_t plan);
+// Each format is two registrations: the public one, through SequenceCopyFormatFunction (copy_format_common.hpp), and
+// the writer, which differs between FASTA and FASTQ only in what this takes.
 
 // The COPY format `writer_format` ("_miint_fasta"): the writer of format `name`, with its extension. The template
 // parameter FORMAT is the one SequencePrepareBatch takes, and FORMAT::BindData what `bind` returns. Named directly,

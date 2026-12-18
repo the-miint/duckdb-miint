@@ -28,7 +28,6 @@
 #include "unifrac_support_biom.hpp"
 
 #include "duckdb/common/types/uuid.hpp"
-#include "duckdb/common/types/column/column_data_collection.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -64,9 +63,8 @@ using unifrac_internal::ResolveThreadsParameter;
 
 // The per-batch values a progressive row carries after `batch`, one per output column
 // (batch_anchor_m2, batch_scale, batch_leverage, batch_anchor_rank): the part of its
-// batch's BatchDiagnostic that is emitted. Kept as one value so that a row's batch
-// values are set in one assignment wherever rows are built (AppendPcoaRows,
-// RefillFromStaged).
+// batch's BatchDiagnostic that is emitted. Kept as one value so that AppendPcoaRows
+// sets a row's batch values in one assignment.
 struct PcoaBatchValues {
 	double anchor_m2 = 0.0;
 	double scale = 0.0;
@@ -648,7 +646,7 @@ unique_ptr<FunctionData> PcoaFromDistancesBind(ClientContext &context, TableFunc
 // remaining samples stream in batches, each ordinated with the anchors and aligned
 // back by partial procrustes. Output is the identical long-format schema as pcoa
 // (iteration=0; eigenvalues/proportions are the anchor reference PCoA's — a
-// documented caveat), plus the two batch-diagnostic columns.
+// documented caveat), plus the batch-diagnostic columns (DeclarePcoaOutputSchema).
 //
 // Bind validates and picks the anchors; the run itself is driven from the scan, one
 // wave at a time (see ProgressivePcoaGlobalState). The distance blocks are sourced
@@ -759,12 +757,6 @@ AnchorPartition PartitionWithExplicitAnchors(const std::vector<std::string> &sor
 // executor then copies again — and offers nowhere to poll for cancellation. See
 // ProgressivePcoaGlobalState.
 struct ProgressivePcoaData : public TableFunctionData {
-	// Rotate the finished configuration onto its own principal axes before emitting.
-	// ON by default, because without it the emitted axes are the ANCHOR block's
-	// principal axes and "PC1" is not the leading axis of the output. It costs the
-	// ability to stream — see StageRotatedRun — so it is a named parameter rather
-	// than unconditional.
-	bool global_rotation = true;
 	// Which block source serves this run. The UNIFRAC-only and FEATURES-only
 	// fields below are read only when the source is that one.
 	enum class Source { DISTANCES, UNIFRAC, FEATURES };
@@ -1293,7 +1285,6 @@ unique_ptr<FunctionData> ProgressivePcoaFromDistancesBind(ClientContext &context
 	int32_t batch_size = 1000;
 	int32_t seed = -1;
 	int32_t threads = 0;             // 0 = follow DuckDB's TaskScheduler::NumberOfThreads()
-	bool global_rotation = true;     // see ProgressivePcoaData::global_rotation
 	vector<string> explicit_anchors; // if non-empty: override seeded random anchor selection
 	for (const auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
@@ -1307,8 +1298,6 @@ unique_ptr<FunctionData> ProgressivePcoaFromDistancesBind(ClientContext &context
 			seed = kv.second.GetValue<int32_t>();
 		} else if (key == "threads") {
 			threads = kv.second.GetValue<int32_t>();
-		} else if (key == "global_rotation") {
-			global_rotation = kv.second.GetValue<bool>();
 		} else if (key == "anchors") {
 			explicit_anchors = ParseExplicitAnchors(kv.second, "progressive_pcoa_from_distances");
 		}
@@ -1374,7 +1363,6 @@ unique_ptr<FunctionData> ProgressivePcoaFromDistancesBind(ClientContext &context
 	data->batch_size = static_cast<uint32_t>(batch_size);
 	data->seed = seed;
 	data->n_threads = n_threads;
-	data->global_rotation = global_rotation;
 
 	DeclarePcoaOutputSchema(data->sample_id_type, return_types, names, /*with_batch_diagnostics=*/true);
 	return std::move(data);
@@ -2065,7 +2053,6 @@ unique_ptr<FunctionData> ProgressivePcoaFromUnifracBind(ClientContext &context, 
 	double alpha = 1.0;
 	bool bypass_tips = false;
 	bool normalize_sample_counts = true;
-	bool global_rotation = true;     // see ProgressivePcoaData::global_rotation
 	vector<string> explicit_anchors; // if non-empty: override seeded random anchor selection
 	for (const auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
@@ -2089,8 +2076,6 @@ unique_ptr<FunctionData> ProgressivePcoaFromUnifracBind(ClientContext &context, 
 			bypass_tips = kv.second.GetValue<bool>();
 		} else if (key == "normalize_sample_counts") {
 			normalize_sample_counts = kv.second.GetValue<bool>();
-		} else if (key == "global_rotation") {
-			global_rotation = kv.second.GetValue<bool>();
 		} else if (key == "anchors") {
 			explicit_anchors = ParseExplicitAnchors(kv.second, "progressive_pcoa_from_unifrac");
 		}
@@ -2232,7 +2217,6 @@ unique_ptr<FunctionData> ProgressivePcoaFromUnifracBind(ClientContext &context, 
 	data->batch_size = static_cast<uint32_t>(batch_size);
 	data->seed = seed;
 	data->n_threads = n_threads;
-	data->global_rotation = global_rotation;
 	data->tree = make_uniq<miint::NewickTree>(std::move(tree));
 	data->variant_fp32 = variant_fp32;
 	data->variance_adjust = variance_adjust;
@@ -2293,7 +2277,6 @@ unique_ptr<FunctionData> ProgressivePcoaFromFeaturesBind(ClientContext &context,
 	int32_t batch_size = 1000;
 	int32_t seed = -1;
 	int32_t threads = 0;             // 0 = follow DuckDB's TaskScheduler::NumberOfThreads()
-	bool global_rotation = true;     // see ProgressivePcoaData::global_rotation
 	vector<string> explicit_anchors; // if non-empty: override seeded random anchor selection
 	for (const auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
@@ -2307,8 +2290,6 @@ unique_ptr<FunctionData> ProgressivePcoaFromFeaturesBind(ClientContext &context,
 			seed = kv.second.GetValue<int32_t>();
 		} else if (key == "threads") {
 			threads = kv.second.GetValue<int32_t>();
-		} else if (key == "global_rotation") {
-			global_rotation = kv.second.GetValue<bool>();
 		} else if (key == "anchors") {
 			explicit_anchors = ParseExplicitAnchors(kv.second, "progressive_pcoa_from_features");
 		}
@@ -2385,7 +2366,6 @@ unique_ptr<FunctionData> ProgressivePcoaFromFeaturesBind(ClientContext &context,
 	data->batch_size = static_cast<uint32_t>(batch_size);
 	data->seed = seed;
 	data->n_threads = n_threads;
-	data->global_rotation = global_rotation;
 	data->metric = metric;
 	data->block_threads = concurrency.block_threads;
 	data->gram_operand_bytes = concurrency.gram_operand_bytes;
@@ -2406,13 +2386,15 @@ unique_ptr<FunctionData> ProgressivePcoaFromFeaturesBind(ClientContext &context,
 // was emitted until the last batch finished, and there was no point at which a
 // multi-hour run could notice it had been cancelled.
 struct ProgressivePcoaGlobalState : public GlobalTableFunctionState {
-	// Null until the first Execute. The run owns its block source (the provider
-	// closures hold it), so this is also what bounds the source's lifetime.
+	// Null until the first Execute, and again once the run has finished. The run owns
+	// its block source (the provider closures hold it), so this is also what bounds
+	// the source's lifetime.
 	unique_ptr<miint::progressive::ProgressivePcoaRun> run;
+	// Set when the last wave's rows have been copied out and the run released: a null
+	// `run` alone would read as "not started" and start the run again.
+	bool finished = false;
 	// The current wave's rows and how far Execute has paged into them. One wave, not
-	// the run — that is the whole point. With global_rotation on this holds one
-	// STAGED chunk's rows instead of one wave's; either way it is bounded and
-	// EmitPcoaChunk drains it the same way.
+	// the run — that is the whole point.
 	std::vector<PcoaRow> rows;
 	size_t cursor = 0;
 	LogicalType sample_id_type = LogicalType::VARCHAR;
@@ -2425,23 +2407,6 @@ struct ProgressivePcoaGlobalState : public GlobalTableFunctionState {
 	uint64_t n_infinite_leverage = 0;
 	int32_t first_infinite_leverage = -1;
 
-	// ── global_rotation staging ──────────────────────────────────────────────
-	// The whole configuration, one row per sample with d coordinate columns, held in
-	// a buffer-managed ColumnDataCollection rather than extension heap: that draws
-	// against memory_limit and SPILLS to temp_directory, so a run that no longer fits
-	// gets slower instead of dying. It has to be constructed from the BufferManager to
-	// get that — see StageRotatedRun. The blocks themselves are still fetched and released
-	// per batch — what has to be held is the finished coordinates, because applying
-	// the rotation means revisiting rows that would otherwise already be gone.
-	unique_ptr<ColumnDataCollection> staged;
-	ColumnDataScanState staged_scan;
-	DataChunk staged_chunk;
-	std::vector<double> rotation; // d*d row-major
-	std::vector<double> centroid; // d
-	// Copied out of the run so it can be destroyed before the emit phase, which frees
-	// the anchor row cache and distance-corner cache for the whole of it.
-	std::vector<double> eigvals;
-	std::vector<double> proportions;
 	// The run is stepped from one place, in order; a parallel scan would interleave
 	// waves and reorder rows.
 	idx_t MaxThreads() const override {
@@ -2679,9 +2644,8 @@ unique_ptr<miint::progressive::ProgressivePcoaRun> MakeProgressiveRun(ClientCont
 
 // Warn, once per run, that a block's ordination returned an axis with a negative
 // eigenvalue; `batch` is -1 for the anchor reference ordination. The axis number is
-// the block's own, which is an output axis only for the reference under
-// global_rotation := false: a batch's block is fitted into the reference frame by a
-// rotation, and global_rotation rotates the reference frame itself.
+// the block's own, which is an output axis only for the reference: a batch's block
+// is fitted into the reference frame by a rotation.
 void WarnIfNegativeAxisOnce(ClientContext &context, const ProgressivePcoaData &data, ProgressivePcoaGlobalState &gstate,
                             const miint::progressive::NegativeAxis &neg, int32_t batch) {
 	if (neg.axis < 0 || gstate.warned_negative_axis) {
@@ -2691,14 +2655,9 @@ void WarnIfNegativeAxisOnce(ClientContext &context, const ProgressivePcoaData &d
 	std::string block, effect;
 	if (batch < 0) {
 		block = "the anchor reference ordination";
-		effect = data.global_rotation
-		             ? StringUtil::Format("Every sample is placed in that ordination's frame, and global_rotation "
-		                                  "mixes the negative axis into every output axis (with global_rotation := "
-		                                  "false it is output axis %d)",
-		                                  neg.axis)
-		             : StringUtil::Format("Every sample is placed in that ordination's frame, so output axis %d is "
-		                                  "not a PCoA axis: do not interpret it",
-		                                  neg.axis);
+		effect = StringUtil::Format("Every sample is placed in that ordination's frame, so output axis %d is not a "
+		                            "PCoA axis: do not interpret it",
+		                            neg.axis);
 	} else {
 		block = StringUtil::Format("the ordination of batch %d", batch);
 		effect = "That batch's samples are placed by fitting this ordination to the reference, so their coordinates "
@@ -2738,6 +2697,9 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
                            ProgressivePcoaGlobalState &gstate) {
 	gstate.rows.clear();
 	gstate.cursor = 0;
+	if (gstate.finished) {
+		return false;
+	}
 	try {
 		if (!gstate.run) {
 			gstate.run = MakeProgressiveRun(context, data);
@@ -2770,8 +2732,15 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 				++gstate.n_infinite_leverage;
 			}
 		}
-		if (!wave.empty() && gstate.run->Done()) {
-			WarnIfInfiniteLeverage(context, data, gstate);
+		if (gstate.run->Done()) {
+			if (!wave.empty()) {
+				WarnIfInfiniteLeverage(context, data, gstate);
+			}
+			// The rows are copied out, so the run, and the last wave's blocks its source
+			// still holds, go now rather than when DuckDB tears the query down, which is
+			// after a parent ORDER BY's later pipelines have run.
+			gstate.run.reset();
+			gstate.finished = true;
 		}
 	} catch (const std::invalid_argument &e) {
 		// The core's own guards (see RunProgressivePcoa) — a bad anchor set, a provider
@@ -2784,166 +2753,6 @@ bool AdvanceProgressiveRun(ClientContext &context, const ProgressivePcoaData &da
 	return !gstate.rows.empty();
 }
 
-// Types of the staging collection: the sample id as the core produced it (a string;
-// EmitIdCell converts to the caller's id type at emit), the batch diagnostics (batch,
-// anchor_m2, scale, leverage, anchor_rank), and one DOUBLE per axis. Wide rather than
-// long — one row per sample instead of d — because rotating needs a sample's d
-// coordinates together, and a wide row cannot be split across a chunk boundary.
-//
-// The coordinates start at STAGED_COORD_OFFSET, after the sample id and the same batch
-// columns the output appends (batch and the PcoaBatchValues).
-constexpr idx_t STAGED_COORD_OFFSET = 1 + PCOA_BATCH_COLUMNS;
-
-vector<LogicalType> StagedRowTypes(uint32_t d) {
-	vector<LogicalType> types {LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::DOUBLE,
-	                           LogicalType::DOUBLE,  LogicalType::DOUBLE,  LogicalType::INTEGER};
-	D_ASSERT(types.size() == STAGED_COORD_OFFSET);
-	for (uint32_t a = 0; a < d; ++a) {
-		types.push_back(LogicalType::DOUBLE);
-	}
-	return types;
-}
-
-// Fold one wave's long-format rows into staged wide rows, accumulating the second
-// moments as they pass. Every sample's d axis rows are consecutive and complete
-// within a wave (a wave emits whole batches, and AppendPcoaRows walks coords in
-// sample-major order), which is what lets this gather d at a time without a carry
-// buffer between calls — asserted rather than assumed.
-void StageWave(const ProgressivePcoaData &data, ProgressivePcoaGlobalState &gstate, DataChunk &append_chunk,
-               miint::progressive::PrincipalAxisAccumulator &axes) {
-	const auto d = data.n_dims;
-	if (gstate.rows.size() % d != 0) {
-		throw InternalException("%s: staged %llu rows for d = %u; a sample's axes must arrive together",
-		                        data.CallerName(), static_cast<unsigned long long>(gstate.rows.size()), d);
-	}
-	std::vector<double> coords(d);
-	for (size_t r = 0; r < gstate.rows.size(); r += d) {
-		if (append_chunk.size() == STANDARD_VECTOR_SIZE) {
-			gstate.staged->Append(append_chunk);
-			append_chunk.Reset();
-		}
-		const idx_t row = append_chunk.size();
-		const auto &first = gstate.rows[r];
-		append_chunk.data[0].SetValue(row, Value(first.sample_id));
-		if (first.batch < 0) {
-			for (idx_t col = 1; col < STAGED_COORD_OFFSET; ++col) {
-				append_chunk.data[col].SetValue(row, Value(append_chunk.data[col].GetType()));
-			}
-		} else {
-			const auto &values = first.batch_values;
-			append_chunk.data[1].SetValue(row, Value::INTEGER(first.batch));
-			append_chunk.data[2].SetValue(row, Value::DOUBLE(values.anchor_m2));
-			append_chunk.data[3].SetValue(row, Value::DOUBLE(values.scale));
-			append_chunk.data[4].SetValue(row, Value::DOUBLE(values.leverage));
-			append_chunk.data[5].SetValue(row, Value::INTEGER(values.anchor_rank));
-		}
-		for (uint32_t a = 0; a < d; ++a) {
-			const auto &pr = gstate.rows[r + a];
-			if (static_cast<uint32_t>(pr.axis) != a || pr.sample_id != first.sample_id) {
-				throw InternalException("%s: staged rows for '%s' are not axis-ordered", data.CallerName(),
-				                        first.sample_id.c_str());
-			}
-			coords[a] = pr.coordinate;
-			append_chunk.data[STAGED_COORD_OFFSET + a].SetValue(row, Value::DOUBLE(pr.coordinate));
-		}
-		append_chunk.SetChildCardinality(row + 1);
-		axes.Add(coords.data(), 1);
-	}
-}
-
-// Run the WHOLE run, staging it, then solve for the rotation. This is where
-// global_rotation costs streaming: nothing can be emitted until the last batch has
-// been placed, because the transform is a property of the finished configuration.
-void StageRotatedRun(ClientContext &context, const ProgressivePcoaData &data, ProgressivePcoaGlobalState &gstate) {
-	const auto types = StagedRowTypes(data.n_dims);
-	// BufferManager, not Allocator: the Allocator overload selects
-	// IN_MEMORY_ALLOCATOR, which is plain heap — uncharged against memory_limit and
-	// unable to spill. Since this holds the WHOLE run, that is the difference between
-	// a large run getting slower and the process being OOM-killed.
-	gstate.staged = make_uniq<ColumnDataCollection>(BufferManager::GetBufferManager(context), types);
-	miint::progressive::PrincipalAxisAccumulator axes(data.n_dims);
-	DataChunk append_chunk;
-	append_chunk.Initialize(Allocator::Get(context), types);
-
-	while (AdvanceProgressiveRun(context, data, gstate)) {
-		context.BlockingInterruptCheck();
-		StageWave(data, gstate, append_chunk, axes);
-	}
-	if (append_chunk.size() > 0) {
-		gstate.staged->Append(append_chunk);
-	}
-	gstate.rows.clear();
-	gstate.cursor = 0;
-	// Set up here rather than lazily on first refill: `staged` is complete and is never
-	// appended to again, so there is no state left for a flag to track.
-	gstate.staged->InitializeScan(gstate.staged_scan);
-	gstate.staged->InitializeScanChunk(gstate.staged_chunk);
-
-	// Held past the run so the emit phase can report them, and captured HERE so the
-	// run — and with it the anchor row cache and the anchor-distance corner — can be
-	// released before the emit phase allocates anything.
-	gstate.eigvals = gstate.run->eigvals();
-	gstate.proportions = gstate.run->proportion_explained();
-	try {
-		gstate.rotation = axes.Rotation();
-		gstate.centroid = axes.Mean();
-	} catch (const std::invalid_argument &e) {
-		throw InvalidInputException("%s: %s", data.CallerName(), e.what());
-	}
-	gstate.run.reset();
-}
-
-// One staged chunk, rotated, expanded back into the long-format rows EmitPcoaChunk
-// already knows how to drain.
-bool RefillFromStaged(const ProgressivePcoaData &data, ProgressivePcoaGlobalState &gstate) {
-	const auto d = data.n_dims;
-	gstate.rows.clear();
-	gstate.cursor = 0;
-	if (!gstate.staged->Scan(gstate.staged_scan, gstate.staged_chunk)) {
-		return false;
-	}
-	const idx_t n = gstate.staged_chunk.size();
-	gstate.rows.reserve(static_cast<size_t>(n) * d);
-	std::vector<double> raw(d), rotated(d);
-	for (idx_t r = 0; r < n; ++r) {
-		const std::string sample_id = gstate.staged_chunk.data[0].GetValue(r).ToString();
-		const auto batch_val = gstate.staged_chunk.data[1].GetValue(r);
-		const auto m2_val = gstate.staged_chunk.data[2].GetValue(r);
-		PcoaBatchValues values;
-		if (!m2_val.IsNull()) {
-			values.anchor_m2 = m2_val.GetValue<double>();
-			values.scale = gstate.staged_chunk.data[3].GetValue(r).GetValue<double>();
-			values.leverage = gstate.staged_chunk.data[4].GetValue(r).GetValue<double>();
-			values.anchor_rank = gstate.staged_chunk.data[5].GetValue(r).GetValue<int32_t>();
-		}
-		for (uint32_t a = 0; a < d; ++a) {
-			raw[a] = gstate.staged_chunk.data[STAGED_COORD_OFFSET + a].GetValue(r).GetValue<double>();
-		}
-		// y' = R (y - centroid): centred as well as rotated, so the emitted
-		// configuration is a centred principal-axis one like a real PCoA's.
-		for (uint32_t a = 0; a < d; ++a) {
-			double acc = 0.0;
-			for (uint32_t k = 0; k < d; ++k) {
-				acc += gstate.rotation[static_cast<size_t>(a) * d + k] * (raw[k] - gstate.centroid[k]);
-			}
-			rotated[a] = acc;
-		}
-		for (uint32_t a = 0; a < d; ++a) {
-			PcoaRow row;
-			row.iteration = 0;
-			row.sample_id = sample_id;
-			row.axis = static_cast<int32_t>(a);
-			row.coordinate = rotated[a];
-			row.eigenvalue = gstate.eigvals[a];
-			row.proportion_explained = gstate.proportions[a];
-			row.batch = batch_val.IsNull() ? -1 : batch_val.GetValue<int32_t>();
-			row.batch_values = values;
-			gstate.rows.push_back(std::move(row));
-		}
-	}
-	return true;
-}
-
 unique_ptr<GlobalTableFunctionState> ProgressivePcoaInitGlobal(ClientContext &, TableFunctionInitInput &input) {
 	auto &data = input.bind_data->Cast<ProgressivePcoaData>();
 	auto gstate = make_uniq<ProgressivePcoaGlobalState>();
@@ -2954,25 +2763,12 @@ unique_ptr<GlobalTableFunctionState> ProgressivePcoaInitGlobal(ClientContext &, 
 void ProgressivePcoaExecute(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &gstate = input.global_state->Cast<ProgressivePcoaGlobalState>();
 	const auto &data = input.bind_data->Cast<ProgressivePcoaData>();
-	// With rotation on, the whole run happens inside this first call — the transform is a
-	// property of the finished configuration, so there is nothing correct to emit before
-	// then. AdvanceProgressiveRun (inside StageRotatedRun) is what builds the run and
-	// emits the anchor frame; creating the run here instead would skip that and lose the
-	// anchor coordinates.
-	if (data.global_rotation && !gstate.staged) {
-		StageRotatedRun(context, data, gstate);
-	}
 	while (gstate.cursor >= gstate.rows.size()) {
 		// Polled here as well as inside the run: a cancellation arriving while DuckDB
 		// drains the rows already produced is noticed on the next refill rather than
 		// after another wave's worth of work.
 		context.BlockingInterruptCheck();
-		// Same contract either way — "false" means there is nothing left to emit. Only
-		// where the rows come from differs: a staged, rotated configuration, or the next
-		// wave of the streaming run.
-		const bool refilled =
-		    data.global_rotation ? RefillFromStaged(data, gstate) : AdvanceProgressiveRun(context, data, gstate);
-		if (!refilled) {
+		if (!AdvanceProgressiveRun(context, data, gstate)) {
 			output.SetChildCardinality(0);
 			return;
 		}
@@ -3017,7 +2813,6 @@ void RegisterProgressivePcoaFromDistances(ExtensionLoader &loader) {
 	AddNamedParameter(fn, "seed", LogicalType::INTEGER);
 	AddNamedParameter(fn, "threads", LogicalType::INTEGER);
 	AddNamedParameter(fn, "anchors", LogicalType::LIST(LogicalType::VARCHAR));
-	AddNamedParameter(fn, "global_rotation", LogicalType::BOOLEAN);
 	loader.RegisterFunction(fn);
 }
 
@@ -3030,7 +2825,6 @@ void RegisterProgressivePcoaFromFeatures(ExtensionLoader &loader) {
 	AddNamedParameter(fn, "seed", LogicalType::INTEGER);
 	AddNamedParameter(fn, "threads", LogicalType::INTEGER);
 	AddNamedParameter(fn, "anchors", LogicalType::LIST(LogicalType::VARCHAR));
-	AddNamedParameter(fn, "global_rotation", LogicalType::BOOLEAN);
 	loader.RegisterFunction(fn);
 }
 
@@ -3048,7 +2842,6 @@ void RegisterProgressivePcoaFromUnifrac(ExtensionLoader &loader) {
 	AddNamedParameter(fn, "bypass_tips", LogicalType::BOOLEAN);
 	AddNamedParameter(fn, "normalize_sample_counts", LogicalType::BOOLEAN);
 	AddNamedParameter(fn, "anchors", LogicalType::LIST(LogicalType::VARCHAR));
-	AddNamedParameter(fn, "global_rotation", LogicalType::BOOLEAN);
 	loader.RegisterFunction(fn);
 }
 

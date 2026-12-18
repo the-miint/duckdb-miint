@@ -1,5 +1,5 @@
 # name: test/sql/copy_fastx_batches.test
-# description: COPY FORMAT FASTA/FASTQ hand their records to the writer in batches. The default cap (ROW_GROUP_SIZE 64 and ROW_GROUP_SIZE_BYTES '8MB', each added when the statement gives none) bounds a batch of long records and gathers small chunks, and a user's own values win. Batches over 64 MiB, formatted as they are written, give the same bytes as small ones. Data errors name the record's read_id. Reads short enough to be stored inline are written correctly. The hidden registrations _miint_fasta and _miint_fastq write what FASTA and FASTQ write, without the cap. Files DuckDB names itself end in the format's extension.
+# description: COPY FORMAT FASTA/FASTQ hand their records to the writer in batches. The default cap (ROW_GROUP_SIZE 64 and ROW_GROUP_SIZE_BYTES '8MB', each added when the statement gives none) bounds a batch of long records and gathers small chunks, and a user's own values win. Batches over 64 MiB, formatted as they are written, give the same bytes as small ones. Data errors name the record's read_id, or under ID_AS_SEQUENCE_INDEX with a NULL read_id its sequence_index. Reads short enough to be stored inline are written correctly. The hidden registrations _miint_fasta and _miint_fastq write what FASTA and FASTQ write, without the cap. Files DuckDB names itself end in the format's extension.
 # group: [sql]
 
 require miint
@@ -271,7 +271,7 @@ TO '{TEST_DIR}/mixed_off.fasta' (FORMAT FASTA, INTERLEAVE true, ROW_GROUP_SIZE 1
 ----
 Inconsistent paired-end data
 
-# --- Data errors name the record's read_id ---
+# --- Data errors name the record's read_id (or its sequence_index) ---
 # The name is the read_id column's value, whatever the type of that column: a row's index in its chunk is not
 # something a user can map back to a record.
 
@@ -311,6 +311,88 @@ COPY (FROM (VALUES (1::BIGINT, 'ok1', 'AC', [30, 30]::UTINYINT[]), (NULL, 'bad',
 TO '{TEST_DIR}/err_seqindex.fastq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true);
 ----
 NULL value in sequence_index column (read_id 'bad')
+
+# With ID_AS_SEQUENCE_INDEX an error still names the read_id, as it does without the option...
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'ACGT'), (7::BIGINT, 'bad', NULL)) v(sequence_index, read_id, sequence1))
+TO '{TEST_DIR}/err_si_named.fasta' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+----
+NULL value in sequence1 column (read_id 'bad')
+
+# ...unless the read_id is NULL, which the option allows since the read_id is not written: the error then names the
+# sequence_index, the id the record is written under. Each kind of error below builds its message differently.
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'ACGT'), (7::BIGINT, NULL, NULL)) v(sequence_index, read_id, sequence1))
+TO '{TEST_DIR}/err_si_null_id.fasta' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+----
+NULL value in sequence1 column (sequence_index 7)
+
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'AC', [30, 30]::UTINYINT[]), (7::BIGINT, NULL, 'ACG', [30, 30]::UTINYINT[]))
+           v(sequence_index, read_id, sequence1, qual1))
+TO '{TEST_DIR}/err_si_null_id_len.fastq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true);
+----
+Quality score length (2) does not match sequence length (3) for sequence_index 7
+
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'AC', [30, 30]::UTINYINT[]), (7::BIGINT, NULL, 'AC', [30, 100]::UTINYINT[]))
+           v(sequence_index, read_id, sequence1, qual1))
+TO '{TEST_DIR}/err_si_null_id_overflow.fastq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true);
+----
+Quality score overflow: 100 + 33 = 133 exceeds valid ASCII range (max 126) for sequence_index 7
+
+# With both NULL the record has no id to name.
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'ACGT'), (NULL, NULL, 'GG')) v(sequence_index, read_id, sequence1))
+TO '{TEST_DIR}/err_si_both_null.fasta' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+----
+NULL value in sequence_index column (read_id NULL)
+
+# Without a read_id column, which the option allows, the same.
+statement error
+COPY (SELECT i AS sequence_index, CASE WHEN i = 3 THEN NULL ELSE 'AC' END AS sequence1 FROM range(1, 5) r(i))
+TO '{TEST_DIR}/err_si_no_id_column.fasta' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+----
+NULL value in sequence1 column (sequence_index 3)
+
+statement error
+COPY (SELECT CASE WHEN i = 3 THEN NULL ELSE i END AS sequence_index, 'AC' AS sequence1 FROM range(1, 5) r(i))
+TO '{TEST_DIR}/err_si_no_id_column_null.fasta' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+----
+NULL value in sequence_index column (read_id NULL)
+
+# The paired-record and mate errors put the name in sentences of their own.
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'ACGT', NULL), (7::BIGINT, NULL, 'AC', 'GG')) v(sequence_index, read_id, sequence1, sequence2))
+TO '{TEST_DIR}/err_si_null_id_paired.fasta' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+----
+Record sequence_index 7 has paired-end data (sequence2 is set) but the output is a single file
+
+statement error
+COPY (FROM (VALUES (1::BIGINT, 'ok1', 'AC', [30, 30]::UTINYINT[], 'GG', [30, 30]::UTINYINT[]),
+                   (7::BIGINT, NULL, 'AC', [30, 30]::UTINYINT[], 'GG', NULL))
+           v(sequence_index, read_id, sequence1, qual1, sequence2, qual2))
+TO '{TEST_DIR}/err_si_null_id_mate.fastq' (FORMAT FASTQ, ID_AS_SEQUENCE_INDEX true, INTERLEAVE true);
+----
+sequence_index 7: sequence2 and qual2 must both be set
+
+# The NULL read_id from a literal (a constant vector in the query) and from a table. The writer reads each batch back
+# from a ColumnDataCollection, whose vectors are flat either way, so these pin the forms a user writes, not a vector
+# shape.
+statement error
+COPY (SELECT i AS sequence_index, NULL::VARCHAR AS read_id, CASE WHEN i = 3 THEN NULL ELSE 'AC' END AS sequence1
+      FROM range(1, 5) r(i))
+TO '{TEST_DIR}/err_si_const_null_id.fasta' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+----
+NULL value in sequence1 column (sequence_index 3)
+
+statement ok
+CREATE TABLE null_read_ids AS FROM (VALUES (1::BIGINT, 'ok1', 'ACGT'), (7::BIGINT, NULL, NULL)) v(sequence_index, read_id, sequence1);
+
+statement error
+COPY null_read_ids TO '{TEST_DIR}/err_si_table_null_id.fasta' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+----
+NULL value in sequence1 column (sequence_index 7)
 
 # A paired record with nowhere to put R2 (single-file output). The first record is single-end, so the COPY gets as far
 # as the second row before failing.
