@@ -239,7 +239,7 @@ std::vector<uint32_t> LowestEligibleNodes(const CladeCountIndex &index, size_t r
 }
 
 uint32_t MinCountAt(size_t rank, uint32_t min_count) {
-	return rank == kRanks - 1 ? 1 : min_count;
+	return rank == kStrainRank ? 1 : min_count;
 }
 
 namespace {
@@ -404,7 +404,7 @@ NameAssignment AssignNames(const CladeCountIndex &index, uint32_t min_count) {
 							const NameScore candidate {
 							    r, name, v, index.CladeCount(v, r, name), index.InformativeTipCount(v), total};
 							// A strain only on a node whose informative tips all carry it.
-							const bool clean = r != kRanks - 1 || candidate.c == candidate.m;
+							const bool clean = r != kStrainRank || candidate.c == candidate.m;
 							if (clean && (!best || beats(candidate, *best))) {
 								best = candidate;
 							}
@@ -571,7 +571,7 @@ std::vector<NodeLabel> PromoteCommonNames(std::vector<NodeLabel> labels, const T
 		for (bool more = !descendants.empty(); more;) {
 			const auto name = AgreedName(descendants, labels, store);
 			// A strain stays on the clade of the genomes that carry it.
-			if (!name || name->rank < bound || name->rank == kRanks - 1) {
+			if (!name || name->rank < bound || name->rank == kStrainRank) {
 				break;
 			}
 			labels[v].push_back(*name);
@@ -771,7 +771,7 @@ private:
 				} else if (!pinned && name != kMissingName && at.other_named == kNone && name != at.name) {
 					at.other_named = v;
 					at.other_name = name;
-				} else if (!pinned && name == kMissingName && r == kRanks - 1 && at.strainless == kNone &&
+				} else if (!pinned && name == kMissingName && r == kStrainRank && at.strainless == kNone &&
 				           row_of_node_[v] && store_.IsInformative(*row_of_node_[v])) {
 					at.strainless = v;
 				}
