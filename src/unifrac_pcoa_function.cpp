@@ -646,7 +646,7 @@ unique_ptr<FunctionData> PcoaFromDistancesBind(ClientContext &context, TableFunc
 // remaining samples stream in batches, each ordinated with the anchors and aligned
 // back by partial procrustes. Output is the identical long-format schema as pcoa
 // (iteration=0; eigenvalues/proportions are the anchor reference PCoA's — a
-// documented caveat), plus the two batch-diagnostic columns.
+// documented caveat), plus the five batch-diagnostic columns.
 //
 // Bind validates and picks the anchors; the run itself is driven from the scan, one
 // wave at a time (see ProgressivePcoaGlobalState). The distance blocks are sourced
