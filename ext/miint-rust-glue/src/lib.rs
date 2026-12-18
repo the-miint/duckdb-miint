@@ -66,7 +66,13 @@ pub extern "C" fn miint_rust_glue_enter_thread() {
                 .build()
             {
                 // The thread stays registered as the pool's worker, so the pool
-                // must outlive every call on it: keep it for the thread's life.
+                // must outlive every call on it. rayon leaks the registry of a
+                // pool that uses the current thread anyway (its WorkerThread is
+                // never freed), so this one lives as long as the module: one
+                // small registry per thread that ever calls in. After that
+                // thread exits nothing reaches it, and a thread started later
+                // in the same Web Worker gets fresh thread-locals
+                // (Emscripten's _emscripten_tls_init), so it is not a worker.
                 std::mem::forget(pool);
             }
         }
