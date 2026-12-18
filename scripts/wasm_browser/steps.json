@@ -418,5 +418,59 @@
     "name": "hmmsearch_gap_error",
     "sql": "SELECT * FROM search_sequences_hmmsearch('hmmsearch_gap', 'hmmsearch_models')",
     "expect_error": "search_sequences_hmmsearch: sequence 'gap' has '-' at position 4, not a residue of alphabet amino"
+  },
+  {
+    "name": "setup_nhmmer_made1",
+    "sql": "CREATE TABLE nhmmer_made1 AS SELECT * FROM read_hmm('{DATA}/hmmer/MADE1.hmm.gz')"
+  },
+  {
+    "name": "setup_nhmmer_rf00001",
+    "sql": "CREATE TABLE nhmmer_rf00001 AS SELECT * FROM read_hmm('{DATA}/hmmer/RF00001.hmm.gz')"
+  },
+  {
+    "name": "setup_nhmmer_dna_target",
+    "sql": "CREATE TABLE nhmmer_dna_target AS SELECT read_id, sequence1 FROM read_fastx('{DATA}/hmmer/dna_target.fa.gz')"
+  },
+  {
+    "name": "setup_nhmmer_regions",
+    "sql": "CREATE TABLE nhmmer_regions AS SELECT read_id, sequence1 FROM read_fastx('{DATA}/hmmer/ecoli_5S_regions.fa')"
+  },
+  {
+    "name": "setup_nhmmer_reads",
+    "sql": "CREATE TABLE nhmmer_reads AS SELECT read_id, sequence1 FROM read_fastx('{DATA}/hmmer/ecoli_5S_reads.fa')"
+  },
+  {
+    "name": "nhmmer_hits",
+    "sql": "SELECT string_agg(strand || position || '-' || stop_position || '=' || bit_score, ' ' ORDER BY position, strand) FROM search_sequences_nhmmer('nhmmer_dna_target', 'nhmmer_made1')",
+    "expect": "+174456-174499=29.761716842651367 -174456-174494=23.422630310058594 +302390-302467=38.84710693359375 -302390-302467=29.176956176757812 +304073-304105=6.265849590301514"
+  },
+  {
+    "name": "nhmmer_rows_md5",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(h::VARCHAR, ';' ORDER BY h.read_id, h.position, h.strand)) FROM search_sequences_nhmmer('nhmmer_dna_target', 'nhmmer_made1') h",
+    "expect": "5 rows, md5=84b1160af0ca05f2af50610b17d83d58"
+  },
+  {
+    "name": "nhmmer_options_md5",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(h::VARCHAR, ';' ORDER BY h.read_id, h.position, h.strand)) FROM search_sequences_nhmmer('nhmmer_dna_target', 'nhmmer_made1', z := 10, strand := 'minus', max_sensitivity := true, null2 := false) h",
+    "expect": "5 rows, md5=1fa67c12f78a3bf5490e372fd0d6a54e"
+  },
+  {
+    "name": "nhmmer_rna_md5",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(h::VARCHAR, ';' ORDER BY h.read_id, h.position, h.strand)) FROM search_sequences_nhmmer('nhmmer_regions', 'nhmmer_rf00001') h",
+    "expect": "5 rows, md5=62cfbb8cd85f439d20c0bc0ebcd18f63"
+  },
+  {
+    "name": "nhmmer_reads_md5",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(h::VARCHAR, ';' ORDER BY h.read_id, h.position, h.strand)) FROM search_sequences_nhmmer('nhmmer_reads', 'nhmmer_rf00001') h",
+    "expect": "18 rows, md5=42ca90967e649c38557ead6b852028dd"
+  },
+  {
+    "name": "setup_nhmmer_gap",
+    "sql": "CREATE TABLE nhmmer_gap AS SELECT 'gap' AS read_id, 'ACG-TT' AS sequence1"
+  },
+  {
+    "name": "nhmmer_gap_error",
+    "sql": "SELECT * FROM search_sequences_nhmmer('nhmmer_gap', 'nhmmer_made1')",
+    "expect_error": "search_sequences_nhmmer: sequence 'gap' has '-' at position 4, not a residue of alphabet DNA"
   }
 ]
