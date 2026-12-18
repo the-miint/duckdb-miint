@@ -1,0 +1,19 @@
+# name: test/sql/function_reference_hmmer.test
+# description: read_hmm, built only with HMMER, is described like the reading page's other readers
+# group: [sql]
+
+require miint
+
+require-env HMMER_AVAILABLE
+
+# .manual read_hmm sends the reader to the HMMER section and shows its first example. A renamed heading moves
+# the anchor, and an example moved to another fragment changes the first example; both fail here.
+query TII
+SELECT function_name,
+       starts_with(split_part(description, 'Full documentation: ', 2), 'https://')
+           AND ends_with(description, '/reading/#hmmer-profile-hmms'),
+       starts_with(examples[1], 'SELECT * FROM ''Pfam-A.hmm.gz'';')
+FROM duckdb_functions()
+WHERE extension_name = 'miint' AND function_name = 'read_hmm';
+----
+read_hmm	true	true
