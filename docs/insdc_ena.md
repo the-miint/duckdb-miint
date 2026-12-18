@@ -286,7 +286,7 @@ Pass named parameters with arrow syntax (`name => value`). Because `read_ena_seq
 - At bind time, queries ENA Portal API to discover runs, FASTQ URLs, and library layout (paired vs single-end)
 - Constructs HTTPS URLs from ENA's FTP paths
 - Streams FASTQ data through the same `SequenceReader`/`DuckDBSeqStream` infrastructure as `read_fastx`
-- Paired-end detection is automatic from the `library_layout` field, which also decides which of the run's `fastq_ftp` files are read:
+- Paired-end detection is automatic from the `library_layout` field, matched exactly as the Portal writes it (`PAIRED`; a lower-case `paired` is not paired), which also decides which of the run's `fastq_ftp` files are read:
     - A run whose layout is not `PAIRED`: the first file only.
     - A `PAIRED` run with one file: that file, as single-end reads (`sequence2` NULL).
     - A `PAIRED` run with two files: the first as read 1 and the second as read 2.
