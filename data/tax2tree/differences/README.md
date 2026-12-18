@@ -34,7 +34,7 @@ case. Empty fields are NULL; booleans are `true` and `false`.
 | `t2t_lineages.tsv.gz` | `case, feature_id, lineage`: each tip's consensus string as `decorate` writes it (`d__X; p__Y; c__; ...`) |
 | `t2t_rerooted.tsv.gz` | `case, clade, parent_clade, name, branch_length, edge_id`: each node of the tree `reroot` writes, in preorder; a node's clade is its tips' names, sorted and joined by commas (a tip's is its name) |
 | `t2t_errors.tsv.gz` | `case, error, message`: the exception's type and text, for a case that raises |
-| `t2t_printed.tsv.gz` | `case, line, text`: what the command prints, such as correction's `AFFECTED ... OBSERVED ... EXPECTED` lines, which show a label's path before correction removes it |
+| `t2t_printed.tsv.gz` | `case, line, text`: what the command prints, such as correction's `AFFECTED ... OBSERVED ... EXPECTED` lines, which show a label's path before correction removes it. `text` keeps the tabs tax2tree prints, so read each line whole and split it after the case and the line number |
 | `provenance.txt` | the tax2tree commit, the scikit-bio, numpy and Python versions, each case's outcome, and the command |
 
 ## Regenerating

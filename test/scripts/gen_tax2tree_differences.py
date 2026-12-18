@@ -44,7 +44,8 @@ name in its header, so the same tables give the same bytes; booleans are `true` 
                       and joined by commas (a tip's is its name), and the root's parent_clade is
                       empty
   t2t_errors.tsv.gz   case, error, message: the exception's type and text
-  t2t_printed.tsv.gz  case, line, text: what the command prints, line by line
+  t2t_printed.tsv.gz  case, line, text: what the command prints, line by line; text keeps the
+                      tabs tax2tree prints
   provenance.txt      the tax2tree commit, the versions, each case's outcome, the command
 
     conda run -n miint-beta-oracle python -I test/scripts/gen_tax2tree_differences.py \\
@@ -283,8 +284,19 @@ CASES = [
         "decorate-03a",
         "tax2tree compares F-measures as floating-point values, which can split an exact tie",
         "decorate",
-        two_domains("(((n1,n2),n3,o1,o2),(n4,o3,o4,o5,o6))"),
-        [("n1 n2 n3 n4", f"{BACILLACEAE}; Nnn; "), ("o1 o2 o3 o4 o5 o6", f"{BACILLACEAE}; Ooo; "), *OUTGROUPS],
+        # Nnn has 5 tips. A = ((n1,n2),n3,o1) holds 3 of A's 4 informative tips, and B = (A,n4,(q1,q2))
+        # 4 of 7: F1 is 2/3 for both, but tax2tree's floats give A 0.6666666666666665 and B
+        # 0.6666666666666666, so it names B, where an exact tie goes to A, the node with fewer tips.
+        # Ooo (7 tips) is eligible at C = (n5,o2,...,o5) only. The species below keep promotion from
+        # moving the genus: B's labeled descendants are (n1,n2), or A, and (q1,q2), which disagree.
+        two_domains("((((n1,n2),n3,o1),n4,(q1,q2)),(n5,o2,o3,o4,o5))"),
+        [
+            ("n1 n2", f"{BACILLACEAE}; Nnn; Nnn alpha"),
+            ("n3 n4 n5", f"{BACILLACEAE}; Nnn; "),
+            ("q1 q2", f"{BACILLACEAE}; Ooo; Ooo beta"),
+            ("o1 o2 o3 o4 o5", f"{BACILLACEAE}; Ooo; "),
+            *OUTGROUPS,
+        ],
     ),
     Case(
         "decorate-04a",
@@ -791,7 +803,7 @@ CASES = [
         "tax2tree's reroot fails when the tips' LCA is the root",
         "reroot",
         "((a:1,b:1)X:1,(c:1,d:1)Y:1);",
-        names=["a", "c"],
+        names=["a", "b", "c"],
         raises=True,
     ),
     Case(

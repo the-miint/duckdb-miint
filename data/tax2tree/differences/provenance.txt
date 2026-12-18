@@ -6,7 +6,7 @@ scikit-bio 0.7.3, numpy 2.5.1, Python 3.12.13
   decorate-01a: raised ValueError, printed 0 line(s)
   decorate-02a: finished, printed 1 line(s)
   decorate-02a-reordered: finished, printed 1 line(s)
-  decorate-03a: finished, printed 0 line(s)
+  decorate-03a: finished, printed 1 line(s)
   decorate-04a: finished, printed 0 line(s)
   decorate-05a: finished, printed 1 line(s)
   decorate-05b: finished, printed 2 line(s)
