@@ -217,6 +217,7 @@ rype_index_create
 rype_log_ratio
 save_bowtie2_index
 save_minimap2_index
+search_sequences_nhmmer
 search_sequences_vsearch
 sequence_dna_as_regexp
 sequence_dna_reverse_complement

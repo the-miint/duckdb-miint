@@ -234,7 +234,8 @@ list(
   src/HmmerSearch.cpp
   src/read_hmm.cpp
   src/hmmer_table_common.cpp
-  src/search_sequences_hmmsearch.cpp)
+  src/search_sequences_hmmsearch.cpp
+  src/search_sequences_nhmmer.cpp)
 list(
   APPEND
   MIINT_TEST_SOURCES
