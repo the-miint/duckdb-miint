@@ -53,6 +53,7 @@ using miint::hmmer::Searcher;
 using miint::hmmer::SearchModels;
 using miint::hmmer::SearchOptions;
 using miint::hmmer::SequenceError;
+using miint_test::ApplyPipelineFlag;
 using miint_test::ExpectThrows;
 using miint_test::Models;
 using miint_test::RowOf;
@@ -219,38 +220,13 @@ SearchOptions OptionsOf(const std::string &hmmer_options) {
 		return std::stod(v);
 	};
 	while (in >> flag) {
+		if (ApplyPipelineFlag(options, flag, value)) {
+			continue;
+		}
 		if (flag == "-Z") {
 			options.z = value();
 		} else if (flag == "--domZ") {
 			options.domain_z = value();
-		} else if (flag == "--seed") {
-			options.seed = static_cast<int64_t>(value());
-		} else if (flag == "-E") {
-			options.max_evalue = value();
-		} else if (flag == "-T") {
-			options.min_bit_score = value();
-		} else if (flag == "--incE") {
-			options.include_max_evalue = value();
-		} else if (flag == "--incT") {
-			options.include_min_bit_score = value();
-		} else if (flag == "--cut_ga") {
-			options.cutoff = Cutoff::GATHERING;
-		} else if (flag == "--cut_tc") {
-			options.cutoff = Cutoff::TRUSTED;
-		} else if (flag == "--cut_nc") {
-			options.cutoff = Cutoff::NOISE;
-		} else if (flag == "--max") {
-			options.max_sensitivity = true;
-		} else if (flag == "--F1") {
-			options.msv_threshold = value();
-		} else if (flag == "--F2") {
-			options.viterbi_threshold = value();
-		} else if (flag == "--F3") {
-			options.forward_threshold = value();
-		} else if (flag == "--nobias") {
-			options.bias_filter = false;
-		} else if (flag == "--nonull2") {
-			options.null2 = false;
 		} else {
 			FAIL("unknown hmmsearch option " << flag);
 		}

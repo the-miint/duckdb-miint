@@ -13,7 +13,9 @@
 #include "HmmerModel.hpp"
 
 // HMMER's hmmsearch, in process: sequences searched against profile HMMs built
-// from rows (HmmerModel.hpp). Nothing here exposes a HMMER or Easel type.
+// from rows (HmmerModel.hpp); and what both searches take (HmmerLongTarget.hpp
+// is the other): cutoffs, the pipeline's options, setup across threads and a
+// target's errors. Nothing here exposes a HMMER or Easel type.
 namespace miint {
 namespace hmmer {
 

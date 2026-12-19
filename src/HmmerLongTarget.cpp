@@ -25,12 +25,16 @@ struct ScoreDataDestroyer {
 	}
 };
 using ScoreData = std::unique_ptr<P7_SCOREDATA, ScoreDataDestroyer>;
-using Pipeline = std::unique_ptr<P7_PIPELINE, PipelineDestroyer>;
 using Hits = std::unique_ptr<P7_TOPHITS, HitsDestroyer>;
 
 // The reverts Settle tries before it gives up. Every Rfam 15.1 model settles
 // within two.
 constexpr int MAX_SETTLE_ROUNDS = 10;
+
+// The blocks a target of <length> residues is cut into (LongTargetModels::Blocks).
+size_t BlocksOf(int64_t length, int64_t block_length) {
+	return length <= 0 ? 0 : static_cast<size_t>((length - 1) / block_length + 1);
+}
 
 // Throws what the LongTargetModels constructor says it throws.
 void CheckModels(const std::vector<Model> &models, const LongTargetOptions &options) {
@@ -76,9 +80,9 @@ void Settle(P7_OPROFILE *om, P7_BG *bg) {
 			return;
 		}
 		if (round == MAX_SETTLE_ROUNDS) {
-			throw std::runtime_error(std::string("HMMER's profile of model '") + om->name + "' doesn't settle in " +
-			                         std::to_string(MAX_SETTLE_ROUNDS) +
-			                         " reverts: its search would depend on the order of its blocks");
+			throw std::invalid_argument(std::string("Model '") + om->name + "': HMMER's profile doesn't settle in " +
+			                            std::to_string(MAX_SETTLE_ROUNDS) +
+			                            " reverts, so its search would depend on the order of its blocks");
 		}
 		std::swap(emissions, next);
 	}
@@ -91,7 +95,7 @@ void Settle(P7_OPROFILE *om, P7_BG *bg) {
 void Configure(P7_PIPELINE *pli, const LongTargetOptions &options) {
 	ConfigurePipeline(pli, options);
 	// nhmmer's own F1, set after the pipeline is created whenever --F1 isn't
-	// given (nhmmer.c:1021-1027): so under --max too, over the 0.3
+	// given (nhmmer.c, serial_master()): so under --max too, over the 0.3
 	// p7_pipeline_Create() gives long targets. Each threshold is in (0, 1]
 	// (CheckLongTargetOptions), so HMMER's ESL_MIN(1.0, x) would change none.
 	pli->F1 = options.msv_threshold.value_or(0.02);
@@ -103,7 +107,6 @@ void Configure(P7_PIPELINE *pli, const LongTargetOptions &options) {
 		pli->do_biasfilter = FALSE;
 		pli->F2 = pli->F3 = 1.0;
 	}
-	pli->block_length = static_cast<int>(options.block_length);
 	switch (options.strand) {
 	case Strand::BOTH:
 		pli->strands = p7_STRAND_BOTH;
@@ -118,10 +121,7 @@ void Configure(P7_PIPELINE *pli, const LongTargetOptions &options) {
 }
 
 Pipeline CreatePipeline(const LongTargetOptions &options) {
-	Pipeline pipeline(p7_pipeline_Create(nullptr, 100, 100, TRUE, p7_SEARCH_SEQS));
-	if (!pipeline) {
-		ThrowOutOfMemory();
-	}
+	Pipeline pipeline = NewPipeline(true);
 	Configure(pipeline.get(), options);
 	return pipeline;
 }
@@ -161,7 +161,10 @@ LongTargetHit RowOf(const P7_HIT &hit, size_t model, uint64_t sequence, size_t b
 
 // Appends to <th> a hit holding what nhmmer's finishing calls read of <row>:
 // its target, its alignment's ends in HMMER's order (descending on the reverse
-// strand) and on the model, its score and its P-value.
+// strand) and on the model, its score and its P-value. Its name is left NULL:
+// p7_tophits_RemoveDuplicates() compares names to tell models apart, and
+// esl_strcmp() takes two NULLs as equal, which is right for a list of one
+// model's hits. A HMMER call that reads more of a hit needs it set here.
 void AppendHit(P7_TOPHITS *th, const LongTargetHit &row) {
 	P7_HIT *hit = nullptr;
 	if (p7_tophits_CreateNextHit(th, &hit) != eslOK) {
@@ -192,8 +195,9 @@ void AppendHit(P7_TOPHITS *th, const LongTargetHit &row) {
 } // namespace
 
 void CheckLongTargetOptions(const LongTargetOptions &options) {
-	// nhmmer's options are hmmsearch's but --domZ, with the same ranges and
-	// exclusions, so hmmsearch's search checks them, in its words.
+	// nhmmer takes hmmsearch's options, with the same ranges and exclusions,
+	// but uses no --domZ (no parameter here), so hmmsearch's search checks them,
+	// in its words.
 	SearchOptions search;
 	static_cast<PipelineOptions &>(search) = options;
 	search.z = options.z;
@@ -202,14 +206,7 @@ void CheckLongTargetOptions(const LongTargetOptions &options) {
 
 void CheckTargetLength(uint64_t length) {
 	// HMMER keeps a hit's positions in an int (p7_tophits_RemoveDuplicates()).
-	constexpr auto MAX_LENGTH = static_cast<uint64_t>(std::numeric_limits<int>::max());
-	if (length == 0) {
-		throw SequenceError("is empty");
-	}
-	if (length > MAX_LENGTH) {
-		throw SequenceError("has " + std::to_string(length) + " residues; nhmmer's search takes at most " +
-		                    std::to_string(MAX_LENGTH));
-	}
+	CheckLength(length, static_cast<uint64_t>(std::numeric_limits<int>::max()), "nhmmer's search");
 }
 
 struct LongTargetModels::Parts {
@@ -230,8 +227,10 @@ struct LongTargetModels::Parts {
 LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOptions &options, const ForEach &for_each)
     : parts(std::make_unique<Parts>()) {
 	CheckModels(models, options);
-	if (options.block_length <= 0) {
-		throw std::invalid_argument("block_length must be > 0 (got " + std::to_string(options.block_length) + ")");
+	constexpr int64_t MAX_BLOCK_LENGTH = std::numeric_limits<int>::max(); // the longest target
+	if (options.block_length <= 0 || options.block_length > MAX_BLOCK_LENGTH) {
+		throw std::invalid_argument("block_length must be in 1.." + std::to_string(MAX_BLOCK_LENGTH) + " (got " +
+		                            std::to_string(options.block_length) + ")");
 	}
 	parts->options = options;
 	// Anything an earlier call on this thread left must not be taken as this
@@ -241,44 +240,30 @@ LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOp
 		return;
 	}
 	// CheckModels has refused mixed alphabets.
-	parts->abc.reset(esl_alphabet_Create(models.front().Hmm().abc->type));
-	if (!parts->abc) {
-		ThrowOutOfMemory();
-	}
-	std::unique_ptr<P7_BG, BackgroundDestroyer> bg(p7_bg_Create(parts->abc.get()));
-	if (!bg) {
-		ThrowOutOfMemory();
-	}
+	parts->abc = NewAlphabet(models.front().Hmm().abc->type);
+	const auto bg = NewBackground(parts->abc.get());
 	// Each range writes only its own models' places; every range only reads
 	// the background.
 	parts->profiles.resize(models.size());
 	parts->score_data.resize(models.size());
-	const auto set_up = [&](size_t begin, size_t end) {
+	RunRanges(for_each, models.size(), [&](size_t begin, size_t end) {
 		for (size_t m = begin; m < end; m++) {
 			// Freed once set up: the search needs only its profile.
 			Model model = std::move(models[m]);
 			P7_HMM &hmm = model.Hmm();
-			// As nhmmer gives a model without a MAXL one (nhmmer.c:941). BuildModel
-			// leaves -1 for no MAXL, and any other value is in range. The only
-			// failure in reach is memory's: eslERANGE needs a MAXL above the bound
-			// the computation starts from.
+			// As nhmmer gives a model without a MAXL one (nhmmer.c,
+			// serial_master()). BuildModel leaves -1 for no MAXL, and any other
+			// value is in range. The only failure in reach is memory's: eslERANGE
+			// needs a MAXL above the bound the computation starts from.
 			if (hmm.max_length == -1 && p7_Builder_MaxLength(&hmm, p7_DEFAULT_WINDOW_BETA) != eslOK) {
 				ThrowOutOfMemory();
 			}
-			// As nhmmer sets up each query (nhmmer.c:983-1012): a profile for local
-			// multihit alignment, its optimized form, and its score data, completed
-			// here from the profile before Settle, as the pipeline completes it at
-			// its first window (p7_hmm_ScoreDataComputeRest()), before any domain
-			// definition.
-			std::unique_ptr<P7_PROFILE, ProfileDestroyer> gm(p7_profile_Create(hmm.M, parts->abc.get()));
-			OptimizedProfile om(p7_oprofile_Create(hmm.M, parts->abc.get()));
-			if (!gm || !om) {
-				ThrowOutOfMemory();
-			}
-			if (p7_ProfileConfig(&hmm, bg.get(), gm.get(), 100, p7_LOCAL) != eslOK ||
-			    p7_oprofile_Convert(gm.get(), om.get()) != eslOK) {
-				ThrowOutOfMemory();
-			}
+			// As nhmmer sets up each query (nhmmer.c, main()'s loop over the
+			// queries): a profile for local multihit alignment, its optimized form,
+			// and its score data, completed here from the profile before Settle, as
+			// the pipeline completes it at its first window
+			// (p7_hmm_ScoreDataComputeRest()), before any domain definition.
+			OptimizedProfile om = NewProfile(hmm, parts->abc.get(), bg.get());
 			ScoreData data(p7_hmm_ScoreDataCreate(om.get(), nullptr));
 			if (!data || p7_hmm_ScoreDataComputeRest(om.get(), data.get()) != eslOK) {
 				ThrowOutOfMemory();
@@ -291,12 +276,7 @@ LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOp
 			parts->profiles[m] = std::move(om);
 			parts->score_data[m] = std::move(data);
 		}
-	};
-	if (for_each) {
-		for_each(models.size(), set_up);
-	} else {
-		set_up(0, models.size());
-	}
+	});
 	for (const auto &om : parts->profiles) {
 		parts->longest = std::max<int64_t>(parts->longest, om->max_length);
 	}
@@ -323,16 +303,12 @@ int64_t LongTargetModels::MaxLength(size_t model) const {
 }
 
 size_t LongTargetModels::Blocks(int64_t length) const {
-	if (length <= 0) {
-		return 0;
-	}
-	const int64_t block_length = parts->options.block_length;
-	return static_cast<size_t>((length + block_length - 1) / block_length);
+	return BlocksOf(length, parts->options.block_length);
 }
 
 void LongTargetModels::Finish(uint64_t residues, std::vector<LongTargetHit> &hits) const {
 	const LongTargetOptions &options = parts->options;
-	// N, as nhmmer sets it (nhmmer.c:1100-1117): -Z's megabases as whole
+	// N, as nhmmer sets it (nhmmer.c, serial_master()): -Z's megabases as whole
 	// residues, doubled for both strands, or the residues searched, each once
 	// per strand. nhmmer holds -Z's in a 64-bit integer, undefined past 9.2e18
 	// residues; as a whole double it is the same number wherever that is
@@ -361,8 +337,8 @@ void LongTargetModels::Finish(uint64_t residues, std::vector<LongTargetHit> &hit
 		while (last < order.size() && hits[order[last]].model == model) {
 			last++;
 		}
-		// As nhmmer finishes a model's search (nhmmer.c:1119-1145), on a hit
-		// list holding what those calls read.
+		// As nhmmer finishes a model's search (nhmmer.c, serial_master()), on a
+		// hit list holding what those calls read.
 		Hits th(p7_tophits_Create());
 		if (!th) {
 			ThrowOutOfMemory();
@@ -375,8 +351,7 @@ void LongTargetModels::Finish(uint64_t residues, std::vector<LongTargetHit> &hit
 		// duplicate's flags; Threshold then flags nothing.
 		if (pipeline->use_bit_cutoffs) {
 			if (p7_pli_NewModelThresholds(pipeline.get(), parts->profiles[model].get()) != eslOK) {
-				throw std::runtime_error(std::string("HMMER refused model '") + Name(model) + "': " +
-				                         pipeline->errbuf); // a cutoff the model lacks: the constructor refused it
+				ThrowModelRefused(Name(model), *pipeline); // a cutoff the model lacks: the constructor refused it
 			}
 			for (int h = 0; h < th->N; h++) {
 				P7_HIT &hit = th->unsrt[h];
@@ -415,7 +390,8 @@ void LongTargetModels::Finish(uint64_t residues, std::vector<LongTargetHit> &hit
 }
 
 struct LongTargetSearcher::Parts {
-	const LongTargetModels *models;
+	// The models' parts, which a move of the models leaves where they are.
+	const LongTargetModels::Parts *models;
 	// Copies of the models' profiles, which the search rescales and reverts
 	// while it defines a domain.
 	std::vector<OptimizedProfile> profiles;
@@ -431,12 +407,13 @@ struct LongTargetSearcher::Parts {
 };
 
 LongTargetSearcher::LongTargetSearcher(const LongTargetModels &models) : parts(std::make_unique<Parts>()) {
-	parts->models = &models;
+	parts->models = models.parts.get();
 	const LongTargetModels::Parts &shared = *models.parts;
 	if (shared.profiles.empty()) {
 		return;
 	}
 	TakeExceptionMessage();
+	parts->profiles.reserve(shared.profiles.size());
 	for (const auto &om : shared.profiles) {
 		OptimizedProfile copy(p7_oprofile_Copy(om.get()));
 		if (!copy) {
@@ -444,11 +421,11 @@ LongTargetSearcher::LongTargetSearcher(const LongTargetModels &models) : parts(s
 		}
 		parts->profiles.push_back(std::move(copy));
 	}
-	parts->bg.reset(p7_bg_Create(shared.abc.get()));
+	parts->bg = NewBackground(shared.abc.get());
 	parts->hits.reset(p7_tophits_Create());
 	parts->window.reset(esl_sq_CreateDigital(shared.abc.get()));
 	parts->reverse.reset(esl_sq_CreateDigital(shared.abc.get()));
-	if (!parts->bg || !parts->hits || !parts->window || !parts->reverse) {
+	if (!parts->hits || !parts->window || !parts->reverse) {
 		ThrowOutOfMemory();
 	}
 	parts->pipeline = CreatePipeline(shared.options);
@@ -463,16 +440,16 @@ void LongTargetSearcher::Search(std::string_view sequence, uint64_t index, size_
 	if (check) {
 		check();
 	}
-	const LongTargetModels &models = *parts->models;
-	const LongTargetModels::Parts &shared = *models.parts;
+	const LongTargetModels::Parts &shared = *parts->models;
 	if (shared.profiles.empty()) {
 		return;
 	}
 	CheckTargetLength(sequence.size());
 	const auto length = static_cast<int64_t>(sequence.size());
-	if (block >= models.Blocks(length)) {
+	const size_t blocks = BlocksOf(length, shared.options.block_length);
+	if (block >= blocks) {
 		throw std::out_of_range("block " + std::to_string(block) + " of a target of " + std::to_string(length) +
-		                        " residues, which has " + std::to_string(models.Blocks(length)));
+		                        " residues, which has " + std::to_string(blocks));
 	}
 	// Anything an earlier call on this thread left must not be taken as this
 	// search's.
@@ -497,17 +474,10 @@ void LongTargetSearcher::Search(std::string_view sequence, uint64_t index, size_
 	const auto run = [&](size_t model, P7_OPROFILE *om, const ESL_SQ *sq, int complementarity) {
 		p7_tophits_Reuse(th);
 		p7_pipeline_Reuse(pli);
-		const int status =
-		    p7_Pipeline_LongTarget(pli, om, shared.score_data[model].get(), bg, th, static_cast<int64_t>(index), sq,
-		                           complementarity, nullptr, nullptr, nullptr);
-		if (status == eslEMEM) {
-			ThrowOutOfMemory();
-		}
-		if (status != eslOK) {
-			const std::string message = TakeExceptionMessage();
-			throw std::runtime_error("HMMER's search failed: " +
-			                         (message.empty() ? std::string(pli->errbuf) : message));
-		}
+		CheckSearchStatus(p7_Pipeline_LongTarget(pli, om, shared.score_data[model].get(), bg, th,
+		                                         static_cast<int64_t>(index), sq, complementarity, nullptr, nullptr,
+		                                         nullptr),
+		                  *pli);
 		for (int h = 0; h < th->N; h++) {
 			hits.push_back(RowOf(th->unsrt[h], model, index, block));
 		}
@@ -532,7 +502,7 @@ void LongTargetSearcher::Search(std::string_view sequence, uint64_t index, size_
 		// p7_pli_NewModel() sets the bias filter's composition and the model's
 		// cutoffs, as nhmmer sets them before it searches a model.
 		if (p7_pli_NewModel(pli, om, bg) != eslOK) {
-			throw std::runtime_error(std::string("HMMER refused model '") + om->name + "': " + pli->errbuf);
+			ThrowModelRefused(om->name, *pli);
 		}
 		if (shared.options.strand != Strand::MINUS) {
 			run(m, om, window, p7_NOCOMPLEMENT);
@@ -541,6 +511,8 @@ void LongTargetSearcher::Search(std::string_view sequence, uint64_t index, size_
 			if (esl_sq_Copy(window, reverse) != eslOK) {
 				ThrowOutOfMemory();
 			}
+			// Not reached: Easel complements DNA and RNA, the only alphabets the
+			// constructor admits.
 			if (esl_sq_ReverseComplement(reverse) != eslOK) {
 				throw std::runtime_error("Easel can't reverse complement a window of alphabet " +
 				                         std::string(esl_abc_DecodeType(shared.abc->type)));

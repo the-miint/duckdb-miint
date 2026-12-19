@@ -4,22 +4,21 @@
 //
 // nhmmer takes DNA or RNA queries of one alphabet, and sizes its windows (and
 // its E-values' W) by each model's MAXL, the model file's or, for a file
-// without one, the one it computes (nhmmer.c:941). The expected MAXLs are
-// oracle_nhmmer's W for each fixture with its MAXL line removed: 426 for MADE1
-// and 188 for RF00001, the same as the files' own.
+// without one, the one it computes (nhmmer.c, serial_master()). The expected
+// MAXLs are oracle_nhmmer's W for each fixture with its MAXL line removed: 426
+// for MADE1 and 188 for RF00001, the same as the files' own.
 //
 // The expected rows are HMMER's own. data/hmmer/nhmmer_oracle.tsv.gz holds the
 // rows of the fork's parity oracle (ext/hmmer/miint/oracle_nhmmer.c), which runs
 // nhmmer --cpu 0's serial search, for each pair by default and with the nhmmer
 // options of each run (data/hmmer/make_nhmmer_expected.sh), with each profile
-// settled first, as LongTargetModels settles it: nhmmer's own rows differ from
-// those only in the last bits of the call in which it first defines a domain,
-// which depend on the windows searched before it. A search here runs
-// on the same models and targets, every block of every target, and is finished
-// once all are searched, as nhmmer finishes a search. The tolerances are
-// test_HmmerSearch.cpp's: x86-64 values, a real within 4 units in the last place
-// of a FLOAT, and wider on arm64 (docs/internals/embedded-tools.md, HMMER, "The
-// expected values are x86-64 values").
+// settled first, as LongTargetModels settles it (Settle, in
+// src/HmmerLongTarget.cpp, says why). A search here runs on the same models and
+// targets, every block of every target, and is finished once all are searched,
+// as nhmmer finishes a search. The expected values are x86-64 values: a real
+// must be within 4 units in the last place of a FLOAT there, and within wider
+// bounds on arm64 (docs/internals/embedded-tools.md, HMMER, "The expected values
+// are x86-64 values").
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -53,6 +52,7 @@ using miint::hmmer::LongTargetModels;
 using miint::hmmer::LongTargetOptions;
 using miint::hmmer::LongTargetSearcher;
 using miint::hmmer::SequenceError;
+using miint_test::ApplyPipelineFlag;
 using miint_test::ExpectThrows;
 using miint_test::Models;
 using miint_test::NearLog;
@@ -114,40 +114,15 @@ LongTargetOptions OptionsOf(const std::string &pair, const std::string &run) {
 	};
 	std::string flag;
 	while (in >> flag) {
+		if (ApplyPipelineFlag(options, flag, value)) {
+			continue;
+		}
 		if (flag == "--watson") {
 			options.strand = Strand::PLUS;
 		} else if (flag == "--crick") {
 			options.strand = Strand::MINUS;
 		} else if (flag == "-Z") {
 			options.z = value();
-		} else if (flag == "--seed") {
-			options.seed = static_cast<int64_t>(value());
-		} else if (flag == "-E") {
-			options.max_evalue = value();
-		} else if (flag == "-T") {
-			options.min_bit_score = value();
-		} else if (flag == "--incE") {
-			options.include_max_evalue = value();
-		} else if (flag == "--incT") {
-			options.include_min_bit_score = value();
-		} else if (flag == "--cut_ga") {
-			options.cutoff = Cutoff::GATHERING;
-		} else if (flag == "--cut_tc") {
-			options.cutoff = Cutoff::TRUSTED;
-		} else if (flag == "--cut_nc") {
-			options.cutoff = Cutoff::NOISE;
-		} else if (flag == "--max") {
-			options.max_sensitivity = true;
-		} else if (flag == "--F1") {
-			options.msv_threshold = value();
-		} else if (flag == "--F2") {
-			options.viterbi_threshold = value();
-		} else if (flag == "--F3") {
-			options.forward_threshold = value();
-		} else if (flag == "--nobias") {
-			options.bias_filter = false;
-		} else if (flag == "--nonull2") {
-			options.null2 = false;
 		} else if (flag == "--block_length") {
 			options.block_length = static_cast<int64_t>(value());
 		} else {
@@ -657,8 +632,63 @@ TEST_CASE("HMMER long target - a target is cut into blocks of block_length new r
 	CHECK(LongTargetModels(Models({SmallModel("dna_1", "DNA")})).Blocks(330000) == 2);
 }
 
+// A block holds block_length new residues of a target, so the length must
+// leave each block one residue at least, and can't usefully pass the longest
+// target: past either end the models are refused, naming the range, rather than
+// a target cut into no blocks or a block's end computed past an int64.
+TEST_CASE("HMMER long target - block_length is refused outside 1 to 2147483647", "[hmmer]") {
+	Initialize();
+	for (const int64_t block_length : {int64_t {0}, int64_t {-1}, int64_t {2147483648}}) {
+		LongTargetOptions options;
+		options.block_length = block_length;
+		ExpectThrows<std::invalid_argument>(
+		    [&] { LongTargetModels models(Models({SmallModel("dna_1", "DNA")}), options); },
+		    "block_length must be in 1..2147483647 (got " + std::to_string(block_length) + ")");
+	}
+	for (const int64_t block_length : {int64_t {1}, int64_t {2147483647}}) {
+		LongTargetOptions options;
+		options.block_length = block_length;
+		CHECK_NOTHROW(LongTargetModels(Models({SmallModel("dna_1", "DNA")}), options));
+	}
+}
+
+// A caller numbers a target's blocks by Blocks: one past the last is the
+// caller's error, refused before anything is searched, not a search of residues
+// past the target's end.
+TEST_CASE("HMMER long target - a block past the target's last is refused", "[hmmer]") {
+	Initialize();
+	LongTargetOptions options;
+	options.block_length = 1000;
+	const LongTargetModels models(Models({SmallModel("dna_1", "DNA")}), options);
+	LongTargetSearcher searcher(models);
+	std::vector<LongTargetHit> hits;
+	const std::string target(2500, 'A');
+	CHECK_NOTHROW(searcher.Search(target, 0, 2, hits));
+	const size_t before = hits.size();
+	ExpectThrows<std::out_of_range>([&] { searcher.Search(target, 0, 3, hits); },
+	                                "block 3 of a target of 2500 residues, which has 3");
+	CHECK(hits.size() == before);
+}
+
+// A searcher borrows the models' set-up profiles, which a move of the models
+// leaves where they are: a searcher made before the move still searches, and
+// finds what one made after it finds.
+TEST_CASE("HMMER long target - a searcher still searches after its models are moved", "[hmmer]") {
+	Initialize();
+	LongTargetModels models(Models({SmallModel("dna_1", "DNA")}));
+	LongTargetSearcher before_move(models);
+	const LongTargetModels moved(std::move(models));
+	LongTargetSearcher after_move(moved);
+	const std::string target = "ACGTTGCAACGTAGCTAGCTAGGATCCGATCGATCGTAGCTAGCTAGCTAGCATCGATCGA";
+	std::vector<LongTargetHit> hits_before;
+	std::vector<LongTargetHit> hits_after;
+	before_move.Search(target, 0, 0, hits_before);
+	after_move.Search(target, 0, 0, hits_after);
+	CHECK(hits_before.size() == hits_after.size());
+}
+
 #ifndef __EMSCRIPTEN__
-// The roadmap's pair: MADE1 against the tutorial's 330 kb target, 5 hits, 2 of
+// nhmmer's tutorial pair: MADE1 against the tutorial's 330 kb target, 5 hits, 2 of
 // them on the reverse strand, which a row gives on the forward strand.
 TEST_CASE("HMMER long target - MADE1 against dna_target gives nhmmer's rows, on both strands", "[hmmer]") {
 	Initialize();
@@ -777,15 +807,15 @@ TEST_CASE("HMMER long target - the check runs once before each block, and what i
 	CHECK(hits.size() > found); // and its hit at 302390 in the second
 }
 
-// Each search_sequences_nhmmer parameter acts as the nhmmer flag it stands for
-// (SC-4): MADE1 against dna_target once per flag, and against dense with
-// another seed and without null2. Each run's rows differ from its pair's
-// default run's, so a setting the search ignored would fail. Without null2 the
-// pipeline never rescales a profile, so nhmmer searches it as built, not
-// settled: dense's rows show the difference, which dna_target's few can't. --max turns the bias filter off and
-// F2 and F3 to 1, and leaves F1 at nhmmer's 0.02: nhmmer sets that after the
-// pipeline is created (nhmmer.c:1021-1027), over the 0.3 p7_pipeline_Create()
-// gives long targets under --max.
+// Each search_sequences_nhmmer parameter acts as the nhmmer flag it stands for:
+// MADE1 against dna_target once per flag, and against dense with another seed
+// and without null2. Each run's rows differ from its pair's default run's, so a
+// setting the search ignored would fail. Without null2 the pipeline never
+// rescales a profile, so nhmmer searches it as built, not settled: dense's rows
+// show the difference, which dna_target's few can't. --max turns the bias
+// filter off and F2 and F3 to 1, and leaves F1 at nhmmer's 0.02: nhmmer sets
+// that after the pipeline is created (nhmmer.c, serial_master()), over the 0.3
+// p7_pipeline_Create() gives long targets under --max.
 TEST_CASE("HMMER long target - each setting gives nhmmer's rows for its flag", "[hmmer]") {
 	Initialize();
 	const std::vector<std::pair<std::string, std::string>> runs = {

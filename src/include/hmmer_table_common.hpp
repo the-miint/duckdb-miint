@@ -3,6 +3,7 @@
 #include "HmmerModel.hpp"
 #include "HmmerSearch.hpp"
 #include "SequenceRecord.hpp"
+#include "sequence_table_reader.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parallel/async_result.hpp"
@@ -12,15 +13,14 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
-// What the HMMER search table functions share: the relation and parameter
-// checks, the parameters both take, the output's declaration, the models
-// table, setup across DuckDB's threads, a sequence's errors, and the search's
-// async tasks. <fn>,
-// where a function takes it, is the table function's name, which starts each
-// error message.
+// What the HMMER search table functions share, so that they take their inputs
+// and parameters, set up, search and fail alike. <fn>, where a function takes
+// it, is the table function's name, which starts each error message.
 
 namespace duckdb {
 namespace hmmer_table {
@@ -68,6 +68,28 @@ enum class ModelColumns { HMMSEARCH, NHMMER };
 // with read_hmm's type.
 void CheckModelsTable(const char *fn, ClientContext &context, const std::string &models, ModelColumns which);
 
+// What a search's bind holds of its two relations.
+struct SearchBindData : public TableFunctionData {
+	std::string sequences;
+	std::string models;
+	// The sequences': read_id and sequence1 are searched; sequence2 is read only
+	// to refuse a row that has one.
+	SequenceTableSchema schema;
+};
+
+// Sets <data> from the function's two relation arguments, at bind: checks the
+// sequences' schema, and that the models table has the columns <which> search
+// reads (CheckModelsTable).
+void BindRelations(const char *fn, ClientContext &context, TableFunctionBindInput &input, ModelColumns which,
+                   SearchBindData &data);
+
+// Runs <check> on a search's options at bind: a std::invalid_argument it throws
+// fails the query as the function's BinderException.
+void CheckOptions(const char *fn, const std::function<void()> &check);
+
+// Throws InvalidInputException "<fn>: models table '<models>': <what>".
+[[noreturn]] void ThrowModelsError(const char *fn, const std::string &models, const std::string &what);
+
 // Every model of the models table, each row checked and built from the columns
 // <which> search reads. One streamed read: only a chunk of rows is held at a
 // time, besides the models. A chunk's rows are built across threads, each row's
@@ -94,6 +116,36 @@ void RefuseSequence2(const char *fn, const miint::SequenceRecordBatch &batch, id
 // than in equal ranges.
 void ForEachItem(ClientContext &context, size_t n, const miint::hmmer::RangeWork &work);
 
+// The search's <Models>, set up with <options> from every model of the models
+// table (ReadModels) across DuckDB's threads (ForEachItem), or null when the
+// table has no rows. A model the search refuses, as <Models>' constructor says
+// with a std::invalid_argument, on this thread or another, fails the query as
+// ThrowModelsError.
+template <class Models, class Options>
+unique_ptr<Models> SetUpModels(const char *fn, ClientContext &context, const std::string &models_table,
+                               ModelColumns which, const Options &options) {
+	std::vector<miint::hmmer::Model> models = ReadModels(fn, context, models_table, which);
+	if (models.empty()) {
+		return nullptr;
+	}
+	// On a ForEachItem thread, the refusal becomes the function's error there,
+	// so that DuckDB keeps it as it is.
+	const auto for_each = [&](size_t n, const miint::hmmer::RangeWork &work) {
+		ForEachItem(context, n, [&](size_t begin, size_t end) {
+			try {
+				work(begin, end);
+			} catch (const std::invalid_argument &e) {
+				ThrowModelsError(fn, models_table, e.what());
+			}
+		});
+	};
+	try {
+		return make_uniq<Models>(std::move(models), options, for_each);
+	} catch (const std::invalid_argument &e) {
+		ThrowModelsError(fn, models_table, e.what());
+	}
+}
+
 // What a search's tasks share with its scan. The search runs as tasks on
 // DuckDB's scheduler, one per thread, whatever the sink
 // (docs/internals/duckdb-engine-notes.md, "A table function's async tasks").
@@ -107,7 +159,9 @@ struct SearchTasks {
 	// while the other tasks may still be searching: they stop at their next
 	// unit of work.
 	std::atomic<bool> failed {false};
-	bool started = false; // the scan's own; it runs on one thread
+	// The scan's own; it runs on one thread.
+	bool started = false;
+	bool finished = false;
 
 	// Records <e> as the search's failure if it is the first, and its task as
 	// finished.
@@ -143,17 +197,20 @@ protected:
 	SearchTasks &tasks;
 };
 
-// On the scan's first call, hands DuckDB one task per thread, each from
-// <make_task>, and returns true: the scan returns, and DuckDB calls it again
-// once the tasks have all finished, or one has failed. Returns false on every
-// later call, and on the first when the scan can't wait and DuckDB ran the
-// tasks there; CheckSearched then says how they ended.
-bool StartSearchTasks(ClientContext &context, TableFunctionInput &input, SearchTasks &tasks,
-                      const std::function<unique_ptr<AsyncTask>()> &make_task);
+// The scan's work before its rows. On its first call, hands DuckDB one task
+// per thread, each from <make_task>, and returns false: the scan returns, and
+// DuckDB calls it again once the tasks have all finished, or one has failed.
+// Then (or at once, where the scan can't wait and DuckDB ran the tasks there)
+// throws the first task's failure, or runs <finish> on the rows every task has
+// handed over, and returns true, as on every later call.
+bool SearchFinished(const char *fn, ClientContext &context, TableFunctionInput &input, SearchTasks &tasks,
+                    const std::function<unique_ptr<AsyncTask>()> &make_task, const std::function<void()> &finish);
 
-// Throws the first task's failure. Otherwise every task has handed its results
-// over.
-void CheckSearched(const char *fn, SearchTasks &tasks);
+// Sets row <row>'s first three columns, which every search outputs: the model's
+// name and accession (NULL when it has none), and the target's read_id, of
+// <read_id_type>.
+void EmitModelAndTarget(DataChunk &output, idx_t row, const char *name, const char *accession,
+                        const std::string &read_id, const LogicalType &read_id_type);
 
 } // namespace hmmer_table
 } // namespace duckdb

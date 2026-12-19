@@ -28,7 +28,8 @@ struct LongTargetOptions : PipelineOptions {
 	std::optional<double> z;      // -Z, megabases per strand; without it, the residues searched
 	Strand strand = Strand::BOTH; // --watson (PLUS), --crick (MINUS)
 	// The new residues of each block a target is cut into, as nhmmer's
-	// --block_length (NHMMER_MAX_RESIDUE_COUNT by default).
+	// --block_length (NHMMER_MAX_RESIDUE_COUNT by default): 1 to 2147483647, the
+	// longest target (CheckTargetLength).
 	int64_t block_length = 262144;
 };
 
@@ -92,7 +93,10 @@ public:
 	// when a model is neither DNA nor RNA (naming the first such model), or when
 	// the models mix DNA and RNA (naming the first model and the first of the
 	// other alphabet), or when <options>' cutoff is one a model lacks (naming the
-	// model). Each message starts "Model '<name>'", as BuildModel's do.
+	// model), or when a model's profile doesn't settle (Settle, in
+	// HmmerLongTarget.cpp: none of Rfam 15.1's fails to). Each message starts
+	// "Model '<name>'", as BuildModel's do. Throws std::invalid_argument for a
+	// block_length outside its range too.
 	// A model without a MAXL (its row's max_instance_length NULL) gets the one
 	// nhmmer computes for it: p7_Builder_MaxLength() at nhmmer's default tail
 	// mass, p7_DEFAULT_WINDOW_BETA.
@@ -118,14 +122,14 @@ public:
 	size_t Blocks(int64_t length) const;
 
 	// Once every block of every target has been searched, as nhmmer finishes a
-	// search (nhmmer.c:1099-1145), model by model: N is z (megabases per strand)
-	// or <residues>, the targets' summed length, each counted once per strand
-	// searched; each hit's E-value is its P-value times N / W; then, per target
-	// and strand, the hits that duplicate another (from overlapping windows) are
-	// dropped, and the thresholds set the rest's flags. Removes every hit nhmmer
-	// doesn't report. <hits> are every searcher's, in any order of blocks, but
-	// with each block's hits together, as Search appended them: where hits tie,
-	// nhmmer's order decides which it keeps.
+	// search (nhmmer.c, serial_master()), model by model: N is z (megabases per
+	// strand) or <residues>, the targets' summed length, each counted once per
+	// strand searched; each hit's E-value is its P-value times N / W; then, per
+	// target and strand, the hits that duplicate another (from overlapping
+	// windows) are dropped, and the thresholds set the rest's flags. Removes
+	// every hit nhmmer doesn't report. <hits> are every searcher's, in any order
+	// of blocks, but with each block's hits together, as Search appended them:
+	// where hits tie, nhmmer's order decides which it keeps.
 	void Finish(uint64_t residues, std::vector<LongTargetHit> &hits) const;
 
 private:
@@ -136,7 +140,8 @@ private:
 };
 
 // One thread's long-target search: its own copies of the models' profiles and
-// one HMMER pipeline. It borrows from <models>, so it must not outlive them.
+// one HMMER pipeline. It borrows from <models>, so it must not outlive them
+// (they may be moved).
 class LongTargetSearcher {
 public:
 	explicit LongTargetSearcher(const LongTargetModels &models);
@@ -147,13 +152,16 @@ public:
 	// Searches block <block> of a target, the caller's <index>, whose residues
 	// are <sequence> (the whole target), against every model, as nhmmer's serial
 	// search searches it: the block's new residues with the model's MAXL of
-	// residues before them as context, on the top strand, then reverse
-	// complemented. Appends a LongTargetHit for each hit, model by model, in
-	// HMMER's order; LongTargetModels::Finish finishes them.
+	// residues before them as context, on the strands the options' strand names
+	// (the top strand, then the reverse complement). Appends a LongTargetHit for
+	// each hit, model by model, in HMMER's order; LongTargetModels::Finish
+	// finishes them.
 	//
 	// Throws SequenceError for a target it can't take: for its length
 	// (CheckTargetLength), or for a character of the block's window outside the
 	// models' alphabet, at its position in the target (SequenceError's rule).
+	// Throws std::out_of_range for a <block> past the target's last
+	// (LongTargetModels::Blocks).
 	//
 	// Calls <check>, when given, once before the block: what it throws ends the
 	// search, with nothing of the block appended.

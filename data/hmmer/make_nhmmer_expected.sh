@@ -33,8 +33,8 @@
 # "dense" target of MADE1_dense.fa.gz alone), pre_dense (both its targets), ecoli_5S_regions
 # and ecoli_5S_reads. The runs: MADE1 against dna_target by default and once per search
 # parameter, with the nhmmer option the parameter stands for, but the seed and the cutoffs
-# (MADE1 has none); MADE1 against dense and pre_dense at the default block length and smaller
-# ones, which move hits' values (the search cuts its targets as nhmmer does, so it is compared
+# (MADE1 has none); MADE1 against dense at the default block length and smaller ones, and
+# against pre_dense at the default and 50211, which move hits' values (the search cuts its targets as nhmmer does, so it is compared
 # at the block length it used), and against dense with another seed (which changes nothing on
 # dna_target) and without null2 (whose profile, never rescaled, is searched as built, which
 # dna_target's few hits can't tell from the profile settled with null2); RF00001 (5S rRNA, an RNA model) against ecoli_5S_regions by default and on each

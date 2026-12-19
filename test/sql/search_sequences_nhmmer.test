@@ -16,8 +16,7 @@ require-env HMMER_AVAILABLE
 # - data/hmmer/nhmmer_tblout.tsv.gz, nhmmer --cpu 0's own --tblout lines for each pair's default
 #   run, at the precision it prints, keyed by pair.
 # data/hmmer/make_nhmmer_expected.sh writes both. The oracle settles each profile before its search,
-# as the search does: nhmmer's own full-precision values differ from those only in the last bits of
-# the call in which it first defines a domain, which depend on the windows searched before it.
+# as the search does (Settle, in src/HmmerLongTarget.cpp, says why).
 #
 # The expected rows are x86-64 values. There a real must be within 4 units in the last place of a
 # FLOAT, at a magnitude of at least 1. On arm64, where the compiler fuses multiply-adds and HMMER's
@@ -183,6 +182,31 @@ CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_tar
 query TTTIT
 SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'z');
 ----
+
+# nhmmer takes z's megabases as whole residues (N = 1,000,000 x z, truncated, per strand): 2.1 and
+# 2.9 residues are both 2, so their rows are the same, E-values too; 3.1 residues are 3, so every
+# row's E-value differs. A z whose residues were kept whole would tell 2.1 from 2.9.
+statement ok
+CREATE OR REPLACE TABLE z_2_1 AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', z := 0.0000021);
+
+statement ok
+CREATE OR REPLACE TABLE z_2_9 AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', z := 0.0000029);
+
+statement ok
+CREATE OR REPLACE TABLE z_3_1 AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', z := 0.0000031);
+
+query III
+SELECT (SELECT count(*) FROM z_2_1) > 0,
+       (SELECT count(*) FROM (SELECT * FROM z_2_1 EXCEPT ALL SELECT * FROM z_2_9)),
+       (SELECT count(*) FROM (SELECT * FROM z_2_9 EXCEPT ALL SELECT * FROM z_2_1));
+----
+true	0	0
+
+query I
+SELECT count(*) FROM z_2_9 a JOIN z_3_1 b USING (hmm_name, read_id, position, stop_position, strand)
+WHERE a.evalue = b.evalue;
+----
+0
 
 # MADE1-dna_target, strand_plus: nhmmer --watson
 statement ok
@@ -788,6 +812,56 @@ SELECT count(*) FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_model');
 statement ok
 RESET threads;
 
+# The reads are taken in batches of at most a block's residues: twenty copies of each (6240 reads,
+# 936,000 residues) are four batches, so several tasks search them, numbering the reads across
+# batches and handing each one's read_id over with its rows. A copy is searched on its own, so it
+# gives its read's rows, with N twenty times the reads' and so each E-value twenty times its read's
+# (the largest, 0.041, stays under max_evalue, and no row crosses include_max_evalue); and the rows
+# are the same on one thread and on eight.
+statement ok
+CREATE TABLE copied_reads AS
+SELECT read_id || '_' || copy AS read_id, sequence1
+FROM ecoli_5S_reads, range(20) r(copy)
+ORDER BY copy, read_id;
+
+statement ok
+CREATE TABLE reads_alone AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_model');
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE copies_one AS SELECT * FROM search_sequences_nhmmer('copied_reads', 'rf00001_model');
+
+statement ok
+SET threads = 8;
+
+statement ok
+CREATE TABLE copies_eight AS SELECT * FROM search_sequences_nhmmer('copied_reads', 'rf00001_model');
+
+statement ok
+RESET threads;
+
+query III
+SELECT (SELECT count(*) FROM copies_one),
+       (SELECT count(*) FROM (SELECT * FROM copies_one EXCEPT ALL SELECT * FROM copies_eight)),
+       (SELECT count(*) FROM (SELECT * FROM copies_eight EXCEPT ALL SELECT * FROM copies_one));
+----
+360	0	0
+
+query I
+SELECT count(*)
+FROM copies_one c JOIN reads_alone r
+  ON regexp_extract(c.read_id, '^(.*)_[0-9]+$', 1) = r.read_id AND c.hmm_name = r.hmm_name
+ AND c.position = r.position AND c.stop_position = r.stop_position AND c.strand = r.strand
+WHERE c.hmm_accession IS NOT DISTINCT FROM r.hmm_accession AND c.bit_score = r.bit_score AND c.bias = r.bias
+  AND c.log_pvalue = r.log_pvalue AND c.pvalue = r.pvalue AND c.included = r.included
+  AND c.mean_posterior = r.mean_posterior AND c.hmm_start = r.hmm_start AND c.hmm_stop = r.hmm_stop
+  AND c.envelope_position = r.envelope_position AND c.envelope_stop_position = r.envelope_stop_position
+  AND abs(c.evalue / r.evalue - 20) <= 20 * 1e-6;
+----
+360
+
 # Past a query's deadline the error is the deadline's own, wherever it falls. One target of 26
 # million residues (dense, 40 times) is about a hundred blocks, each checked for before it is
 # searched: what that check throws must not become an error of the target being searched.
@@ -1122,7 +1196,7 @@ SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_sensitivi
 ----
 search_sequences_nhmmer: max_sensitivity must not be NULL
 
-# nhmmer has no --domZ: hmmsearch's domain_z isn't a parameter here.
+# nhmmer declares --domZ but never uses it: hmmsearch's domain_z isn't a parameter here.
 statement error
 SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', domain_z := 1);
 ----

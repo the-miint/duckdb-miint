@@ -13,9 +13,7 @@ with each profile settled first, as `search_sequences_nhmmer` settles it (the fo
 The fork's `miint/README.md` says how to build them ("Building the parity oracle", and `oracle_nhmmer`
 under "Testing").
 `make_hmmsearch_expected.sh` and `make_nhmmer_expected.sh` write the searches' expected-value files below
-from the oracles and the fork's `hmmsearch` and `nhmmer`; their headers say how to run them. Expected
-values are written on x86-64 (`docs/internals/embedded-tools.md`, HMMER, "The expected values are x86-64
-values").
+from the oracles and the fork's `hmmsearch` and `nhmmer`; their headers say how to run them.
 
 ## Licence and attribution
 
@@ -67,7 +65,7 @@ source byte for byte.
 | `ecoli_5S_reads.fa` | written by `make_nhmmer_expected.sh` from `ecoli_5S_regions.fa` | 312 read-length records: the 150-residue windows of each region, one starting every 100 residues, each named by its place in the genome and followed by its reverse complement (`<name>_rc`) |
 | `RF00001_cutoffs.hmm.gz` | written by `make_nhmmer_expected.sh` from `RF00001.hmm.gz` | `RF00001` with NC 40, GA 50 and TC 55, which `ecoli_5S_reads.fa`'s hits fall between, so that each cutoff reports different hits; `RF00001`'s own GA and TC are the same |
 | `MADE1_dense.fa.gz` | written by `make_nhmmer_expected.sh` from `dna_target.fa.gz` and `MADE1_seeds.fa` | Two targets: `pre`, the first 100000 residues of `dna_target.fa`, and `dense`, 600 MADE1 copies in 647 kb (three passes over `MADE1_seeds.fa`, each seed after the next 1000 residues of `dna_target.fa`). `dense`'s hits are close enough that `nhmmer`'s blocks cut through them, so their values depend on the block length |
-| `nhmmer_oracle.tsv.gz` | written by `make_nhmmer_expected.sh` | `oracle_nhmmer`'s rows: MADE1 against `dna_target.fa` by default and once per `nhmmer` option a search parameter stands for, but `--seed` and the cutoffs (MADE1 has none); MADE1 against `dense` and against both targets at the default block length and smaller ones, and against `dense` with another seed and without null2; `RF00001` against the regions by default and on each strand, and against the reads by default and on the top strand; `RF00001_cutoffs` against the reads with each cutoff. Each row is a reported hit, after the run's pair, name and options |
+| `nhmmer_oracle.tsv.gz` | written by `make_nhmmer_expected.sh` | `oracle_nhmmer`'s rows: MADE1 against `dna_target.fa` by default and once per `nhmmer` option a search parameter stands for, but `--seed` and the cutoffs (MADE1 has none); MADE1 against `dense` at the default block length, 50211 and 61001, and against both targets at the default and 50211, and against `dense` with another seed and without null2; `RF00001` against the regions by default and on each strand, and against the reads by default and on the top strand; `RF00001_cutoffs` against the reads with each cutoff. Each row is a reported hit, after the run's pair, name and options |
 | `nhmmer_tblout.tsv.gz` | written by `make_nhmmer_expected.sh` | The fork's `nhmmer --cpu 0 --tblout` for each pair's default run, without its comment lines. Each line is as `nhmmer` writes it, after its pair (`MADE1-dna_target`, as in `nhmmer_oracle.tsv.gz`) |
 
 Write the search's expected values on x86-64, with HMMER built without fused multiply-adds (the default there):

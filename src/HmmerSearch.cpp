@@ -58,28 +58,10 @@ void Configure(P7_PIPELINE *pli, const SearchOptions &options) {
 	}
 }
 
-// A character of a sequence, as a message shows it: printable ASCII (' ' to
-// '~', whatever the locale, which std::isprint follows) in quotes ('x'), any
-// other byte by its value (byte 0x0A).
-std::string Character(unsigned char c) {
-	if (c >= ' ' && c <= '~') {
-		return std::string("'") + static_cast<char>(c) + "'";
-	}
-	char text[16];
-	std::snprintf(text, sizeof(text), "byte 0x%02X", c);
-	return text;
-}
-
 // Puts <sequence> into <sq>, digitized in <abc> (DigitizeResidue).
 void Digitize(std::string_view sequence, const ESL_ALPHABET *abc, ESL_SQ *sq) {
-	if (sequence.empty()) {
-		throw SequenceError("is empty");
-	}
+	CheckLength(sequence.size(), static_cast<uint64_t>(MAX_SEQUENCE_LENGTH), "HMMER's search");
 	const auto n = static_cast<int64_t>(sequence.size());
-	if (n > MAX_SEQUENCE_LENGTH) {
-		throw SequenceError("has " + std::to_string(n) + " residues; HMMER's search takes at most " +
-		                    std::to_string(MAX_SEQUENCE_LENGTH));
-	}
 	if (esl_sq_GrowTo(sq, n) != eslOK) {
 		ThrowOutOfMemory();
 	}
@@ -139,90 +121,6 @@ void CheckModels(const std::vector<Model> &models, const SearchOptions &options)
 }
 
 } // namespace
-
-ESL_DSQ DigitizeResidue(const ESL_ALPHABET *abc, unsigned char c, int64_t position) {
-	const ESL_DSQ x = c < 128 && c != '-' ? abc->inmap[c] : eslDSQ_ILLEGAL;
-	if (!esl_abc_XIsValid(abc, x)) {
-		throw SequenceError("has " + Character(c) + " at position " + std::to_string(position) +
-		                    ", not a residue of alphabet " + esl_abc_DecodeType(abc->type));
-	}
-	return x;
-}
-
-void CheckOneAlphabet(const std::vector<Model> &models) {
-	for (const auto &model : models) {
-		const P7_HMM &first = models.front().Hmm();
-		const P7_HMM &hmm = model.Hmm();
-		if (hmm.abc->type != first.abc->type) {
-			throw std::invalid_argument(std::string("Model '") + first.name + "' is " +
-			                            esl_abc_DecodeType(first.abc->type) + " and model '" + hmm.name + "' is " +
-			                            esl_abc_DecodeType(hmm.abc->type) + ": a search's models share one alphabet");
-		}
-	}
-}
-
-CutoffName NameOf(Cutoff cutoff) {
-	switch (cutoff) {
-	case Cutoff::GATHERING:
-		return {"gathering", p7H_GA, "gathering_threshold"};
-	case Cutoff::TRUSTED:
-		return {"trusted", p7H_TC, "trusted_cutoff"};
-	case Cutoff::NOISE:
-		return {"noise", p7H_NC, "noise_cutoff"};
-	case Cutoff::NONE:
-		break;
-	}
-	return {"", 0, ""};
-}
-
-void CheckCutoff(const std::vector<Model> &models, Cutoff cutoff) {
-	if (cutoff == Cutoff::NONE) {
-		return;
-	}
-	const CutoffName name = NameOf(cutoff);
-	for (const auto &model : models) {
-		const P7_HMM &hmm = model.Hmm();
-		if (!(hmm.flags & name.flag)) {
-			throw std::invalid_argument(std::string("Model '") + hmm.name + "' has no " + name.name + " cutoff: its " +
-			                            name.columns + "_sequence and " + name.columns + "_domain are NULL");
-		}
-	}
-}
-
-void ConfigurePipeline(P7_PIPELINE *pli, const PipelineOptions &options) {
-	if (options.max_evalue) {
-		pli->E = *options.max_evalue;
-	}
-	if (options.min_bit_score) {
-		pli->T = *options.min_bit_score;
-		pli->by_E = FALSE;
-	}
-	if (options.include_max_evalue) {
-		pli->incE = *options.include_max_evalue;
-	}
-	if (options.include_min_bit_score) {
-		pli->incT = *options.include_min_bit_score;
-		pli->inc_by_E = FALSE;
-	}
-	if (options.cutoff != Cutoff::NONE) {
-		pli->T = pli->domT = 0.0;
-		pli->by_E = pli->dom_by_E = FALSE;
-		pli->incT = pli->incdomT = 0.0;
-		pli->inc_by_E = pli->incdom_by_E = FALSE;
-		pli->use_bit_cutoffs = NameOf(options.cutoff).flag;
-	}
-	if (!options.null2.value_or(true)) {
-		pli->do_null2 = FALSE;
-	}
-	if (!options.bias_filter.value_or(true)) {
-		pli->do_biasfilter = FALSE;
-	}
-	// The domain definition shares this generator, and reseeds it with this
-	// seed before each sequence's (nhmmer: each window's) stochastic traceback.
-	if (options.seed) {
-		esl_randomness_Init(pli->r, static_cast<uint32_t>(*options.seed));
-	}
-}
 
 void CheckSearchOptions(const SearchOptions &options) {
 	RequirePositive(options.z, "z");
@@ -296,39 +194,18 @@ SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &optio
 	TakeExceptionMessage();
 	if (!models.empty()) {
 		// CheckModels has refused mixed alphabets.
-		parts->abc.reset(esl_alphabet_Create(models.front().Hmm().abc->type));
-		if (!parts->abc) {
-			ThrowOutOfMemory();
-		}
-		std::unique_ptr<P7_BG, BackgroundDestroyer> bg(p7_bg_Create(parts->abc.get()));
-		if (!bg) {
-			ThrowOutOfMemory();
-		}
+		parts->abc = NewAlphabet(models.front().Hmm().abc->type);
+		const auto bg = NewBackground(parts->abc.get());
 		// Each range writes only its own models' places; every range only reads
 		// the background.
 		parts->profiles.resize(models.size());
-		const auto convert = [&](size_t begin, size_t end) {
+		RunRanges(for_each, models.size(), [&](size_t begin, size_t end) {
 			for (size_t m = begin; m < end; m++) {
 				// Freed once converted: the search needs only its profile.
 				const Model converted = std::move(models[m]);
-				const P7_HMM &hmm = converted.Hmm();
-				std::unique_ptr<P7_PROFILE, ProfileDestroyer> gm(p7_profile_Create(hmm.M, parts->abc.get()));
-				OptimizedProfile om(p7_oprofile_Create(hmm.M, parts->abc.get()));
-				if (!gm || !om) {
-					ThrowOutOfMemory();
-				}
-				if (p7_ProfileConfig(&hmm, bg.get(), gm.get(), 100, p7_LOCAL) != eslOK ||
-				    p7_oprofile_Convert(gm.get(), om.get()) != eslOK) {
-					ThrowOutOfMemory();
-				}
-				parts->profiles[m] = std::move(om);
+				parts->profiles[m] = NewProfile(converted.Hmm(), parts->abc.get(), bg.get());
 			}
-		};
-		if (for_each) {
-			for_each(models.size(), convert);
-		} else {
-			convert(0, models.size());
-		}
+		});
 	}
 	parts->options = options;
 }
@@ -350,7 +227,7 @@ struct Searcher::Parts {
 	std::vector<OptimizedProfile> profiles; // clones of the models'
 	const ESL_ALPHABET *abc = nullptr;      // the models'
 	std::unique_ptr<P7_BG, BackgroundDestroyer> bg;
-	std::unique_ptr<P7_PIPELINE, PipelineDestroyer> pipeline;
+	Pipeline pipeline;
 	std::unique_ptr<P7_TOPHITS, HitsDestroyer> hits;
 	std::unique_ptr<ESL_SQ, SequenceDestroyer> sequence;
 	bool z_given = false;
@@ -372,11 +249,11 @@ Searcher::Searcher(const SearchModels &models) : parts(std::make_unique<Parts>()
 		parts->profiles.push_back(std::move(clone));
 	}
 	parts->abc = shared.abc.get();
-	parts->bg.reset(p7_bg_Create(parts->abc));
-	parts->pipeline.reset(p7_pipeline_Create(nullptr, 100, 100, FALSE, p7_SEARCH_SEQS));
+	parts->bg = NewBackground(parts->abc);
+	parts->pipeline = NewPipeline(false);
 	parts->hits.reset(p7_tophits_Create());
 	parts->sequence.reset(esl_sq_CreateDigital(parts->abc));
-	if (!parts->bg || !parts->pipeline || !parts->hits || !parts->sequence) {
+	if (!parts->hits || !parts->sequence) {
 		ThrowOutOfMemory();
 	}
 	Configure(parts->pipeline.get(), shared.options);
@@ -388,11 +265,7 @@ Searcher::~Searcher() = default;
 void SearchModels::Threshold(uint64_t sequences_searched, std::vector<DomainHit> &hits) const {
 	// A pipeline with the search's settings, for HMMER's own reporting and
 	// inclusion tests.
-	std::unique_ptr<P7_PIPELINE, PipelineDestroyer> pipeline(
-	    p7_pipeline_Create(nullptr, 100, 100, FALSE, p7_SEARCH_SEQS));
-	if (!pipeline) {
-		ThrowOutOfMemory();
-	}
+	const Pipeline pipeline = NewPipeline(false);
 	P7_PIPELINE *pli = pipeline.get();
 	Configure(pli, parts->options);
 	pli->Z = parts->options.z.value_or(static_cast<double>(sequences_searched));
@@ -405,7 +278,7 @@ void SearchModels::Threshold(uint64_t sequences_searched, std::vector<DomainHit>
 	for (size_t m = 0; m < rows_of.size(); m++) {
 		// The model's cutoffs, as p7_pli_NewModel() sets them for the search.
 		if (pli->use_bit_cutoffs && p7_pli_NewModelThresholds(pli, parts->profiles[m].get()) != eslOK) {
-			throw std::runtime_error(std::string("HMMER refused model '") + Name(m) + "': " + pli->errbuf);
+			ThrowModelRefused(Name(m), *pli);
 		}
 		// The sequences the model reports, each with its flags; every hit has
 		// exactly one row whose domain_index is 1.
@@ -477,20 +350,12 @@ void Searcher::Search(std::string_view sequence, uint64_t index, std::vector<Dom
 		p7_tophits_Reuse(th);
 		p7_pipeline_Reuse(pli);
 		if (p7_pli_NewModel(pli, om, bg) != eslOK) { // a cutoff the model lacks: SearchModels refused it
-			throw std::runtime_error(std::string("HMMER refused model '") + om->name + "': " + pli->errbuf);
+			ThrowModelRefused(om->name, *pli);
 		}
 		p7_pli_NewSeq(pli, sq);
 		p7_bg_SetLength(bg, static_cast<int>(sq->n));
 		p7_oprofile_ReconfigLength(om, static_cast<int>(sq->n));
-		const int status = p7_Pipeline(pli, om, bg, sq, nullptr, th);
-		if (status == eslEMEM) {
-			ThrowOutOfMemory();
-		}
-		if (status != eslOK) {
-			const std::string message = TakeExceptionMessage();
-			throw std::runtime_error("HMMER's search failed: " +
-			                         (message.empty() ? std::string(pli->errbuf) : message));
-		}
+		CheckSearchStatus(p7_Pipeline(pli, om, bg, sq, nullptr, th), *pli);
 
 		// One sequence, so at most one hit: one p7_Pipeline() kept because it
 		// could be reported once Z is known (or, under a model's cutoffs, is).

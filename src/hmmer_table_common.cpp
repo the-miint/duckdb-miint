@@ -1,8 +1,10 @@
 #include "hmmer_table_common.hpp"
 
 #include "catalog_utils.hpp"
+#include "id_column_utils.hpp"
 #include "miint_named_parameter.hpp"
 #include "read_hmm.hpp"
+#include "table_function_common.hpp"
 #include "tree_function_utils.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/parallel/task_executor.hpp"
@@ -325,6 +327,28 @@ void CheckModelsTable(const char *fn, ClientContext &context, const std::string 
 	}
 }
 
+void BindRelations(const char *fn, ClientContext &context, TableFunctionBindInput &input, ModelColumns which,
+                   SearchBindData &data) {
+	data.sequences = RelationName(fn, input, 0, "sequences");
+	data.models = RelationName(fn, input, 1, "models");
+	data.schema = ValidateSequenceTableSchema(context, data.sequences, /*allow_bigint=*/true);
+	data.schema.has_qual1 = false;
+	data.schema.has_qual2 = false;
+	CheckModelsTable(fn, context, data.models, which);
+}
+
+void CheckOptions(const char *fn, const std::function<void()> &check) {
+	try {
+		check();
+	} catch (const std::invalid_argument &e) {
+		throw BinderException("%s: %s", fn, e.what());
+	}
+}
+
+void ThrowModelsError(const char *fn, const std::string &models, const std::string &what) {
+	throw InvalidInputException("%s: models table '%s': %s", fn, models, what);
+}
+
 void RefuseSequence2(const char *fn, const miint::SequenceRecordBatch &batch, idx_t row) {
 	if (batch.is_paired && !batch.sequences2[row].empty()) {
 		throw InvalidInputException("%s: sequence '%s' has a sequence2; a search takes one sequence per row", fn,
@@ -383,7 +407,7 @@ std::vector<Model> ReadModels(const char *fn, ClientContext &context, const std:
 		});
 		for (idx_t i = 0; i < chunk.size(); i++) {
 			if (!built[i]) {
-				throw InvalidInputException("%s: models table '%s': %s", fn, models_table, errors[i]);
+				ThrowModelsError(fn, models_table, errors[i]);
 			}
 			models.push_back(std::move(*built[i]));
 		}
@@ -401,6 +425,10 @@ void SearchTasks::Fail(const std::exception &e) {
 	running--;
 }
 
+namespace {
+
+// On the scan's first call, hands DuckDB the tasks and returns true when the
+// scan is to return (SearchFinished).
 bool StartSearchTasks(ClientContext &context, TableFunctionInput &input, SearchTasks &tasks,
                       const std::function<unique_ptr<AsyncTask>()> &make_task) {
 	if (tasks.started) {
@@ -432,6 +460,29 @@ void CheckSearched(const char *fn, SearchTasks &tasks) {
 		throw InternalException("%s: the scan resumed before its search tasks finished", fn);
 	}
 	error.Throw();
+}
+
+} // namespace
+
+bool SearchFinished(const char *fn, ClientContext &context, TableFunctionInput &input, SearchTasks &tasks,
+                    const std::function<unique_ptr<AsyncTask>()> &make_task, const std::function<void()> &finish) {
+	if (StartSearchTasks(context, input, tasks, make_task)) {
+		return false;
+	}
+	if (!tasks.finished) {
+		CheckSearched(fn, tasks);
+		finish();
+		tasks.finished = true;
+	}
+	return true;
+}
+
+void EmitModelAndTarget(DataChunk &output, idx_t row, const char *name, const char *accession,
+                        const std::string &read_id, const LogicalType &read_id_type) {
+	SetResultTextCell(output.data[0], row, name);
+	SetResultTextCell(output.data[1], row,
+	                  accession ? std::optional<std::string_view>(accession) : std::optional<std::string_view>());
+	EmitIdCell(output.data[2], row, read_id, read_id_type);
 }
 
 } // namespace hmmer_table

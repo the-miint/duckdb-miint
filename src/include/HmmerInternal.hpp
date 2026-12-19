@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "HmmerProfile.hpp"
-#include "HmmerSearch.hpp" // Cutoff, Model, PipelineOptions
+#include "HmmerSearch.hpp" // Cutoff, ForEach, Model, PipelineOptions, SequenceError
 
 extern "C" {
 #include "hmmer.h"
@@ -82,7 +82,45 @@ inline std::string Number(double value) {
 }
 
 // What both searches share (HmmerSearch.cpp, HmmerLongTarget.cpp), defined in
-// HmmerSearch.cpp.
+// HmmerInternal.cpp.
+
+using Pipeline = std::unique_ptr<P7_PIPELINE, PipelineDestroyer>;
+
+// The target length a query's profile is first configured for, as hmmsearch
+// and nhmmer configure it (p7_ProfileConfig()'s L), and the sizes a pipeline is
+// first made for (hmmsearch and nhmmer give the query's model size; a pipeline
+// grows as it needs, so the hint changes no result). Each search sets every
+// target's own length before it searches it.
+constexpr int INITIAL_LENGTH = 100;
+
+// Each throws std::bad_alloc where HMMER or Easel can't allocate.
+// <type>'s alphabet.
+std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> NewAlphabet(int type);
+// <abc>'s background (null model).
+std::unique_ptr<P7_BG, BackgroundDestroyer> NewBackground(const ESL_ALPHABET *abc);
+// A pipeline with p7_pipeline_Create()'s defaults, for long targets (nhmmer's)
+// or not (hmmsearch's).
+Pipeline NewPipeline(bool long_targets);
+// <hmm>'s optimized profile, configured for local multihit alignment as
+// hmmsearch and nhmmer configure each query: p7_ProfileConfig() at
+// INITIAL_LENGTH, then p7_oprofile_Convert(). The generic profile is freed.
+OptimizedProfile NewProfile(const P7_HMM &hmm, const ESL_ALPHABET *abc, const P7_BG *bg);
+
+// Runs <work> over [0, n): through <for_each> when it is given, else on this
+// thread.
+void RunRanges(const ForEach &for_each, size_t n, const RangeWork &work);
+
+// Throws std::runtime_error: HMMER's pipeline refused <model>
+// (p7_pli_NewModel(), p7_pli_NewModelThresholds()), in the pipeline's words.
+[[noreturn]] void ThrowModelRefused(const char *model, const P7_PIPELINE &pli);
+
+// Throws for a search call's <status> other than eslOK: std::bad_alloc for
+// eslEMEM, else std::runtime_error with HMMER's message.
+void CheckSearchStatus(int status, const P7_PIPELINE &pli);
+
+// Throws SequenceError when a target of <length> residues is empty, or longer
+// than <most>, the most <search> ("HMMER's search", "nhmmer's search") takes.
+void CheckLength(uint64_t length, uint64_t most, const char *search);
 
 // <c>, the residue at 1-based <position> of a target, digitized in <abc> as
 // hmmsearch's FASTA reader takes it (easel/esl_sqio_ascii.c, inmap_fasta()):

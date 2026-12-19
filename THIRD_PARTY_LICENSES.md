@@ -579,7 +579,11 @@ are listed in `ext/hmmer/miint/README.md` and `ext/hmmer/easel/miint/README.md`.
   (`src/p7_pipeline.c`) do, and flags a hit as `p7_tophits_Threshold()`
   (`src/p7_tophits.c`) does; `src/HmmerLongTarget.cpp` sets up, runs and
   finishes a search as `nhmmer`'s `serial_loop()` and `serial_master()`
-  (`src/nhmmer.c`) do; `src/HmmerModel.cpp` checks a model as
+  (`src/nhmmer.c`) do, cuts a target's windows as Easel's
+  `esl_sqio_ReadWindow()` (`easel/esl_sqio.c`) does, flags hits by a model's
+  cutoffs as `p7_Pipeline_LongTarget()` (`src/p7_pipeline.c`) does, and settles
+  a profile as the domain definition's `reparameterize_model()`
+  (`src/p7_domaindef.c`) reverts it; `src/HmmerModel.cpp` checks a model as
   `p7_hmm_Validate()` (`src/p7_hmm.c`) does.
 - Test fixtures: the model files and the tutorial's target sequences in
   `data/hmmer/`, and the models written out in `test/cpp/test_HmmerProfile.cpp`

@@ -1,7 +1,7 @@
 #pragma once
 
-// What the HMMER layer's tests share: test_HmmerProfile.cpp, test_HmmerModel.cpp,
-// test_HmmerSearch.cpp and test_HmmerLongTarget.cpp.
+// What the HMMER layer's C++ tests share: model rows, the oracles' files, the
+// tolerances, and the mapping from HMMER's options to settings.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -25,6 +25,7 @@
 
 #include "HmmerModel.hpp"
 #include "HmmerProfile.hpp"
+#include "HmmerSearch.hpp"
 
 namespace miint_test {
 
@@ -143,6 +144,46 @@ inline std::vector<miint::hmmer::Model> Models(const std::vector<miint::hmmer::M
 		models.push_back(miint::hmmer::BuildModel(row));
 	}
 	return models;
+}
+
+// Sets in <options> what HMMER's pipeline option <flag> sets, as hmmsearch and
+// nhmmer take it (their options tables), with <value> reading its value when
+// it has one. Returns false for a flag that isn't one of the pipeline's.
+inline bool ApplyPipelineFlag(miint::hmmer::PipelineOptions &options, const std::string &flag,
+                              const std::function<double()> &value) {
+	using miint::hmmer::Cutoff;
+	if (flag == "--seed") {
+		options.seed = static_cast<int64_t>(value());
+	} else if (flag == "-E") {
+		options.max_evalue = value();
+	} else if (flag == "-T") {
+		options.min_bit_score = value();
+	} else if (flag == "--incE") {
+		options.include_max_evalue = value();
+	} else if (flag == "--incT") {
+		options.include_min_bit_score = value();
+	} else if (flag == "--cut_ga") {
+		options.cutoff = Cutoff::GATHERING;
+	} else if (flag == "--cut_tc") {
+		options.cutoff = Cutoff::TRUSTED;
+	} else if (flag == "--cut_nc") {
+		options.cutoff = Cutoff::NOISE;
+	} else if (flag == "--max") {
+		options.max_sensitivity = true;
+	} else if (flag == "--F1") {
+		options.msv_threshold = value();
+	} else if (flag == "--F2") {
+		options.viterbi_threshold = value();
+	} else if (flag == "--F3") {
+		options.forward_threshold = value();
+	} else if (flag == "--nobias") {
+		options.bias_filter = false;
+	} else if (flag == "--nonull2") {
+		options.null2 = false;
+	} else {
+		return false;
+	}
+	return true;
 }
 
 // <call> throws an exception of type E whose what() is <message>.

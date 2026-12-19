@@ -194,9 +194,9 @@ target_include_directories(hmmer PRIVATE ${HMMER_INCLUDE_DIRS})
 # Vendored C, compiled as upstream ships it: its warnings are upstream's.
 target_compile_options(hmmer PRIVATE -w)
 # Under -fPIC, GCC assumes any global function may be replaced at link time, so
-# it neither inlines nor calls directly one HMMER function from another: 0.8%
-# more instructions on nhmmer's reads (docs/internals/embedded-tools.md, HMMER).
-# Nothing replaces HMMER's functions, so the assumption is dropped.
+# it neither inlines nor calls directly one HMMER function from another
+# (docs/internals/embedded-tools.md, HMMER, measures the cost). Nothing replaces
+# them: the extension exports none of HMMER's or Easel's symbols.
 target_compile_options(hmmer PRIVATE -fno-semantic-interposition)
 if(EMSCRIPTEN)
   set(HMMER_WASM_SIMD_FLAGS -msimd128 -msse -msse2)
@@ -213,6 +213,7 @@ message(STATUS "HMMER SIMD implementation: ${HMMER_SIMD}")
 set(HMMER_MIINT_SOURCES
     src/HmmerProfile.cpp
     src/HmmerModel.cpp
+    src/HmmerInternal.cpp
     src/HmmerSearch.cpp
     src/HmmerLongTarget.cpp
     test/cpp/test_HmmerConfig.cpp
@@ -236,6 +237,7 @@ list(
   MIINT_EXTENSION_SOURCES
   src/HmmerProfile.cpp
   src/HmmerModel.cpp
+  src/HmmerInternal.cpp
   src/HmmerSearch.cpp
   src/HmmerLongTarget.cpp
   src/read_hmm.cpp
@@ -247,6 +249,7 @@ list(
   MIINT_TEST_SOURCES
   src/HmmerProfile.cpp
   src/HmmerModel.cpp
+  src/HmmerInternal.cpp
   src/HmmerSearch.cpp
   src/HmmerLongTarget.cpp
   test/cpp/test_HmmerConfig.cpp

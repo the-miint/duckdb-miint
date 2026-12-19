@@ -31,8 +31,6 @@ namespace {
 using hmmer_table::Parameter;
 using miint::hmmer::LongTargetHit;
 using miint::hmmer::LongTargetOptions;
-using miint::hmmer::Model;
-using miint::hmmer::RangeWork;
 using miint::hmmer::Strand;
 
 constexpr const char *FN = "search_sequences_nhmmer";
@@ -60,10 +58,7 @@ std::vector<hmmer_table::OutputColumn> OutputColumns(const LogicalType &read_id_
 	};
 }
 
-struct BindData : public TableFunctionData {
-	std::string sequences;
-	std::string models;
-	SequenceTableSchema schema;
+struct BindData : public hmmer_table::SearchBindData {
 	LongTargetOptions options;
 };
 
@@ -104,9 +99,7 @@ struct GlobalState : public GlobalTableFunctionState {
 	std::vector<LongTargetHit> hits;
 	std::unordered_map<uint64_t, std::string> read_ids; // by LongTargetHit::sequence
 
-	// The scan's own; it runs on one thread.
-	bool finished = false;
-	idx_t emitted = 0;
+	idx_t emitted = 0; // the scan's own; it runs on one thread
 };
 
 Strand ParseStrand(const Value &value) {
@@ -130,11 +123,7 @@ LongTargetOptions ParseOptions(TableFunctionBindInput &input) {
 		options.strand = ParseStrand(*value);
 	}
 	hmmer_table::ParsePipelineOptions(FN, input, options);
-	try {
-		miint::hmmer::CheckLongTargetOptions(options);
-	} catch (const std::invalid_argument &e) {
-		throw BinderException("%s: %s", FN, e.what());
-	}
+	hmmer_table::CheckOptions(FN, [&] { miint::hmmer::CheckLongTargetOptions(options); });
 	return options;
 }
 
@@ -245,17 +234,7 @@ unique_ptr<FunctionData> SearchSequencesNhmmerTableFunction::Bind(ClientContext 
                                                                   vector<LogicalType> &return_types,
                                                                   vector<Identifier> &names) {
 	auto data = make_uniq<BindData>();
-	data->sequences = hmmer_table::RelationName(FN, input, 0, "sequences");
-	data->models = hmmer_table::RelationName(FN, input, 1, "models");
-
-	// read_id and sequence1 are searched; sequence2 is read only to refuse a
-	// row that has one.
-	data->schema = ValidateSequenceTableSchema(context, data->sequences, /*allow_bigint=*/true);
-	data->schema.has_qual1 = false;
-	data->schema.has_qual2 = false;
-
-	hmmer_table::CheckModelsTable(FN, context, data->models, hmmer_table::ModelColumns::NHMMER);
-
+	hmmer_table::BindRelations(FN, context, input, hmmer_table::ModelColumns::NHMMER, *data);
 	data->options = ParseOptions(input);
 
 	hmmer_table::DeclareColumns(OutputColumns(data->schema.id_type), return_types, names);
@@ -267,23 +246,16 @@ unique_ptr<GlobalTableFunctionState> SearchSequencesNhmmerTableFunction::InitGlo
 	auto &bind = input.bind_data->Cast<BindData>();
 	auto gstate = make_uniq<GlobalState>();
 
-	std::vector<Model> models = hmmer_table::ReadModels(FN, context, bind.models, hmmer_table::ModelColumns::NHMMER);
-	if (models.empty()) {
+	gstate->models = hmmer_table::SetUpModels<miint::hmmer::LongTargetModels>(
+	    FN, context, bind.models, hmmer_table::ModelColumns::NHMMER, bind.options);
+	if (!gstate->models) {
 		return std::move(gstate);
-	}
-	const idx_t model_count = models.size();
-	try {
-		gstate->models = make_uniq<miint::hmmer::LongTargetModels>(
-		    std::move(models), bind.options,
-		    [&context](size_t n, const RangeWork &work) { hmmer_table::ForEachItem(context, n, work); });
-	} catch (const std::invalid_argument &e) {
-		throw InvalidInputException("%s: models table '%s': %s", FN, bind.models, e.what());
 	}
 	// A batch of short targets is a task's unit of work, at most a block's
 	// residues: no more work than a block of a long target, which comes as a
 	// batch of its own. With many models, a target is much work, so batches
 	// have fewer rows and still spread over the tasks.
-	const idx_t batch_size = std::max<idx_t>(1, STANDARD_VECTOR_SIZE / model_count);
+	const idx_t batch_size = std::max<idx_t>(1, STANDARD_VECTOR_SIZE / gstate->models->Size());
 	gstate->stream = make_uniq<QuerySequenceStream>(context, bind.sequences, bind.schema, batch_size,
 	                                                NumericCast<idx_t>(bind.options.block_length));
 	return std::move(gstate);
@@ -298,14 +270,10 @@ void SearchSequencesNhmmerTableFunction::Execute(ClientContext &context, TableFu
 		return;
 	}
 
-	if (hmmer_table::StartSearchTasks(context, data_p, gstate.tasks,
-	                                  [&] { return make_uniq<NhmmerTask>(context, gstate); })) {
+	if (!hmmer_table::SearchFinished(
+	        FN, context, data_p, gstate.tasks, [&] { return make_uniq<NhmmerTask>(context, gstate); },
+	        [&] { gstate.models->Finish(gstate.residues, gstate.hits); })) {
 		return;
-	}
-	if (!gstate.finished) {
-		hmmer_table::CheckSearched(FN, gstate.tasks);
-		gstate.models->Finish(gstate.residues, gstate.hits);
-		gstate.finished = true;
 	}
 
 	const idx_t count = std::min<idx_t>(STANDARD_VECTOR_SIZE, gstate.hits.size() - gstate.emitted);
@@ -318,11 +286,9 @@ void SearchSequencesNhmmerTableFunction::Execute(ClientContext &context, TableFu
 	};
 	for (idx_t row = 0; row < count; row++) {
 		const LongTargetHit &hit = gstate.hits[gstate.emitted + row];
-		SetResultTextCell(output.data[0], row, gstate.models->Name(hit.model));
-		const char *accession = gstate.models->Accession(hit.model);
-		SetResultTextCell(output.data[1], row,
-		                  accession ? std::optional<std::string_view>(accession) : std::optional<std::string_view>());
-		EmitIdCell(output.data[2], row, gstate.read_ids.at(hit.sequence), read_id_type);
+		hmmer_table::EmitModelAndTarget(output, row, gstate.models->Name(hit.model),
+		                                gstate.models->Accession(hit.model), gstate.read_ids.at(hit.sequence),
+		                                read_id_type);
 		score(3)[row] = hit.bit_score;
 		score(4)[row] = hit.bias;
 		score(5)[row] = hit.log_pvalue;
