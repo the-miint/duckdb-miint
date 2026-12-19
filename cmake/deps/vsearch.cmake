@@ -22,7 +22,9 @@ set(VSEARCH_STAGE_COMMAND "")
 # Cross-compilation (same pattern as htslib)
 set(VSEARCH_ARCH_CFLAGS "${MIINT_OSX_ARCH_CFLAGS}")
 # The Makefile takes its target from `$(CXX) -dumpmachine`, which an -arch in
-# CXXFLAGS does not change, so an osx cross build names it, as --host did.
+# CXXFLAGS does not change, so an OSX_BUILD_ARCH=arm64 build, native or cross,
+# names it, as --host did. cmake/miint_helpers.cmake sets MIINT_OSX_ARCH_CFLAGS
+# and MIINT_AUTOTOOLS_HOST in the same branch.
 set(VSEARCH_TARGET_VARS "")
 if(MIINT_OSX_ARCH_CFLAGS)
   string(REPLACE "--host=" "TRIPLE=" VSEARCH_TARGET_VARS
@@ -34,8 +36,9 @@ if(EMSCRIPTEN)
   # a session), which under Emscripten alone selects JS exceptions. Use the C++
   # side's model instead, as the Rust glue does (rust_glue.cmake): wasm_eh's
   # -fwasm-exceptions beside it makes them wasm-native. vsearch's Makefile puts
-  # its -fexceptions after CXXFLAGS; emcc keeps -fwasm-exceptions in either
-  # order (tools/cmdline.py).
+  # its -fexceptions after CXXFLAGS; emcc 6.0.9 keeps -fwasm-exceptions in
+  # either order, and scripts/build_wasm.sh's import check fails a build whose
+  # extension imports JS exception helpers.
   if(CMAKE_CXX_FLAGS MATCHES "-fwasm-exceptions")
     set(VSEARCH_EH_CXXFLAGS "-fwasm-exceptions")
   endif()
