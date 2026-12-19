@@ -866,8 +866,8 @@ WHERE c.hmm_accession IS NOT DISTINCT FROM r.hmm_accession AND c.bit_score = r.b
 3600
 
 # Past a query's deadline the error is the deadline's own, wherever it falls. One target of 26
-# million residues (dense, 40 times) is about a hundred blocks, each checked for before it is
-# searched: what that check throws must not become an error of the target being searched.
+# million residues (dense, 40 times) is about a hundred blocks, and the search checks before each
+# block, reading the clock each time.
 statement ok
 CREATE TABLE huge_target AS SELECT 'huge' AS read_id, repeat(sequence1, 40) AS sequence1 FROM dense;
 
@@ -879,6 +879,23 @@ SET max_execution_time = 1000;
 
 statement error
 SELECT count(*) FROM search_sequences_nhmmer('huge_target', 'made1_model');
+----
+<REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
+
+# Against many models one block takes seconds, so the search checks before each model too: one
+# block against 1024 copies of MADE1 takes about 5 seconds, and a check only before the block
+# would let it finish past its deadline. That check reads the clock once in 256 calls on a thread,
+# so the deadline falls within the block, and what that check throws must not become an error of
+# the target being searched.
+statement ok
+CREATE TABLE one_block AS SELECT read_id, sequence1[1:262144] AS sequence1 FROM dna_target;
+
+statement ok
+CREATE TABLE made1_copies AS
+SELECT m.* REPLACE (m.hmm_name || '_' || copy AS hmm_name) FROM made1_model m, range(1024) r(copy);
+
+statement error
+SELECT count(*) FROM search_sequences_nhmmer('one_block', 'made1_copies');
 ----
 <REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
 

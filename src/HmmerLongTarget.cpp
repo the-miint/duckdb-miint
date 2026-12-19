@@ -437,9 +437,6 @@ LongTargetSearcher::~LongTargetSearcher() = default;
 
 void LongTargetSearcher::Search(std::string_view sequence, uint64_t index, size_t block,
                                 std::vector<LongTargetHit> &hits, const std::function<void()> &check) {
-	if (check) {
-		check();
-	}
 	const LongTargetModels::Parts &shared = *parts->models;
 	if (shared.profiles.empty()) {
 		return;
@@ -483,6 +480,9 @@ void LongTargetSearcher::Search(std::string_view sequence, uint64_t index, size_
 		}
 	};
 	for (size_t m = 0; m < parts->profiles.size(); m++) {
+		if (check) {
+			check();
+		}
 		P7_OPROFILE *om = parts->profiles[m].get();
 		const int64_t before = std::min<int64_t>(om->max_length, begin);
 		const int64_t n = end - begin + before;

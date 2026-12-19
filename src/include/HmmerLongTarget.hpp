@@ -163,8 +163,8 @@ public:
 	// Throws std::out_of_range for a <block> past the target's last
 	// (LongTargetModels::Blocks).
 	//
-	// Calls <check>, when given, once before the block: what it throws ends the
-	// search, with nothing of the block appended.
+	// Calls <check>, when given, before each model: what it throws ends the
+	// search, with the rows of the models before it appended.
 	void Search(std::string_view sequence, uint64_t index, size_t block, std::vector<LongTargetHit> &hits,
 	            const std::function<void()> &check = {});
 

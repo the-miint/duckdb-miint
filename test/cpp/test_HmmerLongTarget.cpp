@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <exception>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <random>
@@ -784,10 +785,12 @@ TEST_CASE("HMMER long target - blocks searched in any order, on several threads,
 	CHECK(Texts(hits) == in_order);
 }
 
-// A search checks before each block, so that a cancel or a deadline stops it
-// within one block's work; what the check throws ends the search before the
-// block is searched.
-TEST_CASE("HMMER long target - the check runs once before each block, and what it throws ends the search", "[hmmer]") {
+// With one model, a search checks once before each block, so that a cancel or a
+// deadline stops it within one block's work; what the check throws ends the
+// search before the block is searched.
+TEST_CASE("HMMER long target - with one model, the check runs once before each block, and what it throws ends the "
+          "search",
+          "[hmmer]") {
 	Initialize();
 	const LongTargetModels models = ModelsOf("MADE1", {});
 	const std::vector<Sequence> targets = TargetsOf("dna_target");
@@ -805,6 +808,46 @@ TEST_CASE("HMMER long target - the check runs once before each block, and what i
 	searcher.Search(target, 0, 1, hits, [&] { checks++; });
 	CHECK(checks == 2);
 	CHECK(hits.size() > found); // and its hit at 302390 in the second
+}
+
+// Against many models, one block is every model's search of it: a search checks
+// before each model, as hmmsearch's does, so that a cancel or a deadline waits
+// for one model against one block, not for the block against all of Rfam. What
+// the check throws ends the search with the rows of the models before it.
+TEST_CASE("HMMER long target - the check runs before each model, and what it throws ends the search", "[hmmer]") {
+	Initialize();
+	ModelRow copy = FixtureRow("MADE1");
+	copy.hmm_name = "MADE1_copy";
+	std::vector<Model> two;
+	two.push_back(FixtureModel("MADE1"));
+	two.push_back(BuildModel(copy));
+	const LongTargetModels models(std::move(two), LongTargetOptions());
+	const std::vector<Sequence> targets = TargetsOf("dna_target");
+	const std::string &target = targets.at(0).residues;
+	LongTargetSearcher searcher(models);
+	std::vector<LongTargetHit> both;
+	size_t checks = 0;
+	searcher.Search(target, 0, 0, both, [&] { checks++; });
+	CHECK(checks == 2);
+	std::vector<LongTargetHit> first_model;
+	std::copy_if(both.begin(), both.end(), std::back_inserter(first_model),
+	             [](const LongTargetHit &hit) { return hit.model == 0; });
+	REQUIRE(!first_model.empty()); // MADE1's hit at 174456 is in the first block
+	REQUIRE(first_model.size() < both.size());
+
+	// Thrown before the second model: the first model's rows are kept, and the
+	// second model is not searched.
+	std::vector<LongTargetHit> hits;
+	checks = 0;
+	CHECK_THROWS_AS(searcher.Search(target, 0, 0, hits,
+	                                [&] {
+		                                if (++checks == 2) {
+			                                throw Stop();
+		                                }
+	                                }),
+	                Stop);
+	CHECK(checks == 2);
+	CHECK(Texts(hits) == Texts(first_model));
 }
 
 // Each search_sequences_nhmmer parameter acts as the nhmmer flag it stands for:

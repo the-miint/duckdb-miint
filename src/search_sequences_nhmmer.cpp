@@ -188,10 +188,9 @@ private:
 	TaskRows Search() override {
 		miint::hmmer::LongTargetSearcher searcher(*gstate.models);
 		TaskRows rows;
-		// Before each block: against many models, a block is seconds of work,
-		// and a long target is many blocks.
+		// Before each model too: against many models, one block takes seconds.
 		const std::function<void()> check = [this] {
-			context.BlockingInterruptCheck();
+			context.InterruptCheck();
 		};
 		while (!gstate.tasks.failed) {
 			std::optional<Unit> unit = NextUnit(gstate);
@@ -199,6 +198,7 @@ private:
 				break;
 			}
 			for (const Piece &piece : *unit) {
+				context.BlockingInterruptCheck();
 				if (gstate.tasks.failed) {
 					break;
 				}
