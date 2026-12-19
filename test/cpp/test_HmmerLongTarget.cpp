@@ -401,9 +401,8 @@ TEST_CASE("HMMER long target - DNA and RNA models together are refused, naming o
 // search_sequences_nhmmer's parameters are nhmmer's options (nhmmer.c's options
 // table), checked by its ranges and exclusions, and by hmmsearch's search's
 // stricter rules for the seed and the filter thresholds (CheckSearchOptions),
-// in the same words but one: max_sensitivity excludes the filter settings
-// because nhmmer's --max sets the filters itself, not because it turns every
-// filter off, as hmmsearch's does (it leaves the MSV filter at 0.02).
+// in the same words but max_sensitivity's reason, nhmmer's own (the flags'
+// case below says what its --max sets).
 TEST_CASE("HMMER long target - settings are checked as nhmmer checks its options", "[hmmer]") {
 	CHECK_NOTHROW(CheckLongTargetOptions(LongTargetOptions {}));
 
@@ -674,24 +673,26 @@ TEST_CASE("HMMER long target - a block past the target's last is refused", "[hmm
 	CHECK(hits.size() == before);
 }
 
+#ifndef __EMSCRIPTEN__
 // A searcher borrows the models' set-up profiles, which a move of the models
 // leaves where they are: a searcher made before the move still searches, and
 // finds what one made after it finds.
 TEST_CASE("HMMER long target - a searcher still searches after its models are moved", "[hmmer]") {
 	Initialize();
-	LongTargetModels models(Models({SmallModel("dna_1", "DNA")}));
+	LongTargetModels models = ModelsOf("MADE1", {});
 	LongTargetSearcher before_move(models);
 	const LongTargetModels moved(std::move(models));
 	LongTargetSearcher after_move(moved);
-	const std::string target = "ACGTTGCAACGTAGCTAGCTAGGATCCGATCGATCGTAGCTAGCTAGCTAGCATCGATCGA";
+	const std::vector<Sequence> targets = TargetsOf("dna_target");
+	const std::string &target = targets.at(0).residues;
 	std::vector<LongTargetHit> hits_before;
 	std::vector<LongTargetHit> hits_after;
 	before_move.Search(target, 0, 0, hits_before);
 	after_move.Search(target, 0, 0, hits_after);
-	CHECK(hits_before.size() == hits_after.size());
+	REQUIRE(!hits_after.empty()); // MADE1's hit at 174456 is in the first block
+	CHECK(Texts(hits_before) == Texts(hits_after));
 }
 
-#ifndef __EMSCRIPTEN__
 // nhmmer's tutorial pair: MADE1 against the tutorial's 330 kb target, 5 hits, 2 of
 // them on the reverse strand, which a row gives on the forward strand.
 TEST_CASE("HMMER long target - MADE1 against dna_target gives nhmmer's rows, on both strands", "[hmmer]") {

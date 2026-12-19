@@ -202,8 +202,8 @@ void AppendHit(P7_TOPHITS *th, const LongTargetHit &row) {
 void CheckLongTargetOptions(const LongTargetOptions &options) {
 	// nhmmer takes hmmsearch's options, with the same ranges and exclusions,
 	// but uses no --domZ (no parameter here), so hmmsearch's search checks them,
-	// in its words but one: nhmmer's --max turns the bias filter off and F2 and
-	// F3 to 1, and leaves F1 at 0.02 (nhmmer.c, serial_master()).
+	// in its words but max_sensitivity's reason (Configure says what nhmmer's
+	// --max sets).
 	SearchOptions search;
 	static_cast<PipelineOptions &>(search) = options;
 	search.z = options.z;
@@ -246,8 +246,6 @@ LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOp
 	// CheckModels has refused mixed alphabets.
 	parts->abc = NewAlphabet(models.front().Hmm().abc->type);
 	const auto bg = NewBackground(parts->abc.get());
-	// Each range writes only its own models' places; every range only reads
-	// the background.
 	parts->profiles.resize(models.size());
 	parts->score_data.resize(models.size());
 	RunRanges(for_each, models.size(), [&](size_t begin, size_t end) {
@@ -262,8 +260,8 @@ LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOp
 			if (hmm.max_length == -1 && p7_Builder_MaxLength(&hmm, p7_DEFAULT_WINDOW_BETA) != eslOK) {
 				ThrowOutOfMemory();
 			}
-			// As nhmmer sets up each query (nhmmer.c, main()'s loop over the
-			// queries): a profile for local multihit alignment, its optimized form,
+			// As nhmmer sets up each query (nhmmer.c, serial_master()'s loop over
+			// the queries): a profile for local multihit alignment, its optimized form,
 			// and its score data, completed here from the profile before Settle, as
 			// the pipeline completes it at its first window
 			// (p7_hmm_ScoreDataComputeRest()), before any domain definition.

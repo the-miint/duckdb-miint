@@ -43,8 +43,7 @@ struct LongTargetOptions : PipelineOptions {
 //   include_min_bit_score;
 // - a cutoff excludes all four of those;
 // - max_sensitivity, when true, excludes the three filter thresholds and
-//   bias_filter, because it sets the filters itself (where hmmsearch's turns
-//   them all off, nhmmer's leaves the MSV filter at 0.02).
+//   bias_filter: it sets the filters itself.
 // Throws std::invalid_argument naming the parameter. A NULL parameter is the
 // caller's to refuse: an option here is given or not.
 void CheckLongTargetOptions(const LongTargetOptions &options);

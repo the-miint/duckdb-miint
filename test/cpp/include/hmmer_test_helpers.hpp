@@ -1,7 +1,6 @@
 #pragma once
 
-// What the HMMER layer's C++ tests share: model rows, the oracles' files, the
-// tolerances, and the mapping from HMMER's options to settings.
+// What the HMMER layer's C++ tests share.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>

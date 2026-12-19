@@ -314,7 +314,7 @@ One row per hit `nhmmer` reports: an alignment of a model to a target, on one st
 | `envelope_position`, `envelope_stop_position` | `BIGINT` | Its envelope, the stretch of the target HMMER attributes to the hit, which holds its alignment, on the forward strand | envfrom, env to |
 | `strand` | `VARCHAR` | `'+'` for the forward strand, `'-'` for its reverse complement | strand |
 
-`read_id` has the sequences table's type, `VARCHAR`, `BIGINT` or `UUID`. The rows come in no particular order, which can differ from run to run: use `ORDER BY` for one. The same inputs give the same rows on any number of threads, as long as the sequences come in the same order (a table's do; a view's can vary): which of two tied duplicates is kept follows the order the targets are read in, as in `nhmmer`.
+`read_id` has the sequences table's type, `VARCHAR`, `BIGINT` or `UUID`. The rows come in no particular order, which can differ from run to run: use `ORDER BY` for one. The same inputs give the same rows on any number of threads, as long as the sequences come in the same order (a table's do, unless `preserve_insertion_order` is false; a view's can vary): which of two tied duplicates is kept follows the order the targets are read in, as in `nhmmer`.
 
 #### Strands and coordinates
 

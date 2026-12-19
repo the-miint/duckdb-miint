@@ -200,8 +200,6 @@ SearchModels::SearchModels(std::vector<Model> models, const SearchOptions &optio
 		// CheckModels has refused mixed alphabets.
 		parts->abc = NewAlphabet(models.front().Hmm().abc->type);
 		const auto bg = NewBackground(parts->abc.get());
-		// Each range writes only its own models' places; every range only reads
-		// the background.
 		parts->profiles.resize(models.size());
 		RunRanges(for_each, models.size(), [&](size_t begin, size_t end) {
 			for (size_t m = begin; m < end; m++) {

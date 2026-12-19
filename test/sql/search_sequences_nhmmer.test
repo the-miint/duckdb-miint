@@ -185,7 +185,7 @@ SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'z');
 
 # nhmmer takes z's megabases as whole residues (N = 1,000,000 x z, truncated, per strand): 2.1 and
 # 2.9 residues are both 2, so their rows are the same, E-values too; 3.1 residues are 3, so every
-# row's E-value differs. A z whose residues were kept whole would tell 2.1 from 2.9.
+# row's E-value differs. A z whose residues weren't truncated would tell 2.1 from 2.9.
 statement ok
 CREATE OR REPLACE TABLE z_2_1 AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', z := 0.0000021);
 
@@ -202,11 +202,11 @@ SELECT (SELECT count(*) FROM z_2_1) > 0,
 ----
 true	0	0
 
-query I
-SELECT count(*) FROM z_2_9 a JOIN z_3_1 b USING (hmm_name, read_id, position, stop_position, strand)
-WHERE a.evalue = b.evalue;
+query III
+SELECT count(*) > 0, count(*) = (SELECT count(*) FROM z_2_9), count(*) FILTER (WHERE a.evalue = b.evalue)
+FROM z_2_9 a JOIN z_3_1 b USING (hmm_name, read_id, position, stop_position, strand);
 ----
-0
+true	true	0
 
 # MADE1-dna_target, strand_plus: nhmmer --watson
 statement ok
@@ -882,11 +882,11 @@ SELECT count(*) FROM search_sequences_nhmmer('huge_target', 'made1_model');
 ----
 <REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
 
-# Against many models one block takes seconds, so the search checks before each model too: one
-# block against 1024 copies of MADE1 takes about 5 seconds, and a check only before the block
-# would let it finish past its deadline. That check reads the clock once in 256 calls on a thread,
-# so the deadline falls within the block, and what that check throws must not become an error of
-# the target being searched.
+# Against many models one block takes seconds, so the search checks before each model too. One
+# block against 1024 copies of MADE1 takes about 5 seconds, past the 1 second deadline, so the
+# deadline passes within the block, and a check only before the block would let the query finish.
+# The check before each model (which reads the clock once in 256 calls on a thread) stops it, and
+# what that check throws must not become an error of the target being searched.
 statement ok
 CREATE TABLE one_block AS SELECT read_id, sequence1[1:262144] AS sequence1 FROM dna_target;
 
@@ -1145,8 +1145,8 @@ SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_cutoffs_model',
 ----
 search_sequences_nhmmer: cutoff excludes include_min_bit_score
 
-# nhmmer's --max sets the filters itself (the MSV filter stays at 0.02, where hmmsearch's turns
-# every filter off), so a filter setting given with it is refused.
+# A filter setting given with max_sensitivity is refused, for nhmmer's reason: its --max sets the
+# filters itself (the max_sensitivity run above).
 statement error
 SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_sensitivity := true, msv_threshold := 0.5);
 ----

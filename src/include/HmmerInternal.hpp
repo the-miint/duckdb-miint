@@ -81,6 +81,12 @@ inline std::string Number(double value) {
 	return text;
 }
 
+// CheckSearchOptions (HmmerSearch.hpp), defined with it in HmmerSearch.cpp,
+// giving <max_sensitivity_reason> as why max_sensitivity excludes a filter
+// setting: each search words its own (HmmerLongTarget.cpp, Configure, says what
+// nhmmer's --max sets).
+void CheckSearchOptions(const SearchOptions &options, const char *max_sensitivity_reason);
+
 // What both searches share (HmmerSearch.cpp, HmmerLongTarget.cpp), defined in
 // HmmerInternal.cpp.
 
@@ -107,7 +113,8 @@ Pipeline NewPipeline(bool long_targets);
 OptimizedProfile NewProfile(const P7_HMM &hmm, const ESL_ALPHABET *abc, const P7_BG *bg);
 
 // Runs <work> over [0, n): through <for_each> when it is given, else on this
-// thread.
+// thread. Ranges may run at once, so <work> writes only its own range's items
+// and only reads what the ranges share.
 void RunRanges(const ForEach &for_each, size_t n, const RangeWork &work);
 
 // Throws std::runtime_error: HMMER's pipeline refused <model>
@@ -146,11 +153,6 @@ CutoffName NameOf(Cutoff cutoff);
 // Throws std::invalid_argument when <cutoff> isn't NONE and a model lacks it,
 // naming the first such model.
 void CheckCutoff(const std::vector<Model> &models, Cutoff cutoff);
-
-// CheckSearchOptions (HmmerSearch.hpp), giving <max_sensitivity_reason> as why
-// max_sensitivity excludes a filter setting: hmmsearch's --max turns every
-// filter off, and nhmmer's sets them itself.
-void CheckSearchOptions(const SearchOptions &options, const char *max_sensitivity_reason);
 
 // Sets <pli>'s fields as p7_pipeline_Create() sets them from the options both
 // searches take: the reporting and inclusion thresholds, or a model's cutoffs in

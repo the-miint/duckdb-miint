@@ -574,10 +574,11 @@ are listed in `ext/hmmer/miint/README.md` and `ext/hmmer/easel/miint/README.md`.
   technology limited to HMMER's use, modification and redistribution (in the
   text below); Easel, BSD-2-Clause
 - Code that follows HMMER's own closely, as its comments say where it is
-  defined: `src/HmmerSearch.cpp` sets up and runs a search as `hmmsearch`'s
-  `serial_loop()` (`src/hmmsearch.c`) and `p7_pipeline_Create()`
-  (`src/p7_pipeline.c`) do, and flags a hit as `p7_tophits_Threshold()`
-  (`src/p7_tophits.c`) does; `src/HmmerLongTarget.cpp` sets up, runs and
+  defined: `src/HmmerInternal.cpp` configures a query's profile as `hmmsearch`
+  and `nhmmer` configure it, and a pipeline as `p7_pipeline_Create()`
+  (`src/p7_pipeline.c`) does; `src/HmmerSearch.cpp` sets up and runs a search
+  as `hmmsearch`'s `serial_loop()` (`src/hmmsearch.c`) does, and flags a hit as
+  `p7_tophits_Threshold()` (`src/p7_tophits.c`) does; `src/HmmerLongTarget.cpp` sets up, runs and
   finishes a search as `nhmmer`'s `serial_loop()` and `serial_master()`
   (`src/nhmmer.c`) do, cuts a target's windows as Easel's
   `esl_sqio_ReadWindow()` (`easel/esl_sqio.c`) does, flags hits by a model's
