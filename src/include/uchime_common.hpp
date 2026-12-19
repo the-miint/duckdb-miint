@@ -25,8 +25,8 @@ struct UchimeParams {
 	// then index_sequence) — denovo always runs with opt_threads=1.
 	int threads = 0;
 	// Run on the calling thread via vsearch_serial.hpp rather than vsearch's
-	// thread-pool entry points. Same results; on by default only where threads
-	// are unavailable (wasm).
+	// thread-pool entry points. Same results; on by default in every wasm build
+	// (kVsearchSerialByDefault).
 	bool serial = kVsearchSerialByDefault;
 };
 

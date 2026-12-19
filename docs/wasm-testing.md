@@ -263,15 +263,17 @@ inferred reason a thread can start). So check a step meant to hold a guard:
 remove the guard, rebuild, and run `--threads`; the step must time out. Of the
 steps that reach a guard:
 
-- `community_distances_threads` and `vsearch_search_threads` time out without
-  their guards. The first passes `threads := 16`, because at `threads := 2` it
-  passed without its guard. It starts ten threads without the guard only on a
-  host with at least 11 logical cores; whether it times out on a smaller one is
-  not known.
-- `mmvec_fit_worker_pool` and `read_sra_remote` pass without theirs, so they
-  show only that the guarded code is reached. Why is not known:
-  `read_sra_remote` starts four fetch threads, as many as
-  `vsearch_search_threads` starts.
+- `community_distances_threads`, `vsearch_search_threads`, `vsearch_search`,
+  `vsearch_chimera_reference` and `vsearch_cluster` time out without their
+  guards. `community_distances_threads` passes `threads := 16`, because at
+  `threads := 2` it passed without its guard. It starts ten threads without the
+  guard only on a host with at least 11 logical cores; whether it times out on a
+  smaller one is not known.
+- `mmvec_fit_worker_pool`, `read_sra_remote` and `vsearch_chimera_denovo` pass
+  without theirs, so they show only that the guarded code is reached.
+  `vsearch_chimera_denovo` runs vsearch at one thread, so its `dust_all` starts
+  one worker. Why the other two pass is not known: `read_sra_remote` starts four
+  fetch threads, as many as `vsearch_search_threads` starts.
 
 ## CI Integration
 
