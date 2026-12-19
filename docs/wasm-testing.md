@@ -256,15 +256,22 @@ Take `expect` from a native build, which runs the same steps:
 The rype steps pass whether the Rust glue is built with JS or wasm-native
 exceptions, so check 4 in Level 2 is what fails a build with JS exceptions.
 
-A step that holds one of miint's WASM thread guards under `--threads` must make
-the guarded code ask for more threads than the threads bundle keeps ready: a
-thread that fits in a ready worker starts, and the step then passes with the
-guard removed. So `community_distances_threads` passes `threads := 16` (ten
-threads without the guard); it and `vsearch_search_threads` time out without
-their guards. `mmvec_fit_worker_pool` and `read_sra_remote` only reach theirs
-and pass without them: both size their threads from DuckDB's setting, four in
-this bundle, and a step cannot raise it, as resizing DuckDB's threads in this
-bundle hangs.
+Under `--threads`, a step that reaches one of miint's WASM thread guards can
+still pass with that guard removed
+([Threads in WASM](internals/embedded-tools.md#threads-in-wasm) gives the
+inferred reason a thread can start). So check a step meant to hold a guard:
+remove the guard, rebuild, and run `--threads`; the step must time out. Of the
+steps that reach a guard:
+
+- `community_distances_threads` and `vsearch_search_threads` time out without
+  their guards. The first passes `threads := 16`, because at `threads := 2` it
+  passed without its guard. It starts ten threads without the guard only on a
+  host with at least 11 logical cores; whether it times out on a smaller one is
+  not known.
+- `mmvec_fit_worker_pool` and `read_sra_remote` pass without theirs, so they
+  show only that the guarded code is reached. Why is not known:
+  `read_sra_remote` starts four fetch threads, as many as
+  `vsearch_search_threads` starts.
 
 ## CI Integration
 

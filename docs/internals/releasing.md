@@ -42,7 +42,7 @@ When DuckDB opens its next release's feature freeze (a `vX.Y-<codename>` branch 
    git tag -a v1.2.0-rc.1 -m "Release v1.2.0-rc.1 ..." <commit>
    git push origin v1.2.0-rc.1
    ```
-   The tag push adds wasm_eh to the platforms CI builds, which branch pushes and pull requests skip.
+   The tag push adds wasm_eh and wasm_threads to the platforms CI builds, which branch pushes and pull requests skip.
 3. When that run passes, propose it:
    ```bash
    ./scripts/release-community-extension.sh v1.2.0-rc.1
@@ -78,7 +78,7 @@ A patch release on a frozen series names its key, `./scripts/release-community-e
 | The tag is not on origin, or origin is not the descriptor's `repo.github` | community-extensions checks the commit out from `repo.github`. |
 | A local copy of the tag, or of another release tag on the commit, differs from origin's | The checks would read another commit, or `git describe` another set of tags, than community-extensions sees. |
 | The commit is not on the key's release branch | Only merged code ships. |
-| The tag push's CI run is missing, has not passed, or tested another commit | Only a tag push builds wasm_eh. |
+| The tag push's CI run is missing, has not passed, or tested another commit | Only a tag push builds wasm_eh and wasm_threads. |
 | The key does not already hold a commit | So `repo.github` or an `extension:` field is never rewritten. |
 | `origin` is not your fork of duckdb/community-extensions, or `upstream` is not duckdb/community-extensions | The change is proposed against upstream's descriptor, from a branch on your fork. |
 | Your fork has the release's branch but no open PR from it | It holds an unfinished attempt on an old upstream; the script prints the command that deletes it. |

@@ -73,7 +73,7 @@ jobs:
       save_cache: ${{ github.event_name != 'pull_request' }}
       # Always exclude: windows MSVC (broken), windows_amd64_rtools (broken),
       # windows_amd64_mingw (not shipped), osx_amd64 (Intel mac, sunsetting), wasm_mvp
-      # (not shipped).
+      # (community-extensions builds and publishes it; miint's CI does not build it).
       # WASM (wasm_eh, wasm_threads) is an expensive build, so it runs only on tag
       # pushes: excluded on branch pushes, and tag builds drop both from the exclude
       # list, so release artifacts carry them and a wasm_threads break shows here

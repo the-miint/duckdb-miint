@@ -20,11 +20,6 @@
 # latent fault. Measured by scanning the built .wasm import section:
 # `curl_version` was present as an import, while statically-linked `zlibVersion`
 # was not.
-#
-# The unresolved imports are the whole reason on every WASM platform.
-# wasm_threads builds its vcpkg ports with the wasm32-emscripten-threads
-# triplet, which adds -pthread, so wasm-ld would accept libcurl's objects under
-# --shared-memory.
 
 # Try VCPKG-style CONFIG package first (production builds), fall back to the
 # system FindCURL Module (apt-installed libcurl4-openssl-dev, macOS Homebrew,
