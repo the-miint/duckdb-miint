@@ -812,20 +812,22 @@ SELECT count(*) FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_model');
 statement ok
 RESET threads;
 
-# The reads are taken in batches of at most a block's residues: twenty copies of each (6240 reads,
-# 936,000 residues) are four batches, so several tasks search them, numbering the reads across
-# batches and handing each one's read_id over with its rows. A copy is searched on its own, so it
-# gives its read's rows, with N twenty times the reads' and so each E-value twenty times its read's
-# (the largest, 0.041, stays under max_evalue, and no row crosses include_max_evalue); and the rows
-# are the same on one thread and on eight.
+# The reads are taken in batches of at most a block's residues. The 18 reads with a hit, 200 copies
+# of each (3600 reads, 540,000 residues), are three batches, so several tasks search them, numbering
+# the reads across batches and handing each one's read_id over with its rows; every read has a row,
+# so a number given to two reads shows. A copy is searched on its own, so it gives its read's row,
+# with N 540,000 / 46,800 times the reads' and so each E-value that many times its read's (the
+# largest, 0.041, stays under max_evalue, and no row crosses include_max_evalue); and the rows are
+# the same on one thread and on eight.
+statement ok
+CREATE TABLE reads_alone AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_model');
+
 statement ok
 CREATE TABLE copied_reads AS
 SELECT read_id || '_' || copy AS read_id, sequence1
-FROM ecoli_5S_reads, range(20) r(copy)
+FROM ecoli_5S_reads, range(200) r(copy)
+WHERE read_id IN (SELECT read_id FROM reads_alone)
 ORDER BY copy, read_id;
-
-statement ok
-CREATE TABLE reads_alone AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_model');
 
 statement ok
 SET threads = 1;
@@ -842,12 +844,13 @@ CREATE TABLE copies_eight AS SELECT * FROM search_sequences_nhmmer('copied_reads
 statement ok
 RESET threads;
 
-query III
-SELECT (SELECT count(*) FROM copies_one),
+query IIII
+SELECT (SELECT count(*) FROM copied_reads),
+       (SELECT count(*) FROM copies_one),
        (SELECT count(*) FROM (SELECT * FROM copies_one EXCEPT ALL SELECT * FROM copies_eight)),
        (SELECT count(*) FROM (SELECT * FROM copies_eight EXCEPT ALL SELECT * FROM copies_one));
 ----
-360	0	0
+3600	3600	0	0
 
 query I
 SELECT count(*)
@@ -858,9 +861,9 @@ WHERE c.hmm_accession IS NOT DISTINCT FROM r.hmm_accession AND c.bit_score = r.b
   AND c.log_pvalue = r.log_pvalue AND c.pvalue = r.pvalue AND c.included = r.included
   AND c.mean_posterior = r.mean_posterior AND c.hmm_start = r.hmm_start AND c.hmm_stop = r.hmm_stop
   AND c.envelope_position = r.envelope_position AND c.envelope_stop_position = r.envelope_stop_position
-  AND abs(c.evalue / r.evalue - 20) <= 20 * 1e-6;
+  AND abs(c.evalue / r.evalue - 540000.0 / 46800) <= 540000.0 / 46800 * 1e-6;
 ----
-360
+3600
 
 # Past a query's deadline the error is the deadline's own, wherever it falls. One target of 26
 # million residues (dense, 40 times) is about a hundred blocks, each checked for before it is
