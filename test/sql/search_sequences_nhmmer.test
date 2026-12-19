@@ -1145,10 +1145,12 @@ SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_cutoffs_model',
 ----
 search_sequences_nhmmer: cutoff excludes include_min_bit_score
 
+# nhmmer's --max sets the filters itself (the MSV filter stays at 0.02, where hmmsearch's turns
+# every filter off), so a filter setting given with it is refused.
 statement error
 SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_sensitivity := true, msv_threshold := 0.5);
 ----
-search_sequences_nhmmer: max_sensitivity excludes msv_threshold: it turns every filter off
+search_sequences_nhmmer: max_sensitivity excludes msv_threshold: it sets the filters itself
 
 statement error
 SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_sensitivity := true, viterbi_threshold := 0.5);

@@ -401,7 +401,9 @@ TEST_CASE("HMMER long target - DNA and RNA models together are refused, naming o
 // search_sequences_nhmmer's parameters are nhmmer's options (nhmmer.c's options
 // table), checked by its ranges and exclusions, and by hmmsearch's search's
 // stricter rules for the seed and the filter thresholds (CheckSearchOptions),
-// in the same words.
+// in the same words but one: max_sensitivity excludes the filter settings
+// because nhmmer's --max sets the filters itself, not because it turns every
+// filter off, as hmmsearch's does (it leaves the MSV filter at 0.02).
 TEST_CASE("HMMER long target - settings are checked as nhmmer checks its options", "[hmmer]") {
 	CHECK_NOTHROW(CheckLongTargetOptions(LongTargetOptions {}));
 
@@ -500,7 +502,7 @@ TEST_CASE("HMMER long target - settings are checked as nhmmer checks its options
 			                   o.max_sensitivity = true;
 			                   filter.second(o);
 		                   }),
-		                   "max_sensitivity excludes " + filter.first + ": it turns every filter off");
+		                   "max_sensitivity excludes " + filter.first + ": it sets the filters itself");
 		// max_sensitivity false turns nothing off.
 		CHECK_NOTHROW(CheckLongTargetOptions(with([&filter](LongTargetOptions &o) {
 			o.max_sensitivity = false;

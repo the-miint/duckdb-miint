@@ -123,6 +123,10 @@ void CheckModels(const std::vector<Model> &models, const SearchOptions &options)
 } // namespace
 
 void CheckSearchOptions(const SearchOptions &options) {
+	CheckSearchOptions(options, "it turns every filter off");
+}
+
+void CheckSearchOptions(const SearchOptions &options, const char *max_sensitivity_reason) {
 	RequirePositive(options.z, "z");
 	RequirePositive(options.domain_z, "domain_z");
 	if (options.seed && *options.seed <= 0) {
@@ -166,8 +170,8 @@ void CheckSearchOptions(const SearchOptions &options) {
 		};
 		for (const auto &filter : filters) {
 			if (filter.second) {
-				throw std::invalid_argument(std::string("max_sensitivity excludes ") + filter.first +
-				                            ": it turns every filter off");
+				throw std::invalid_argument(std::string("max_sensitivity excludes ") + filter.first + ": " +
+				                            max_sensitivity_reason);
 			}
 		}
 	}

@@ -197,11 +197,12 @@ void AppendHit(P7_TOPHITS *th, const LongTargetHit &row) {
 void CheckLongTargetOptions(const LongTargetOptions &options) {
 	// nhmmer takes hmmsearch's options, with the same ranges and exclusions,
 	// but uses no --domZ (no parameter here), so hmmsearch's search checks them,
-	// in its words.
+	// in its words but one: nhmmer's --max turns the bias filter off and F2 and
+	// F3 to 1, and leaves F1 at 0.02 (nhmmer.c, serial_master()).
 	SearchOptions search;
 	static_cast<PipelineOptions &>(search) = options;
 	search.z = options.z;
-	CheckSearchOptions(search);
+	CheckSearchOptions(search, "it sets the filters itself");
 }
 
 void CheckTargetLength(uint64_t length) {

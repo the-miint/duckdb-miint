@@ -147,6 +147,11 @@ CutoffName NameOf(Cutoff cutoff);
 // naming the first such model.
 void CheckCutoff(const std::vector<Model> &models, Cutoff cutoff);
 
+// CheckSearchOptions (HmmerSearch.hpp), giving <max_sensitivity_reason> as why
+// max_sensitivity excludes a filter setting: hmmsearch's --max turns every
+// filter off, and nhmmer's sets them itself.
+void CheckSearchOptions(const SearchOptions &options, const char *max_sensitivity_reason);
+
 // Sets <pli>'s fields as p7_pipeline_Create() sets them from the options both
 // searches take: the reporting and inclusion thresholds, or a model's cutoffs in
 // their place; null2, the bias filter and the seed. Each search sets the rest,
