@@ -210,7 +210,8 @@ def require_generating_environment(tax2tree):
     with no tracked changes."""
     if sys.version_info < (3, 12):
         # Before 3.12, sum() of floats is not compensated, so scikit-bio's path lengths, and with them
-        # recovery's ties, would not be what the parity test reproduces.
+        # recovery's ties and the lengths the differences cases print, would not be what the tests
+        # read.
         sys.exit(f"Python {platform.python_version()}: the fixtures need Python 3.12 or later")
     if git(["status", "--porcelain", "--untracked-files=no"], tax2tree):
         sys.exit(f"{tax2tree} has tracked changes; generate from a clean checkout")

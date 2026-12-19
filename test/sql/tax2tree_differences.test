@@ -176,6 +176,12 @@ SELECT count(*) FROM t2t_errors WHERE "case" = 'decorate-01b';
 ----
 0
 
+# The labels were placed: correction prints the path it found on them before removing them.
+query T
+SELECT regexp_extract(text, 'OBSERVED: (\[[^]]*\])', 1) FROM t2t_printed WHERE "case" = 'decorate-01b';
+----
+['d__Bacteria', 'p__Bacillota', 'c__Bacilli', 'o__Bacillales', 'f__Bacillaceae', 'g__Bacillus']
+
 query TT
 SELECT feature_id, lineage FROM t2t_lineages WHERE "case" = 'decorate-01b' AND feature_id IN ('b1', 'b2') ORDER BY feature_id;
 ----
@@ -306,10 +312,12 @@ SELECT regexp_extract(text, 'OBSERVED: (\[[^]]*\])', 1) FROM t2t_printed WHERE "
 ----
 ['g__Bacillus']
 
-query I
-SELECT count(*) FROM t2t_labels WHERE "case" = 'decorate-05a' AND node_index = 2;
+# Node 9, the archaeal clade, has no named ancestor either; its deepest name is the domain, which
+# correction keeps.
+query IT
+SELECT node_index, label FROM t2t_labels WHERE "case" = 'decorate-05a' AND node_index IN (2, 9);
 ----
-0
+9	d__Archaea
 
 # decorate-05b: ((a1,a2),(s1,s2)), one domain. miint fills the root to the domain.
 statement ok

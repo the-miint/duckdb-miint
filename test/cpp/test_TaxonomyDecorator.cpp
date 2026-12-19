@@ -1914,8 +1914,8 @@ TEST_CASE("RecoverPolyphyleticNames sums a path as scikit-bio does", "[taxonomy_
 // A tree's lengths may be missing (a table with no branch_length, a NULL, a NaN), and recovery
 // needs them only to choose between two or more forms: then a missing length on a path it measures
 // is an error, as a choice made without it would be arbitrary. tax2tree measures every candidate
-// holding a form, even when they all hold the same one, and scikit-bio raises on any missing length
-// on the path.
+// holding a form, even when they all hold the same one; its t2t command reads a missing length as
+// 0, and scikit-bio raises on one only when given a tree without it.
 TEST_CASE("RecoverPolyphyleticNames reads lengths only to choose between forms", "[taxonomy_decorator]") {
 	const auto store = StoreOf({UnderF1({"Foo"}), UnderF1({"Foo_A"}), UnderF1({"Foo_B"})});
 	const auto tree = TreeOf(kNxTree);
@@ -3297,6 +3297,7 @@ TEST_CASE("InjectPins does not inject a strain onto a parent holding a genome wi
 	}
 	SECTION("nor a tip whose row cleaning emptied") {
 		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo", "Foo bar"})}, {6, {"uncultured"}}}, pins);
+		REQUIRE(c.row_of_node[6]);
 		REQUIRE_FALSE(c.store.IsInformative(*c.row_of_node[6]));
 		const auto injection = InjectInto(c, labels);
 		CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 3 t"});
@@ -3787,7 +3788,7 @@ TEST_CASE("CheckPins blames a recovery only of the name the lineage takes", "[ta
 	CorrectedDecoration corrected;
 	corrected.labels = PartLabelsOf(11, {{kU, kToF1}, {kV, "g__Bar"}, {kA, "g__Foo_C"}});
 	const auto emitted = EmitLineages(c.tree, corrected.labels);
-	const size_t genus = kSpeciesRank - 1;
+	const size_t genus = kGenusRank;
 	SECTION("a recovery below the name the lineage takes") {
 		corrected.recovered = {{kA, genus, 0, 0}};
 		CHECK(CheckTexts(CheckPins(injection.pins, corrected, emitted, c.store, c.tree)) ==
@@ -3812,7 +3813,7 @@ TEST_CASE("CheckPins names the record that explains a lost pin", "[taxonomy_deco
 	CorrectedDecoration corrected;
 	corrected.labels = PartLabelsOf(11, {{kU, kToF1}, {kV, "g__Bar"}});
 	const auto emitted = EmitLineages(c.tree, corrected.labels);
-	const size_t genus = kSpeciesRank - 1;
+	const size_t genus = kGenusRank;
 	const auto removal = [](uint32_t node, size_t first_rank) {
 		return LabelRemoval {node, {{first_rank, 0}},   first_rank,  LabelConflict::kDifferentName,
 		                     0,    LabelRemoval::kNone, kMissingName};
@@ -3910,7 +3911,7 @@ TEST_CASE("CheckPins rejects inputs for another store or tree", "[taxonomy_decor
 	}
 	SECTION("lineages emitted over a larger tree") {
 		auto larger = emitted;
-		larger.holders[0][kSpeciesRank - 1] = 20;
+		larger.holders[0][kGenusRank] = 20;
 		CHECK_THROWS_WITH(CheckPins(run.injection.pins, run.corrected, larger, c.store, c.tree),
 		                  "CheckPins: tip 5's emitted lineage takes the genus from node 20, past the tree's 11 nodes");
 	}

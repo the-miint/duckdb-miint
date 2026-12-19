@@ -95,11 +95,6 @@ struct LineageTruncation {
 	std::string token;
 };
 
-// The rank (a kLineageRanks index) whose names are a genus part, then the rest of the name after a
-// space; the one binomial correction rewrites.
-inline constexpr size_t kSpeciesRank = 6;
-static_assert(kLineageRanks[kSpeciesRank].letter == 's', "kSpeciesRank is the species");
-
 // The characters a polyphyletic suffix is made of, after its underscore. tax2tree uses two classes
 // (t2t/nlevel.py:860-861 at b737947), and so does everything that reads suffixes here and in
 // TaxonomyDecorator.hpp:
@@ -252,16 +247,16 @@ public:
 private:
 	std::vector<std::string> feature_ids_;
 	std::unordered_map<std::string_view, size_t> row_of_id_;
-	// kLineageRanks.size() NameIds per row.
+	// kRanks NameIds per row.
 	std::vector<NameId> names_;
 	// Per rank: the text of each NameId, and its parent's NameId.
-	std::array<std::vector<std::string>, kLineageRanks.size()> name_text_;
-	std::array<std::vector<NameId>, kLineageRanks.size()> parent_;
+	std::array<std::vector<std::string>, kRanks> name_text_;
+	std::array<std::vector<NameId>, kRanks> parent_;
 	std::vector<LineageTruncation> truncations_;
 	std::vector<size_t> wiped_rows_;
 	std::vector<std::string> pin_feature_ids_;
 	std::unordered_map<std::string_view, size_t> pin_of_id_;
-	// kLineageRanks.size() NameIds per pin.
+	// kRanks NameIds per pin.
 	std::vector<NameId> pin_names_;
 	std::vector<LineageTruncation> pin_truncations_;
 	std::vector<size_t> wiped_pins_;

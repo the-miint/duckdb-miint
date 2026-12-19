@@ -1446,7 +1446,6 @@ LabelPart *PartAt(std::vector<LabelPart> &label, size_t rank) {
 Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, const TreeIndex &tree) {
 	RequireLabelPerNode("CorrectSpeciesBinomials", labels.size(), tree);
 	constexpr uint32_t kNone = TreeIndex::NO_PARENT;
-	constexpr size_t kGenusRank = kSpeciesRank - 1;
 	// Per internal node, the nearest node on its path from the root, itself included, whose label
 	// holds a genus.
 	std::vector<uint32_t> genus_holder(tree.size(), kNone);

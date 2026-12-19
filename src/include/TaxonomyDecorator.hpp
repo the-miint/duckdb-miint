@@ -117,8 +117,8 @@ private:
 	std::vector<uint32_t> informative_prefix_;
 	// Per rank, the preorder positions of the informative tips carrying each name, ascending:
 	// name k's are occurrences_[rank][offsets_[rank][k] .. offsets_[rank][k + 1]).
-	std::array<std::vector<uint32_t>, kLineageRanks.size()> offsets_;
-	std::array<std::vector<uint32_t>, kLineageRanks.size()> occurrences_;
+	std::array<std::vector<uint32_t>, kRanks> offsets_;
+	std::array<std::vector<uint32_t>, kRanks> occurrences_;
 };
 
 // A name's lowest eligible nodes at `rank`: the nodes whose count reaches `threshold` while no
@@ -641,7 +641,7 @@ struct EmittedLineages {
 	// Per tip, per rank: the shallowest node on the path from the root to the tip whose label
 	// holds the rank, since tax2tree, writing from the tip up, lets the shallower name win; kNone
 	// where no label on the path holds it.
-	std::vector<std::array<uint32_t, kLineageRanks.size()>> holders;
+	std::vector<std::array<uint32_t, kRanks>> holders;
 	// By ascending node, then rank.
 	std::vector<RankRepeat> repeats;
 };
@@ -693,7 +693,7 @@ struct PinCheck {
 	size_t record;
 	// kHeldAsForm: the ranks whose name holds the pin's as a form rather than as written, `rank`
 	// the first. Empty otherwise.
-	std::bitset<kLineageRanks.size()> forms = {};
+	std::bitset<kRanks> forms = {};
 
 	bool operator==(const PinCheck &) const = default;
 };

@@ -13,8 +13,8 @@ A case is named by its list, bullet and claim: `decorate-11c` is the third claim
 the decorate list's eleventh bullet, `reroot-6b` the second in the reroot list's sixth, and
 `promote-1a` the first in the promote paragraph's first sentence. `decorate-02a-reordered` and
 `decorate-12a-reordered` rerun `decorate-02a` and `decorate-12a` on reordered input, since their
-claims are about what changes with the order; `decorate-01b` reruns `decorate-01a` with another
-row first, for the same reason.
+claims are about what changes with the order. `decorate-01b`, bullet 1's second claim, is
+`decorate-01a`'s input with another row first.
 
 Two claims have no case and are read from tax2tree's source: the reroot list's names moving with
 edges (1a) and `--out-of-target` (5b), which depend on the scikit-bio version (see the generator).

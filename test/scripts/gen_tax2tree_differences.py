@@ -256,7 +256,7 @@ CASES = [
     ),
     Case(
         "decorate-01b",
-        "tax2tree's correction does not fail on the empty rank when the rows come in another order",
+        "tax2tree's correction removes the valid labels below the empty rank when the rows come in another order",
         "decorate",
         # 01a with a1's row first.
         two_domains("(((b1,b2),(a1,x1)),(s1,s2))"),
@@ -485,7 +485,7 @@ CASES = [
     ),
     Case(
         "decorate-10b",
-        "tax2tree's correction fails on a name it cannot read, such as g__[Eubacterium]",
+        "tax2tree's correction can fail on a name it cannot read, such as g__[Eubacterium]",
         "decorate",
         "((e1,e2),(o1,o2));",
         [
@@ -785,7 +785,7 @@ CASES = [
     # unrooted_copy with an argument it does not take.
     Case(
         "reroot-2a",
-        "tax2tree's reroot gives the upper half of a split edge with no length a length of 0",
+        "tax2tree reads a missing length as 0, so both halves of a split edge get 0",
         "reroot",
         "(((a:1,b:1)X,c:1)Y:1,(d:1,e:1)Z:1);",
         names=["a", "b"],
@@ -799,7 +799,7 @@ CASES = [
     ),
     Case(
         "reroot-4a",
-        "tax2tree's reroot gives an edge id to every node without one",
+        "tax2tree reads a missing edge id as 0, and its reroot numbers only the new root",
         "reroot",
         "(((a:1{0},b:1{1})X:1{2},c:1)Y:1{3},(d:1{4},e:1)Z:1{5});",
         names=["a", "b"],

@@ -175,8 +175,8 @@ WHERE NOT EXISTS (SELECT 1 FROM winners w WHERE w.rank = t.rank AND w.name = t.n
 ORDER BY t.rank, t.name
 )";
 
-// kAssign with its one MIN_COUNT replaced, and each STRAIN_RANK.
-std::string WithMinCount(std::string sql, uint32_t min_count) {
+// kAssign with its one MIN_COUNT replaced by `min_count`, and each STRAIN_RANK by kStrainRank.
+std::string FilledAssign(std::string sql, uint32_t min_count) {
 	const std::string token = "MIN_COUNT";
 	const auto at = sql.find(token);
 	REQUIRE(at != std::string::npos);
@@ -279,7 +279,7 @@ TEST_CASE("AssignNames agrees with a relational assignment", "[taxonomy_decorato
 		Load(con, c, store);
 		for (uint32_t min_count = 1; min_count <= 3; min_count++) {
 			INFO("trial " << k << ", " << n << " nodes, min_count " << min_count);
-			const std::string ctes = std::string(kCounts) + WithMinCount(kAssign, min_count);
+			const std::string ctes = std::string(kCounts) + FilledAssign(kAssign, min_count);
 			Trial trial {c, min_count, {}, {}};
 			ForEachRow(con, ctes + kWinners, [&](auto col) {
 				trial.winners.push_back({col(0), col(1), col(2), col(3), col(4), col(5)});
