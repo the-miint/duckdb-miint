@@ -31,7 +31,7 @@ namespace duckdb {
 
 namespace {
 
-constexpr size_t kRanks = miint::kLineageRanks.size();
+using miint::kRanks;
 
 constexpr char kDecorate[] = "tree_decorate";
 constexpr char kDiagnostics[] = "tree_decorate_diagnostics";
@@ -135,6 +135,8 @@ const char *NotPlacedDetail(miint::NotPlacedReason reason) {
 		return "never rank-safe";
 	case miint::NotPlacedReason::kBlockedByContiguity:
 		return "blocked by contiguity";
+	case miint::NotPlacedReason::kNoCladeOfItsOwn:
+		return "no clade of its own";
 	}
 	throw InternalException("unknown NotPlacedReason");
 }

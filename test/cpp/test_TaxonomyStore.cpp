@@ -844,7 +844,7 @@ TEST_CASE("TaxonomyStore cleans pins as it cleans the taxonomy", "[taxonomy_stor
 // form of it with a capital-letters suffix, one way only. A species holds a pinned species by its
 // genus part so, and the rest of its name exactly; a species with no space is all genus part.
 TEST_CASE("HoldsPinnedName holds a pinned name as itself or a form of it", "[taxonomy_store]") {
-	const size_t genus = kSpeciesRank - 1;
+	const size_t genus = kGenusRank;
 	struct Case {
 		size_t rank;
 		const char *name;

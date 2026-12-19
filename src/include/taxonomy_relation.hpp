@@ -20,7 +20,7 @@ struct TaxonomyColumns {
 	// The rank columns' types as bound, in kLineageRanks order: all VARCHAR, with any collation,
 	// so that ReadRelation's type check matches what the read returns. Names are compared as
 	// bytes whatever the collation, as tax2tree and the files it reads do.
-	std::array<LogicalType, miint::kLineageRanks.size()> rank_types;
+	std::array<LogicalType, miint::kRanks> rank_types;
 };
 
 // Checks that `columns` include feature_id, of an id type, and the eight rank columns, VARCHAR,
