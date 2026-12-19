@@ -55,8 +55,6 @@ inline std::ostream &operator<<(std::ostream &os, const InvertedBackfill &s) {
 
 namespace miint::test {
 
-constexpr size_t kRankCount = kLineageRanks.size();
-
 // A tree, the taxonomy rows, and the row each node carries (tips only; nullopt for none).
 struct TaxonomyCase {
 	TreeArrays tree;
@@ -76,8 +74,8 @@ inline TaxonomyCase random_taxonomy_case(std::mt19937 &rng, uint32_t n) {
 	c.row_of_node.assign(n, std::nullopt);
 
 	// parent_name[r][k]: the index, at rank r - 1, of name k at rank r's parent.
-	std::array<std::vector<size_t>, kRankCount> parent_name;
-	for (size_t r = 0; r < kRankCount; r++) {
+	std::array<std::vector<size_t>, kRanks> parent_name;
+	for (size_t r = 0; r < kRanks; r++) {
 		const size_t count = 1 + std::uniform_int_distribution<size_t>(0, r + 1)(rng);
 		for (size_t k = 0; k < count; k++) {
 			parent_name[r].push_back(
@@ -91,7 +89,7 @@ inline TaxonomyCase random_taxonomy_case(std::mt19937 &rng, uint32_t n) {
 	auto random_row = [&](std::string id) {
 		TaxonomyRow row {std::move(id), {}};
 		const double u = unit(rng);
-		const size_t depth = u < 0.05 ? 0 : u < 0.15 ? 1 : std::uniform_int_distribution<size_t>(2, kRankCount)(rng);
+		const size_t depth = u < 0.05 ? 0 : u < 0.15 ? 1 : std::uniform_int_distribution<size_t>(2, kRanks)(rng);
 		if (depth > 0) {
 			size_t k = std::uniform_int_distribution<size_t>(0, parent_name[depth - 1].size() - 1)(rng);
 			for (size_t r = depth; r-- > 0;) {
@@ -128,7 +126,7 @@ inline CladeCountIndex build_index(const TaxonomyCase &c, const TaxonomyStore &s
 // never used, so this is independent of how the index finds a subtree.
 struct NaiveCounts {
 	// clade[rank][name][node]
-	std::array<std::vector<std::vector<uint32_t>>, kRankCount> clade;
+	std::array<std::vector<std::vector<uint32_t>>, kRanks> clade;
 	std::vector<uint32_t> informative_tip_count;
 	std::vector<uint32_t> tip_count;
 
@@ -140,7 +138,7 @@ struct NaiveCounts {
 inline NaiveCounts naive_counts(const TaxonomyCase &c, const TaxonomyStore &store) {
 	const uint32_t n = static_cast<uint32_t>(c.tree.parent.size());
 	NaiveCounts out;
-	for (size_t r = 0; r < kRankCount; r++) {
+	for (size_t r = 0; r < kRanks; r++) {
 		out.clade[r].assign(store.NameCount(r), std::vector<uint32_t>(n, 0));
 	}
 	out.informative_tip_count.assign(n, 0);
@@ -158,7 +156,7 @@ inline NaiveCounts naive_counts(const TaxonomyCase &c, const TaxonomyStore &stor
 				continue;
 			}
 			out.informative_tip_count[v]++;
-			for (size_t r = 0; r < kRankCount; r++) {
+			for (size_t r = 0; r < kRanks; r++) {
 				const NameId name = store.Name(*row, r);
 				if (name != kMissingName) {
 					out.clade[r][name][v]++;
@@ -204,8 +202,8 @@ inline uint32_t naive_threshold(size_t rank, uint32_t total, uint32_t min_count)
 // Per rank and node, how many names are eligible there, and the last one found, which is the
 // only one where the count is 1.
 struct NaiveEligible {
-	std::array<std::vector<uint32_t>, kRankCount> count;
-	std::array<std::vector<NameId>, kRankCount> name;
+	std::array<std::vector<uint32_t>, kRanks> count;
+	std::array<std::vector<NameId>, kRanks> name;
 };
 
 inline NaiveEligible naive_eligible(const TaxonomyCase &c, const TaxonomyStore &store, const NaiveCounts &naive,
@@ -213,7 +211,7 @@ inline NaiveEligible naive_eligible(const TaxonomyCase &c, const TaxonomyStore &
 	const uint32_t n = static_cast<uint32_t>(c.tree.parent.size());
 	const uint32_t root = root_of(c.tree);
 	NaiveEligible out;
-	for (size_t r = 0; r < kRankCount; r++) {
+	for (size_t r = 0; r < kRanks; r++) {
 		out.count[r].assign(n, 0);
 		out.name[r].assign(n, kMissingName);
 		for (NameId name = 0; name < store.NameCount(r); name++) {
@@ -234,7 +232,7 @@ inline NaiveEligible naive_eligible(const TaxonomyCase &c, const TaxonomyStore &
 inline unsigned naive_picked(unsigned safe_mask) {
 	unsigned picked = 0;
 	bool taken = false;
-	for (size_t r = 0; r < kRankCount; r++) {
+	for (size_t r = 0; r < kRanks; r++) {
 		if (safe_mask >> r & 1) {
 			picked |= 1u << r;
 			taken = true;
@@ -281,9 +279,9 @@ inline NaiveAssignment naive_assign(const TaxonomyCase &c, const TaxonomyStore &
 
 	// safe_name[r][v]: the one name eligible at internal node v and rank r, else kMissingName.
 	const auto eligible = naive_eligible(c, store, naive, min_count);
-	std::array<std::vector<NameId>, kRankCount> safe_name;
+	std::array<std::vector<NameId>, kRanks> safe_name;
 	std::vector<unsigned> safe_mask(n, 0);
-	for (size_t r = 0; r < kRankCount; r++) {
+	for (size_t r = 0; r < kRanks; r++) {
 		safe_name[r].assign(n, kMissingName);
 		for (uint32_t v = 0; v < n; v++) {
 			if (internal[v] && eligible.count[r][v] == 1) {
@@ -294,7 +292,7 @@ inline NaiveAssignment naive_assign(const TaxonomyCase &c, const TaxonomyStore &
 	}
 
 	NaiveAssignment out;
-	for (size_t r = 0; r < kRankCount; r++) {
+	for (size_t r = 0; r < kRanks; r++) {
 		for (NameId name = 0; name < store.NameCount(r); name++) {
 			const uint32_t total = naive.Total(r, name, root);
 			if (total == 0) {

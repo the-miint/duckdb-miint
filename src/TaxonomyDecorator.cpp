@@ -15,7 +15,6 @@
 namespace miint {
 
 namespace {
-constexpr size_t kRanks = kLineageRanks.size();
 static_assert(kRanks <= 8, "a rank mask is one byte");
 
 // Whether a tip's row, if it has one, kept a lineage after cleaning. Placement counts only such

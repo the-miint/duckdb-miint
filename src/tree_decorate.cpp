@@ -31,7 +31,7 @@ namespace duckdb {
 
 namespace {
 
-constexpr size_t kRanks = miint::kLineageRanks.size();
+using miint::kRanks;
 
 constexpr char kDecorate[] = "tree_decorate";
 constexpr char kDiagnostics[] = "tree_decorate_diagnostics";

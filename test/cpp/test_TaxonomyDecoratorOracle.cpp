@@ -69,7 +69,7 @@ void Load(duckdb::Connection &con, const TaxonomyCase &c, const TaxonomyStore &s
 		if (!row || !store.IsInformative(*row)) {
 			continue;
 		}
-		for (size_t r = 0; r < kRankCount; r++) {
+		for (size_t r = 0; r < kRanks; r++) {
 			const NameId name = store.Name(*row, r);
 			if (name != kMissingName) {
 				names += (names.empty() ? "(" : ", (") + std::to_string(v) + ", " + std::to_string(r) + ", " +
@@ -233,14 +233,14 @@ TEST_CASE("CladeCountIndex agrees with recursive-CTE counts", "[taxonomy_decorat
 			REQUIRE(index.InformativeTipCount(v) == (informative_tip_count.count(v) ? informative_tip_count[v] : 0));
 			// Every node has a tip below it, so every node has a row.
 			REQUIRE(index.TipCount(v) == tip_count.at(v));
-			for (size_t r = 0; r < kRankCount; r++) {
+			for (size_t r = 0; r < kRanks; r++) {
 				for (NameId name = 0; name < store.NameCount(r); name++) {
 					auto found = clade.find({v, r, name});
 					REQUIRE(index.CladeCount(v, r, name) == (found == clade.end() ? 0 : found->second));
 				}
 			}
 		}
-		for (size_t r = 0; r < kRankCount; r++) {
+		for (size_t r = 0; r < kRanks; r++) {
 			for (NameId name = 0; name < store.NameCount(r); name++) {
 				auto found = total.find({r, name});
 				REQUIRE(index.Total(r, name) == (found == total.end() ? 0 : found->second));
@@ -444,7 +444,7 @@ SqlExpected ExpectedFromStages(size_t trial, const TaxonomyCase &c, uint32_t min
 	const auto lineages = EmitLineages(TreeIndex::Build(c.tree.parent, c.tree.length), parts);
 	for (size_t i = 0; i < lineages.tips.size(); i++) {
 		std::vector<std::string> row {"T" + std::to_string(lineages.tips[i])};
-		for (size_t r = 0; r < kRankCount; r++) {
+		for (size_t r = 0; r < kRanks; r++) {
 			const std::string name = HolderName(parts, lineages.holders[i][r], r);
 			row.push_back(name.empty() ? kNull : name);
 		}

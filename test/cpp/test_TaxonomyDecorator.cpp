@@ -273,13 +273,13 @@ TEST_CASE("CladeCountIndex matches counts made by walking up from every tip", "[
 			if (v != root) {
 				REQUIRE(index.InformativeTipCount(c.tree.parent[v]) >= index.InformativeTipCount(v));
 			}
-			for (size_t r = 0; r < kRankCount; r++) {
+			for (size_t r = 0; r < kRanks; r++) {
 				for (NameId name = 0; name < store.NameCount(r); name++) {
 					REQUIRE(index.CladeCount(v, r, name) == naive.clade[r][name][v]);
 				}
 			}
 		}
-		for (size_t r = 0; r < kRankCount; r++) {
+		for (size_t r = 0; r < kRanks; r++) {
 			for (NameId name = 0; name < store.NameCount(r); name++) {
 				REQUIRE(index.Total(r, name) == naive.Total(r, name, root));
 			}
@@ -299,7 +299,7 @@ TEST_CASE("CladeCountIndex eligible nodes are closed upward with at most two low
 		const auto index = build_index(c, store);
 		INFO("trial " << trial << ", " << n << " nodes");
 		for (uint32_t min_count = 1; min_count <= 3; min_count++) {
-			for (size_t r = 0; r < kRankCount; r++) {
+			for (size_t r = 0; r < kRanks; r++) {
 				for (NameId name = 0; name < store.NameCount(r); name++) {
 					const uint32_t total = index.Total(r, name);
 					const uint32_t threshold = F1Score::Threshold(total, min_count);
@@ -418,7 +418,7 @@ TEST_CASE("CladeCountIndex lists each name's tips in preorder", "[taxonomy_decor
 		for (uint32_t v = 0; v < n; v++) {
 			REQUIRE(index.NodeAtPreorder(index.Tree().pre(v)) == v);
 		}
-		for (size_t r = 0; r < kRankCount; r++) {
+		for (size_t r = 0; r < kRanks; r++) {
 			REQUIRE(index.NameCount(r) == store.NameCount(r));
 			for (NameId name = 0; name < store.NameCount(r); name++) {
 				INFO("rank " << r << ", name " << name);
@@ -630,7 +630,7 @@ TEST_CASE("LowestEligibleNodes matches the brute-force lowest eligible nodes", "
 		};
 		INFO("trial " << trial << ", " << n << " nodes");
 		for (uint32_t min_count = 1; min_count <= 3; min_count++) {
-			for (size_t r = 0; r < kRankCount; r++) {
+			for (size_t r = 0; r < kRanks; r++) {
 				for (NameId name = 0; name < store.NameCount(r); name++) {
 					const uint32_t total = naive.Total(r, name, root);
 					const uint32_t threshold = F1Score::Threshold(total, min_count);
@@ -770,7 +770,7 @@ TEST_CASE("RankSafeMasks matches brute-force rank safety", "[taxonomy_decorator]
 		for (uint32_t min_count = 1; min_count <= 3; min_count++) {
 			const auto eligible = naive_eligible(c, store, naive, min_count);
 			std::vector<unsigned> expected(n, 0);
-			for (size_t r = 0; r < kRankCount; r++) {
+			for (size_t r = 0; r < kRanks; r++) {
 				const auto &eligible_names = eligible.count[r];
 				std::vector<std::vector<uint32_t>> split_lowest;
 				for (NameId name = 0; name < store.NameCount(r); name++) {

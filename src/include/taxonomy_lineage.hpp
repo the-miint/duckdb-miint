@@ -60,6 +60,16 @@ inline constexpr std::array<LineageRank, 8> kLineageRanks = {{{"domain", 'd', &L
                                                               {"species", 's', &Lineage::species},
                                                               {"strain", 't', &Lineage::strain}}};
 
+// The number of rank columns.
+inline constexpr size_t kRanks = kLineageRanks.size();
+
+// The rank (a kLineageRanks index) of strains, the last. A strain names one genome or a few, so
+// decoration gives it only to a clade whose informative tips all carry it, and never moves or
+// renames it: AssignNames, PromoteCommonNames, RecoverPolyphyleticNames and InjectPins each keep to
+// that.
+inline constexpr size_t kStrainRank = kRanks - 1;
+static_assert(kLineageRanks[kStrainRank].letter == 't', "kStrainRank is the strain");
+
 // One value per rank column, in kLineageRanks order; nullopt is a missing rank.
 using LineageRanks = std::array<std::optional<std::string>, kLineageRanks.size()>;
 
