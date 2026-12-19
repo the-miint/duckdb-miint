@@ -193,6 +193,11 @@ set(HMMER_INCLUDE_DIRS ${HMMER_CONFIG_DIR} ${HMMER_DIR}/src ${EASEL_DIR})
 target_include_directories(hmmer PRIVATE ${HMMER_INCLUDE_DIRS})
 # Vendored C, compiled as upstream ships it: its warnings are upstream's.
 target_compile_options(hmmer PRIVATE -w)
+# Under -fPIC, GCC assumes any global function may be replaced at link time, so
+# it neither inlines nor calls directly one HMMER function from another: 0.8%
+# more instructions on nhmmer's reads (docs/internals/embedded-tools.md, HMMER).
+# Nothing replaces HMMER's functions, so the assumption is dropped.
+target_compile_options(hmmer PRIVATE -fno-semantic-interposition)
 if(EMSCRIPTEN)
   set(HMMER_WASM_SIMD_FLAGS -msimd128 -msse -msse2)
   target_compile_options(hmmer PRIVATE ${HMMER_WASM_SIMD_FLAGS}
