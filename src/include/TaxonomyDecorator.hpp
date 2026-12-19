@@ -4,6 +4,7 @@
 #include "TreeIndex.hpp"
 
 #include <array>
+#include <bitset>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -331,6 +332,11 @@ struct PinInjection {
 	uint32_t node;
 	size_t rank;
 	uint32_t other_tip;
+	// kDisagrees: the path's name at `rank`, kMissingName when no label holds it.
+	// kBelowHoldsOtherNames: the name `node`'s label holds there, which it would lose. Promotion
+	// can move it after, so a caller cannot read it from the labels Decorate returns.
+	// kMissingName otherwise.
+	NameId name = kMissingName;
 
 	bool operator==(const PinInjection &) const = default;
 };
@@ -677,6 +683,9 @@ struct PinCheck {
 	// kNotHeld only.
 	PinLoss loss;
 	size_t record;
+	// kHeldAsForm: the ranks whose name holds the pin's as a form rather than as written, `rank`
+	// the first. Empty otherwise.
+	std::bitset<kLineageRanks.size()> forms = {};
 
 	bool operator==(const PinCheck &) const = default;
 };

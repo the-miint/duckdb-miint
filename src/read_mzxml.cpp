@@ -1,4 +1,5 @@
 #include "MzXMLReader.hpp"
+#include "function_reference.hpp"
 #include "table_function_common.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/vector_size.hpp"
@@ -34,11 +35,11 @@ void ReadMzXMLTableFunction::Execute(ClientContext &context, TableFunctionInput 
 TableFunction ReadMzXMLTableFunction::GetFunction() {
 	auto tf = TableFunction("read_mzxml", {LogicalType::ANY}, Execute, BindMassSpec<Data>, InitGlobal, InitLocal);
 	AddNamedParameter(tf, "include_filepath", LogicalType::BOOLEAN);
-	tf.get_partition_data = GetMassSpecPartitionData;
+	tf.get_partition_data = ScanBatchIndex::GetPartitionData<MassSpecLocalState>;
 	return tf;
 }
 
 void ReadMzXMLTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(GetFunction());
+	::miint::reference::Register(loader, GetFunction());
 }
 } // namespace duckdb

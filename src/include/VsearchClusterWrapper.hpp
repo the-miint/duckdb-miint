@@ -52,9 +52,8 @@ public:
 	VsearchClusterWrapper(VsearchClusterWrapper &&) noexcept;
 	VsearchClusterWrapper &operator=(VsearchClusterWrapper &&) noexcept;
 
-	// Load sequences into vsearch's global DB, apply DUST masking, and
+	// Load sequences into the wrapper's DB, apply DUST masking, and
 	// prepare the k-mer index (empty — centroids indexed incrementally).
-	// Acquires vsearch session mutex.
 	void set_sequences(const std::vector<std::string> &labels, const std::vector<std::string> &sequences);
 
 	// Cluster all loaded sequences sequentially.

@@ -3,6 +3,7 @@
 #include "id_column_utils.hpp"
 #include "table_function_common.hpp"
 #include "uchime_common.hpp"
+#include "vsearch_error.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -252,7 +253,8 @@ unique_ptr<GlobalTableFunctionState> UchimeDenovoTableFunction::InitGlobal(Clien
 	auto gstate = make_uniq<GlobalState>();
 
 	if (data.has_sample_id) {
-		// Wrapper is explicitly not thread-safe per its header; clamp to 1.
+		// One sample at a time. Each sample builds its own wrapper (RunDenovoForSet),
+		// so nothing but this cap keeps samples from running at once.
 		auto conn = MakeReadOnlyHelperConnection(context);
 		InitPerSampleGlobal(context, conn, data.sample_info, *gstate, /*max_threads_hint=*/1);
 		return gstate;
@@ -271,7 +273,8 @@ unique_ptr<GlobalTableFunctionState> UchimeDenovoTableFunction::InitGlobal(Clien
 
 	// Load all sequences into vsearch's DB with DUST masking. K-mer index is
 	// allocated but empty — non-chimeras are indexed incrementally in Execute().
-	gstate->wrapper.prepare_denovo(gstate->labels, gstate->sequences, gstate->sizes);
+	CallVsearchWrapper("detect_chimera_uchime_denovo",
+	                   [&] { gstate->wrapper.prepare_denovo(gstate->labels, gstate->sequences, gstate->sizes); });
 
 	return gstate;
 }
@@ -321,11 +324,13 @@ void UchimeDenovoTableFunction::Execute(ClientContext & /*context*/, TableFuncti
 				result.query_label = gstate.labels[i];
 				result.flag = "N";
 			} else {
-				result = gstate.wrapper.detect_denovo(gstate.labels[i], gstate.sequences[i], gstate.sizes[i]);
+				result = CallVsearchWrapper("detect_chimera_uchime_denovo", [&] {
+					return gstate.wrapper.detect_denovo(gstate.labels[i], gstate.sequences[i], gstate.sizes[i]);
+				});
 			}
 
 			if (result.flag != "Y") {
-				gstate.wrapper.index_sequence(i);
+				CallVsearchWrapper("detect_chimera_uchime_denovo", [&] { gstate.wrapper.index_sequence(i); });
 				gstate.indexed_count++;
 			}
 
@@ -375,7 +380,8 @@ void UchimeDenovoTableFunction::Execute(ClientContext & /*context*/, TableFuncti
 		lstate.results.clear();
 		lstate.result_offset = 0;
 		if (!labels.empty()) {
-			lstate.results = RunDenovoForSet(data.params, labels, sequences, sizes);
+			lstate.results = CallVsearchWrapper("detect_chimera_uchime_denovo",
+			                                    [&] { return RunDenovoForSet(data.params, labels, sequences, sizes); });
 		}
 	}
 }

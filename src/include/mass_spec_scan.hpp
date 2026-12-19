@@ -67,10 +67,7 @@ struct MassSpecGlobalState : public GlobalTableFunctionState {
 struct MassSpecLocalState : public LocalTableFunctionState {
 	size_t current_file_idx = 0;
 	bool has_file = false;
-	// The chunks emitted from the file claimed last, and the batch index of the chunk just emitted, which
-	// get_partition_data reads after Execute returns it.
-	idx_t file_chunks = 0;
-	idx_t batch_index = 0;
+	BatchIndexCursor batch_index_cursor;
 };
 
 // Fill `output` with the calling thread's next batch: up to STANDARD_VECTOR_SIZE records of the file it is reading,
@@ -95,7 +92,7 @@ void ScanMassSpecFiles(TableFunctionInput &data_p, DataChunk &output, Read &&rea
 			local.current_file_idx = global.next_file_idx;
 			global.next_file_idx++;
 			local.has_file = true;
-			local.file_chunks = 0;
+			local.batch_index_cursor.Claim(local.current_file_idx);
 		}
 
 		// Safe without lock: each thread claims an exclusive file index via next_file_idx++
@@ -112,15 +109,10 @@ void ScanMassSpecFiles(TableFunctionInput &data_p, DataChunk &output, Read &&rea
 			continue;
 		}
 
-		local.batch_index = ScanBatchIndex::Index(local.current_file_idx, local.file_chunks++, global.batch_stride);
+		local.batch_index_cursor.FinishChunk(global.batch_stride);
 		write(output, batch, filepath);
 		return;
 	}
-}
-
-// The table function's get_partition_data: the batch index of the chunk just emitted.
-inline OperatorPartitionData GetMassSpecPartitionData(ClientContext &context, TableFunctionGetPartitionInput &input) {
-	return ScanBatchIndex::PartitionData(input, input.local_state->Cast<MassSpecLocalState>().batch_index);
 }
 
 } // namespace duckdb

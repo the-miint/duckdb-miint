@@ -2,14 +2,13 @@
 
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace miint {
 
 // vsearch's batch and whole-database entry points start opt_threads worker threads
 // even when opt_threads is 1. A wasm build without -pthread cannot start any:
-// pthread_create fails and vsearch's fatal() calls exit(1). There, the wrappers
-// default to the single-threaded stand-ins in vsearch_serial.hpp instead.
+// std::thread's constructor fails. There, the wrappers default to the
+// single-threaded stand-ins in vsearch_serial.hpp instead.
 #if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
 constexpr bool kVsearchSerialByDefault = true;
 #else
@@ -38,31 +37,5 @@ inline std::string normalize_rna(const std::string &seq) {
 	}
 	return out;
 }
-
-// Prepared batch of sequences for vsearch C batch APIs.
-// Owns the normalized sequence data; pointer arrays are valid for its lifetime.
-struct VsearchBatchArgs {
-	std::vector<std::string> seqs_normalized;
-	std::vector<const char *> seq_ptrs;
-	std::vector<const char *> head_ptrs;
-	std::vector<int> lens;
-	std::vector<int> sizes;
-	int count = 0;
-
-	VsearchBatchArgs(const std::vector<std::string> &labels, const std::vector<std::string> &sequences) {
-		count = static_cast<int>(labels.size());
-		seqs_normalized.resize(count);
-		seq_ptrs.resize(count);
-		head_ptrs.resize(count);
-		lens.resize(count);
-		sizes.assign(count, 1);
-		for (int i = 0; i < count; i++) {
-			seqs_normalized[i] = normalize_rna(sequences[i]);
-			seq_ptrs[i] = seqs_normalized[i].c_str();
-			head_ptrs[i] = labels[i].c_str();
-			lens[i] = static_cast<int>(seqs_normalized[i].size());
-		}
-	}
-};
 
 } // namespace miint

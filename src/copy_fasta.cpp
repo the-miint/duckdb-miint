@@ -1,5 +1,5 @@
 #include "copy_fasta.hpp"
-#include "copy_format_common.hpp"
+#include "copy_fastx_common.hpp"
 #include "id_column_utils.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
@@ -57,20 +57,8 @@ static unique_ptr<FunctionData> FastaCopyBind(ClientContext &context, CopyFuncti
 	// Detect and store column indices (computed once at bind time)
 	result->indices.FindIndices(IdentifiersToStrings(names));
 
-	bool has_sequence1 = result->indices.sequence1_idx != DConstants::INVALID_INDEX;
 	bool has_sequence2 = result->indices.sequence2_idx != DConstants::INVALID_INDEX;
-	bool has_read_id = result->indices.read_id_idx != DConstants::INVALID_INDEX;
 	bool has_sequence_index = result->indices.sequence_index_idx != DConstants::INVALID_INDEX;
-
-	// Validate required columns
-	ValidateRequiredColumns(has_read_id, has_sequence1, "FASTA");
-
-	// read_id may be VARCHAR, BIGINT, or UUID (mirrors COPY FORMAT SAM). Validate at
-	// bind so a bad type is a clean BinderError, not a fatal internal error when writing.
-	if (!IsAllowedIdType(sql_types[result->indices.read_id_idx])) {
-		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
-	}
-	result->read_id_type = sql_types[result->indices.read_id_idx];
 
 	// Column presence only; whether each record is actually paired is decided per-row at write
 	// time from sequence2 NULL-ness (read_fastx always emits sequence2, NULL for single-end).
@@ -86,6 +74,8 @@ static unique_ptr<FunctionData> FastaCopyBind(ClientContext &context, CopyFuncti
 	result->compression = common_params.compression;
 	AddGzipFileExtension(input, result->compression);
 	result->compression_level = common_params.compression_level;
+
+	result->read_id_type = BindRequiredColumns(result->indices, sql_types, result->id_as_sequence_index, "FASTA");
 
 	for (auto &option : input.info.options) {
 		if (option.first == "line_width") {
@@ -104,27 +94,11 @@ static unique_ptr<FunctionData> FastaCopyBind(ClientContext &context, CopyFuncti
 	// Validate sequence_index parameter
 	ValidateSequenceIndexParameter(result->id_as_sequence_index, has_sequence_index);
 
-	// Same rationale as the read_id check above, for every other column the writer reads with
-	// a typed accessor: a non-VARCHAR sequence1 otherwise aborts with a fatal internal error
-	// that invalidates the database. Quality columns are not validated: the FASTA writer
-	// ignores any qual1/qual2 present in the relation rather than reading them, so rejecting
-	// them would fail queries that are actually fine.
 	ValidateSequenceColumnTypes(result->indices, sql_types, /*validate_quals=*/false,
 	                            /*validate_comment=*/result->include_comment,
 	                            /*validate_sequence_index=*/result->id_as_sequence_index);
 
 	return result;
-}
-
-//===--------------------------------------------------------------------===//
-// Global State (use shared implementation)
-//===--------------------------------------------------------------------===//
-using FastaCopyGlobalState = SequenceCopyGlobalState;
-
-static unique_ptr<GlobalFunctionData> FastaCopyInitializeGlobal(ClientContext &context, FunctionData &bind_data,
-                                                                const string &file_path) {
-	auto &fdata = bind_data.Cast<FastaCopyBindData>();
-	return SequenceCopyInitializeGlobal(context, fdata, file_path);
 }
 
 //===--------------------------------------------------------------------===//
@@ -156,14 +130,6 @@ static void WriteFastaRecordToBuffer(MemoryStream &stream, const char *id, idx_t
 }
 
 //===--------------------------------------------------------------------===//
-// Finalize (use shared implementation)
-//===--------------------------------------------------------------------===//
-static void FastaCopyFinalize(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate_p) {
-	auto &gstate = gstate_p.Cast<FastaCopyGlobalState>();
-	SequenceCopyFinalize(gstate);
-}
-
-//===--------------------------------------------------------------------===//
 // Batch API (SequencePrepareBatch / SequenceFlushBatch)
 //===--------------------------------------------------------------------===//
 struct FastaRecord {
@@ -178,6 +144,7 @@ struct FastaRecord {
 // The FORMAT of SequencePrepareBatch for FASTA: a row's R1 record, then its R2 record when sequence2 is set.
 class FastaBatchFormat {
 public:
+	using BindData = FastaCopyBindData;
 	using Record = FastaRecord;
 
 	explicit FastaBatchFormat(const FastaCopyBindData &fdata_p) : fdata(fdata_p) {
@@ -227,20 +194,6 @@ private:
 	const FastaCopyBindData &fdata;
 };
 
-// Reads only the bind data: see SequencePrepareBatch.
-static unique_ptr<PreparedBatchData> FastaPrepareBatch(ClientContext &context, FunctionData &bind_data,
-                                                       GlobalFunctionData &, unique_ptr<ColumnDataCollection> rows) {
-	FastaBatchFormat format(bind_data.Cast<FastaCopyBindData>());
-	return SequencePrepareBatch(context, format, std::move(rows));
-}
-
-static void FastaFlushBatch(ClientContext &context, FunctionData &bind_data, GlobalFunctionData &gstate,
-                            PreparedBatchData &batch) {
-	auto &fdata = bind_data.Cast<FastaCopyBindData>();
-	FastaBatchFormat format(fdata);
-	SequenceFlushBatch(context, gstate.Cast<FastaCopyGlobalState>(), batch.Cast<SequenceBatchData>(), format);
-}
-
 //===--------------------------------------------------------------------===//
 // Register Function
 //===--------------------------------------------------------------------===//
@@ -255,31 +208,13 @@ static BoundStatement FastaCopyPlan(Binder &binder, CopyStatement &stmt) {
 	return SequenceCopyPlan(binder, stmt, FASTA_WRITER_FORMAT);
 }
 
-// FORMAT FASTA: the options and the plan callback, which rebinds as the writer below (see SequenceCopyPlan).
 CopyFunction CopyFastaFunction::GetFunction() {
-	CopyFunction func("fasta");
-	func.copy_options = FastaCopyOptions;
-	func.plan = FastaCopyPlan;
-	func.extension = "fasta";
-	return func;
-}
-
-// FORMAT _miint_fasta: the writer. Named directly, it writes without the default batch cap.
-static CopyFunction GetWriterFunction() {
-	CopyFunction func(FASTA_WRITER_FORMAT);
-	func.copy_options = FastaCopyOptions;
-	func.copy_to_bind = FastaCopyBind;
-	func.copy_to_initialize_global = FastaCopyInitializeGlobal;
-	func.copy_to_finalize = FastaCopyFinalize;
-	func.execution_mode = SequenceCopyExecutionMode;
-	func.prepare_batch = FastaPrepareBatch;
-	func.flush_batch = FastaFlushBatch;
-	func.extension = "fasta";
-	return func;
+	return SequenceCopyFormatFunction("fasta", "fasta", FastaCopyOptions, FastaCopyPlan);
 }
 
 void CopyFastaFunction::Register(ExtensionLoader &loader) {
 	loader.RegisterFunction(GetFunction());
-	loader.RegisterFunction(GetWriterFunction());
+	loader.RegisterFunction(
+	    SequenceCopyWriterFunction<FastaBatchFormat>("fasta", FASTA_WRITER_FORMAT, FastaCopyOptions, FastaCopyBind));
 }
 }; // namespace duckdb

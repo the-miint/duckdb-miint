@@ -30,9 +30,14 @@ bool FindColumnType(const TableOrViewColumns &columns, const std::string &column
 // (VARCHAR, BIGINT or UUID).
 LogicalType TipNameType(const char *fn, const std::string &tree_table, const TableOrViewColumns &tree_columns);
 
-// The tree is read in a projection of its own, so passing it again as another relation
-// argument would read it twice. Throws BinderException "<fn>: '<relation>' is the tree
-// table; <remedy>" when `relation` names `tree_table` (identifiers are case-insensitive).
+// Each relation argument is read in a projection of its own, so passing one relation in two roles
+// would read it twice, and a volatile view could give the two reads different rows. Throws
+// BinderException "<fn>: '<relation>' is the <role> table; <remedy>" when `relation` names
+// `role_relation` (identifiers are case-insensitive).
+void RejectRelationAs(const char *fn, const char *role, const std::string &role_relation, const std::string &relation,
+                      const char *remedy);
+
+// RejectRelationAs for the tree: "<fn>: '<relation>' is the tree table; <remedy>".
 void RejectTreeAs(const char *fn, const std::string &tree_table, const std::string &relation, const char *remedy);
 
 // Read `columns` (each an expression and the type it was bound with) from a relation, once,

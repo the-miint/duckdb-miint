@@ -1,4 +1,5 @@
 #include "read_newick.hpp"
+#include "function_reference.hpp"
 #include "id_column_utils.hpp"
 #include <iostream>
 #include "remote_file_helper.hpp"
@@ -343,7 +344,7 @@ TableFunction ReadNewickTableFunction::GetFunction() {
 }
 
 void ReadNewickTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(GetFunction());
+	::miint::reference::Register(loader, GetFunction());
 }
 
 } // namespace duckdb

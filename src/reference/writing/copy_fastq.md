@@ -15,14 +15,14 @@ The writer treats the NULL mate columns from a single-end read as single-end inp
 
 **Required columns:**
 
-- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`).
+- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`). A NULL `read_id` is an error, except with `ID_AS_SEQUENCE_INDEX`, which does not write it: the column may then be NULL or left out.
 - `sequence1` (VARCHAR): DNA/RNA sequence
 - `qual1` (`UTINYINT[]`): Decoded Phred scores for R1
 
 **Optional columns:**
 
 - `comment` (VARCHAR): Comment line (only included if `INCLUDE_COMMENT=true`). Note this defaults to **false**, so a `read_fastx` → `COPY` round trip drops the comment unless you pass `INCLUDE_COMMENT true`. For Illumina data the comment carries the read number, filter flag and index (`1:N:0:ATCACG`), so pass it when a faithful round trip matters.
-- `sequence_index` (BIGINT): Used as identifier if `ID_AS_SEQUENCE_INDEX=true`
+- `sequence_index` (BIGINT): Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id` is then not written, and may be NULL or left out
 - `sequence2` (VARCHAR): Second read for paired-end data
 - `qual2` (`UTINYINT[]`): Decoded Phred scores for R2
 
@@ -47,7 +47,7 @@ Local gzip output uses BGZF (block gzip via HTSlib), which standard gzip tools c
 
 You do not need to project away `sequence2`/`qual2` or pre-declare whether the data is paired. `read_fastx` always emits `sequence2`/`qual2` (NULL for single-end), and the writer decides per record from whether those values are NULL:
 
-- **`{ORIENTATION}` in the path** selects **split** output: R1 → the `R1` file, R2 → the `R2` file. If the data turns out to be entirely single-end, only the R1 file is written (no empty R2 file is created).
+- **`{ORIENTATION}` in the path** selects **split** output: R1 → the `R1` file, R2 → the `R2` file. Every `{ORIENTATION}` in the path is replaced. If the data turns out to be entirely single-end, only the R1 file is written (no empty R2 file is created).
 - **No `{ORIENTATION}`** selects a **single file**. Single-end data is written as-is. Paired-end data is interleaved only if `INTERLEAVE=true`.
 - A record is **paired** when both `sequence2` and `qual2` are non-NULL, and **single-end** when both are NULL. A single COPY must be all one or all the other.
 
@@ -58,7 +58,7 @@ The writer fails loud (rather than guessing or silently dropping data) when:
 - `sequence2` and `qual2` disagree on NULL-ness within a record, or
 - the input mixes single-end and paired-end records.
 
-An error about a record's data names its `read_id`: a NULL `sequence1`, `qual1` or (with `ID_AS_SEQUENCE_INDEX`) `sequence_index`; a NULL quality score; a score that would encode past `~` (126); a quality length that does not match the sequence; `sequence2` and `qual2` disagreeing on NULL; a paired record with nowhere to put R2.
+An error about a record's data names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL or no `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too): a NULL `sequence1`, `qual1` or (with `ID_AS_SEQUENCE_INDEX`) `sequence_index`; a NULL quality score; a score that would encode past `~` (126); a quality length that does not match the sequence; `sequence2` and `qual2` disagreeing on NULL; a paired record with nowhere to put R2.
 
 **Threads, order and memory:**
 

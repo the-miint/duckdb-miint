@@ -27,6 +27,51 @@ SELECT sequence_index, read_id, sequence1, comment FROM read_fastx('{TEST_DIR}/o
 1	1	ATGCATGCATGC	NULL
 2	2	GGCCGGCCGGCC	NULL
 
+# Test 2b: with ID_AS_SEQUENCE_INDEX the read_id is not written, so a NULL read_id is no error.
+statement ok
+COPY (FROM (VALUES (7::BIGINT, 'r7', 'ACGT'), (8::BIGINT, NULL, 'GG')) v(sequence_index, read_id, sequence1))
+TO '{TEST_DIR}/output2b.fa' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+
+query II
+SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2b.fa') ORDER BY sequence_index;
+----
+7	ACGT
+8	GG
+
+# Test 2c: the same with the NULL read_id from a literal (a constant vector in the query) and from a table.
+statement ok
+COPY (SELECT sequence_index, NULL::VARCHAR AS read_id, sequence1 FROM test_fasta_single ORDER BY sequence_index)
+TO '{TEST_DIR}/output2c.fa' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+
+query II
+SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2c.fa') ORDER BY sequence_index;
+----
+1	ATGCATGCATGC
+2	GGCCGGCCGGCC
+
+statement ok
+CREATE TABLE fasta_null_ids AS SELECT sequence_index, CASE WHEN sequence_index = 2 THEN NULL ELSE read_id END AS read_id, sequence1 FROM test_fasta_single;
+
+statement ok
+COPY (FROM fasta_null_ids ORDER BY sequence_index) TO '{TEST_DIR}/output2c_table.fa' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+
+query II
+SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2c_table.fa') ORDER BY sequence_index;
+----
+1	ATGCATGCATGC
+2	GGCCGGCCGGCC
+
+# Test 2d: with ID_AS_SEQUENCE_INDEX the read_id column may be left out (without the option it is required, Test 8).
+statement ok
+COPY (SELECT sequence_index, sequence1 FROM test_fasta_single ORDER BY sequence_index)
+TO '{TEST_DIR}/output2d.fa' (FORMAT FASTA, ID_AS_SEQUENCE_INDEX true);
+
+query II
+SELECT read_id, sequence1 FROM read_fastx('{TEST_DIR}/output2d.fa') ORDER BY sequence_index;
+----
+1	ATGCATGCATGC
+2	GGCCGGCCGGCC
+
 # Test 3: Single-end with compression
 statement ok
 COPY (SELECT read_id, comment, sequence1 FROM test_fasta_single ORDER BY sequence_index) TO '{TEST_DIR}/output3.fa.gz' (FORMAT FASTA);

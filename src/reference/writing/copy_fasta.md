@@ -13,7 +13,7 @@ TO 'output.fasta' (FORMAT FASTA);
 
 **Required columns:**
 
-- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`).
+- `read_id` (VARCHAR, BIGINT, or UUID): Sequence identifier. `BIGINT` is stringified to decimal and `UUID` to its canonical 36-char lowercase form; the record name on disk is always text. Round-trip via `read_fastx` returns `read_id` as `VARCHAR` (the `BIGINT`/`UUID` type is not preserved on disk — recover it with e.g. `read_id::BIGINT`). A NULL `read_id` is an error, except with `ID_AS_SEQUENCE_INDEX`, which does not write it: the column may then be NULL or left out.
 - `sequence1` (VARCHAR): DNA/RNA/protein sequence
 
 **Optional columns:**
@@ -21,7 +21,7 @@ TO 'output.fasta' (FORMAT FASTA);
 | Column | Type | Description |
 | --- | --- | --- |
 | `comment` | VARCHAR | Comment line (only included if `INCLUDE_COMMENT=true`) |
-| `sequence_index` | BIGINT | Used as identifier if `ID_AS_SEQUENCE_INDEX=true` |
+| `sequence_index` | BIGINT | Used as identifier if `ID_AS_SEQUENCE_INDEX=true`; the `read_id` is then not written, and may be NULL or left out |
 | `sequence2` | VARCHAR | Second read for paired-end data |
 
 **COPY options**
@@ -51,7 +51,7 @@ FASTA paired-end output works the same way as FASTQ (a record is paired when `se
 - **No `{ORIENTATION}`** writes a single file; paired data is interleaved only if `INTERLEAVE=true`.
 - The writer fails loud when paired data is sent to a single-file path without `INTERLEAVE=true`, when `{ORIENTATION}` is combined with `INTERLEAVE=true`, or when the input mixes single-end and paired-end records.
 
-An error about a record's data (a NULL `sequence1`, or with `ID_AS_SEQUENCE_INDEX` a NULL `sequence_index`; a paired record with nowhere to put R2) names its `read_id`.
+An error about a record's data (a NULL `sequence1`, or with `ID_AS_SEQUENCE_INDEX` a NULL `sequence_index`; a paired record with nowhere to put R2) names its `read_id` (`read_id 'r1'`) or, with `ID_AS_SEQUENCE_INDEX` and a NULL or no `read_id`, its `sequence_index` (`sequence_index 7`, or `read_id NULL` when that is NULL too).
 
 **Threads, order and memory:** as for [FASTQ](#fastq), with files named `data_0.fasta` (`data_0.fasta.gz` with gzip), and `FORMAT _miint_fasta` as the writer behind `FORMAT FASTA`.
 

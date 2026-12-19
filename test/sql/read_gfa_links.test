@@ -71,3 +71,11 @@ statement error
 SELECT count(*) FROM read_gfa_segments('{TEST_DIR}/bad_orientation.gfa');
 ----
 bad_orientation.gfa: line 3: an L record's orientations must be + or -, found '+' and 'x'
+
+# read_gfa_links takes the paths read_gfa takes, as its parameters say: each file of a list is
+# read, so a file listed twice gives each link twice, and a glob reads the files it matches.
+query II
+SELECT (SELECT count(*) FROM read_gfa_links(['data/gfa/spec_example.gfa', 'data/gfa/spec_example.gfa'])),
+       (SELECT count(*) FROM read_gfa_links('data/gfa/spec_exampl?.gfa'));
+----
+4	2

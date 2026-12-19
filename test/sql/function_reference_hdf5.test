@@ -1,0 +1,19 @@
+# name: test/sql/function_reference_hdf5.test
+# description: read_biom, built only with HDF5, is described like the reading page's other readers
+# group: [sql]
+
+require miint
+
+require-env HDF5_AVAILABLE
+
+# .manual read_biom sends the reader to the BIOM section and shows its first example. A renamed heading moves
+# the anchor, and an example moved to another fragment changes the first example; both fail here.
+query TII
+SELECT function_name,
+       starts_with(split_part(description, 'Full documentation: ', 2), 'https://')
+           AND ends_with(description, '/reading/#biom'),
+       starts_with(examples[1], 'SELECT * FROM ''observations.biom'';')
+FROM duckdb_functions()
+WHERE extension_name = 'miint' AND function_name = 'read_biom';
+----
+read_biom	true	true

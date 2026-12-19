@@ -386,8 +386,9 @@ FROM read_fastx('forward.fq', sequence2 = 'reverse.fq');
 **Behavior:**
 
 - NULL inputs return a STRUCT with `merged=false` and NULL fields
-- Input length guard: throws if forward + reverse > 9,999 bases (vsearch fixed buffer)
 - Quality inputs and outputs use numeric Phred (LIST(UTINYINT)), matching `read_fastx` output
+- Each read needs one quality score per base: a quality list of another length is an error
+- Input qualities from 0 to 93 are accepted (93 is the highest a FASTQ file can hold); a higher value is an error. In the overlap, merged qualities are capped at 41, as vsearch's `--fastq_mergepairs` caps them; bases outside the overlap keep their input quality
 
 **Examples:**
 ```sql
@@ -520,13 +521,13 @@ SELECT miint_version();
 
 ### `miint_versions()`
 
-Returns a table of the pinned versions of miint and every embedded library, one row per component. Which rows appear depends on the build's compile-time features (HDF5, vsearch, mafft, abpoa, sylph, st3, krepp, unifrac, scikit-bio-binaries, sortmerna, parasail, libcurl, libdeflate, hmmer, easel, gpl-boundary and skb-arrow are conditional). The `gpl-boundary` and `skb-arrow` rows appear in builds that include gpl-boundary support; WASM and Windows builds do not. The gpl-boundary daemon and the skb-arrow program are installed separately, so each row's version is the interface version this build requires of the installed one, such as `protocol 3`, not its release: [`install_gpl_boundary()`](#install_gpl_boundaryforce) and [`install_skb_arrow()`](scikit_bio.md#install_skb_arrowforce) report the release they find or install. The `krepp-openmp` row, whose version is `enabled`, appears only when krepp's OpenMP regions are compiled in, which is what lets [`krepp_index_create`](phylogeny.md#build-a-krepp-index) accept `threads` > 1. The `krepp-version` row, present whenever `krepp` is, is krepp's own `VERSION` string, the one a krepp index records as `krepp version:` in each `metadata*.txt`; the `krepp` row is `git describe` of the submodule and agrees with it only on a clean, tagged checkout. See the [`place_krepp` Availability note](phylogeny.md#phylogenetic-placement-krepp) for comparing it against a prebuilt index.
+Returns a table of the pinned versions of miint and every embedded library, one row per component. Which rows appear depends on the build's compile-time features (HDF5, vsearch, mafft, abpoa, sylph, st3, krepp, unifrac, scikit-bio-binaries, sortmerna, parasail, libcurl, libdeflate, hmmer, easel, gpl-boundary, skb-arrow and simde are conditional). The `simde` row, the SIMDe that vsearch's WASM build compiles in, appears only in WASM builds. The `gpl-boundary` and `skb-arrow` rows appear in builds that include gpl-boundary support; WASM and Windows builds do not. The gpl-boundary daemon and the skb-arrow program are installed separately, so each row's version is the interface version this build requires of the installed one, such as `protocol 3`, not its release: [`install_gpl_boundary()`](#install_gpl_boundaryforce) and [`install_skb_arrow()`](scikit_bio.md#install_skb_arrowforce) report the release they find or install. The `krepp-openmp` row, whose version is `enabled`, appears only when krepp's OpenMP regions are compiled in, which is what lets [`krepp_index_create`](phylogeny.md#build-a-krepp-index) accept `threads` > 1. The `krepp-version` row, present whenever `krepp` is, is krepp's own `VERSION` string, the one a krepp index records as `krepp version:` in each `metadata*.txt`; the `krepp` row is `git describe` of the submodule and agrees with it only on a clean, tagged checkout. See the [`place_krepp` Availability note](phylogeny.md#phylogenetic-placement-krepp) for comparing it against a prebuilt index.
 
 **Output schema:**
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `library` | VARCHAR | Component name (`miint`, `htslib`, `minimap2`, `kseq++`, `LBFGS++`, `WFA2-lib`, `zlib`, `rype`, `sc`, and conditionally `HDF5`, `libdeflate`, `libcurl`, `vsearch`, `mafft`, `abpoa`, `sylph`, `st3`, `krepp`, `krepp-version`, `krepp-openmp`, `unifrac`, `scikit-bio-binaries`, `sortmerna`, `parasail`, `hmmer`, `easel`, `gpl-boundary`, `skb-arrow`) |
+| `library` | VARCHAR | Component name (`miint`, `htslib`, `minimap2`, `kseq++`, `LBFGS++`, `WFA2-lib`, `zlib`, `rype`, `sc`, and conditionally `HDF5`, `libdeflate`, `libcurl`, `vsearch`, `mafft`, `abpoa`, `sylph`, `st3`, `krepp`, `krepp-version`, `krepp-openmp`, `unifrac`, `scikit-bio-binaries`, `sortmerna`, `parasail`, `hmmer`, `easel`, `gpl-boundary`, `skb-arrow`, `simde`) |
 | `version` | VARCHAR | Version / git description for that component |
 
 ```sql
@@ -558,12 +559,13 @@ SELECT timestamp, message FROM miint_warnings();
 **Behavior:**
 
 - The log belongs to the database: every connection to it sees the same entries, which accumulate across queries, and a new database instance starts with an empty log (a database `ATTACH`ed to it shares its log). It is in-memory by default.
-- Warnings are captured regardless of the `enable_logging` / `logging_level` settings — miint writes directly to the database's global logger so `miint_warnings()` works without any setup.
+- Warnings are captured regardless of the `enable_logging` / `logging_level` settings — miint writes directly to the database's global logger so `miint_warnings()` works without any setup, except in DuckDB's command-line shell (see below).
 - Under the hood, entries have type `'MiintWarning'` and live alongside DuckDB's own logs in `duckdb_logs()`; the macro just filters on type.
 
 **Interactions with DuckDB logging settings:**
 
 - `SET logging_storage='stderr'` — entries go straight to stderr instead of the in-memory sink, so `miint_warnings()` stops returning rows in that mode (the stderr output is the workaround). Default storage is in-memory; leave it alone unless you have reason to change it.
+- **DuckDB's command-line shell (2.0 and later)** replaces the default storage with its own, which prints each warning to the console and keeps none. There, `miint_warnings()` fails with "Log storage 'shell_log_storage' does not support this query", and each miint warning prints twice, once from miint and once from the shell. Run `SET logging_storage='memory';` before the query whose warnings you want to read: miint's warnings then print once and `miint_warnings()` returns them, but the shell stops printing DuckDB's own warnings. Other clients, such as Python, keep the default and need nothing.
 - `SET warnings_as_errors=true` — miint suppresses the log-storage write for that query so a skip-warning doesn't abort the retry or the partial-data path it was designed to allow. The stderr message still fires, so nothing is silently dropped, but `miint_warnings()` will not see the row for that call.
 
 ## Installing optional tools

@@ -55,16 +55,17 @@ jobs:
       # any runner wide enough to pick avx2/avx512. The reusable workflow feeds
       # test_env_variables into docker_env.txt AND into the non-docker test step,
       # so this one line covers both.
-      # HMMER_AVAILABLE, which run_tests.sh detects, is set here instead: every lane
-      # that runs tests builds HMMER (it is off only on Windows, excluded below, and
-      # the wasm job has no test target). Without it the HMMER tests skip.
-      # linux_arm64 and osx_arm64 run the SQL tests on HMMER's NEON code (osx_arm64
-      # only once every linux lane has passed; the C++ tests run only on x86-64, in
-      # run_tests.sh), but they build only on a push to a branch or tag listed under
-      # `on: push`, or on workflow_dispatch; never on a pull request or a push to a
-      # feature branch. Run the workflow by hand on a branch that changes HMMER or
-      # its tests.
-      test_config: '{"test_env_variables": {"MIINT_SIMD": "baseline", "HMMER_AVAILABLE": "1"}}'
+      # HMMER_AVAILABLE and VSEARCH_AVAILABLE, which run_tests.sh detects, are set
+      # here instead: every lane that runs tests builds HMMER and vsearch (both are
+      # off only on Windows, excluded below, and the wasm job has no test target).
+      # Without them the HMMER and vsearch tests skip.
+      # linux_arm64 and osx_arm64 run the SQL tests on HMMER's and vsearch's NEON
+      # code (osx_arm64 only once every linux lane has passed; the C++ tests run
+      # only on x86-64, in run_tests.sh), but they build only on a push to a branch
+      # or tag listed under `on: push`, or on workflow_dispatch; never on a pull
+      # request or a push to a feature branch. Run the workflow by hand on a branch
+      # that changes HMMER, vsearch or their tests.
+      test_config: '{"test_env_variables": {"MIINT_SIMD": "baseline", "HMMER_AVAILABLE": "1", "VSEARCH_AVAILABLE": "1"}}'
       # Restore caches everywhere, but only SAVE on push to a tracked branch
       # or tag. The reusable workflow keys each arch's ccache with a timestamp,
       # so saving on PRs writes up to 3 fresh ~1G caches per run into the

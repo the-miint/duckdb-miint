@@ -11,30 +11,45 @@
 
 namespace duckdb {
 
-TaxonomyColumns BindTaxonomyColumns(const char *fn, const std::string &taxonomy, const TableOrViewColumns &columns) {
+namespace {
+
+// How errors name the relation read, which is one of the two and never both.
+const char *KindText(miint::TaxonomyRelation relation) {
+	if (relation == miint::TaxonomyRelation::kTaxonomyAndPins) {
+		throw InternalException("a taxonomy relation is read as the taxonomy or as the pins, not both");
+	}
+	return miint::RelationText(relation);
+}
+
+} // namespace
+
+TaxonomyColumns BindTaxonomyColumns(const char *fn, const std::string &taxonomy, const TableOrViewColumns &columns,
+                                    miint::TaxonomyRelation relation) {
+	const char *kind = KindText(relation);
 	TaxonomyColumns out;
 	if (!FindColumnType(columns, "feature_id", out.id_type)) {
-		throw BinderException("%s: taxonomy '%s' has no 'feature_id' column", fn, taxonomy);
+		throw BinderException("%s: %s '%s' has no 'feature_id' column", fn, kind, taxonomy);
 	}
 	if (!IsAllowedIdType(out.id_type)) {
-		throw BinderException("%s: feature_id must be %s, but it is %s in taxonomy '%s'; cast it", fn,
-		                      AllowedIdTypeList(), out.id_type.ToString(), taxonomy);
+		throw BinderException("%s: feature_id must be %s, but it is %s in %s '%s'; cast it", fn, AllowedIdTypeList(),
+		                      out.id_type.ToString(), kind, taxonomy);
 	}
 	for (size_t r = 0; r < out.rank_types.size(); r++) {
 		const char *column = miint::kLineageRanks[r].column;
 		if (!FindColumnType(columns, column, out.rank_types[r])) {
-			throw BinderException("%s: taxonomy '%s' has no '%s' column", fn, taxonomy, column);
+			throw BinderException("%s: %s '%s' has no '%s' column", fn, kind, taxonomy, column);
 		}
 		if (out.rank_types[r].id() != LogicalTypeId::VARCHAR) {
-			throw BinderException("%s: column '%s' of taxonomy '%s' is %s; the rank columns must be VARCHAR", fn,
-			                      column, taxonomy, out.rank_types[r].ToString());
+			throw BinderException("%s: column '%s' of %s '%s' is %s; the rank columns must be VARCHAR", fn, column,
+			                      kind, taxonomy, out.rank_types[r].ToString());
 		}
 	}
 	return out;
 }
 
 void ReadTaxonomy(ClientContext &context, const char *fn, const std::string &taxonomy, const TaxonomyColumns &columns,
-                  std::vector<miint::TaxonomyRow> &rows, std::vector<bool> &id_null) {
+                  std::vector<miint::TaxonomyRow> &rows, std::vector<bool> &id_null, miint::TaxonomyRelation relation) {
+	const char *kind = KindText(relation);
 	constexpr size_t kRanks = miint::kLineageRanks.size();
 	std::vector<std::pair<std::string, LogicalType>> read {{SQLIdentifier::ToString("feature_id"), columns.id_type}};
 	for (size_t r = 0; r < kRanks; r++) {
@@ -62,7 +77,7 @@ void ReadTaxonomy(ClientContext &context, const char *fn, const std::string &tax
 			    id_null.push_back(nulls[i]);
 		    }
 	    },
-	    "taxonomy");
+	    kind);
 }
 
 } // namespace duckdb

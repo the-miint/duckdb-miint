@@ -204,6 +204,12 @@ SELECT COUNT(DISTINCT filepath) FROM read_jplace_newick('data/jplace/test*.jplac
 ----
 2
 
+# A list of literal paths reads every file in it, as the reference's jplace parameters say
+query II
+SELECT COUNT(*), COUNT(DISTINCT filepath) FROM read_jplace_newick(['data/jplace/test.jplace', 'data/jplace/test2.jplace'], include_filepath := true);
+----
+14	2
+
 # Without include_filepath, filepath column should not exist
 statement error
 SELECT filepath FROM read_jplace_newick('data/jplace/test.jplace');

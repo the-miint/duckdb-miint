@@ -1,4 +1,5 @@
 #include "read_jplace_newick.hpp"
+#include "function_reference.hpp"
 #include "remote_file_helper.hpp"
 #include "table_function_common.hpp"
 #include "duckdb/common/error_data.hpp"
@@ -263,7 +264,7 @@ TableFunction ReadJplaceNewickTableFunction::GetFunction() {
 }
 
 void ReadJplaceNewickTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(GetFunction());
+	::miint::reference::Register(loader, GetFunction());
 }
 
 } // namespace duckdb

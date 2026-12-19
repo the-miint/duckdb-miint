@@ -1,4 +1,5 @@
 #include "read_sra.hpp"
+#include "function_reference.hpp"
 
 #include "ensure_httpfs.hpp"
 #include "http_client_common.hpp"
@@ -12,6 +13,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/http_exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
@@ -622,7 +624,7 @@ TableFunction ReadSraTableFunction::GetFunction() {
 }
 
 void ReadSraTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(GetFunction());
+	::miint::reference::Register(loader, GetFunction());
 }
 
 std::string ReadNcbiSraSequencesTableFunction::RunUrl(ClientContext &context, const std::string &accession) {
@@ -638,10 +640,7 @@ std::string ReadNcbiSraSequencesTableFunction::RunUrl(ClientContext &context, co
 		// One template serves every run: without {acc} every run would read the same object.
 		throw InvalidInputException("miint_sra_run_url must contain {acc}, which stands for the run accession");
 	}
-	for (size_t at; (at = url.find("{acc}")) != std::string::npos;) {
-		url.replace(at, 5, accession);
-	}
-	return url;
+	return StringUtil::Replace(url, "{acc}", accession);
 }
 
 TableFunction ReadNcbiSraSequencesTableFunction::GetFunction() {

@@ -44,11 +44,6 @@ constexpr const char *SEQUENCE_DEFAULT_BATCH_BYTES = "8MB";
 // sit outside DuckDB's memory_limit. A record larger than DEFAULT_COPY_FLUSH_SIZE is still held whole. FASTA/FASTQ
 // defer the whole batch; the writers on RecordPrepareBatch keep the records that fit and defer the rest.
 constexpr idx_t SEQUENCE_DEFER_FORMAT_BYTES = 64ULL * 1024 * 1024;
-// FASTQ/FASTA gzip level when COMPRESSION_LEVEL is not given. COPY usually writes whole read sets,
-// such as every read that survives a host filter; there, level 1 compressed about three times as fast
-// as level 6 (wall time of a COPY from read_fastx; 10 M pairs of 150 bp reads, split R1/R2 output,
-// 8 threads, libdeflate) and wrote files about 9% larger.
-constexpr int SEQUENCE_DEFAULT_GZIP_LEVEL = 1;
 
 //===--------------------------------------------------------------------===//
 // File Handle Wrapper (handles both compressed and uncompressed)
@@ -99,39 +94,6 @@ bool IsGzipCompressionName(const string &name);
 // A COMPRESSION value of a format that writes gzip or nothing: true for 'gzip' or 'gz', false for 'none' or
 // 'uncompressed', in any case; any other value is refused.
 bool CompressionValueIsGzip(const Value &compression);
-string SubstituteOrientation(const string &path, const string &orientation);
-bool HasOrientationPlaceholder(const string &path);
-
-//===--------------------------------------------------------------------===//
-// Common Column Index Finder
-//===--------------------------------------------------------------------===//
-struct ColumnIndices {
-	idx_t read_id_idx = DConstants::INVALID_INDEX;
-	idx_t sequence_index_idx = DConstants::INVALID_INDEX;
-	idx_t comment_idx = DConstants::INVALID_INDEX;
-	idx_t sequence1_idx = DConstants::INVALID_INDEX;
-	idx_t sequence2_idx = DConstants::INVALID_INDEX;
-	idx_t qual1_idx = DConstants::INVALID_INDEX;
-	idx_t qual2_idx = DConstants::INVALID_INDEX;
-
-	void FindIndices(const vector<string> &names);
-};
-
-//===--------------------------------------------------------------------===//
-// Common Parameter Parsing
-//===--------------------------------------------------------------------===//
-struct CommonCopyParameters {
-	bool interleave = false;
-	bool id_as_sequence_index = false;
-	bool include_comment = false;
-	FileCompressionType compression = FileCompressionType::UNCOMPRESSED;
-	int compression_level = SEQUENCE_DEFAULT_GZIP_LEVEL;
-
-	void ParseFromOptions(const identifier_map_t<vector<Value>> &options, const string &file_path);
-};
-
-//! The options COPY FORMAT FASTQ and FASTA share, for their copy_options.
-void DeclareSequenceCopyOptions(CopyOptionsInput &input);
 
 //! Files DuckDB names itself (PARTITION_BY, PER_THREAD_OUTPUT) end in .gz when the output is gzip, as DuckDB's CSV
 //! writer names its own; an extension that already ends in .gz is kept.
@@ -141,49 +103,11 @@ void AddGzipFileExtension(CopyFunctionBindInput &input, FileCompressionType comp
 //! uncompressed output, and remote targets, which DuckDB's gzip writer compresses at its own level.
 int GzipCompressionLevel(const vector<Value> &values, FileCompressionType compression, const string &file_path);
 
-//===--------------------------------------------------------------------===//
-// Common Validation Functions
-//===--------------------------------------------------------------------===//
-void ValidateRequiredColumns(bool has_read_id, bool has_sequence1, const string &format_name);
-
-// Validate the storage type of every column the FASTA/FASTQ writers read with a typed
-// accessor: sequence1/sequence2/comment via GetData<string_t>, sequence_index via
-// GetData<int64_t>, and (FASTQ only) qual1/qual2 via FlatVector::GetData<uint8_t> on the
-// list child. Those reads perform no type dispatch, so a mismatched column type is not a
-// wrong answer -- it trips a DuckDB assertion, which is an internal error that
-// invalidates the database for the rest of the session, burying the real cause under a
-// cascade of "database has been invalidated" failures.
-//
-// Validating at bind turns that into a clean BinderException naming the column and the
-// expected type. This mirrors the read_id check each writer already performs and the
-// checks COPY FORMAT UBAM makes in its bind (UBAMCopyBind); the message wording is kept
-// identical to UBAM's so the two never drift.
-//
-// Only columns the given writer actually reads for this query are validated, because a
-// column that is present but never read is harmless and rejecting it would break queries
-// that work today (e.g. a stray non-BIGINT sequence_index surviving a SELECT *):
-//   - validate_quals          false for FASTA, which ignores qual columns entirely
-//   - validate_comment        pass include_comment; comment is only read when it is set
-//   - validate_sequence_index pass id_as_sequence_index; likewise
-// sequence1/sequence2 are always read when present, so they are always validated.
-// Consequently this must be called after the COPY options have been parsed.
-//
-// read_id is not checked here -- callers validate it via IsAllowedIdType because they also
-// need to capture the resolved type.
-void ValidateSequenceColumnTypes(const ColumnIndices &indices, const vector<LogicalType> &sql_types,
-                                 bool validate_quals, bool validate_comment, bool validate_sequence_index);
-// Resolves the output structure from the path + INTERLEAVE option. The presence of the
-// {ORIENTATION} placeholder is the split-vs-single switch: when present, R1/R2 are written to
-// separate files; when absent, output is a single file (interleaved iff INTERLEAVE=true).
-// Sets out_split_output. Throws on the one contradictory combination ({ORIENTATION}+INTERLEAVE=true).
-void ResolveOutputMode(const string &file_path, bool interleave, bool &out_split_output);
-void ValidateSequenceIndexParameter(bool id_as_sequence_index, bool has_sequence_index);
-
 // Resolve a read_id cell to (out_ptr, out_size), dispatching on the SQL type
 // captured at bind (VARCHAR / BIGINT / UUID). VARCHAR is zero-copy into the DuckDB
 // string heap; BIGINT/UUID are stringified into `buf` (a caller-owned buffer reused
 // across rows). The caller is responsible for NULL handling before calling. Shared
-// by the FASTA and FASTQ writers so id-type support lives in one place. Inline: this
+// by every writer that takes a read_id, so id-type support lives in one place. Inline: this
 // is on the per-record write path, so the VARCHAR fast path stays call-free.
 inline void ResolveSequenceRecordId(const UnifiedVectorFormat &read_id_data, idx_t row, const LogicalType &read_id_type,
                                     string &buf, const char *&out_ptr, idx_t &out_size) {
@@ -218,72 +142,13 @@ inline void ResolveSequenceRecordId(const UnifiedVectorFormat &read_id_data, idx
 }
 
 //===--------------------------------------------------------------------===//
-// Shared Sequence Copy Structures (FASTA/FASTQ)
-//===--------------------------------------------------------------------===//
-
-// Base bind data for sequence formats (FASTA/FASTQ)
-struct SequenceCopyBindData : public FunctionData {
-	bool interleave = false; // INTERLEAVE=true: write R1/R2 records alternating into one file
-	bool id_as_sequence_index = false;
-	bool include_comment = false;
-	FileCompressionType compression = FileCompressionType::UNCOMPRESSED;
-	int compression_level = SEQUENCE_DEFAULT_GZIP_LEVEL; // COMPRESSION_LEVEL, for local gzip output
-	string file_path;
-	// Whether the input *schema* carries R2 columns (sequence2 [+ qual2 for FASTQ]). This does
-	// NOT mean the data is paired -- read_fastx always emits these columns (NULL for single-end).
-	// Whether a given record is paired is decided per-row at write time from R2 NULL-ness.
-	bool has_r2_columns = false;
-	// Whether the output path contains the {ORIENTATION} placeholder, i.e. split R1/R2 files.
-	bool split_output = false;
-	vector<string> names;
-	ColumnIndices indices; // Pre-computed column indices
-	// SQL type of the read_id column, captured at bind (VARCHAR / BIGINT / UUID).
-	// The writers dispatch on this so BIGINT/UUID ids are stringified rather than
-	// (incorrectly) read as string_t -- see ResolveSequenceRecordId.
-	LogicalType read_id_type;
-
-	// Subclasses must implement Copy() and Equals()
-};
-
-// Shared global state for sequence formats (100% identical for FASTA/FASTQ)
-struct SequenceCopyGlobalState : public GlobalFunctionData {
-	mutex lock;
-	unique_ptr<CopyFileHandle> file_r1;
-	unique_ptr<CopyFileHandle> file_r2; // split mode only; created lazily on first R2 write
-	// Deferred R2-file creation parameters (split mode). The R2 file is only created once a
-	// non-NULL R2 record is actually written, so an all-single-end dataset never produces an
-	// empty R2 file even when {ORIENTATION} is used.
-	FileSystem *fs = nullptr;
-	string r2_path;
-	FileCompressionType compression = FileCompressionType::UNCOMPRESSED;
-	// Worker threads for bgzf gzip compression (follows DuckDB's thread count) and the gzip level;
-	// captured at global-init so the lazily-created R2 file uses the same values.
-	int compression_threads = 1;
-	int compression_level = SEQUENCE_DEFAULT_GZIP_LEVEL;
-	// Consistency tracking across all threads: a single COPY must be either all single-end or
-	// all paired-end. Both set true -> inconsistent input (checked at finalize).
-	bool saw_paired = false;
-	bool saw_single = false;
-};
-
-//===--------------------------------------------------------------------===//
-// Shared Sequence Copy Functions
-//===--------------------------------------------------------------------===//
-
-// Initialize global state for sequence formats
-unique_ptr<GlobalFunctionData> SequenceCopyInitializeGlobal(ClientContext &context, const SequenceCopyBindData &fdata,
-                                                            const string &file_path);
-
-// Finalize sequence copy
-void SequenceCopyFinalize(SequenceCopyGlobalState &gstate);
-
-//===--------------------------------------------------------------------===//
 // Sequence Copy on DuckDB's Batch API
 //===--------------------------------------------------------------------===//
 // Each format here is two registrations: the public one ("fasta") declares the options, the extension and a plan
 // callback, SequenceCopyPlan, which rebinds the statement as the writer ("_miint_fasta"). See
-// docs/internals/architecture.md, "Record writers on DuckDB's batch API". The batch data and prepare/flush below are
-// FASTA/FASTQ's; RecordPrepareBatch and RecordFlushBatch, for the other writers, follow under "Record Writers".
+// docs/internals/architecture.md, "Record writers on DuckDB's batch API". FASTA/FASTQ's batch data and prepare/flush
+// are in copy_fastx_common.hpp; RecordPrepareBatch and RecordFlushBatch, for the other writers, follow under "Record
+// Writers".
 
 // REGULAR when insertion order is kept, PARALLEL when it is not; never BATCH (see the architecture notes).
 CopyFunctionExecutionMode SequenceCopyExecutionMode(bool preserve_insertion_order, bool supports_batch_index);
@@ -293,30 +158,35 @@ CopyFunctionExecutionMode SequenceCopyExecutionMode(bool preserve_insertion_orde
 // PRESERVE_ORDER.
 BoundStatement SequenceCopyPlan(Binder &binder, CopyStatement &stmt, const string &writer_format);
 
-// Where a record's text goes, named for the {ORIENTATION} files: R1 (which also takes the R2 records of interleaved
-// output) or R2 (split output only).
-enum class SequenceStream : uint8_t { R1, R2 };
+// The public registration of COPY format `name` ("fasta"): the options, `plan` (which calls SequenceCopyPlan to rebind
+// the statement as the writer) and `extension`, which ends the names of the files EXPORT DATABASE writes.
+CopyFunction SequenceCopyFormatFunction(const char *name, const char *extension, copy_options_t options,
+                                        copy_to_plan_t plan);
 
-// A batch as prepare_batch leaves it for flush_batch: its text for each file, formatted, or (when that would exceed
-// SEQUENCE_DEFER_FORMAT_BYTES) the rows themselves. The paired/single flags travel with the batch to the global state.
-struct SequenceBatchData : public PreparedBatchData {
-	// Each file's text: a buffer of exactly its size, written through a stream that does not own it (an owning
-	// MemoryStream needs a power-of-two capacity).
-	AllocatedData r1_data;
-	AllocatedData r2_data;
-	unique_ptr<MemoryStream> r1;
-	unique_ptr<MemoryStream> r2;
-	unique_ptr<ColumnDataCollection> deferred;
-	bool saw_paired = false;
-	bool saw_single = false;
-};
+// Refuses a read_id column of a type no writer names a record by (IsAllowedIdType: VARCHAR, BIGINT or UUID).
+inline void CheckReadIdType(const LogicalType &read_id_type) {
+	if (!IsAllowedIdType(read_id_type)) {
+		throw BinderException("Column 'read_id' must be %s", AllowedIdTypeList());
+	}
+}
 
-// Writes `data` to the R1 or R2 file, creating the R2 file on its first write. Caller holds gstate.lock.
-void WriteSequenceStream(SequenceCopyGlobalState &gstate, SequenceStream stream, MemoryStream &data);
+// How a data error names a record by its read_id: "read_id '<id>'", or NULL_READ_ID_NAME for a NULL one (SAM writes it
+// as '*', which is also a name a user can give).
+static constexpr const char *NULL_READ_ID_NAME = "read_id NULL";
+inline string ReadIdName(const string &read_id) {
+	return "read_id '" + read_id + "'";
+}
 
-// The data error for a NULL in `column`, naming the row's read_id.
-[[noreturn]] inline void ThrowNullColumn(const char *column, const string &read_id) {
-	throw InvalidInputException("NULL value in %s column (read_id '%s')", column, read_id);
+// The data error for a NULL read_id in a writer that cannot write a record without a name: FASTA and FASTQ have no way
+// to spell a missing one, and UBAM refuses one. SAM and BAM write '*' instead.
+[[noreturn]] inline void ThrowNullReadId() {
+	throw InvalidInputException("NULL value in read_id column");
+}
+
+// The data error for a NULL in `column`, naming the record as `record` (ReadIdName, unless the writer names it by
+// another id); `hint`, if any, follows.
+[[noreturn]] inline void ThrowNullColumn(const char *column, const string &record, const char *hint = "") {
+	throw InvalidInputException("NULL value in %s column (%s)%s", column, record, hint);
 }
 
 // A UTINYINT[] quality column of one chunk: raw Phred scores, one per base, none NULL.
@@ -336,225 +206,26 @@ struct QualColumn {
 	}
 
 	// The scores of row `qual_row` (a list cell that is not NULL), checked against a sequence of `seq_size` bases: one
-	// score per base, and none NULL. Errors name `column` and the read, `read_id()`, called only for an error; `suffix`
-	// follows the read in the length error (" (R2)" for FASTQ's mate).
-	template <class READ_ID>
+	// score per base, and none NULL. Errors name `column` and the read, `record()` (as ThrowNullColumn's `record`),
+	// called only for an error; `suffix` follows the read in the length error (" (R2)" for FASTQ's mate).
+	template <class RECORD>
 	const list_entry_t &Check(idx_t qual_row, idx_t seq_size, const char *column, const char *suffix,
-	                          READ_ID &&read_id) const {
+	                          RECORD &&record) const {
 		auto &entry = UnifiedVectorFormat::GetData<list_entry_t>(data)[qual_row];
 		if (entry.length != seq_size) {
-			throw InvalidInputException(
-			    "Quality score length (%llu) does not match sequence length (%llu) for read_id '%s'%s", entry.length,
-			    seq_size, read_id(), suffix);
+			throw InvalidInputException("Quality score length (%llu) does not match sequence length (%llu) for %s%s",
+			                            entry.length, seq_size, record(), suffix);
 		}
 		if (has_null_score) {
 			for (idx_t k = 0; k < entry.length; k++) {
 				if (!score_validity->RowIsValid(entry.offset + k)) {
-					throw InvalidInputException("NULL quality score in %s (read_id '%s')", column, read_id());
+					throw InvalidInputException("NULL quality score in %s (%s)", column, record());
 				}
 			}
 		}
 		return entry;
 	}
 };
-
-// The columns FASTA and FASTQ read alike, for one chunk: the id (read_id, or sequence_index with ID_AS_SEQUENCE_INDEX),
-// comment, sequence1 and sequence2, with the checks and the R2 routing the two writers share. Each writer's Visit
-// adds its own columns (FASTQ's qualities).
-class SequenceChunkReader {
-public:
-	SequenceChunkReader(const SequenceCopyBindData &fdata_p, DataChunk &input) : fdata(fdata_p) {
-		auto &indices = fdata.indices;
-		input.data[indices.read_id_idx].ToUnifiedFormat(read_id_data);
-		if (fdata.id_as_sequence_index) {
-			input.data[indices.sequence_index_idx].ToUnifiedFormat(sequence_index_data);
-		}
-		has_comment = fdata.include_comment && indices.comment_idx != DConstants::INVALID_INDEX;
-		if (has_comment) {
-			input.data[indices.comment_idx].ToUnifiedFormat(comment_data);
-		}
-		input.data[indices.sequence1_idx].ToUnifiedFormat(seq1_data);
-		if (fdata.has_r2_columns) {
-			input.data[indices.sequence2_idx].ToUnifiedFormat(seq2_data);
-		}
-	}
-
-	// The row's header: the id written for it and its comment (none when there is no comment, or it is NULL). The id
-	// stays valid until the next call. A NULL read_id, or a NULL sequence_index when that is the id, is an error.
-	void Header(idx_t row, const char *&id, idx_t &id_size, const char *&comment, idx_t &comment_size) {
-		if (!read_id_data.validity.RowIsValid(read_id_data.sel->get_index(row))) {
-			throw InvalidInputException("NULL value in read_id column");
-		}
-		if (fdata.id_as_sequence_index) {
-			auto seq_idx_row = sequence_index_data.sel->get_index(row);
-			if (!sequence_index_data.validity.RowIsValid(seq_idx_row)) {
-				ThrowNull("sequence_index", row);
-			}
-			id_buf = to_string(UnifiedVectorFormat::GetData<int64_t>(sequence_index_data)[seq_idx_row]);
-			id = id_buf.data();
-			id_size = id_buf.size();
-		} else {
-			ResolveSequenceRecordId(read_id_data, row, fdata.read_id_type, id_buf, id, id_size);
-		}
-		comment = nullptr;
-		comment_size = 0;
-		if (has_comment) {
-			auto comment_row = comment_data.sel->get_index(row);
-			if (comment_data.validity.RowIsValid(comment_row)) {
-				auto comment_strings = UnifiedVectorFormat::GetData<string_t>(comment_data);
-				comment = comment_strings[comment_row].GetData();
-				comment_size = comment_strings[comment_row].GetSize();
-			}
-		}
-	}
-
-	// sequence1; NULL is an error. A reference into the vector: a string of up to 12 bytes is stored inside the
-	// string_t, so a copy's GetData() would not outlive the copy.
-	const string_t &Sequence1(idx_t row) const {
-		auto seq1_row = seq1_data.sel->get_index(row);
-		if (!seq1_data.validity.RowIsValid(seq1_row)) {
-			ThrowNull("sequence1", row);
-		}
-		return UnifiedVectorFormat::GetData<string_t>(seq1_data)[seq1_row];
-	}
-
-	// Whether the row has a sequence2 (false without R2 columns).
-	bool HasSequence2(idx_t row) const {
-		return fdata.has_r2_columns && seq2_data.validity.RowIsValid(seq2_data.sel->get_index(row));
-	}
-
-	// sequence2, for a row HasSequence2 accepted. A reference into the vector, as Sequence1.
-	const string_t &Sequence2(idx_t row) const {
-		auto seq2_row = seq2_data.sel->get_index(row);
-		D_ASSERT(fdata.has_r2_columns && seq2_data.validity.RowIsValid(seq2_row));
-		return UnifiedVectorFormat::GetData<string_t>(seq2_data)[seq2_row];
-	}
-
-	// Records whether the row is paired (`paired`, as the writer decides it) and returns in `stream` where its R2
-	// record goes. Returns false for a single-end row. A paired row with nowhere to put R2 (single-file output) is an
-	// error.
-	bool RouteR2(idx_t row, bool paired, SequenceBatchData &batch, SequenceStream &stream) const {
-		if (!fdata.has_r2_columns) {
-			return false;
-		}
-		if (!paired) {
-			batch.saw_single = true;
-			return false;
-		}
-		batch.saw_paired = true;
-		if (!fdata.split_output && !fdata.interleave) {
-			throw InvalidInputException(
-			    "Record read_id '%s' has paired-end data (sequence2 is set) but the output is a single file. Use the "
-			    "{ORIENTATION} placeholder in the output path to write split R1/R2 files, or set INTERLEAVE=true to "
-			    "interleave R1/R2 into one file.",
-			    ReadId(row));
-		}
-		stream = fdata.split_output ? SequenceStream::R2 : SequenceStream::R1;
-		return true;
-	}
-
-	// The row's read_id as text, for a data error to name.
-	string ReadId(idx_t row) const;
-
-	// The data error for a NULL in `column`, naming the row's read_id.
-	[[noreturn]] void ThrowNull(const char *column, idx_t row) const {
-		ThrowNullColumn(column, ReadId(row));
-	}
-
-private:
-	const SequenceCopyBindData &fdata;
-	UnifiedVectorFormat read_id_data, sequence_index_data, comment_data, seq1_data, seq2_data;
-	bool has_comment;
-	string id_buf; // a BIGINT/UUID read_id or a sequence_index as text
-};
-
-// FASTA and FASTQ differ only in how rows become records and records become text, which FORMAT supplies:
-//   FORMAT::Record              one record's fields
-//   Visit(chunk, batch, emit)   checks each row, calls emit(stream, record) for its records in output order, and
-//                               sets batch.saw_paired / saw_single
-//   Size(record)                the record's exact length as text
-//   Write(stream, record)       appends the record's text; may raise a data error (FASTQ: a score past '~')
-//   Check(record)               raises the data error Write would, without writing
-// prepare_batch runs concurrently and may be handed another output file's global state (PARTITION_BY), so it reads only
-// the bind data.
-template <class FORMAT>
-unique_ptr<PreparedBatchData> SequencePrepareBatch(ClientContext &context, FORMAT &format,
-                                                   unique_ptr<ColumnDataCollection> collection) {
-	auto batch = make_uniq<SequenceBatchData>();
-	// Pass 1 checks every row and sizes each file's text. Data errors are raised in prepare_batch, on the preparing
-	// thread: here, or by Write in pass 2.
-	idx_t r1_size = 0;
-	idx_t r2_size = 0;
-	for (auto &chunk : collection->Chunks()) {
-		format.Visit(chunk, *batch, [&](SequenceStream stream, const typename FORMAT::Record &record) {
-			(stream == SequenceStream::R1 ? r1_size : r2_size) += format.Size(record);
-		});
-	}
-	if (r1_size + r2_size > SEQUENCE_DEFER_FORMAT_BYTES) {
-		// Write runs in flush_batch for this batch, so the errors it would raise are raised now.
-		for (auto &chunk : collection->Chunks()) {
-			format.Visit(chunk, *batch,
-			             [&](SequenceStream, const typename FORMAT::Record &record) { format.Check(record); });
-		}
-		batch->deferred = std::move(collection);
-		return std::move(batch);
-	}
-	// Pass 2 formats into buffers of exactly that size.
-	auto &allocator = Allocator::Get(context);
-	if (r1_size > 0) {
-		batch->r1_data = allocator.Allocate(r1_size);
-		batch->r1 = make_uniq<MemoryStream>(batch->r1_data.get(), r1_size);
-	}
-	if (r2_size > 0) {
-		batch->r2_data = allocator.Allocate(r2_size);
-		batch->r2 = make_uniq<MemoryStream>(batch->r2_data.get(), r2_size);
-	}
-	for (auto &chunk : collection->Chunks()) {
-		format.Visit(chunk, *batch, [&](SequenceStream stream, const typename FORMAT::Record &record) {
-			auto &out = stream == SequenceStream::R1 ? batch->r1 : batch->r2;
-			D_ASSERT(out); // pass 1 gave this file's text a size, so it has a buffer
-			format.Write(*out, record);
-		});
-	}
-	// Size() and Write() must agree. Text longer than its size fails in WriteData; this catches text that is shorter.
-	if ((batch->r1 && batch->r1->GetPosition() != r1_size) || (batch->r2 && batch->r2->GetPosition() != r2_size)) {
-		throw InternalException("FASTA/FASTQ record text is shorter than its computed size");
-	}
-	return std::move(batch);
-}
-
-// flush_batch: writes the batch's text to the R1 and R2 files under the global lock. DuckDB calls it for one batch at a
-// time per file, in input order when order is kept.
-template <class FORMAT>
-void SequenceFlushBatch(ClientContext &context, SequenceCopyGlobalState &gstate, SequenceBatchData &batch,
-                        FORMAT &format) {
-	lock_guard<mutex> glock(gstate.lock);
-	if (batch.deferred) {
-		FormatWriterState r1(context, DEFAULT_COPY_FLUSH_SIZE);
-		FormatWriterState r2(context, DEFAULT_COPY_FLUSH_SIZE);
-		for (auto &chunk : batch.deferred->Chunks()) {
-			format.Visit(chunk, batch, [&](SequenceStream stream, const typename FORMAT::Record &record) {
-				auto &writer = stream == SequenceStream::R1 ? r1 : r2;
-				format.Write(*writer.stream, record);
-				if (writer.stream->GetPosition() >= writer.flush_size) {
-					WriteSequenceStream(gstate, stream, *writer.stream);
-					writer.Reset();
-				}
-			});
-		}
-		WriteSequenceStream(gstate, SequenceStream::R1, *r1.stream);
-		WriteSequenceStream(gstate, SequenceStream::R2, *r2.stream);
-	} else {
-		if (batch.r1) {
-			WriteSequenceStream(gstate, SequenceStream::R1, *batch.r1);
-		}
-		if (batch.r2) {
-			WriteSequenceStream(gstate, SequenceStream::R2, *batch.r2);
-		}
-	}
-	gstate.saw_paired |= batch.saw_paired;
-	gstate.saw_single |= batch.saw_single;
-}
 
 //===--------------------------------------------------------------------===//
 // One-Stream Record Writers on DuckDB's Batch API
@@ -638,9 +309,8 @@ inline void CheckBAMReadName(const char *name, idx_t size) {
 		throw InvalidInputException("Column 'read_id' is empty, and a BAM record cannot hold an empty name");
 	}
 	if (size > BAM_MAX_READ_NAME_BYTES) {
-		throw InvalidInputException(
-		    "Column 'read_id' is %llu bytes for read '%s', past %llu, the longest a BAM record holds", size,
-		    string(name, size), BAM_MAX_READ_NAME_BYTES);
+		throw InvalidInputException("Column 'read_id' is %llu bytes for %s, past %llu, the longest a BAM record holds",
+		                            size, ReadIdName(string(name, size)), BAM_MAX_READ_NAME_BYTES);
 	}
 }
 

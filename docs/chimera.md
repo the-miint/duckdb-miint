@@ -102,6 +102,7 @@ Sequences are loaded here with [`read_fastx`](reading.md); for finding best-matc
 - Error if query or reference table does not exist or lacks `read_id`/`sequence1` columns
 - Error if reference table is empty
 - Error if query table contains NULL `read_id` values
+- Error if a query or reference `read_id` is longer than 1,023 bytes
 - Error if scoring parameters are out of valid range
 
 ### De novo (UCHIME)
@@ -115,7 +116,7 @@ De novo chimera detection using the UCHIME algorithm, detecting chimeric sequenc
 **Parameters:**
 
 - `input_table` (VARCHAR): Name of a table or view containing sequences with abundance. By default must have `read_id` (VARCHAR, BIGINT, or UUID — see *Identifier-column types* below), `sequence1` (VARCHAR), and `size` (integer type) columns; use `id_col`/`sequence_col`/`count_col` to override.
-- `sample_id` (VARCHAR, optional): Name of a column in `input_table` to partition by. Each sample gets its own k-mer index and bootstrap; a read_id that appears in multiple samples is therefore scored independently. The sample column is prepended to the output. Execution is serialized per the vsearch wrapper's thread-safety constraints.
+- `sample_id` (VARCHAR, optional): Name of a column in `input_table` to partition by. Each sample gets its own k-mer index and bootstrap; a read_id that appears in multiple samples is therefore scored independently. The sample column is prepended to the output. Samples run one at a time.
 - `id_col` (VARCHAR, default `'read_id'`): Name of the read identifier column in `input_table`.
 - `sequence_col` (VARCHAR, default `'sequence1'`): Name of the sequence column.
 - `count_col` (VARCHAR, default `'size'`): Name of the per-sequence count column. Set to `'abundance'` to chain `deblur(...)` directly into this function.
@@ -159,5 +160,6 @@ The `count_col := 'abundance'` option lets you chain the output of [denoising](d
 - Error if table does not exist or lacks the resolved id/sequence/count columns
 - Error if the count column is not an integer type
 - Error if table is empty
+- Error if an id is longer than 1,023 bytes
 - Error if scoring parameters are out of valid range
 - Error if any of `id_col`/`sequence_col`/`count_col` is the empty string

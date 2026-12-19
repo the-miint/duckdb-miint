@@ -161,7 +161,7 @@ CREATE TABLE existing_before AS SELECT md5(content) AS digest FROM read_blob('{T
 statement error
 COPY (SELECT * EXCLUDE (bucket) FROM bad_last) TO '{TEST_DIR}/existing.bam' (FORMAT UBAM, TAGS {zm: 'zmw'}, PRESERVE_ORDER true);
 ----
-Column 'zmw' (tag 'zm') is 3000000000 for read 'r2999'
+Column 'zmw' (tag 'zm') is 3000000000 for read_id 'r2999'
 
 query III
 SELECT (SELECT count(*) FROM batches('tmp_existing.bam')),
@@ -173,7 +173,7 @@ SELECT (SELECT count(*) FROM batches('tmp_existing.bam')),
 statement error
 COPY bad_last TO '{TEST_DIR}/failed_parts' (FORMAT UBAM, TAGS {zm: 'zmw'}, PARTITION_BY (bucket));
 ----
-Column 'zmw' (tag 'zm') is 3000000000 for read 'r2999'
+Column 'zmw' (tag 'zm') is 3000000000 for read_id 'r2999'
 
 query II
 SELECT (SELECT count(*) FROM duckdb_logs_parsed('PhysicalOperator')

@@ -123,11 +123,9 @@ public:
 	struct LocalState : public LocalTableFunctionState {
 		size_t current_file_idx;
 		bool has_file;
-		// Chunks emitted from the current file, and the batch index of the last chunk emitted.
-		idx_t file_chunks;
-		idx_t batch_index;
+		BatchIndexCursor batch_index_cursor;
 
-		LocalState() : current_file_idx(0), has_file(false), file_chunks(0), batch_index(0) {
+		LocalState() : current_file_idx(0), has_file(false) {
 		}
 	};
 
@@ -140,8 +138,6 @@ public:
 	                                                     GlobalTableFunctionState *global_state);
 
 	static void Execute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
-
-	static OperatorPartitionData GetPartitionData(ClientContext &context, TableFunctionGetPartitionInput &input);
 
 	static TableFunction GetFunction();
 	static void Register(ExtensionLoader &loader);

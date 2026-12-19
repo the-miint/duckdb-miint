@@ -61,11 +61,11 @@ COPY (SELECT a.* REPLACE (v.read_id AS read_id), v.tag_as
       FROM aln_row('x') a, (VALUES ('ok', 2147483647::BIGINT), ('bad', 2147483648::BIGINT)) v(read_id, tag_as))
 TO '{TEST_DIR}/tag_over.sam' (FORMAT SAM, INCLUDE_HEADER false);
 ----
-Column 'tag_as' is 2147483648 for read 'bad', outside the 32-bit signed range of a SAM integer tag
+Column 'tag_as' is 2147483648 for read_id 'bad', outside the 32-bit signed range of a SAM integer tag
 
 statement error
 COPY (SELECT a.* REPLACE (v.read_id AS read_id), v.tag_nm
       FROM aln_row('x') a, (VALUES ('ok', -2147483648::BIGINT), ('low', -2147483649::BIGINT)) v(read_id, tag_nm))
 TO '{TEST_DIR}/tag_under.bam' (FORMAT BAM, REFERENCE_LENGTHS 'ref_lens');
 ----
-Column 'tag_nm' is -2147483649 for read 'low', outside the 32-bit signed range of a SAM integer tag
+Column 'tag_nm' is -2147483649 for read_id 'low', outside the 32-bit signed range of a SAM integer tag
