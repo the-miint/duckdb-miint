@@ -23,8 +23,9 @@ set(VSEARCH_STAGE_COMMAND "")
 set(VSEARCH_ARCH_CFLAGS "${MIINT_OSX_ARCH_CFLAGS}")
 # The Makefile takes its target from `$(CXX) -dumpmachine`, which an -arch in
 # CXXFLAGS does not change, so an OSX_BUILD_ARCH=arm64 build, native or cross,
-# names it, as --host did. cmake/miint_helpers.cmake sets MIINT_OSX_ARCH_CFLAGS
-# and MIINT_AUTOTOOLS_HOST in the same branch.
+# names it in TRIPLE: the triple that htslib's configure gets as --host
+# (MIINT_AUTOTOOLS_HOST, which cmake/miint_helpers.cmake sets in the same branch
+# as MIINT_OSX_ARCH_CFLAGS).
 set(VSEARCH_TARGET_VARS "")
 if(MIINT_OSX_ARCH_CFLAGS)
   string(REPLACE "--host=" "TRIPLE=" VSEARCH_TARGET_VARS
@@ -37,7 +38,7 @@ if(EMSCRIPTEN)
   # side's model instead, as the Rust glue does (rust_glue.cmake): wasm_eh's
   # -fwasm-exceptions beside it makes them wasm-native. vsearch's Makefile puts
   # its -fexceptions after CXXFLAGS; emcc 6.0.9 keeps -fwasm-exceptions in
-  # either order, and scripts/build_wasm.sh's import check fails a build whose
+  # either order, and a scripts/build_wasm.sh run (local only) fails if the
   # extension imports JS exception helpers.
   if(CMAKE_CXX_FLAGS MATCHES "-fwasm-exceptions")
     set(VSEARCH_EH_CXXFLAGS "-fwasm-exceptions")
@@ -89,9 +90,9 @@ ExternalProject_Add(
   # Quoted, so that natively it is the "" that means no configure step.
   CONFIGURE_COMMAND "${VSEARCH_STAGE_COMMAND}"
   # The target comes from the compiler, or from TRIPLE (above). OPT replaces the
-  # release flavour's "-g -O3 -DNDEBUG", to leave out debug info as the
-  # autotools build did; the ISA flags are separate and stay. The library
-  # objects get -fPIC and -fexceptions from the Makefile itself.
+  # release flavour's "-g -O3 -DNDEBUG", to leave out debug info; the ISA flags
+  # are separate and stay. The library objects get -fPIC and -fexceptions from
+  # the Makefile itself.
   BUILD_COMMAND
     make -C src -j${MIINT_SUBBUILD_JOBS} lib ${MIINT_SUBBUILD_COMPILER_VARS}
     ${VSEARCH_TARGET_VARS} "OPT=-O3 -DNDEBUG"
