@@ -28,7 +28,7 @@ struct LongTargetOptions : PipelineOptions {
 	std::optional<double> z;      // -Z, megabases per strand; without it, the residues searched
 	Strand strand = Strand::BOTH; // --watson (PLUS), --crick (MINUS)
 	// The new residues of each block a target is cut into, as nhmmer's
-	// --block_length (NHMMER_MAX_RESIDUE_COUNT by default): 1 to 2147483647, the
+	// --block_length (NHMMER_MAX_RESIDUE_COUNT by default): 1 to 2147483644, the
 	// longest target (CheckTargetLength).
 	int64_t block_length = 262144;
 };
@@ -50,12 +50,12 @@ struct LongTargetOptions : PipelineOptions {
 void CheckLongTargetOptions(const LongTargetOptions &options);
 
 // Throws SequenceError for a target a long-target search can't take for its
-// length alone: an empty one ("is empty"), or one of more than 2147483647
+// length alone: an empty one ("is empty"), or one of more than 2147483644
 // residues ("has <length> residues; nhmmer's search takes at most
-// 2147483647"), as HMMER keeps a hit's positions in an int
-// (p7_tophits_RemoveDuplicates()). LongTargetSearcher::Search checks each
-// target; a caller that knows a target's length before it holds its residues
-// can check it first.
+// 2147483644"), as HMMER keeps a hit's positions in an int and
+// p7_tophits_RemoveDuplicates() adds 3 to one. LongTargetSearcher::Search
+// checks each target; a caller that knows a target's length before it holds
+// its residues can check it first.
 void CheckTargetLength(uint64_t length);
 
 // One row of a long-target search: a hit nhmmer reports, one alignment of a

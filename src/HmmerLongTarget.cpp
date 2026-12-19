@@ -19,6 +19,11 @@ namespace hmmer {
 
 namespace {
 
+// The longest target: HMMER keeps a hit's positions in an int, and
+// p7_tophits_RemoveDuplicates() adds 3 to one, so a position within 3 of
+// INT_MAX would overflow.
+constexpr int64_t MAX_TARGET_LENGTH = std::numeric_limits<int>::max() - 3;
+
 struct ScoreDataDestroyer {
 	void operator()(P7_SCOREDATA *data) const {
 		p7_hmm_ScoreDataDestroy(data);
@@ -206,8 +211,7 @@ void CheckLongTargetOptions(const LongTargetOptions &options) {
 }
 
 void CheckTargetLength(uint64_t length) {
-	// HMMER keeps a hit's positions in an int (p7_tophits_RemoveDuplicates()).
-	CheckLength(length, static_cast<uint64_t>(std::numeric_limits<int>::max()), "nhmmer's search");
+	CheckLength(length, static_cast<uint64_t>(MAX_TARGET_LENGTH), "nhmmer's search");
 }
 
 struct LongTargetModels::Parts {
@@ -228,9 +232,8 @@ struct LongTargetModels::Parts {
 LongTargetModels::LongTargetModels(std::vector<Model> models, const LongTargetOptions &options, const ForEach &for_each)
     : parts(std::make_unique<Parts>()) {
 	CheckModels(models, options);
-	constexpr int64_t MAX_BLOCK_LENGTH = std::numeric_limits<int>::max(); // the longest target
-	if (options.block_length <= 0 || options.block_length > MAX_BLOCK_LENGTH) {
-		throw std::invalid_argument("block_length must be in 1.." + std::to_string(MAX_BLOCK_LENGTH) + " (got " +
+	if (options.block_length <= 0 || options.block_length > MAX_TARGET_LENGTH) {
+		throw std::invalid_argument("block_length must be in 1.." + std::to_string(MAX_TARGET_LENGTH) + " (got " +
 		                            std::to_string(options.block_length) + ")");
 	}
 	parts->options = options;

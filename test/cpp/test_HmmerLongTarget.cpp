@@ -555,18 +555,19 @@ TEST_CASE("HMMER long target - an empty target, or a character outside the alpha
 	                            "has 'E' at position 1801, not a residue of alphabet DNA");
 }
 
-// HMMER keeps a hit's positions in an int (p7_tophits_RemoveDuplicates()), so
-// past 2147483647 residues they would wrap. The length alone decides, so a
-// caller can check a target before it holds the residues, and this test needs
-// no 2 GB string.
-TEST_CASE("HMMER long target - a target of 1 to 2147483647 residues is taken", "[hmmer]") {
+// HMMER keeps a hit's positions in an int, and p7_tophits_RemoveDuplicates()
+// adds 3 to one, so a hit ending within 3 of INT_MAX would overflow: the
+// longest target is 2147483644 residues. The length alone decides, so a caller
+// can check a target before it holds the residues, and this test needs no 2 GB
+// string.
+TEST_CASE("HMMER long target - a target of 1 to 2147483644 residues is taken", "[hmmer]") {
 	ExpectThrows<SequenceError>([] { CheckTargetLength(0); }, "is empty");
 	CHECK_NOTHROW(CheckTargetLength(1));
-	CHECK_NOTHROW(CheckTargetLength(2147483647));
-	ExpectThrows<SequenceError>([] { CheckTargetLength(2147483648); },
-	                            "has 2147483648 residues; nhmmer's search takes at most 2147483647");
+	CHECK_NOTHROW(CheckTargetLength(2147483644));
+	ExpectThrows<SequenceError>([] { CheckTargetLength(2147483645); },
+	                            "has 2147483645 residues; nhmmer's search takes at most 2147483644");
 	ExpectThrows<SequenceError>([] { CheckTargetLength(std::numeric_limits<uint64_t>::max()); },
-	                            "has 18446744073709551615 residues; nhmmer's search takes at most 2147483647");
+	                            "has 18446744073709551615 residues; nhmmer's search takes at most 2147483644");
 }
 
 // N is z megabases a strand, as nhmmer's -Z, however large z is: 1e13
@@ -639,16 +640,16 @@ TEST_CASE("HMMER long target - a target is cut into blocks of block_length new r
 // leave each block one residue at least, and can't usefully pass the longest
 // target: past either end the models are refused, naming the range, rather than
 // a target cut into no blocks or a block's end computed past an int64.
-TEST_CASE("HMMER long target - block_length is refused outside 1 to 2147483647", "[hmmer]") {
+TEST_CASE("HMMER long target - block_length is refused outside 1 to 2147483644", "[hmmer]") {
 	Initialize();
-	for (const int64_t block_length : {int64_t {0}, int64_t {-1}, int64_t {2147483648}}) {
+	for (const int64_t block_length : {int64_t {0}, int64_t {-1}, int64_t {2147483645}}) {
 		LongTargetOptions options;
 		options.block_length = block_length;
 		ExpectThrows<std::invalid_argument>(
 		    [&] { LongTargetModels models(Models({SmallModel("dna_1", "DNA")}), options); },
-		    "block_length must be in 1..2147483647 (got " + std::to_string(block_length) + ")");
+		    "block_length must be in 1..2147483644 (got " + std::to_string(block_length) + ")");
 	}
-	for (const int64_t block_length : {int64_t {1}, int64_t {2147483647}}) {
+	for (const int64_t block_length : {int64_t {1}, int64_t {2147483644}}) {
 		LongTargetOptions options;
 		options.block_length = block_length;
 		CHECK_NOTHROW(LongTargetModels(Models({SmallModel("dna_1", "DNA")}), options));

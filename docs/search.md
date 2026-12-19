@@ -281,10 +281,10 @@ Options that exclude each other fail the query when both are given, as they fail
 #### The targets
 
 - A row whose `read_id` or `sequence1` is NULL is skipped, and not counted in N.
-- A row is one sequence of any length, up to 2,147,483,647 residues. A target longer than 262,144 residues is cut into blocks of that many, each searched with the residues before it that its model's longest hit could need, as `nhmmer` cuts it; a hit that two blocks both find is one row (below).
+- A row is one sequence of any length, up to 2,147,483,644 residues. A target longer than 262,144 residues is cut into blocks of that many, each searched with the residues before it that its model's longest hit could need, as `nhmmer` cuts it; a hit that two blocks both find is one row (below).
 - A row with a `sequence2`, as [`read_fastx`](reading.md#fasta-and-fastq) gives for a pair of files, fails the query, naming the `read_id`, rather than leave its second mate unsearched. To search both mates, give each a row of its own.
 - A sequence takes the characters [`search_sequences_hmmsearch`](#the-sequences) takes, in the models' alphabet: `A`, `C`, `G`, and `T` or `U`, each read as the other where the alphabet needs it; the IUPAC codes `R`, `Y`, `M`, `K`, `S`, `W`, `H`, `B`, `V`, `D` and `N`, with `X` read as `N` and `I` as `A`; and `*`, `~`, `.` and `_`, in either case. A gap (`-`) is refused, and so is whitespace.
-- An empty sequence, a refused character, and a sequence of more than 2,147,483,647 residues (HMMER keeps a hit's positions in a 32-bit integer) fail the query, naming the `read_id` and, for a character, its position.
+- An empty sequence, a refused character, and a sequence of more than 2,147,483,644 residues (HMMER keeps a hit's positions in a 32-bit integer, and adds 3 to one) fail the query, naming the `read_id` and, for a character, its position.
 
 #### DNA and RNA models
 
