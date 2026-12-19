@@ -103,8 +103,8 @@ The verification script checks:
 1. No direct `env.*` imports of library symbols (= not linked at all)
 2. No `GOT.*` imports without matching exports (= linked but PIC broken)
 3. `miint_duckdb_cpp_init` export exists (extension entry point)
-4. In a build with wasm-native exceptions (`wasm_eh`), no imports of
-   Emscripten's JS exception-handling helpers (`invoke_*`,
+4. In a build with wasm-native exceptions (`wasm_eh` and `wasm_threads`), no
+   imports of Emscripten's JS exception-handling helpers (`invoke_*`,
    `__cxa_find_matching_catch_*`, `__resumeException`). The build records its
    exception model as `MIINT_WASM_NATIVE_EH` in `CMakeCache.txt`; a build that
    does not record it fails the check rather than skipping it
@@ -212,8 +212,8 @@ instead. Every response then carries `Cross-Origin-Opener-Policy: same-origin`
 and `Cross-Origin-Embedder-Policy: require-corp`, so the page is cross-origin
 isolated, and the bundle's files are served from the page's origin, each
 fetched once from the CDN. The run fails unless duckdb-wasm picked its threads
-module, reports `wasm_threads` and runs DuckDB on more than one thread. DuckDB runs its tasks on several threads
-there, while miint starts none of its own
+module, reports `wasm_threads` and runs DuckDB's tasks on more than one thread.
+miint starts no thread of its own there
 ([Threads in WASM](internals/embedded-tools.md#threads-in-wasm)), so this is
 the only WASM check that runs miint's code on threads other than the one that
 loaded it.
@@ -255,6 +255,16 @@ Take `expect` from a native build, which runs the same steps:
 
 The rype steps pass whether the Rust glue is built with JS or wasm-native
 exceptions, so check 4 in Level 2 is what fails a build with JS exceptions.
+
+A step that holds one of miint's WASM thread guards under `--threads` must make
+the guarded code ask for more threads than the threads bundle keeps ready: a
+thread that fits in a ready worker starts, and the step then passes with the
+guard removed. So `community_distances_threads` passes `threads := 16` (ten
+threads without the guard); it and `vsearch_search_threads` time out without
+their guards. `mmvec_fit_worker_pool` and `read_sra_remote` only reach theirs
+and pass without them: both size their threads from DuckDB's setting, four in
+this bundle, and a step cannot raise it, as resizing DuckDB's threads in this
+bundle hangs.
 
 ## CI Integration
 
