@@ -19,7 +19,7 @@
 [submodule "ext/vsearch"]
 	path = ext/vsearch
 	url = https://github.com/the-miint/vsearch.git
-	branch = v2.32.0-miint
+	branch = v2.33.0-miint
 [submodule "ext/mafft"]
 	path = ext/mafft
 	url = https://github.com/the-miint/mafft.git

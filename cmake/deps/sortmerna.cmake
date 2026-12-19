@@ -53,8 +53,8 @@ endif()
 
 # macOS: the smr_api bundle step (an ALL target, though we don't link its
 # output) merges archives with Apple's `libtool -static`, found by name on PATH.
-# A GNU libtool earlier on PATH (conda, which also supplies autoreconf for
-# vsearch) has no -static and fails the build, so name Apple's explicitly.
+# A GNU libtool earlier on PATH (as in a conda env) has no -static and fails the
+# build, so name Apple's explicitly.
 set(SORTMERNA_LIBTOOL_ARG "")
 if(APPLE)
   set(SORTMERNA_LIBTOOL_ARG "-DSMR_API_LIBTOOL=/usr/bin/libtool")
