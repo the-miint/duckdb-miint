@@ -179,11 +179,11 @@
   },
   {
     "name": "setup_vsearch_refs",
-    "sql": "CREATE TABLE vsearch_refs AS SELECT * FROM (VALUES ('refA', 'ATCGATCGATCGATCGATCGATCG'), ('refB', 'GGCCTTAAGGCCTTAAGGCCTTAA'), ('refC', 'AAAAAAAACCCCCCCCGGGGGGGG')) t(read_id, sequence1)"
+    "sql": "CREATE TABLE vsearch_refs AS SELECT * FROM (VALUES ('refA', 'ACGTTGCAAGCTTCGATGCCATGA'), ('refB', 'GGCCTTAAGGCCTTAAGGCCTTAA'), ('refC', 'AAAAAAAACCCCCCCCGGGGGGGG')) t(read_id, sequence1)"
   },
   {
     "name": "setup_vsearch_queries",
-    "sql": "CREATE TABLE vsearch_queries AS SELECT * FROM (VALUES ('qA', 'ATCGATCGATCGATCGATCGATCG'), ('qB', 'GGCCTTAAGGCCTTAAGGCCTTAA'), ('qC', 'AAAAAAAACCCCCCCCGGGGGGGG')) t(read_id, sequence1)"
+    "sql": "CREATE TABLE vsearch_queries AS SELECT * FROM (VALUES ('qA', 'ACGTTGCAAGCTTCGATGCCATGA'), ('qB', 'GGCCTTAAGGCCTTAAGGCCTTAA'), ('qC', 'AAAAAAAACCCCCCCCGGGGGGGG')) t(read_id, sequence1)"
   },
   {
     "name": "vsearch_search_threads",
