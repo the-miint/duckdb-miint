@@ -1,4 +1,5 @@
 #include "read_biom.hpp"
+#include "function_reference.hpp"
 #include "BIOMReader.hpp"
 #include "remote_file_helper.hpp"
 #include "table_function_common.hpp"
@@ -166,6 +167,6 @@ TableFunction ReadBIOMTableFunction::GetFunction() {
 }
 
 void ReadBIOMTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(GetFunction());
+	::miint::reference::Register(loader, GetFunction());
 }
 }; // namespace duckdb

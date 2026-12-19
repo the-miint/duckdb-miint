@@ -14,49 +14,60 @@
 #include "duckdb/common/vector/struct_vector.hpp"
 
 #include "table_function_common.hpp"
-#include "vsearch_api.h"
-#include "fastq_mergepairs.h"
+#include "vsearch_error.hpp"
+#include "vsearch_internal.hpp"
 
+#include <memory>
 #include <mutex>
 
 namespace duckdb {
 
-// Maximum merged length supported by vsearch's fixed-size buffer
-static constexpr int VSEARCH_MAX_MERGED_LEN = 9999;
+// Highest quality a merge accepts: what a FASTQ quality symbol can carry at
+// offset 33. In the overlap, merged qualities are capped at 41, as vsearch's
+// --fastq_mergepairs caps them.
+static constexpr int MERGE_QMAX = 93;
+static constexpr int MERGE_QMAXOUT = 41;
+
+[[noreturn]] static void ThrowQualityAboveMax(int quality) {
+	throw InvalidInputException("merge_pairs_vsearch: quality %d is above the maximum of %d", quality, MERGE_QMAX);
+}
+
+static void CheckMergeQualities(const uint8_t *qual, idx_t len) {
+	for (idx_t j = 0; j < len; j++) {
+		if (qual[j] > MERGE_QMAX) {
+			ThrowQualityAboveMax(qual[j]);
+		}
+	}
+}
 
 // ---------------------------------------------------------------------------
-// Session: init-once, shared across threads, released when last ref drops
+// Session: one MergePairs per query, built once, shared across threads
+// (MergePairs::merge() is const). Released when the last ref drops.
 // ---------------------------------------------------------------------------
 struct MergePairsSession {
 	std::once_flag init_flag;
-	bool initialized = false;
+	// Written once, under init_flag, then only read.
+	Parameters params;
+	std::unique_ptr<MergePairs> merger;
 
 	void EnsureInit(int minovlen, int maxdiffs, double maxdiffpct, double maxee, int minlen, int maxlen) {
 		std::call_once(init_flag, [&]() {
-			vsearch_init_defaults();
-			initialized = true;
+			params.opt_fastq_minovlen = minovlen;
+			params.opt_fastq_maxdiffs = maxdiffs;
+			params.opt_fastq_maxdiffpct = maxdiffpct;
+			params.opt_fastq_maxee = maxee;
+			params.opt_fastq_minlen = minlen;
+			params.opt_fastq_maxlen = maxlen;
+			params.opt_fastq_ascii = 33;
+			params.opt_fastq_qmin = 0;
+			params.opt_fastq_qmax = MERGE_QMAX;
+			params.opt_fastq_qmaxout = MERGE_QMAXOUT;
+			params.opt_fastq_qminout = 0;
 
-			opt_fastq_minovlen = minovlen;
-			opt_fastq_maxdiffs = maxdiffs;
-			opt_fastq_maxdiffpct = maxdiffpct;
-			opt_fastq_maxee = maxee;
-			opt_fastq_minlen = minlen;
-			opt_fastq_maxlen = maxlen;
-			opt_fastq_ascii = 33;
-			opt_fastq_qmin = 0;
-			opt_fastq_qmax = 41;
-			opt_fastq_qmaxout = 41;
-			opt_fastq_qminout = 0;
-
-			vsearch_apply_defaults_fixups();
-			mergepairs_init();
+			CallVsearchWrapper("merge_pairs_vsearch", [&] {
+				miint::RunInVsearchSession(params, [&] { merger = std::make_unique<MergePairs>(params); });
+			});
 		});
-	}
-
-	~MergePairsSession() {
-		if (initialized) {
-			vsearch_session_end();
-		}
 	}
 
 	MergePairsSession() = default;
@@ -150,6 +161,9 @@ struct MergePairsBindData : public FunctionData {
 // Local state: per-thread reusable buffers (no session management)
 // ---------------------------------------------------------------------------
 struct MergePairsLocalState : public FunctionLocalState {
+	explicit MergePairsLocalState(std::shared_ptr<MergePairsSession> session_p) : session(std::move(session_p)) {
+	}
+	std::shared_ptr<MergePairsSession> session;
 	std::string fwd_qual_ascii;
 	std::string rev_qual_ascii;
 };
@@ -161,7 +175,7 @@ MergePairsInitLocalState(ExpressionState &state, const BoundFunctionExpression &
 	// Ensure vsearch session is initialized (init-once across all threads)
 	data.session->EnsureInit(data.minovlen, data.maxdiffs, data.maxdiffpct, data.maxee, data.minlen, data.maxlen);
 
-	return make_uniq<MergePairsLocalState>();
+	return make_uniq<MergePairsLocalState>(data.session);
 }
 
 // ---------------------------------------------------------------------------
@@ -248,15 +262,6 @@ static void MergePairsExecute(DataChunk &args, ExpressionState &state, Vector &r
 		fwd_seq_buf.assign(fwd_seq_ptr[fi].GetData(), fwd_seq_ptr[fi].GetSize());
 		rev_seq_buf.assign(rev_seq_ptr[rsi].GetData(), rev_seq_ptr[rsi].GetSize());
 
-		// Guard against buffer overflow in vsearch's fixed-size merge_result_s
-		if (static_cast<int>(fwd_seq_buf.size() + rev_seq_buf.size()) > VSEARCH_MAX_MERGED_LEN) {
-			throw InvalidInputException(
-			    "merge_pairs_vsearch: combined input length (%llu + %llu = %llu) exceeds maximum merged length (%d). "
-			    "This function is designed for short-read paired-end data.",
-			    fwd_seq_buf.size(), rev_seq_buf.size(), fwd_seq_buf.size() + rev_seq_buf.size(),
-			    VSEARCH_MAX_MERGED_LEN);
-		}
-
 		// Convert LIST(UTINYINT) Phred scores to ASCII quality strings
 		const uint8_t *fwd_qual_ptr;
 		const uint8_t *rev_qual_ptr;
@@ -264,19 +269,45 @@ static void MergePairsExecute(DataChunk &args, ExpressionState &state, Vector &r
 		GetListUInt8Slice(args.data[1], fwd_qual_data, i, fwd_qual_ptr, fwd_qual_len);
 		GetListUInt8Slice(args.data[3], rev_qual_data, i, rev_qual_ptr, rev_qual_len);
 
+		// vsearch reads one quality score per base of the sequence: a shorter list
+		// would be read past its end, a longer one silently cut.
+		if (fwd_qual_len != fwd_seq_buf.size()) {
+			throw InvalidInputException("merge_pairs_vsearch: forward read has %llu bases but %llu quality scores",
+			                            fwd_seq_buf.size(), fwd_qual_len);
+		}
+		if (rev_qual_len != rev_seq_buf.size()) {
+			throw InvalidInputException("merge_pairs_vsearch: reverse read has %llu bases but %llu quality scores",
+			                            rev_seq_buf.size(), rev_qual_len);
+		}
+
+		CheckMergeQualities(fwd_qual_ptr, fwd_qual_len);
+		CheckMergeQualities(rev_qual_ptr, rev_qual_len);
+
 		lstate.fwd_qual_ascii = miint::encode_quality_ascii(fwd_qual_ptr, fwd_qual_len);
 		lstate.rev_qual_ascii = miint::encode_quality_ascii(rev_qual_ptr, rev_qual_len);
 
-		// Call vsearch merge
-		merge_result_s mr {};
-		mergepairs_single(fwd_seq_buf.c_str(), lstate.fwd_qual_ascii.c_str(), static_cast<int>(fwd_seq_buf.size()),
-		                  rev_seq_buf.c_str(), lstate.rev_qual_ascii.c_str(), static_cast<int>(rev_seq_buf.size()), "",
-		                  "", &mr);
+		// Call vsearch merge. merge() does not throw: an out-of-range quality
+		// comes back in mr.error.
+		auto &session = *lstate.session;
+		MergeResult mr =
+		    session.merger->merge(session.params,
+		                          MergeInput {View<char>(fwd_seq_buf.data(), fwd_seq_buf.size()),
+		                                      View<char>(lstate.fwd_qual_ascii.data(), lstate.fwd_qual_ascii.size())},
+		                          MergeInput {View<char>(rev_seq_buf.data(), rev_seq_buf.size()),
+		                                      View<char>(lstate.rev_qual_ascii.data(), lstate.rev_qual_ascii.size())});
+		// A quality outside qmin-qmax, which the CLI stops on. CheckMergeQualities
+		// refuses anything over 93 first, so this is defensive.
+		if (mr.error == MergeError::quality_above_qmax) {
+			ThrowQualityAboveMax(mr.error_value);
+		}
+		if (mr.error == MergeError::quality_below_qmin) {
+			throw InvalidInputException("merge_pairs_vsearch: quality %d is below the minimum of 0", mr.error_value);
+		}
 
 		merged_data[i] = mr.merged;
 		if (mr.merged) {
 			FlatVector::GetDataMutable<string_t>(seq_vec)[i] =
-			    StringVector::AddString(seq_vec, mr.merged_sequence, mr.merged_length);
+			    StringVector::AddString(seq_vec, mr.sequence.data(), mr.merged_length);
 
 			// Write merged quality as LIST(UTINYINT) using QualScore::write_decoded
 			ListVector::Reserve(qual_list_vec, qual_child_offset + mr.merged_length);
@@ -284,7 +315,7 @@ static void MergePairsExecute(DataChunk &args, ExpressionState &state, Vector &r
 			auto qual_child_data = FlatVector::GetDataMutable<uint8_t>(qual_child);
 			qual_list_entries[i].offset = qual_child_offset;
 			qual_list_entries[i].length = mr.merged_length;
-			miint::QualScore merged_qual(std::string(mr.merged_quality, mr.merged_length));
+			miint::QualScore merged_qual(mr.quality);
 			merged_qual.write_decoded(qual_child_data + qual_child_offset);
 			qual_child_offset += mr.merged_length;
 			ListVector::SetListSize(qual_list_vec, qual_child_offset);

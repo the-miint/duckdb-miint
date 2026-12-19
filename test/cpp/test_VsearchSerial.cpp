@@ -9,7 +9,6 @@
 #include <cctype>
 #include <fstream>
 #include <string>
-#include <tuple>
 #include <vector>
 
 // The serial stand-ins in vsearch_serial.hpp are the only vsearch code paths a
@@ -58,20 +57,23 @@ static std::vector<T> slice(const std::vector<T> &v, size_t begin, size_t end) {
 // ---------------------------------------------------------------------------
 
 static std::vector<std::string> mask_database(const std::vector<std::string> &labels,
-                                              const std::vector<std::string> &seqs, void (*mask)()) {
-	vsearch_init_defaults();
-	vsearch_apply_defaults_fixups();
-	db_init();
+                                              const std::vector<std::string> &seqs,
+                                              void (*mask)(Database &, Parameters const &)) {
+	Parameters params;
+	VsearchSession const session(params);
+	Database db;
+	db.init();
 	for (size_t i = 0; i < labels.size(); i++) {
-		db_add(false, labels[i].c_str(), seqs[i].c_str(), nullptr, labels[i].size(), seqs[i].size(), 1);
+		db.add(false,
+		       SeqRecord {View<char>(labels[i].data(), labels[i].size()), View<char>(seqs[i].data(), seqs[i].size()),
+		                  View<char>()},
+		       1);
 	}
-	mask();
+	mask(db, params);
 	std::vector<std::string> masked;
-	for (uint64_t i = 0; i < db_getsequencecount(); i++) {
-		masked.emplace_back(db_getsequence(i), db_getsequencelen(i));
+	for (uint64_t i = 0; i < db.getsequencecount(); i++) {
+		masked.emplace_back(db.getsequence(i), db.getsequencelen(i));
 	}
-	db_free();
-	vsearch_session_end();
 	return masked;
 }
 
@@ -145,16 +147,7 @@ TEST_CASE("serial search_batch returns what the threaded search_batch returns", 
 // chimera_detect_batch (uchime_ref)
 // ---------------------------------------------------------------------------
 
-// The option globals chimera_session_init() overwrites. chimera_detect_batch()
-// puts them back afterwards, so the stand-in must too. Nothing in the wrapper
-// reads them in between (each batch re-initializes them to fixed values), so
-// reading them back directly is the only way a skipped restore can show.
-static auto chimera_globals() {
-	return std::make_tuple(opt_maxaccepts, opt_maxrejects, opt_id, opt_weak_id, opt_self, opt_selfid, opt_maxsizeratio);
-}
-using ChimeraGlobals = decltype(chimera_globals());
-
-static std::vector<miint::UchimeResult> chimera_ltp(bool serial, ChimeraGlobals &globals_after) {
+static std::vector<miint::UchimeResult> chimera_ltp(bool serial) {
 	std::vector<std::string> ref_labels, ref_seqs, q_labels, q_seqs;
 	read_fasta("data/uchime/ltp_subset_500.fasta", ref_labels, ref_seqs);
 	read_fasta("data/uchime/ltp_chimera_queries.fasta", q_labels, q_seqs);
@@ -171,15 +164,12 @@ static std::vector<miint::UchimeResult> chimera_ltp(bool serial, ChimeraGlobals 
 	std::vector<miint::UchimeResult> out;
 	wrapper.detect_batch(slice(q_labels, 0, 5), slice(q_seqs, 0, 5), out);
 	wrapper.detect_batch(slice(q_labels, 5, 9), slice(q_seqs, 5, 9), out);
-	globals_after = chimera_globals(); // while this wrapper's vsearch session is still live
 	return out;
 }
 
 TEST_CASE("serial detect_batch returns what the threaded detect_batch returns", "[VsearchSerial]") {
-	ChimeraGlobals threaded_globals, serial_globals;
-	const auto threaded = chimera_ltp(false, threaded_globals);
-	const auto serial = chimera_ltp(true, serial_globals);
-	REQUIRE(serial_globals == threaded_globals);
+	const auto threaded = chimera_ltp(false);
+	const auto serial = chimera_ltp(true);
 
 	// uchime_ref_realworld.test: the five chimera_* queries are flagged Y.
 	REQUIRE(threaded.size() == 9);

@@ -58,7 +58,7 @@ All helper-thrown errors are prefixed with `<fn_label>: `. Tests assert on these
 `max_threads_hint` controls the concurrency cap:
 
 - `0` (default): use the DuckDB scheduler's thread count, clamped to the number of samples found. Use when the per-sample backend is re-entrant.
-- `1`: force serial execution. Use when the backend has a process-wide mutex (MAFFT) or is explicitly not thread-safe (vsearch's `VsearchChimeraWrapper`). Spawning more threads would just queue them behind the lock — worse, not better.
+- `1`: force serial execution. Use when the backend has a process-wide mutex (MAFFT), where more threads would only queue behind it, or when one backend instance serves every sample and must be called from one thread at a time (`detect_chimera_uchime`'s `VsearchChimeraWrapper::detect_batch`).
 - `N > 1`: cap to `min(N, samples found, db_threads)`. Use if a backend has limited internal parallelism.
 
 ## Adding per-sample support to a new function

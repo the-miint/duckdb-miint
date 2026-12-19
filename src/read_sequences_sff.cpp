@@ -1,4 +1,5 @@
 #include "SFFReader.hpp"
+#include "function_reference.hpp"
 #include "SequenceRecord.hpp"
 #include "remote_file_helper.hpp"
 #include "table_function_common.hpp"
@@ -151,6 +152,6 @@ TableFunction ReadSequencesSFFTableFunction::GetFunction() {
 }
 
 void ReadSequencesSFFTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(GetFunction());
+	::miint::reference::Register(loader, GetFunction());
 }
 } // namespace duckdb

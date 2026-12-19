@@ -1,4 +1,5 @@
 #include "read_gfa.hpp"
+#include "function_reference.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
@@ -58,7 +59,7 @@ void ReadGfaTableFunction::Execute(ClientContext &context, TableFunctionInput &d
 }
 
 void ReadGfaTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(MakeLineScanFunction("read_gfa", Execute, Bind, InitLocal));
+	::miint::reference::Register(loader, MakeLineScanFunction("read_gfa", Execute, Bind, InitLocal));
 }
 
 } // namespace duckdb

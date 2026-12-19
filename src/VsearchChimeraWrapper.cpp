@@ -3,52 +3,54 @@
 //
 // vsearch (BSD-2-Clause) provides the UCHIME algorithm with SIMD-optimized
 // Needleman-Wunsch alignment, DUST masking, k-mer candidate search, and
-// parent selection. This wrapper manages vsearch's global state lifecycle
-// and converts results to miint's UchimeResult format.
+// parent selection. This wrapper owns one vsearch configuration, database
+// and index, and converts results to miint's UchimeResult format.
 //
-// Session lifecycle (from vsearch_api.h):
-//   1.  vsearch_init_defaults()            — acquires session mutex
-//   2.  set opt_* overrides
-//   3.  vsearch_apply_defaults_fixups()
-//   4.  db_init / db_add / dust_all        — load reference
-//   5.  dbindex_prepare / addallsequences   — build k-mer index
-//   6.  chimera_session_init()              — session-level chimera setup
-//   7.  chimera_detect_thread_init(ci)      — per-thread working state (N times)
-//   8.  chimera_detect_single(ci, ...)      — detection (thread-safe)
-//   9.  chimera_detect_thread_cleanup(ci)   — per-thread teardown (N times)
-//   10. chimera_session_cleanup()           — session-level chimera teardown
-//   11. dbindex_free / db_free              — release database
-//   12. vsearch_session_end()               — release session mutex
+// Lifecycle (from vsearch_api.h); every vsearch call runs inside a
+// VsearchSession (RunInVsearchSession):
+//   1. Parameters: set the overrides
+//   2. db.init / db.add / dust_all          — load the sequences
+//   3. dbindex.prepare (+ add_all_sequences in reference mode)
+//   4. reference mode: chimera_detect_batch, or per handle
+//      chimera_detect_thread_init / chimera_detect_single;
+//      de novo: one chimera_info_s, chimera_detect_single and
+//      dbindex.add_sequence per query
+//   5. chimera_detect_thread_cleanup / chimera_info_free; Database and
+//      Dbindex free themselves with the wrapper
 
 #include "VsearchChimeraWrapper.hpp"
 #include "vsearch_utils.hpp"
 
-#include "vsearch_api.h"
+#include "vsearch_internal.hpp"
 #include "vsearch_serial.hpp"
 
 #include <stdexcept>
 
 namespace miint {
 
+// The row of a query that vsearch is not asked about: no parents, score 0, 'N'.
+static UchimeResult NonChimericRow(const std::string &query_label) {
+	UchimeResult result;
+	result.query_label = query_label;
+	return result;
+}
+
 // ============================================================================
 // DetectHandle — per-thread chimera detection state
 // ============================================================================
 
 struct VsearchChimeraWrapper::DetectHandle::Impl {
+	// This handle's own copy of the wrapper's Parameters: opening a session runs
+	// vsearch's fixups, which write the Parameters it is opened on, so handles on
+	// different threads must not share one.
+	Parameters params;
 	chimera_info_s *ci = nullptr;
 	bool initialized = false;
 
-	// ci is allocated lazily by create_detect_handle, NOT in the constructor,
-	// because chimera_info_alloc must be called after vsearch_init_defaults.
 	Impl() = default;
 
 	~Impl() {
-		if (initialized) {
-			chimera_detect_thread_cleanup(ci);
-		}
-		if (ci) {
-			chimera_info_free(ci);
-		}
+		FreeChimeraInfo(ci);
 	}
 	Impl(const Impl &) = delete;
 	Impl &operator=(const Impl &) = delete;
@@ -69,47 +71,42 @@ UchimeResult VsearchChimeraWrapper::DetectHandle::detect(const std::string &quer
 
 	validate_label_length(query_label, "detect");
 
+	// vsearch fatals on an empty query.
+	if (query_sequence.empty()) {
+		return NonChimericRow(query_label);
+	}
+
 	auto seq = normalize_rna(query_sequence);
 
 	chimera_result_s vsearch_result {};
-	chimera_detect_single(impl_->ci, seq.c_str(), query_label.c_str(), static_cast<int>(seq.size()),
-	                      1, // abundance = 1 for uchime_ref
-	                      &vsearch_result);
+	RunInVsearchSession(impl_->params, [&] {
+		chimera_detect_single(impl_->ci,
+		                      query_record_s {View<char>(query_label.data(), query_label.size()),
+		                                      View<char>(seq.data(), seq.size()), 1}, // abundance = 1 for uchime_ref
+		                      &vsearch_result);
+	});
 
 	return convert_result(&vsearch_result, query_label);
 }
 
 // ============================================================================
-// VsearchState — all vsearch global state in one place for correct teardown
+// VsearchState — the wrapper's vsearch configuration, database and index
 // ============================================================================
 
+// Never moved (the wrapper holds it by pointer): the chimera_info_s, here and in
+// the handles, holds references to db and dbindex.
 struct VsearchChimeraWrapper::VsearchState {
+	Parameters params;
+	Database db;
+	Dbindex dbindex;
+	ChimeraMode mode = ChimeraMode::uchime_ref;
+	// De novo only: the one chimera_info_s, set up by prepare_denovo.
 	chimera_info_s *ci = nullptr;
-	bool thread_initialized = false;
-	bool session_initialized = false;
-	bool db_initialized = false;
-	bool session_mutex_held = false;
 
 	VsearchState() = default;
 
 	~VsearchState() {
-		// Teardown in reverse order of initialization (steps 9-12).
-		if (thread_initialized) {
-			chimera_detect_thread_cleanup(ci);
-		}
-		if (ci) {
-			chimera_info_free(ci);
-		}
-		if (session_initialized) {
-			chimera_session_cleanup();
-		}
-		if (db_initialized) {
-			dbindex_free();
-			db_free();
-		}
-		if (session_mutex_held) {
-			vsearch_session_end();
-		}
+		FreeChimeraInfo(ci);
 	}
 
 	VsearchState(const VsearchState &) = delete;
@@ -121,9 +118,7 @@ struct VsearchChimeraWrapper::VsearchState {
 // ============================================================================
 
 VsearchChimeraWrapper::VsearchChimeraWrapper(const UchimeParams &params) : params_(params) {
-	// No vsearch state allocated here. chimera_info_alloc() requires
-	// vsearch_init_defaults() to have been called first, so we defer
-	// all allocation to set_reference() / prepare_denovo().
+	// No vsearch state allocated here; set_reference() / prepare_denovo() build it.
 }
 
 VsearchChimeraWrapper::~VsearchChimeraWrapper() {
@@ -140,8 +135,6 @@ VsearchChimeraWrapper::VsearchChimeraWrapper(VsearchChimeraWrapper &&other) noex
 
 VsearchChimeraWrapper &VsearchChimeraWrapper::operator=(VsearchChimeraWrapper &&other) noexcept {
 	if (this != &other) {
-		// Release our current session (if any). VsearchState destructor
-		// handles all cleanup including session mutex release.
 		state_.reset();
 
 		params_ = other.params_;
@@ -153,59 +146,42 @@ VsearchChimeraWrapper &VsearchChimeraWrapper::operator=(VsearchChimeraWrapper &&
 	return *this;
 }
 
-void VsearchChimeraWrapper::init_common(bool denovo) {
-	// Allocate state RAII object. If anything below throws, the destructor
-	// releases the session mutex and any partially-initialized resources.
+std::unique_ptr<VsearchChimeraWrapper::VsearchState> VsearchChimeraWrapper::new_state(bool denovo) const {
 	auto state = std::make_unique<VsearchState>();
+	state->mode = denovo ? ChimeraMode::uchime_denovo : ChimeraMode::uchime_ref;
 
-	// Step 1: acquire session mutex
-	vsearch_init_defaults();
-	state->session_mutex_held = true;
-
-	// Step 2-3: set parameters and resolve sentinels
-	opt_wordlength = 8;
-	opt_minh = params_.minh;
-	opt_xn = params_.xn;
-	opt_dn = params_.dn;
-	opt_mindiv = params_.mindiv;
-	opt_mindiffs = params_.mindiffs;
-	// abskew: set explicitly in both modes to avoid depending on vsearch defaults.
-	// Ref mode: 1.0 (not 0.0) because chimera_detect_batch's chimera_session_init
-	// runs the denovo branch (opt_uchime_ref is null in the library API path) and
-	// computes opt_maxsizeratio = 1.0/opt_abskew. With opt_abskew=0.0 that's +inf
-	// (UB-adjacent IEEE math); with 1.0 it's 1.0, and our query/target abundances
-	// are hardcoded to 1 in VsearchBatchArgs/db_add so the skew filter passes.
-	opt_abskew = denovo ? params_.abskew : 1.0;
-	// opt_threads must be set before fixups: fixups resolve 0 → arch_get_cores().
+	auto &p = state->params;
+	// opt_wordlength MUST be set explicitly: the session's fixups resolve
+	// opt_minwordmatches from it before they default it.
+	p.opt_wordlength = 8;
+	p.opt_minh = params_.minh;
+	p.opt_xn = params_.xn;
+	p.opt_dn = params_.dn;
+	p.opt_mindiv = params_.mindiv;
+	p.opt_mindiffs = params_.mindiffs;
 	// De novo is sequential by construction in our caller (one detect_denovo
 	// per query, then index_sequence) — clamp to 1 so vsearch internals don't
 	// over-allocate. Reference mode passes the user/DuckDB thread count through
-	// to chimera_detect_batch's internal pool.
+	// to chimera_detect_batch's internal pool; 0 lets the fixups pick the
+	// available cores. abskew is read in de novo mode only.
 	if (denovo) {
-		opt_threads = 1;
+		p.opt_abskew = params_.abskew;
+		p.opt_threads = 1;
 	} else if (params_.threads > 0) {
-		opt_threads = params_.threads;
+		p.opt_threads = params_.threads;
 	}
-	vsearch_apply_defaults_fixups();
-
-	// Step 4-5: load DB (caller finishes index setup after this)
-	db_init();
-	state->db_initialized = true;
-
-	// Commit state to the wrapper. Caller (set_reference/prepare_denovo)
-	// continues filling in DB, index, and chimera init on this state.
-	state_ = std::move(state);
+	return state;
 }
 
-void VsearchChimeraWrapper::load_sequences_into_db(const std::vector<std::string> &labels,
-                                                   const std::vector<std::string> &sequences,
-                                                   const std::vector<int64_t> &abundances) {
-	for (size_t i = 0; i < labels.size(); i++) {
-		validate_label_length(labels[i], "chimera detection");
-		auto seq = normalize_rna(sequences[i]);
-		int64_t abund = i < abundances.size() ? abundances[i] : 1;
-		db_add(false, labels[i].c_str(), seq.c_str(), nullptr, labels[i].size(), seq.size(), abund);
+// side names the sequences in a label error: "reference", or "query" in de novo
+// mode, where every query is also a candidate parent.
+static void LoadSequencesIntoDb(Database &db, const std::vector<std::string> &labels,
+                                const std::vector<std::string> &sequences, const std::vector<int64_t> &abundances,
+                                const char *side) {
+	for (const auto &label : labels) {
+		validate_label_length(label, side);
 	}
+	LoadVsearchDatabase(db, labels, sequences, abundances);
 }
 
 void VsearchChimeraWrapper::set_reference(const std::vector<std::string> &labels,
@@ -214,22 +190,19 @@ void VsearchChimeraWrapper::set_reference(const std::vector<std::string> &labels
 	ref_sequences_ = sequences;
 	ref_abundances_.assign(sequences.size(), 1);
 
-	// Release previous session if re-initializing. VsearchState destructor
-	// handles all cleanup including session mutex release.
+	// Release previous state if re-initializing.
 	state_.reset();
 
-	init_common(false); // Reference mode: abskew=0
+	auto state = new_state(false);
+	auto &p = state->params;
+	RunInVsearchSession(p, [&] {
+		LoadSequencesIntoDb(state->db, labels, sequences, ref_abundances_, "reference");
+		MaskAndIndexDatabase(state->db, state->dbindex, p, params_.serial);
+	});
+	state_ = std::move(state);
 
-	load_sequences_into_db(labels, sequences, ref_abundances_);
-	(params_.serial ? DustAllSerial : dust_all)();
-	dbindex_prepare(1, opt_dbmask);
-	dbindex_addallsequences(opt_dbmask);
-
-	// Chimera session/thread init is deferred — callers use ONE of:
-	// - detect_batch(): manages its own session lifecycle internally
-	//   (chimera_detect_batch calls chimera_session_init/cleanup)
-	// - create_detect_handle(): lazily initializes the session on first call
-	// These two paths must NOT be mixed on the same wrapper instance.
+	// Callers use ONE of detect_batch() (one chimera_info_s per worker, set up
+	// and torn down by each call) or create_detect_handle() (one per handle).
 }
 
 void VsearchChimeraWrapper::prepare_denovo(const std::vector<std::string> &labels,
@@ -241,42 +214,43 @@ void VsearchChimeraWrapper::prepare_denovo(const std::vector<std::string> &label
 
 	state_.reset();
 
-	init_common(true); // De novo mode: abskew from params
+	auto state = new_state(true);
+	auto &p = state->params;
+	RunInVsearchSession(p, [&] {
+		LoadSequencesIntoDb(state->db, labels, sequences, abundances, "query");
+		(params_.serial ? DustAllSerial : dust_all)(state->db, p);
+		state->dbindex.prepare(p.opt_dbmask, state->db, p);
+		// De novo: do NOT index all sequences — caller indexes incrementally.
 
-	load_sequences_into_db(labels, sequences, abundances);
-	(params_.serial ? DustAllSerial : dust_all)();
-	dbindex_prepare(1, opt_dbmask);
-	// De novo: do NOT index all sequences — caller indexes incrementally.
-
-	chimera_session_init();
-	state_->session_initialized = true;
-	state_->ci = chimera_info_alloc();
-	chimera_detect_thread_init(state_->ci);
-	state_->thread_initialized = true;
+		state->ci = chimera_info_alloc();
+		chimera_detect_thread_init(state->ci, p, state->dbindex, state->db, state->mode);
+	});
+	state_ = std::move(state);
 }
 
 VsearchChimeraWrapper::DetectHandle VsearchChimeraWrapper::create_detect_handle() {
-	if (!state_ || !state_->db_initialized) {
+	if (!state_) {
 		throw std::logic_error("create_detect_handle called before set_reference/prepare_denovo");
 	}
 
-	// Lazily initialize chimera session on first handle creation.
-	// This is deferred from set_reference() because detect_batch() manages
-	// its own session lifecycle and would conflict (double mutex destroy).
-	if (!state_->session_initialized) {
-		chimera_session_init();
-		state_->session_initialized = true;
-	}
-
 	DetectHandle handle;
-	handle.impl_->ci = chimera_info_alloc();
-	chimera_detect_thread_init(handle.impl_->ci);
-	handle.impl_->initialized = true;
+	auto &impl = *handle.impl_;
+	impl.params = state_->params;
+	impl.ci = chimera_info_alloc();
+	RunInVsearchSession(impl.params, [&] {
+		chimera_detect_thread_init(impl.ci, impl.params, state_->dbindex, state_->db, state_->mode);
+	});
+	impl.initialized = true;
 	return handle;
 }
 
 void VsearchChimeraWrapper::index_sequence(uint64_t seqno) {
-	dbindex_addsequence(static_cast<unsigned int>(seqno), opt_dbmask);
+	if (!state_) {
+		throw std::logic_error("index_sequence called before prepare_denovo");
+	}
+	RunInVsearchSession(state_->params, [&] {
+		state_->dbindex.add_sequence(static_cast<unsigned int>(seqno), state_->params.opt_dbmask, state_->db);
+	});
 }
 
 UchimeResult VsearchChimeraWrapper::convert_result(const void *vsearch_result_ptr, const std::string &fallback_label) {
@@ -285,7 +259,7 @@ UchimeResult VsearchChimeraWrapper::convert_result(const void *vsearch_result_pt
 	// STOPGAP for upstream vsearch bug: chimera_detect_single only writes the
 	// result struct on Status::no_parents / low_score / suspicious / chimeric.
 	// On Status::no_alignment (eval_parents finds best_h < 0) it leaves the
-	// memset(0) state intact, so flag is '\0' and query_label is empty. Treat
+	// zeroed state intact, so flag is '\0' and query_label is empty. Treat
 	// that case as a non-chimeric ('N') row using the input label. Remove this
 	// fallback once vsearch fixes chimera_detect_single — see
 	// localdocs/BUG-vsearch-chimera-detect-single-no-alignment.md.
@@ -294,16 +268,16 @@ UchimeResult VsearchChimeraWrapper::convert_result(const void *vsearch_result_pt
 
 	UchimeResult result;
 	result.score = r->score;
-	result.query_label = unfilled ? fallback_label : std::string(r->query_label);
+	result.query_label = unfilled ? fallback_label : std::string(r->query_label.data());
 	result.flag = std::string(1, effective_flag);
 
 	if (effective_flag == 'N') {
 		return result;
 	}
 
-	result.parent_a_label = r->parent_a_label;
-	result.parent_b_label = r->parent_b_label;
-	result.closest_parent_label = r->closest_parent_label;
+	result.parent_a_label = r->parent_a_label.data();
+	result.parent_b_label = r->parent_b_label.data();
+	result.closest_parent_label = r->closest_parent_label.data();
 	result.id_query_model = r->id_query_model;
 	result.id_query_a = r->id_query_a;
 	result.id_query_b = r->id_query_b;
@@ -323,29 +297,39 @@ UchimeResult VsearchChimeraWrapper::convert_result(const void *vsearch_result_pt
 void VsearchChimeraWrapper::detect_batch(const std::vector<std::string> &query_labels,
                                          const std::vector<std::string> &query_sequences,
                                          std::vector<UchimeResult> &output) {
-	if (!state_ || !state_->db_initialized) {
+	if (!state_) {
 		throw std::logic_error("detect_batch called before set_reference");
 	}
-	if (query_labels.empty()) {
-		return;
+	for (const auto &label : query_labels) {
+		validate_label_length(label, "query");
 	}
 
-	VsearchBatchArgs args(query_labels, query_sequences);
+	// The batch leaves out empty queries, which vsearch fatals on.
+	VsearchQueryBatch batch(query_labels, query_sequences);
+	std::vector<chimera_result_s> raw_results(batch.records.size());
 
-	std::vector<chimera_result_s> raw_results(args.count);
+	if (!batch.records.empty()) {
+		RunInVsearchSession(state_->params, [&] {
+			(params_.serial ? ChimeraDetectBatchSerial : chimera_detect_batch)(
+			    state_->params, state_->dbindex, state_->db, batch.view(),
+			    Span<chimera_result_s>(raw_results.data(), raw_results.size()), state_->mode);
+		});
+	}
 
-	(params_.serial ? ChimeraDetectBatchSerial : chimera_detect_batch)(args.seq_ptrs.data(), args.head_ptrs.data(),
-	                                                                   args.lens.data(), args.sizes.data(), args.count,
-	                                                                   raw_results.data());
-
-	for (int i = 0; i < args.count; i++) {
-		output.push_back(convert_result(&raw_results[i], query_labels[i]));
+	size_t k = 0;
+	for (size_t i = 0; i < query_labels.size(); i++) {
+		if (k < batch.input_index.size() && batch.input_index[k] == i) {
+			output.push_back(convert_result(&raw_results[k], query_labels[i]));
+			k++;
+		} else {
+			output.push_back(NonChimericRow(query_labels[i]));
+		}
 	}
 }
 
 UchimeResult VsearchChimeraWrapper::detect_denovo(const std::string &query_label, const std::string &query_sequence,
                                                   int64_t query_abundance) {
-	if (!state_ || !state_->thread_initialized) {
+	if (!state_ || !state_->ci) {
 		throw std::logic_error("detect_denovo called before prepare_denovo");
 	}
 
@@ -354,8 +338,12 @@ UchimeResult VsearchChimeraWrapper::detect_denovo(const std::string &query_label
 	auto seq = normalize_rna(query_sequence);
 
 	chimera_result_s vsearch_result {};
-	chimera_detect_single(state_->ci, seq.c_str(), query_label.c_str(), static_cast<int>(seq.size()),
-	                      static_cast<int>(query_abundance), &vsearch_result);
+	RunInVsearchSession(state_->params, [&] {
+		chimera_detect_single(state_->ci,
+		                      query_record_s {View<char>(query_label.data(), query_label.size()),
+		                                      View<char>(seq.data(), seq.size()), query_abundance},
+		                      &vsearch_result);
+	});
 
 	return convert_result(&vsearch_result, query_label);
 }

@@ -191,3 +191,95 @@ query I
 SELECT count(*) FROM detect_chimera_uchime('queries', db:='refs') WHERE flag = 'Y';
 ----
 4
+
+# --- A reference with the query's own label and sequence ---
+# Reference mode, as in vsearch's CLI, may take a reference with the query's own
+# label as a parent: a query that is itself in the database is explained by that
+# reference alone, so it is not a chimera. Here query_chimera1, a chimera of ref1
+# and ref2, is added to the references under its own label.
+# Ground truth: the vsearch CLI at the-miint/vsearch tag v2.32.0-miint (e9ab32be),
+# Linux x86_64, 2026-12-13 (v2.30.6's CLI gives the same row):
+#   (cat data/uchime/chimera_ref.fasta; awk '/^>/{p=($0==">query_chimera1")} p' \
+#     data/uchime/chimera_queries.fasta) > refs_plus_query_chimera1.fasta
+#   vsearch --uchime_ref data/uchime/chimera_queries.fasta \
+#     --db refs_plus_query_chimera1.fasta --uchimeout out.tsv
+#   -> 0.0000 query_chimera1 * * * * * * * * 0 0 0 0 0 0 * N
+statement ok
+CREATE TABLE refs_plus_query_chimera1 AS
+SELECT * FROM refs UNION ALL SELECT * FROM queries WHERE read_id = 'query_chimera1';
+
+query RTTTTRRRRRIIIIIIRT
+SELECT * FROM detect_chimera_uchime('queries', db := 'refs_plus_query_chimera1')
+WHERE read_id = 'query_chimera1';
+----
+0.0	query_chimera1	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	0	0	0	0	0	0	NULL	N
+
+# --- Labels longer than 1023 bytes ---
+# vsearch reports labels through 1024-byte fields, so a longer label would come
+# back cut short and no longer name its read. A query label of 1023 bytes comes
+# back whole; a longer one is an error, on the plain path and on the per-sample
+# path.
+statement ok
+CREATE TABLE queries_label_1023 AS
+SELECT repeat('X', 1022) || '1' AS read_id, sequence1
+FROM queries WHERE read_id = 'query_chimera1';
+
+query ITT
+SELECT length(read_id), right(read_id, 2), flag FROM detect_chimera_uchime('queries_label_1023', db := 'refs');
+----
+1023	X1	Y
+
+statement ok
+CREATE TABLE queries_label_1024 AS
+SELECT repeat('X', 1023) || '1' AS read_id, sequence1
+FROM queries WHERE read_id = 'query_chimera1';
+
+statement error
+SELECT * FROM detect_chimera_uchime('queries_label_1024', db := 'refs');
+----
+detect_chimera_uchime: query: ID 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX...' exceeds 1023-character limit (got 1024)
+
+statement ok
+CREATE TABLE queries_long_label AS
+SELECT 'S1' AS sample, repeat('X', 1499) || '1' AS read_id, sequence1
+FROM queries WHERE read_id = 'query_chimera1';
+
+statement error
+SELECT * FROM detect_chimera_uchime('queries_long_label', db := 'refs');
+----
+detect_chimera_uchime: query: ID 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX...' exceeds 1023-character limit (got 1500)
+
+statement error
+SELECT * FROM detect_chimera_uchime('queries_long_label', db := 'refs', sample_id := 'sample');
+----
+detect_chimera_uchime: query: ID 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX...' exceeds 1023-character limit (got 1500)
+
+# A reference label comes back as a parent's id, so the same limit holds there.
+statement ok
+CREATE TABLE refs_long_label AS
+SELECT * FROM refs UNION ALL SELECT repeat('X', 1499) || '1', sequence1 FROM refs WHERE read_id = 'ref1';
+
+statement error
+SELECT * FROM detect_chimera_uchime('queries', db := 'refs_long_label');
+----
+detect_chimera_uchime: reference: ID 'XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX...' exceeds 1023-character limit (got 1500)
+
+# --- An empty query sequence ---
+# vsearch refuses an empty query, so this function builds its row itself:
+# non-chimeric, nothing found.
+statement ok
+CREATE TABLE queries_with_empty AS
+SELECT * FROM queries WHERE read_id = 'query_chimera1' UNION ALL SELECT 'empty_q', '';
+
+query RTTTTRRRRRIIIIIIRT
+SELECT * FROM detect_chimera_uchime('queries_with_empty', db := 'refs')
+WHERE read_id = 'empty_q';
+----
+0.0	empty_q	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	0	0	0	0	0	0	NULL	N
+
+# ...and the query beside it in the same batch is still found to be a chimera.
+query TT
+SELECT read_id, flag FROM detect_chimera_uchime('queries_with_empty', db := 'refs') ORDER BY read_id;
+----
+empty_q	N
+query_chimera1	Y

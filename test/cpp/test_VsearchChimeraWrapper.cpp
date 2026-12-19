@@ -119,10 +119,9 @@ TEST_CASE("VsearchChimeraWrapper synthetic uchime_ref", "[VsearchChimera]") {
 }
 
 TEST_CASE("VsearchChimeraWrapper detect_batch lifecycle", "[VsearchChimera]") {
-	// Regression test: detect_batch manages its own chimera session lifecycle
-	// internally (chimera_detect_batch calls chimera_session_init/cleanup).
-	// Previously, set_reference() eagerly initialized the chimera session,
-	// causing double mutex destroy on wrapper destruction.
+	// Two detect_batch calls on one wrapper, then its destruction: each call sets
+	// up and tears down its own detection state, and the wrapper's destructor
+	// must not tear any of it down again.
 	std::vector<std::string> ref_labels, ref_seqs;
 	read_fasta("data/uchime/chimera_ref.fasta", ref_labels, ref_seqs);
 	REQUIRE(ref_labels.size() == 6);
@@ -150,7 +149,7 @@ TEST_CASE("VsearchChimeraWrapper detect_batch lifecycle", "[VsearchChimera]") {
 		CHECK(results1[i].query_label == results2[i].query_label);
 	}
 
-	// Wrapper destruction should not crash (no double mutex destroy)
+	// Wrapper destruction must not crash.
 }
 
 TEST_CASE("VsearchChimeraWrapper real-world LTP chimera", "[VsearchChimera]") {

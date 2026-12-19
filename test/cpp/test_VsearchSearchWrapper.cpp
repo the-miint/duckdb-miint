@@ -1,7 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <catch2/matchers/catch_matchers_exception.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "VsearchSearchWrapper.hpp"
+#include "utils/fatal.hpp" // fatal_detail::throw_on_fatal, the per-thread mode a VsearchSession sets
 
 #include <fstream>
 #include <sstream>
@@ -10,6 +13,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+using Catch::Matchers::ContainsSubstring;
 
 // Simple FASTA parser for test data.
 static void read_fasta(const std::string &path, std::vector<std::string> &labels, std::vector<std::string> &sequences) {
@@ -142,7 +147,10 @@ TEST_CASE("VsearchSearchWrapper RNA normalization", "[VsearchSearch]") {
 	CHECK(results[0].identity == 100.0);
 }
 
-TEST_CASE("VsearchSearchWrapper label too long", "[VsearchSearch]") {
+// Labels come from the wrapper's own inputs, so a label longer than 1023
+// characters comes back whole. The 1500-character labels end in a
+// distinguishing character that truncation would drop.
+TEST_CASE("VsearchSearchWrapper returns a long query label whole", "[VsearchSearch]") {
 	std::vector<std::string> db_labels = {"seqA"};
 	std::vector<std::string> db_seqs = {"ATCGATCGATCGATCGATCGATCG"};
 
@@ -152,8 +160,11 @@ TEST_CASE("VsearchSearchWrapper label too long", "[VsearchSearch]") {
 	wrapper.set_database(db_labels, db_seqs);
 	auto handle = wrapper.create_search_handle();
 
-	std::string long_label(1024, 'X');
-	CHECK_THROWS_AS(handle.search(long_label, "ATCGATCG"), std::runtime_error);
+	const std::string long_label = std::string(1499, 'X') + "1";
+	auto results = handle.search(long_label, "ATCGATCGATCGATCGATCGATCG");
+	REQUIRE(results.size() == 1);
+	CHECK(results[0].query_id == long_label);
+	CHECK(results[0].target_id == "seqA");
 }
 
 TEST_CASE("VsearchSearchWrapper empty DB throws", "[VsearchSearch]") {
@@ -164,16 +175,48 @@ TEST_CASE("VsearchSearchWrapper empty DB throws", "[VsearchSearch]") {
 	CHECK_THROWS_AS(wrapper.set_database({}, {}), std::runtime_error);
 }
 
-TEST_CASE("VsearchSearchWrapper db label too long throws", "[VsearchSearch]") {
-	std::string long_label(1024, 'X');
-	std::vector<std::string> db_labels = {long_label};
-	std::vector<std::string> db_seqs = {"ATCGATCGATCGATCGATCGATCG"};
+TEST_CASE("VsearchSearchWrapper returns a long database label whole", "[VsearchSearch]") {
+	const std::string long_a = std::string(1499, 'X') + "1";
+	const std::string long_b = std::string(1499, 'X') + "2";
+	std::vector<std::string> db_labels = {long_a, long_b};
+	std::vector<std::string> db_seqs = {"ATCGATCGATCGATCGATCGATCG", "GGCCTTAAGGCCTTAAGGCCTTAA"};
 
 	miint::SearchParams params;
 	params.id = 0.97;
 	miint::VsearchSearchWrapper wrapper(params);
+	wrapper.set_database(db_labels, db_seqs);
+	auto handle = wrapper.create_search_handle();
 
-	CHECK_THROWS_AS(wrapper.set_database(db_labels, db_seqs), std::runtime_error);
+	auto results = handle.search("queryB", "GGCCTTAAGGCCTTAAGGCCTTAA");
+	REQUIRE(results.size() == 1);
+	CHECK(results[0].target_id == long_b);
+}
+
+// A vsearch fatal error must reach the caller as a std::runtime_error carrying
+// vsearch's own message, so that the DuckDB layer can turn it into an ordinary
+// query error, and the process keeps running. A negative maxaccepts
+// is a value the SQL bind rejects (search_sequences.cpp), so here it is the one
+// input that reaches vsearch's own check; nothing else about the call is wrong.
+// Afterwards a new wrapper still works: the failure left nothing behind.
+TEST_CASE("VsearchSearchWrapper reports a vsearch fatal error as runtime_error", "[VsearchSearch]") {
+	std::vector<std::string> db_labels = {"seqA"};
+	std::vector<std::string> db_seqs = {"ATCGATCGATCGATCGATCGATCG"};
+
+	miint::SearchParams bad;
+	bad.id = 0.97;
+	bad.maxaccepts = -1;
+	miint::VsearchSearchWrapper failing(bad);
+	REQUIRE_THROWS_MATCHES(failing.set_database(db_labels, db_seqs), std::runtime_error,
+	                       Catch::Matchers::MessageMatches(ContainsSubstring("maxaccepts must not be negative")));
+
+	miint::SearchParams good;
+	good.id = 0.97;
+	miint::VsearchSearchWrapper working(good);
+	working.set_database(db_labels, db_seqs);
+	auto handle = working.create_search_handle();
+	auto results = handle.search("queryA", "ATCGATCGATCGATCGATCGATCG");
+	REQUIRE(results.size() == 1);
+	CHECK(results[0].target_id == "seqA");
 }
 
 TEST_CASE("VsearchSearchWrapper empty query sequence returns empty", "[VsearchSearch]") {
@@ -233,6 +276,28 @@ TEST_CASE("VsearchSearchWrapper reinitialize with set_database", "[VsearchSearch
 	CHECK(r3.empty());
 }
 
+// A VsearchSession switches the thread it opens on to throwing VsearchError from
+// fatal(), and its destructor switches it back. The mode is per thread, and
+// DuckDB's threads are pooled, so a call that left it switched would change how
+// vsearch fails for whatever that thread runs next. That must hold when the
+// session fails to open, too: vsearch 2.32.0 switches the mode before it checks
+// the parameters, and a constructor that throws never runs its destructor.
+TEST_CASE("VsearchSearchWrapper leaves the thread's vsearch error mode as it found it when a session fails to open",
+          "[VsearchSearch]") {
+	std::vector<std::string> db_labels = {"seqA"};
+	std::vector<std::string> db_seqs = {"ATCGATCGATCGATCGATCGATCG"};
+
+	// Start from vsearch's default for a thread, whatever an earlier test case left.
+	fatal_detail::throw_on_fatal() = false;
+
+	miint::SearchParams bad;
+	bad.id = 0.97;
+	bad.maxaccepts = -1; // fails the session's parameter check, as in the test above
+	miint::VsearchSearchWrapper failing(bad);
+	REQUIRE_THROWS_AS(failing.set_database(db_labels, db_seqs), std::runtime_error);
+	CHECK_FALSE(fatal_detail::throw_on_fatal());
+}
+
 TEST_CASE("VsearchSearchWrapper parallel search", "[VsearchSearch]") {
 	// Verify thread-safe concurrent searching with multiple handles.
 	std::vector<std::string> db_labels, db_seqs;
@@ -252,8 +317,8 @@ TEST_CASE("VsearchSearchWrapper parallel search", "[VsearchSearch]") {
 
 	constexpr int NUM_THREADS = 4;
 
-	// Create handles on main thread — search_init sets file-statics
-	// (seqcount, tophits) that are not thread-safe to set concurrently.
+	// Create handles on the main thread (create_search_handle is one thread at
+	// a time per wrapper); each thread then uses only its own handle.
 	std::vector<miint::VsearchSearchWrapper::SearchHandle> handles;
 	for (int t = 0; t < NUM_THREADS; t++) {
 		handles.push_back(wrapper.create_search_handle());

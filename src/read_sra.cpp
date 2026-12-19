@@ -1,4 +1,5 @@
 #include "read_sra.hpp"
+#include "function_reference.hpp"
 
 #include "ensure_httpfs.hpp"
 #include "http_client_common.hpp"
@@ -625,7 +626,7 @@ TableFunction ReadSraTableFunction::GetFunction() {
 }
 
 void ReadSraTableFunction::Register(ExtensionLoader &loader) {
-	loader.RegisterFunction(GetFunction());
+	::miint::reference::Register(loader, GetFunction());
 }
 
 std::string ReadNcbiSraSequencesTableFunction::RunUrl(ClientContext &context, const std::string &accession) {

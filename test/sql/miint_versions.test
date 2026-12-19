@@ -49,6 +49,15 @@ SELECT (SELECT COUNT(*) FROM miint_versions() WHERE library = 'st3')
 ----
 true
 
+# The simde row is the SIMDe that vsearch's wasm build compiles in (ext/simde),
+# so it appears exactly on a wasm build with vsearch.
+query I
+SELECT (SELECT COUNT(*) FROM miint_versions() WHERE library = 'simde')
+     = (SELECT ((SELECT platform LIKE 'wasm%' FROM pragma_platform())
+                AND EXISTS (SELECT 1 FROM duckdb_functions() WHERE function_name = 'search_sequences_vsearch'))::INTEGER);
+----
+true
+
 # Likewise HMMER and the Easel library inside it, present only when read_hmm is
 # (MIINT_ENABLE_HMMER: not on Windows). Each version is the pinned commit of its
 # fork in the-miint.
@@ -89,7 +98,7 @@ WHERE (library = 'gpl-boundary' AND version <> 'protocol 3')
 # Every row matches either a core or optional library name
 query I
 SELECT COUNT(*) FROM miint_versions()
-WHERE library NOT IN ('miint', 'htslib', 'minimap2', 'kseq++', 'LBFGS++', 'WFA2-lib', 'HDF5', 'zlib', 'libdeflate', 'libcurl', 'rype', 'sc', 'vsearch', 'mafft', 'abpoa', 'sylph', 'st3', 'unifrac', 'scikit-bio-binaries', 'krepp', 'krepp-version', 'krepp-openmp', 'sortmerna', 'parasail', 'hmmer', 'easel', 'gpl-boundary', 'skb-arrow');
+WHERE library NOT IN ('miint', 'htslib', 'minimap2', 'kseq++', 'LBFGS++', 'WFA2-lib', 'HDF5', 'zlib', 'libdeflate', 'libcurl', 'rype', 'sc', 'vsearch', 'mafft', 'abpoa', 'sylph', 'st3', 'unifrac', 'scikit-bio-binaries', 'krepp', 'krepp-version', 'krepp-openmp', 'sortmerna', 'parasail', 'hmmer', 'easel', 'gpl-boundary', 'skb-arrow', 'simde');
 ----
 0
 

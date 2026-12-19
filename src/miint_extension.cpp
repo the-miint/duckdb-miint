@@ -267,6 +267,10 @@ static unique_ptr<FunctionData> MiintVersionsBind(ClientContext &context, TableF
 	data->versions.emplace_back("sc", SC_GIT_VERSION);
 #ifdef MIINT_HAS_VSEARCH
 	data->versions.emplace_back("vsearch", VSEARCH_GIT_VERSION);
+#ifdef SIMDE_GIT_VERSION
+	// Defined only where vsearch is built on SIMDe (wasm).
+	data->versions.emplace_back("simde", SIMDE_GIT_VERSION);
+#endif
 #endif
 #ifdef MIINT_HAS_HMMER
 	data->versions.emplace_back("hmmer", HMMER_GIT_VERSION);
