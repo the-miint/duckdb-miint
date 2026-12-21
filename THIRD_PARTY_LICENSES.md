@@ -404,6 +404,12 @@ full license text below.
 - Repository: https://github.com/scipy/scipy
 - License: BSD 3-Clause
 
+### Citation
+
+> Virtanen P, Gommers R, Oliphant TE, et al. "SciPy 1.0: Fundamental Algorithms for Scientific Computing in Python." Nature Methods 17, 261-272 (2020).
+
+doi: [10.1038/s41592-019-0686-2](https://doi.org/10.1038/s41592-019-0686-2)
+
 ### BSD 3-Clause License
 
 Copyright (c) 2001-2002 Enthought, Inc. 2003-2024, SciPy Developers.
@@ -424,6 +430,65 @@ are met:
 3. Neither the name of the copyright holder nor the names of its
    contributors may be used to endorse or promote products derived
    from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---
+
+## NumPy
+
+The rarefaction samplers in `src/rarefy_core.cpp` are translated from NumPy's
+random-variate C source (`numpy/random/src/distributions/`), step by step:
+`random_hypergeometric`, `hypergeometric_sample` and `hypergeometric_hrua`
+(`random_hypergeometric.c`), `logfactorial` (`logfactorial.c`) and
+`random_multivariate_hypergeometric_marginals` (`random_mvhg_marginals.c`).
+miint draws its uniform variates from `std::mt19937_64` rather than NumPy's bit
+generators, so its draws do not match NumPy's for a seed. As a source-derived
+work it inlines the full license text below.
+
+- Repository: https://github.com/numpy/numpy
+- Version: the three files' code is the same, but for comments, whitespace, one
+  cast and include order, in every release from 1.18.0 to 2.6.0rc1,
+  and is unchanged on `main` as of 2026-12-17; the copyright notice below is
+  2.6.0rc1's `LICENSE.txt`.
+- License: BSD 3-Clause
+
+### Citation
+
+> Harris CR, Millman KJ, van der Walt SJ, et al. "Array programming with NumPy." Nature 585, 357-362 (2020).
+
+doi: [10.1038/s41586-020-2649-2](https://doi.org/10.1038/s41586-020-2649-2)
+
+### BSD 3-Clause License
+
+Copyright (c) 2005-2026, NumPy Developers.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+
+    * Redistributions in binary form must reproduce the above
+       copyright notice, this list of conditions and the following
+       disclaimer in the documentation and/or other materials provided
+       with the distribution.
+
+    * Neither the name of the NumPy Developers nor the names of any
+       contributors may be used to endorse or promote products derived
+       from this software without specific prior written permission.
 
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
 "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
@@ -1784,8 +1849,9 @@ cogent3 is cited via Zenodo: doi: 10.5281/zenodo.15067121
 The seeded generator `numpy.random.default_rng(20260817)` produced the input
 samples committed in `data/ks2samp/ks_2samp_fixture.csv` (1902 rows), which
 `test/sql/ks_2samp_parity.test` reads. NumPy runs only inside
-`test/scripts/generate_ks2samp_oracle.py`, when those goldens are regenerated; no
-NumPy code is vendored, translated, or executed by miint itself.
+`test/scripts/generate_ks2samp_oracle.py`, when those goldens are regenerated.
+Separately, miint's rarefaction samplers are translated from NumPy's C source;
+the NumPy entry above covers that code and inlines its license.
 
 - Repository: https://github.com/numpy/numpy
 - Version referenced: 2.5.1
