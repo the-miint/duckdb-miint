@@ -378,6 +378,7 @@ const std::vector<Entry> INVENTORY {
 	{"save_bowtie2_index", Class::ONE_THREAD, ""},
 	{"save_minimap2_index", Class::ONE_THREAD, ""},
 	{"search_sequences_hmmsearch", Class::ONE_THREAD, ""},
+	{"search_sequences_nhmmer", Class::ONE_THREAD, ""},
 	{"search_sequences_vsearch", Class::NO_ORDER, ""},
 	{"shap", Class::ONE_THREAD, ""},
 	{"shear_tree", Class::ONE_THREAD, ""},

@@ -45,8 +45,6 @@ using miint::hmmer::BuildModel;
 using miint::hmmer::CheckSearchOptions;
 using miint::hmmer::Cutoff;
 using miint::hmmer::DomainHit;
-using miint::hmmer::FloatList;
-using miint::hmmer::FloatLists;
 using miint::hmmer::Initialize;
 using miint::hmmer::Model;
 using miint::hmmer::ModelRow;
@@ -55,58 +53,27 @@ using miint::hmmer::Searcher;
 using miint::hmmer::SearchModels;
 using miint::hmmer::SearchOptions;
 using miint::hmmer::SequenceError;
-using miint::hmmer::TransitionsRow;
+using miint_test::ApplyPipelineFlag;
+using miint_test::ExpectThrows;
+using miint_test::Models;
 using miint_test::RowOf;
-using miint_test::Transitions;
+using miint_test::SmallModel;
+using miint_test::Stop;
 #ifndef __EMSCRIPTEN__
+using miint_test::FixtureModel;
+using miint_test::Integer;
+using miint_test::Near;
+using miint_test::NearLog;
+using miint_test::NearPosterior;
+using miint_test::OracleRow;
+using miint_test::ReadFasta;
 using miint_test::ReadFile;
+using miint_test::ReadOracle;
+using miint_test::Real;
+using miint_test::Sequence;
 #endif
 
 namespace {
-
-// <residues> probabilities that sum to exactly 1: 1/residues each for DNA's 4,
-// and for amino's 20, 1/16 for the first 16 and 0 for the rest.
-FloatList Distribution(int residues) {
-	const int nonzero = residues == 20 ? 16 : residues;
-	FloatList values;
-	for (int x = 0; x < residues; x++) {
-		values.emplace_back(x < nonzero ? 1.0f / static_cast<float>(nonzero) : 0.0f);
-	}
-	return values;
-}
-
-// A valid two-node model of <alphabet> (DNA or amino), with statistics and no
-// cutoffs, for the tests that need a model but not HMMER's results.
-ModelRow SmallModel(const std::string &name, const std::string &alphabet) {
-	const int residues = alphabet == "amino" ? 20 : 4;
-	ModelRow row;
-	row.hmm_name = name;
-	row.hmm_length = 2;
-	row.alphabet = alphabet;
-	row.consensus = alphabet == "amino" ? "AC" : "ac";
-	row.msv_mu = -8.5f;
-	row.msv_lambda = 0.75f;
-	row.viterbi_mu = -9.25f;
-	row.viterbi_lambda = 0.75f;
-	row.forward_tau = -3.5f;
-	row.forward_lambda = 0.75f;
-	row.match_emissions = FloatLists {Distribution(residues), Distribution(residues)};
-	row.insert_emissions = FloatLists {Distribution(residues), Distribution(residues)};
-	row.transitions =
-	    std::vector<std::optional<TransitionsRow>> {Transitions(0.75f, 0.125f, 0.125f, 0.5f, 0.5f, 0.75f, 0.25f),
-	                                                Transitions(0.875f, 0.125f, 0.0f, 0.5f, 0.5f, 1.0f, 0.0f)};
-	row.node0_insert_emissions = Distribution(residues);
-	row.node0_transitions = Transitions(0.875f, 0.0625f, 0.0625f, 0.5f, 0.5f, 1.0f, 0.0f);
-	return row;
-}
-
-std::vector<Model> Models(const std::vector<ModelRow> &rows) {
-	std::vector<Model> models;
-	for (const auto &row : rows) {
-		models.push_back(BuildModel(row));
-	}
-	return models;
-}
 
 SearchOptions WithZ(double z) {
 	SearchOptions options;
@@ -114,31 +81,9 @@ SearchOptions WithZ(double z) {
 	return options;
 }
 
-// <call> throws an exception of type E whose what() is <message>.
-template <typename E>
-void ExpectThrows(const std::function<void()> &call, const std::string &message) {
-	try {
-		call();
-	} catch (const E &e) {
-		CHECK(std::string(e.what()) == message);
-		return;
-	} catch (const std::exception &e) {
-		FAIL_CHECK("expected \"" << message << "\", got: " << e.what());
-		return;
-	}
-	FAIL_CHECK("nothing was thrown; expected \"" << message << "\"");
-}
-
 void ExpectOptionsError(const SearchOptions &options, const std::string &message) {
 	ExpectThrows<std::invalid_argument>([&] { CheckSearchOptions(options); }, message);
 }
-
-// What a search's check throws to end it, as DuckDB's interrupt check throws
-// when a query is cancelled or past its deadline.
-struct Stop : std::runtime_error {
-	Stop() : std::runtime_error("stop") {
-	}
-};
 
 #ifndef __EMSCRIPTEN__
 // A hit, every field spelled out, reals in hexadecimal: two hits are the same
@@ -162,105 +107,9 @@ std::string Describe(const char *text) {
 	return text ? std::string(text) : "NULL";
 }
 
-std::vector<std::string> Lines(const std::string &text) {
-	std::vector<std::string> lines;
-	std::istringstream in(text);
-	std::string line;
-	while (std::getline(in, line)) {
-		lines.push_back(line);
-	}
-	return lines;
-}
-
-// The one model in a model file of data/hmmer/, built from read_hmm's values.
-Model FixtureModel(const std::string &name) {
-	return BuildModel(RowOf(miint::hmmer::ParseProfile(ReadFile("data/hmmer/" + name + ".hmm.gz"))));
-}
-
-struct Sequence {
-	std::string name;
-	std::string residues;
-};
-
-// A FASTA file's records: each name is its header's first word, as HMMER and
-// read_fastx take it.
-std::vector<Sequence> ReadFasta(const std::string &path) {
-	std::vector<Sequence> sequences;
-	for (const auto &line : Lines(ReadFile(path))) {
-		if (!line.empty() && line[0] == '>') {
-			sequences.push_back({line.substr(1, line.find_first_of(" \t") - 1), ""});
-		} else {
-			REQUIRE(!sequences.empty());
-			sequences.back().residues += line;
-		}
-	}
-	return sequences;
-}
-
-// One row of the oracle's file, field by name.
-using OracleRow = std::map<std::string, std::string>;
-
 const std::vector<OracleRow> &OracleRows() {
-	static const std::vector<OracleRow> rows = [] {
-		std::vector<OracleRow> all;
-		const std::vector<std::string> lines = Lines(ReadFile("data/hmmer/hmmsearch_oracle.tsv.gz"));
-		const auto split = [](const std::string &line) {
-			std::vector<std::string> fields;
-			size_t start = 0;
-			while (true) {
-				const size_t tab = line.find('\t', start);
-				fields.push_back(line.substr(start, tab == std::string::npos ? std::string::npos : tab - start));
-				if (tab == std::string::npos) {
-					return fields;
-				}
-				start = tab + 1;
-			}
-		};
-		const std::vector<std::string> header = split(lines.at(0));
-		for (size_t i = 1; i < lines.size(); i++) {
-			const std::vector<std::string> fields = split(lines[i]);
-			REQUIRE(fields.size() == header.size());
-			OracleRow row;
-			for (size_t f = 0; f < fields.size(); f++) {
-				row[header[f]] = fields[f];
-			}
-			all.push_back(std::move(row));
-		}
-		return all;
-	}();
+	static const std::vector<OracleRow> rows = ReadOracle("data/hmmer/hmmsearch_oracle.tsv.gz");
 	return rows;
-}
-
-double Real(const OracleRow &row, const char *field) {
-	return std::stod(row.at(field));
-}
-int64_t Integer(const OracleRow &row, const char *field) {
-	return std::stoll(row.at(field));
-}
-
-// Whether this is arm64, where the compiler fuses multiply-adds in HMMER's code.
-#if defined(__aarch64__) || defined(__arm64__)
-constexpr bool kArm64 = true;
-#else
-constexpr bool kArm64 = false;
-#endif
-
-bool NearWithin(double actual, double expected, double arm64_tolerance) {
-	return std::fabs(actual - expected) <= (kArm64 ? arm64_tolerance : 5e-7 * std::max(std::fabs(expected), 1.0));
-}
-// A score or a bias, in bits, or the natural log of a P-value or an E-value.
-bool Near(double actual, double expected) {
-	return NearWithin(actual, expected, 0.05);
-}
-// A mean posterior probability.
-bool NearPosterior(double actual, double expected) {
-	return NearWithin(actual, expected, 1e-5);
-}
-bool NearLog(double actual, double expected) {
-	if (expected == 0) {
-		return actual == 0;
-	}
-	return actual > 0 && expected > 0 && Near(std::log(actual), std::log(expected));
 }
 
 // "" when <hit> holds the oracle's <expected> values; otherwise the first field
@@ -371,38 +220,13 @@ SearchOptions OptionsOf(const std::string &hmmer_options) {
 		return std::stod(v);
 	};
 	while (in >> flag) {
+		if (ApplyPipelineFlag(options, flag, value)) {
+			continue;
+		}
 		if (flag == "-Z") {
 			options.z = value();
 		} else if (flag == "--domZ") {
 			options.domain_z = value();
-		} else if (flag == "--seed") {
-			options.seed = static_cast<int64_t>(value());
-		} else if (flag == "-E") {
-			options.max_evalue = value();
-		} else if (flag == "-T") {
-			options.min_bit_score = value();
-		} else if (flag == "--incE") {
-			options.include_max_evalue = value();
-		} else if (flag == "--incT") {
-			options.include_min_bit_score = value();
-		} else if (flag == "--cut_ga") {
-			options.cutoff = Cutoff::GATHERING;
-		} else if (flag == "--cut_tc") {
-			options.cutoff = Cutoff::TRUSTED;
-		} else if (flag == "--cut_nc") {
-			options.cutoff = Cutoff::NOISE;
-		} else if (flag == "--max") {
-			options.max_sensitivity = true;
-		} else if (flag == "--F1") {
-			options.msv_threshold = value();
-		} else if (flag == "--F2") {
-			options.viterbi_threshold = value();
-		} else if (flag == "--F3") {
-			options.forward_threshold = value();
-		} else if (flag == "--nobias") {
-			options.bias_filter = false;
-		} else if (flag == "--nonull2") {
-			options.null2 = false;
 		} else {
 			FAIL("unknown hmmsearch option " << flag);
 		}

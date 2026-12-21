@@ -1,0 +1,1355 @@
+# name: test/sql/search_sequences_nhmmer.test
+# description: search_sequences_nhmmer searches sequences on both strands against DNA and RNA profile HMMs as HMMER's nhmmer does, and refuses what nhmmer can't search
+# group: [sql]
+
+require miint
+
+require-env HMMER_AVAILABLE
+
+# The models are read by read_hmm, and the sequences by read_fastx, from data/hmmer/
+# (data/hmmer/README.md). The expected rows are HMMER's own, for the same files:
+# - data/hmmer/nhmmer_oracle.tsv.gz, the rows of the fork's parity oracle
+#   (ext/hmmer/miint/oracle_nhmmer.c), which runs nhmmer --cpu 0's serial search and prints every
+#   reported hit at full precision: each pair by default and with the nhmmer options a parameter
+#   stands for. Its runs at block lengths other than nhmmer's (--block_length) are the C++ tests'
+#   (test/cpp/test_HmmerLongTarget.cpp): no parameter sets the block length.
+# - data/hmmer/nhmmer_tblout.tsv.gz, nhmmer --cpu 0's own --tblout lines for each pair's default
+#   run, at the precision it prints, keyed by pair.
+# data/hmmer/make_nhmmer_expected.sh writes both. The oracle settles each profile before its search,
+# as the search does (Settle, in src/HmmerLongTarget.cpp, says why).
+#
+# The expected rows are x86-64 values. There a real must be within 4 units in the last place of a
+# FLOAT, at a magnitude of at least 1. On arm64, where the compiler fuses multiply-adds and HMMER's
+# own results differ from x86-64's, a score, a bias or a log P-value must be within 0.05, and a mean
+# posterior within 1e-5. P-values and E-values are compared on the log scale HMMER computes them
+# on. nhmmer's own table is compared as it prints it, each real within one unit of the last digit
+# nhmmer printed. Everything else is compared exactly. docs/internals/embedded-tools.md (HMMER, "The
+# expected values are x86-64 values") says why, with the differences measured.
+
+statement ok
+CREATE TABLE made1_model AS SELECT * FROM read_hmm('data/hmmer/MADE1.hmm.gz');
+
+statement ok
+CREATE TABLE rf00001_model AS SELECT * FROM read_hmm('data/hmmer/RF00001.hmm.gz');
+
+statement ok
+CREATE TABLE rf00001_cutoffs_model AS SELECT * FROM read_hmm('data/hmmer/RF00001_cutoffs.hmm.gz');
+
+statement ok
+CREATE TABLE globins4_model AS SELECT * FROM read_hmm('data/hmmer/globins4.hmm.gz');
+
+statement ok
+CREATE TABLE dna_target AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/dna_target.fa.gz');
+
+statement ok
+CREATE TABLE pre_dense AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/MADE1_dense.fa.gz');
+
+statement ok
+CREATE TABLE dense AS SELECT * FROM pre_dense WHERE read_id = 'dense';
+
+statement ok
+CREATE TABLE ecoli_5S_regions AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/ecoli_5S_regions.fa');
+
+statement ok
+CREATE TABLE ecoli_5S_reads AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/ecoli_5S_reads.fa');
+
+query IIIII
+SELECT (SELECT length(sequence1) FROM dna_target), (SELECT count(*) FROM pre_dense), (SELECT length(sequence1) FROM dense),
+       (SELECT count(*) FROM ecoli_5S_regions), (SELECT count(*) FROM ecoli_5S_reads);
+----
+330000	2	646902	4	312
+
+statement ok
+CREATE TABLE oracle AS SELECT * FROM read_csv('data/hmmer/nhmmer_oracle.tsv.gz', delim = '\t', header = true, quote = '', escape = '');
+
+query I
+SELECT count(*) FROM oracle;
+----
+8732
+
+# Whether this is arm64, where the compiler fuses multiply-adds in HMMER's code.
+statement ok
+SET VARIABLE arm64 = (SELECT platform LIKE '%arm64%' FROM pragma_platform());
+
+# Two reals within 4 units in the last place of a FLOAT, at a magnitude of at least 1; on arm64,
+# within <arm64_tolerance>.
+statement ok
+CREATE MACRO near_within(actual, expected, arm64_tolerance) AS abs(actual - expected) <=
+    CASE WHEN getvariable('arm64') THEN arm64_tolerance ELSE 5e-7 * greatest(abs(expected), 1) END;
+
+# A score or a bias, in bits, or the natural log of a P-value or an E-value.
+statement ok
+CREATE MACRO near(actual, expected) AS near_within(actual, expected, 0.05);
+
+# A mean posterior probability.
+statement ok
+CREATE MACRO near_posterior(actual, expected) AS near_within(actual, expected, 1e-5);
+
+# A P-value or E-value, compared on its natural log.
+statement ok
+CREATE MACRO near_log(actual, expected) AS
+    CASE WHEN expected = 0 THEN actual = 0 ELSE actual > 0 AND near(ln(actual), ln(expected)) END;
+
+# The rows of <result_table> that differ from the oracle's run <run> of <pair>, and the oracle's
+# rows <result_table> lacks: empty when the two are the same rows. A row is a hit: a model, a
+# read_id, a strand, and its alignment's interval on the target and on the model (nhmmer reports no
+# two hits of one model on one target and strand whose ends are that close). The E-value and the
+# inclusion are nhmmer's, set once every sequence is searched. A NULL anywhere in a compared row
+# makes it differ.
+statement ok
+CREATE MACRO oracle_mismatches(result_table, run_pair, run_name) AS TABLE
+WITH actual AS (SELECT * FROM query_table(result_table)),
+     expected AS (SELECT * FROM oracle WHERE pair = run_pair AND run = run_name)
+SELECT coalesce(a.hmm_name, e.hmm_name) AS hmm_name,
+       coalesce(a.read_id::VARCHAR, e.read_id) AS read_id,
+       coalesce(a.strand, e.strand) AS strand,
+       coalesce(a.position, e.position) AS position,
+       CASE WHEN e.hmm_name IS NULL THEN 'not in HMMER''s rows'
+            WHEN a.hmm_name IS NULL THEN 'missing'
+            ELSE 'differs' END AS what
+FROM actual a
+FULL OUTER JOIN expected e
+  ON a.hmm_name = e.hmm_name AND a.read_id::VARCHAR = e.read_id AND a.strand = e.strand
+ AND a.position = e.position AND a.stop_position = e.stop_position
+ AND a.hmm_start = e.hmm_start AND a.hmm_stop = e.hmm_stop
+WHERE a.hmm_name IS NULL OR e.hmm_name IS NULL OR NOT coalesce(
+      a.hmm_accession IS NOT DISTINCT FROM e.hmm_accession
+  AND near(a.bit_score, e.bit_score)
+  AND near(a.bias, e.bias)
+  AND near(a.log_pvalue, e.log_pvalue)
+  AND near_log(a.pvalue, e.pvalue)
+  AND near_log(a.evalue, e.evalue)
+  AND a.included = (e.included = 1)
+  AND near_posterior(a.mean_posterior, e.mean_posterior)
+  AND a.envelope_position = e.envelope_position AND a.envelope_stop_position = e.envelope_stop_position,
+  false)
+ORDER BY ALL;
+
+# --- The output's columns ---
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model'));
+----
+hmm_name	VARCHAR
+hmm_accession	VARCHAR
+read_id	VARCHAR
+bit_score	DOUBLE
+bias	DOUBLE
+log_pvalue	DOUBLE
+pvalue	DOUBLE
+evalue	DOUBLE
+included	BOOLEAN
+mean_posterior	DOUBLE
+hmm_start	BIGINT
+hmm_stop	BIGINT
+position	BIGINT
+stop_position	BIGINT
+envelope_position	BIGINT
+envelope_stop_position	BIGINT
+strand	VARCHAR
+
+# --- nhmmer's rows, by default and for each parameter ---
+
+# MADE1 against dna_target, the tutorial's 330 kb target, by default and once per parameter;
+# against dense (600 MADE1 copies in 647 kb, which nhmmer's blocks cut through) by default, with
+# another seed and without null2; against pre_dense (a 100 kb target, then dense), each target cut on
+# its own. RF00001, the 5S rRNA model, an RNA model reading the targets' T as U, against four regions
+# of E. coli's genome and against reads cut from them, each followed by its reverse complement; and
+# RF00001_cutoffs, its copy with cutoffs that fall among the reads' hits, with each cutoff.
+
+# MADE1-dna_target, default: nhmmer's defaults
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'default');
+----
+
+# A hit on the reverse strand is given on the forward strand, as every hit: its position is
+# before its stop, and its stop is one past its last residue.
+query III
+SELECT count(*) FILTER (WHERE strand = '-'),
+       count(*) FILTER (WHERE position < stop_position AND envelope_position < envelope_stop_position),
+       count(*)
+FROM result;
+----
+2	5	5
+
+# MADE1-dna_target, z: nhmmer -Z 10
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', z := 10);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'z');
+----
+
+# nhmmer takes z's megabases as whole residues (N = 1,000,000 x z, truncated, per strand): 2.1 and
+# 2.9 residues are both 2, so their rows are the same, E-values too; 3.1 residues are 3, so every
+# row's E-value differs. A z whose residues weren't truncated would tell 2.1 from 2.9.
+statement ok
+CREATE OR REPLACE TABLE z_2_1 AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', z := 0.0000021);
+
+statement ok
+CREATE OR REPLACE TABLE z_2_9 AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', z := 0.0000029);
+
+statement ok
+CREATE OR REPLACE TABLE z_3_1 AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', z := 0.0000031);
+
+query III
+SELECT (SELECT count(*) FROM z_2_1) > 0,
+       (SELECT count(*) FROM (SELECT * FROM z_2_1 EXCEPT ALL SELECT * FROM z_2_9)),
+       (SELECT count(*) FROM (SELECT * FROM z_2_9 EXCEPT ALL SELECT * FROM z_2_1));
+----
+true	0	0
+
+query III
+SELECT count(*) > 0, count(*) = (SELECT count(*) FROM z_2_9), count(*) FILTER (WHERE a.evalue = b.evalue)
+FROM z_2_9 a JOIN z_3_1 b USING (hmm_name, read_id, position, stop_position, strand);
+----
+true	true	0
+
+# MADE1-dna_target, strand_plus: nhmmer --watson
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', strand := 'plus');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'strand_plus');
+----
+
+# MADE1-dna_target, strand_minus: nhmmer --crick
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', strand := 'minus');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'strand_minus');
+----
+
+# MADE1-dna_target, strand_plus_z: nhmmer --watson -Z 10, whose N is z alone, not doubled
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', strand := 'plus', z := 10);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'strand_plus_z');
+----
+
+# 'both' is the default.
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', strand := 'both');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'default');
+----
+
+# MADE1-dna_target, max_evalue: nhmmer -E 1e-3
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_evalue := 1e-3);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'max_evalue');
+----
+
+# MADE1-dna_target, min_bit_score: nhmmer -T 20
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', min_bit_score := 20);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'min_bit_score');
+----
+
+# MADE1-dna_target, include_max_evalue: nhmmer --incE 1e-10
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', include_max_evalue := 1e-10);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'include_max_evalue');
+----
+
+# MADE1-dna_target, include_min_bit_score: nhmmer --incT 40
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', include_min_bit_score := 40);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'include_min_bit_score');
+----
+
+# MADE1-dna_target, max_sensitivity: nhmmer --max, which leaves F1 at nhmmer's 0.02
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_sensitivity := true);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'max_sensitivity');
+----
+
+# MADE1-dna_target, msv_threshold: nhmmer --F1 0.1
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', msv_threshold := 0.1);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'msv_threshold');
+----
+
+# MADE1-dna_target, viterbi_threshold: nhmmer --F2 1e-2
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', viterbi_threshold := 1e-2);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'viterbi_threshold');
+----
+
+# MADE1-dna_target, forward_threshold: nhmmer --F3 1e-4
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', forward_threshold := 1e-4);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'forward_threshold');
+----
+
+# MADE1-dna_target, bias_filter: nhmmer --nobias
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', bias_filter := false);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'bias_filter');
+----
+
+# MADE1-dna_target, null2: nhmmer --nonull2
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', null2 := false);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'null2');
+----
+
+# MADE1-dense, default: nhmmer's defaults, the target cut into nhmmer's blocks of 262144 residues
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dense', 'made1_model');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dense', 'default');
+----
+
+query I
+SELECT count(*) FROM result;
+----
+1220
+
+# MADE1-dense, seed: nhmmer --seed 7
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dense', 'made1_model', seed := 7);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dense', 'seed');
+----
+
+# MADE1-dense, null2: nhmmer --nonull2, whose profile, never rescaled, is searched as built
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dense', 'made1_model', null2 := false);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dense', 'null2');
+----
+
+# MADE1-pre_dense, default: each target cut on its own, whatever comes before it
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('pre_dense', 'made1_model');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-pre_dense', 'default');
+----
+
+# RF00001-ecoli_5S_regions, default: two hits on the top strand, three on the bottom
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_regions', 'rf00001_model');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001-ecoli_5S_regions', 'default');
+----
+
+# RF00001-ecoli_5S_regions, strand_plus: nhmmer --watson
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_regions', 'rf00001_model', strand := 'plus');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001-ecoli_5S_regions', 'strand_plus');
+----
+
+# RF00001-ecoli_5S_regions, strand_minus: nhmmer --crick
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_regions', 'rf00001_model', strand := 'minus');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001-ecoli_5S_regions', 'strand_minus');
+----
+
+# RF00001-ecoli_5S_reads, default: 312 read-length targets, N their summed length on both strands
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_model');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001-ecoli_5S_reads', 'default');
+----
+
+# RF00001-ecoli_5S_reads, strand_plus: nhmmer --watson
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_model', strand := 'plus');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001-ecoli_5S_reads', 'strand_plus');
+----
+
+# RF00001_cutoffs-ecoli_5S_reads, cutoff_gathering: nhmmer --cut_ga
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_cutoffs_model', cutoff := 'gathering');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001_cutoffs-ecoli_5S_reads', 'cutoff_gathering');
+----
+
+# RF00001_cutoffs-ecoli_5S_reads, cutoff_trusted: nhmmer --cut_tc
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_cutoffs_model', cutoff := 'trusted');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001_cutoffs-ecoli_5S_reads', 'cutoff_trusted');
+----
+
+# RF00001_cutoffs-ecoli_5S_reads, cutoff_noise: nhmmer --cut_nc
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_cutoffs_model', cutoff := 'noise');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001_cutoffs-ecoli_5S_reads', 'cutoff_noise');
+----
+
+# Two models in one search: each gives the rows it gives alone. MADE1 and a copy whose MAXL is
+# 2000, against dense: MADE1's rows are nhmmer's, though the copy needs longer windows.
+statement ok
+CREATE TABLE two_made1 AS
+SELECT * FROM made1_model
+UNION ALL SELECT * REPLACE ('MADE1_maxl_2000' AS hmm_name, 2000::BIGINT AS max_instance_length) FROM made1_model;
+
+statement ok
+CREATE OR REPLACE TABLE two_result AS SELECT * FROM search_sequences_nhmmer('dense', 'two_made1');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM two_result WHERE hmm_name = 'MADE1';
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dense', 'default');
+----
+
+statement ok
+CREATE TABLE copy_model AS SELECT * FROM two_made1 WHERE hmm_name = 'MADE1_maxl_2000';
+
+statement ok
+CREATE OR REPLACE TABLE copy_alone AS SELECT * FROM search_sequences_nhmmer('dense', 'copy_model');
+
+query III
+SELECT (SELECT count(*) FROM copy_alone) > 0,
+       (SELECT count(*) FROM (SELECT * FROM copy_alone EXCEPT ALL SELECT * FROM two_result WHERE hmm_name = 'MADE1_maxl_2000')),
+       (SELECT count(*) FROM (SELECT * FROM two_result WHERE hmm_name = 'MADE1_maxl_2000' EXCEPT ALL SELECT * FROM copy_alone));
+----
+true	0	0
+
+# Each model's own cutoffs in one search: RF00001_cutoffs and a copy whose gathering cutoffs are
+# above every score. RF00001_cutoffs's rows are its run's, and the copy has none.
+statement ok
+CREATE TABLE cutoffs_and_strict AS
+SELECT * FROM rf00001_cutoffs_model
+UNION ALL SELECT * REPLACE ('5S_rRNA_strict' AS hmm_name, 1000::FLOAT AS gathering_threshold_sequence,
+                            1000::FLOAT AS gathering_threshold_domain)
+FROM rf00001_cutoffs_model;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'cutoffs_and_strict', cutoff := 'gathering');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001_cutoffs-ecoli_5S_reads', 'cutoff_gathering');
+----
+
+# A model without an accession has none: its rows' hmm_accession is NULL.
+statement ok
+CREATE TABLE made1_no_accession AS SELECT * REPLACE (NULL::VARCHAR AS hmm_accession) FROM made1_model;
+
+query II
+SELECT count(*), count(hmm_accession) FROM search_sequences_nhmmer('dna_target', 'made1_no_accession');
+----
+5	0
+
+# A model without a MAXL (max_instance_length NULL, as a file without a MAXL line gives it) gets the
+# one nhmmer computes for it: MADE1's is 426, the same as its file's.
+statement ok
+CREATE TABLE made1_no_maxl AS SELECT * REPLACE (NULL::BIGINT AS max_instance_length) FROM made1_model;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_no_maxl');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'default');
+----
+
+# --- nhmmer's own table ---
+
+# nhmmer's --tblout lines for one pair, split at whitespace: the last field, the target's
+# description, is free text and isn't compared.
+statement ok
+CREATE MACRO cli_fields(run_pair) AS TABLE
+SELECT regexp_split_to_array(trim(line), '\s+') AS f
+FROM read_csv('data/hmmer/nhmmer_tblout.tsv.gz', columns = {'pair': 'VARCHAR', 'line': 'VARCHAR'}, delim = chr(9),
+              header = true, quote = '', escape = '', auto_detect = false)
+WHERE pair = run_pair;
+
+# A search's rows as --tblout prints them: on the reverse strand an interval runs from its greater
+# end down, and every stop is inclusive. sq len is the target's length, from <targets_table>.
+statement ok
+CREATE MACRO as_tblout(result_table, targets_table) AS TABLE
+SELECT [r.read_id::VARCHAR, '-', r.hmm_name, coalesce(r.hmm_accession, '-'), r.hmm_start::VARCHAR,
+        (r.hmm_stop - 1)::VARCHAR,
+        (CASE WHEN r.strand = '+' THEN r.position ELSE r.stop_position - 1 END)::VARCHAR,
+        (CASE WHEN r.strand = '+' THEN r.stop_position - 1 ELSE r.position END)::VARCHAR,
+        (CASE WHEN r.strand = '+' THEN r.envelope_position ELSE r.envelope_stop_position - 1 END)::VARCHAR,
+        (CASE WHEN r.strand = '+' THEN r.envelope_stop_position - 1 ELSE r.envelope_position END)::VARCHAR,
+        length(t.sequence1)::VARCHAR, r.strand, printf('%.2g', r.evalue), printf('%.1f', r.bit_score),
+        printf('%.1f', r.bias)] AS f
+FROM query_table(result_table) r JOIN query_table(targets_table) t ON r.read_id = t.read_id;
+
+# Two fields of a table as nhmmer prints them, the same: a real printed with <format> ('%.1f' or
+# '%.2g') within one unit of the last digit nhmmer printed (<theirs>), any other field the same
+# text. A NULL is the same only as a NULL. nhmmer's own printed values differ by that between
+# platforms (docs/internals/embedded-tools.md, HMMER, "The expected values are x86-64 values").
+statement ok
+CREATE MACRO printed_near(ours, theirs, format) AS ours IS NOT DISTINCT FROM theirs OR coalesce(CASE format
+    WHEN '%.1f' THEN abs(TRY_CAST(ours AS DOUBLE) - TRY_CAST(theirs AS DOUBLE)) <= 0.1 + 1e-9
+    WHEN '%.2g' THEN abs(TRY_CAST(ours AS DOUBLE) - TRY_CAST(theirs AS DOUBLE))
+        <= 10 ** (floor(log10(abs(TRY_CAST(theirs AS DOUBLE)))) - 1) * (1 + 1e-9)
+    END, false);
+
+# The fields compared: every --tblout field but the description. A hit is matched by its target,
+# its model and its alignment's ends as nhmmer prints them. A row here is a row only one side has
+# or, for a hit whose fields aren't the same, each side's row.
+statement ok
+CREATE MACRO cli_mismatches(result_table, targets_table, run_pair) AS TABLE
+WITH tbl AS (SELECT f[1:15] AS f FROM cli_fields(run_pair)),
+     ours AS (SELECT f FROM as_tblout(result_table, targets_table)),
+     paired AS (
+         SELECT o.f AS ours, h.f AS theirs,
+                [NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '%.2g', '%.1f', '%.1f'] AS formats
+         FROM ours o FULL OUTER JOIN tbl h
+           ON o.f[1] = h.f[1] AND o.f[3] = h.f[3] AND o.f[7] = h.f[7] AND o.f[8] = h.f[8]),
+     differing AS (
+         SELECT * FROM paired
+         WHERE ours IS NULL OR theirs IS NULL OR NOT list_bool_and(list_transform(
+               range(1, greatest(len(ours), len(theirs)) + 1), lambda i: printed_near(ours[i], theirs[i], formats[i]))))
+(SELECT 'only in the search' AS side, ours AS f FROM differing WHERE ours IS NOT NULL)
+UNION ALL
+(SELECT 'only in nhmmer', theirs FROM differing WHERE theirs IS NOT NULL)
+ORDER BY ALL;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model');
+
+query TT
+SELECT * FROM cli_mismatches('result', 'dna_target', 'MADE1-dna_target');
+----
+
+query I
+SELECT count(*) FROM as_tblout('result', 'dna_target');
+----
+5
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dense', 'made1_model');
+
+query TT
+SELECT * FROM cli_mismatches('result', 'dense', 'MADE1-dense');
+----
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('pre_dense', 'made1_model');
+
+query TT
+SELECT * FROM cli_mismatches('result', 'pre_dense', 'MADE1-pre_dense');
+----
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_regions', 'rf00001_model');
+
+query TT
+SELECT * FROM cli_mismatches('result', 'ecoli_5S_regions', 'RF00001-ecoli_5S_regions');
+----
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_model');
+
+query TT
+SELECT * FROM cli_mismatches('result', 'ecoli_5S_reads', 'RF00001-ecoli_5S_reads');
+----
+
+query I
+SELECT count(*) FROM as_tblout('result', 'ecoli_5S_reads');
+----
+18
+
+# --- N: the residues searched ---
+
+# A NULL read_id or sequence1 is skipped, and its residues aren't counted in N: the search is the
+# default run's, though the NULL read_id's sequence holds MADE1's hit at 302390.
+statement ok
+CREATE TABLE dna_target_with_nulls AS
+SELECT * FROM dna_target
+UNION ALL SELECT NULL, substr(sequence1, 302001, 1000) FROM dna_target
+UNION ALL SELECT 'no_sequence', NULL;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target_with_nulls', 'made1_model');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'default');
+----
+
+# N is the residues searched, known once the last is searched, as nhmmer knows it: the sequences
+# are read once. This view's first read has every read and a second would have none.
+statement ok
+CREATE SEQUENCE reads_once START 1;
+
+statement ok
+CREATE VIEW volatile_reads AS SELECT read_id, sequence1 FROM ecoli_5S_reads WHERE nextval('reads_once') <= 312;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('volatile_reads', 'rf00001_model');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001-ecoli_5S_reads', 'default');
+----
+
+query I
+SELECT currval('reads_once');
+----
+312
+
+# With z given, the view is read once too.
+statement ok
+CREATE SEQUENCE target_once START 1;
+
+statement ok
+CREATE VIEW volatile_target AS SELECT read_id, sequence1 FROM dna_target WHERE nextval('target_once') <= 1;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('volatile_target', 'made1_model', z := 10);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'z');
+----
+
+query I
+SELECT currval('target_once');
+----
+1
+
+# --- What is read, and when ---
+
+# The models are read once, at execution. The volatility sits in a column the read must evaluate,
+# and it is inert.
+statement ok
+CREATE SEQUENCE models_seq START 1;
+
+statement ok
+CREATE VIEW volatile_model AS
+SELECT * REPLACE (hmm_name || repeat('x', 0 * nextval('models_seq')) AS hmm_name) FROM made1_model;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'volatile_model');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'default');
+----
+
+query I
+SELECT currval('models_seq');
+----
+1
+
+# Planning reads neither table: these views fail if any of their rows is read.
+statement ok
+CREATE VIEW unreadable_target AS
+SELECT read_id, CASE WHEN length(sequence1) > 0 THEN error('the sequences were read') ELSE sequence1 END AS sequence1
+FROM dna_target;
+
+statement ok
+CREATE VIEW unreadable_model AS
+SELECT * REPLACE (CAST(error('the models were read') AS VARCHAR) AS hmm_name) FROM made1_model;
+
+statement ok
+EXPLAIN SELECT * FROM search_sequences_nhmmer('unreadable_target', 'unreadable_model');
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'unreadable_model');
+----
+the models were read
+
+# The models' types are checked again when they are read: a prepared statement is not bound again
+# when the file under a view changes. Here max_instance_length, a column this search reads and
+# hmmsearch's doesn't, comes from a CSV file, read as BIGINT and then as VARCHAR.
+statement ok
+COPY (SELECT max_instance_length FROM made1_model) TO '{TEST_DIR}/prep_maxl.csv';
+
+statement ok
+CREATE VIEW prep_models AS
+SELECT m.* REPLACE (c.max_instance_length AS max_instance_length) FROM made1_model m, read_csv('{TEST_DIR}/prep_maxl.csv') c;
+
+statement ok
+PREPARE search_prep AS SELECT count(*) FROM search_sequences_nhmmer('dna_target', 'prep_models');
+
+query I
+EXECUTE search_prep;
+----
+5
+
+statement ok
+COPY (SELECT 'long' AS max_instance_length) TO '{TEST_DIR}/prep_maxl.csv';
+
+statement error
+EXECUTE search_prep;
+----
+<REGEX>:.*search_sequences_nhmmer: column 'max_instance_length' of models table 'prep_models' is VARCHAR now but was BIGINT when the statement was bound.*
+
+# --- read_id: VARCHAR, BIGINT or UUID, and the output's is the input's ---
+
+statement ok
+CREATE TABLE reads_bigint AS
+SELECT (row_number() OVER (ORDER BY read_id))::BIGINT AS read_id, sequence1, read_id AS name FROM ecoli_5S_reads;
+
+query T
+SELECT DISTINCT typeof(read_id) FROM search_sequences_nhmmer('reads_bigint', 'rf00001_model');
+----
+BIGINT
+
+statement ok
+CREATE OR REPLACE TABLE result AS
+SELECT s.* REPLACE (b.name AS read_id)
+FROM search_sequences_nhmmer('reads_bigint', 'rf00001_model') s JOIN reads_bigint b ON s.read_id = b.read_id;
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001-ecoli_5S_reads', 'default');
+----
+
+statement ok
+CREATE TABLE reads_uuid AS
+SELECT ('00000000-0000-0000-0000-' || lpad((row_number() OVER (ORDER BY read_id))::VARCHAR, 12, '0'))::UUID AS read_id,
+       sequence1, read_id AS name
+FROM ecoli_5S_reads;
+
+query T
+SELECT DISTINCT typeof(read_id) FROM search_sequences_nhmmer('reads_uuid', 'rf00001_model');
+----
+UUID
+
+statement ok
+CREATE OR REPLACE TABLE result AS
+SELECT s.* REPLACE (u.name AS read_id)
+FROM search_sequences_nhmmer('reads_uuid', 'rf00001_model') s JOIN reads_uuid u ON s.read_id = u.read_id;
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'RF00001-ecoli_5S_reads', 'default');
+----
+
+# --- Threads ---
+
+# One thread or eight, the rows are the same, and nhmmer's: pre_dense's two targets make four
+# blocks, which the threads share, each searched in its own order. The CREATE TABLE AS keeps
+# insertion order, as by default, which takes rows from one thread: the search's threads must not
+# depend on it.
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE one_thread AS SELECT * FROM search_sequences_nhmmer('pre_dense', 'made1_model');
+
+statement ok
+SET threads = 8;
+
+statement ok
+CREATE TABLE eight_threads AS SELECT * FROM search_sequences_nhmmer('pre_dense', 'made1_model');
+
+statement ok
+RESET threads;
+
+query III
+SELECT (SELECT count(*) FROM one_thread),
+       (SELECT count(*) FROM (SELECT * FROM one_thread EXCEPT ALL SELECT * FROM eight_threads)),
+       (SELECT count(*) FROM (SELECT * FROM eight_threads EXCEPT ALL SELECT * FROM one_thread));
+----
+1220	0	0
+
+query TTTIT
+SELECT * FROM oracle_mismatches('eight_threads', 'MADE1-pre_dense', 'default');
+----
+
+# One target fails while other tasks are still searching. The reads, 20 copies of each (6240
+# targets), with one copy about a third of the way in refused: the query must fail with that
+# target's own error, not an interrupt from one of the tasks it stopped, nor an internal error,
+# which would leave the database unusable. The search after shows that it is not.
+statement ok
+CREATE TABLE many_reads AS
+SELECT read_id || '_' || copy AS read_id,
+       CASE WHEN read_id = 'NC_000913.3:226801-226950' AND copy = 7 THEN 'ACG1TACGT' ELSE sequence1 END AS sequence1
+FROM ecoli_5S_reads, range(20) r(copy)
+ORDER BY copy, read_id;
+
+statement ok
+SET threads = 8;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('many_reads', 'rf00001_model');
+----
+search_sequences_nhmmer: sequence 'NC_000913.3:226801-226950_7' has '1' at position 4, not a residue of alphabet RNA
+
+query I
+SELECT count(*) FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_model');
+----
+18
+
+statement ok
+RESET threads;
+
+# The reads are taken in batches of at most a block's residues. The 18 reads with a hit, 200 copies
+# of each (3600 reads, 540,000 residues), are three batches, so several tasks search them, numbering
+# the reads across batches and handing each one's read_id over with its rows; every read has a row,
+# so a number given to two reads shows. A copy is searched on its own, so it gives its read's row,
+# with N 540,000 / 46,800 times the reads' and so each E-value that many times its read's (the
+# largest, 0.041, stays under max_evalue, and no row crosses include_max_evalue); and the rows are
+# the same on one thread and on eight.
+statement ok
+CREATE TABLE reads_alone AS SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_model');
+
+statement ok
+CREATE TABLE copied_reads AS
+SELECT read_id || '_' || copy AS read_id, sequence1
+FROM ecoli_5S_reads, range(200) r(copy)
+WHERE read_id IN (SELECT read_id FROM reads_alone)
+ORDER BY copy, read_id;
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE copies_one AS SELECT * FROM search_sequences_nhmmer('copied_reads', 'rf00001_model');
+
+statement ok
+SET threads = 8;
+
+statement ok
+CREATE TABLE copies_eight AS SELECT * FROM search_sequences_nhmmer('copied_reads', 'rf00001_model');
+
+statement ok
+RESET threads;
+
+query IIII
+SELECT (SELECT count(*) FROM copied_reads),
+       (SELECT count(*) FROM copies_one),
+       (SELECT count(*) FROM (SELECT * FROM copies_one EXCEPT ALL SELECT * FROM copies_eight)),
+       (SELECT count(*) FROM (SELECT * FROM copies_eight EXCEPT ALL SELECT * FROM copies_one));
+----
+3600	3600	0	0
+
+query I
+SELECT count(*)
+FROM copies_one c JOIN reads_alone r
+  ON regexp_extract(c.read_id, '^(.*)_[0-9]+$', 1) = r.read_id AND c.hmm_name = r.hmm_name
+ AND c.position = r.position AND c.stop_position = r.stop_position AND c.strand = r.strand
+WHERE c.hmm_accession IS NOT DISTINCT FROM r.hmm_accession AND c.bit_score = r.bit_score AND c.bias = r.bias
+  AND c.log_pvalue = r.log_pvalue AND c.pvalue = r.pvalue AND c.included = r.included
+  AND c.mean_posterior = r.mean_posterior AND c.hmm_start = r.hmm_start AND c.hmm_stop = r.hmm_stop
+  AND c.envelope_position = r.envelope_position AND c.envelope_stop_position = r.envelope_stop_position
+  AND abs(c.evalue / r.evalue - 540000.0 / 46800) <= 540000.0 / 46800 * 1e-6;
+----
+3600
+
+# Past a query's deadline the error is the deadline's own, wherever it falls. One target of 26
+# million residues (dense, 40 times) is about a hundred blocks, and the search checks before each
+# block, reading the clock each time.
+statement ok
+CREATE TABLE huge_target AS SELECT 'huge' AS read_id, repeat(sequence1, 40) AS sequence1 FROM dense;
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET max_execution_time = 1000;
+
+statement error
+SELECT count(*) FROM search_sequences_nhmmer('huge_target', 'made1_model');
+----
+<REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
+
+# Against many models one block takes seconds, so the search checks before each model too. One
+# block against 1024 copies of MADE1 takes about 5 seconds, past the 1 second deadline, so the
+# deadline passes within the block, and a check only before the block would let the query finish.
+# The check before each model (which reads the clock once in 256 calls on a thread) stops it, and
+# what that check throws must not become an error of the target being searched.
+statement ok
+CREATE TABLE one_block AS SELECT read_id, sequence1[1:262144] AS sequence1 FROM dna_target;
+
+statement ok
+CREATE TABLE made1_copies AS
+SELECT m.* REPLACE (m.hmm_name || '_' || copy AS hmm_name) FROM made1_model m, range(1024) r(copy);
+
+statement error
+SELECT count(*) FROM search_sequences_nhmmer('one_block', 'made1_copies');
+----
+<REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
+
+statement ok
+RESET max_execution_time;
+
+statement ok
+RESET threads;
+
+# The search runs as one task per thread on DuckDB's scheduler, whatever the sink: a CREATE TABLE
+# AS, a COPY or a query's result, each keeping insertion order, would otherwise search on one
+# thread (docs/internals/duckdb-engine-notes.md). DuckDB logs each set of tasks it schedules.
+statement ok
+SET threads = 4;
+
+statement ok
+CALL enable_logging('AsyncTaskSchedule', storage = 'memory');
+
+statement ok
+CREATE TABLE scheduled AS SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model');
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'REGULAR';
+----
+1	4
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+COPY (SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model')) TO '{TEST_DIR}/scheduled.csv';
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'REGULAR';
+----
+1	4
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model');
+
+query II
+SELECT count(*), max(task_count) FROM duckdb_logs_parsed('AsyncTaskSchedule') WHERE pool = 'REGULAR';
+----
+1	4
+
+statement ok
+CALL disable_logging();
+
+statement ok
+RESET threads;
+
+# --- Nothing to search ---
+
+statement ok
+CREATE TABLE no_models AS SELECT * FROM made1_model LIMIT 0;
+
+query I
+SELECT count(*) FROM search_sequences_nhmmer('dna_target', 'no_models');
+----
+0
+
+# With no models, the sequences are not read.
+query I
+SELECT count(*) FROM search_sequences_nhmmer('unreadable_target', 'no_models');
+----
+0
+
+statement ok
+CREATE TABLE no_sequences AS SELECT * FROM dna_target LIMIT 0;
+
+query I
+SELECT count(*) FROM search_sequences_nhmmer('no_sequences', 'made1_model');
+----
+0
+
+# --- Errors: the tables ---
+
+statement error
+SELECT * FROM search_sequences_nhmmer(NULL, 'made1_model');
+----
+search_sequences_nhmmer: the sequences table name must not be NULL
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', NULL);
+----
+search_sequences_nhmmer: the models table name must not be NULL
+
+statement error
+SELECT * FROM search_sequences_nhmmer('no_such_table', 'made1_model');
+----
+Sequence table or view 'no_such_table' does not exist
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'no_such_table');
+----
+Models table or view 'no_such_table' does not exist
+
+statement ok
+CREATE TABLE no_sequence1 AS SELECT read_id FROM dna_target;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('no_sequence1', 'made1_model');
+----
+Sequence table 'no_sequence1' missing required column 'sequence1'
+
+statement ok
+CREATE TABLE blob_sequences AS SELECT read_id, sequence1::BLOB AS sequence1 FROM dna_target;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('blob_sequences', 'made1_model');
+----
+Column 'sequence1' in table 'blob_sequences' must be VARCHAR
+
+statement ok
+CREATE TABLE double_ids AS SELECT 1.5::DOUBLE AS read_id, sequence1 FROM dna_target;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('double_ids', 'made1_model');
+----
+Column 'read_id' in table 'double_ids' must be VARCHAR, BIGINT, or UUID
+
+# The models table must have each column a search reads, as read_hmm types it: hmmsearch's, and
+# max_instance_length, which sizes nhmmer's windows.
+statement ok
+CREATE TABLE no_transitions AS SELECT * EXCLUDE (transitions) FROM made1_model;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'no_transitions');
+----
+search_sequences_nhmmer: models table 'no_transitions' has no column 'transitions'
+
+statement ok
+CREATE TABLE no_maxl AS SELECT * EXCLUDE (max_instance_length) FROM made1_model;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'no_maxl');
+----
+search_sequences_nhmmer: models table 'no_maxl' has no column 'max_instance_length'
+
+statement ok
+CREATE TABLE integer_maxl AS SELECT * REPLACE (max_instance_length::INTEGER AS max_instance_length) FROM made1_model;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'integer_maxl');
+----
+search_sequences_nhmmer: column 'max_instance_length' of models table 'integer_maxl' is INTEGER; read_hmm's is BIGINT
+
+statement ok
+CREATE TABLE double_statistics AS SELECT * REPLACE (msv_mu::DOUBLE AS msv_mu) FROM made1_model;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'double_statistics');
+----
+search_sequences_nhmmer: column 'msv_mu' of models table 'double_statistics' is DOUBLE; read_hmm's is FLOAT
+
+# The columns read_hmm has that a search doesn't read may be missing.
+statement ok
+CREATE TABLE fewer_columns AS
+SELECT * EXCLUDE (hmm_description, format, sequence_count, effective_sequence_count, checksum, alignment_map,
+                  reference_annotation, consensus_structure)
+FROM made1_model;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target', 'fewer_columns');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'default');
+----
+
+# --- Errors: the parameters ---
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', seed := 0);
+----
+search_sequences_nhmmer: seed must be > 0 (got 0): HMMER takes 0 to mean an arbitrary seed, so results would vary between runs
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', seed := -1);
+----
+search_sequences_nhmmer: seed must be > 0 (got -1)
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', z := 0);
+----
+search_sequences_nhmmer: z must be > 0 (got 0)
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', z := -1);
+----
+search_sequences_nhmmer: z must be > 0 (got -1)
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_evalue := 0);
+----
+search_sequences_nhmmer: max_evalue must be > 0 (got 0)
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', include_max_evalue := -0.5);
+----
+search_sequences_nhmmer: include_max_evalue must be > 0 (got -0.5)
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', msv_threshold := 0);
+----
+search_sequences_nhmmer: msv_threshold must be in (0, 1] (got 0)
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', viterbi_threshold := 1.5);
+----
+search_sequences_nhmmer: viterbi_threshold must be in (0, 1] (got 1.5)
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', forward_threshold := -1e-5);
+----
+search_sequences_nhmmer: forward_threshold must be in (0, 1] (got -1e-05)
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_evalue := 1, min_bit_score := 20);
+----
+search_sequences_nhmmer: max_evalue and min_bit_score exclude each other, as HMMER's -E and -T do
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', include_max_evalue := 1, include_min_bit_score := 20);
+----
+search_sequences_nhmmer: include_max_evalue and include_min_bit_score exclude each other, as HMMER's --incE and --incT do
+
+statement error
+SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_cutoffs_model', cutoff := 'gathering', max_evalue := 1);
+----
+search_sequences_nhmmer: cutoff excludes max_evalue: the model's cutoffs take the place of the reporting and inclusion thresholds
+
+statement error
+SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_cutoffs_model', cutoff := 'gathering', min_bit_score := 20);
+----
+search_sequences_nhmmer: cutoff excludes min_bit_score
+
+statement error
+SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_cutoffs_model', cutoff := 'gathering', include_max_evalue := 1);
+----
+search_sequences_nhmmer: cutoff excludes include_max_evalue
+
+statement error
+SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_cutoffs_model', cutoff := 'gathering', include_min_bit_score := 20);
+----
+search_sequences_nhmmer: cutoff excludes include_min_bit_score
+
+# A filter setting given with max_sensitivity is refused, for nhmmer's reason: its --max sets the
+# filters itself (the max_sensitivity run above).
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_sensitivity := true, msv_threshold := 0.5);
+----
+search_sequences_nhmmer: max_sensitivity excludes msv_threshold: it sets the filters itself
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_sensitivity := true, viterbi_threshold := 0.5);
+----
+search_sequences_nhmmer: max_sensitivity excludes viterbi_threshold
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_sensitivity := true, forward_threshold := 0.5);
+----
+search_sequences_nhmmer: max_sensitivity excludes forward_threshold
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_sensitivity := true, bias_filter := true);
+----
+search_sequences_nhmmer: max_sensitivity excludes bias_filter
+
+# max_sensitivity false turns nothing off: the filter's threshold is the run's.
+statement ok
+CREATE OR REPLACE TABLE result AS
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_sensitivity := false, forward_threshold := 1e-4);
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'forward_threshold');
+----
+
+statement error
+SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_cutoffs_model', cutoff := 'GA');
+----
+search_sequences_nhmmer: cutoff must be 'gathering', 'trusted' or 'noise' (got 'GA')
+
+# strand is nhmmer's choice of strands: both (the default), --watson's top strand, or --crick's
+# bottom strand.
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', strand := 'watson');
+----
+search_sequences_nhmmer: strand must be 'both', 'plus' or 'minus' (got 'watson')
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', strand := 'PLUS');
+----
+search_sequences_nhmmer: strand must be 'both', 'plus' or 'minus' (got 'PLUS')
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', z := NULL);
+----
+search_sequences_nhmmer: z must not be NULL
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', strand := NULL);
+----
+search_sequences_nhmmer: strand must not be NULL
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', seed := NULL);
+----
+search_sequences_nhmmer: seed must not be NULL
+
+statement error
+SELECT * FROM search_sequences_nhmmer('ecoli_5S_reads', 'rf00001_cutoffs_model', cutoff := NULL);
+----
+search_sequences_nhmmer: cutoff must not be NULL
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', max_sensitivity := NULL);
+----
+search_sequences_nhmmer: max_sensitivity must not be NULL
+
+# nhmmer declares --domZ but never uses it: hmmsearch's domain_z isn't a parameter here.
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', domain_z := 1);
+----
+<REGEX>:.*Invalid named parameter.*domain_z.*
+
+# --- Errors: the model rows ---
+
+# Each row is checked before the search, and a bad one names the model and the column, as
+# search_sequences_hmmsearch's are (test/sql/search_sequences_hmmsearch.test and
+# test/cpp/test_HmmerModel.cpp have every check). One of those, and max_instance_length's range.
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE (NULL::VARCHAR AS hmm_name) FROM made1_model;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'bad_models');
+----
+search_sequences_nhmmer: models table 'bad_models': A model's hmm_name is NULL
+
+statement ok
+CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE (0::BIGINT AS max_instance_length) FROM made1_model;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'bad_models');
+----
+search_sequences_nhmmer: models table 'bad_models': Model 'MADE1': max_instance_length is 0, not in 1..20000000
+
+# nhmmer searches DNA and RNA models only, and a search's models share one alphabet; the first
+# model and the first of another are named.
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'globins4_model');
+----
+search_sequences_nhmmer: models table 'globins4_model': Model 'globins4' is amino: nhmmer expects DNA or RNA
+
+statement ok
+CREATE TABLE mixed_models AS SELECT * FROM made1_model UNION ALL SELECT * FROM rf00001_model;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'mixed_models');
+----
+search_sequences_nhmmer: models table 'mixed_models': Model 'MADE1' is DNA and model '5S_rRNA' is RNA: a search's models share one alphabet
+
+statement error
+SELECT * FROM search_sequences_nhmmer('dna_target', 'made1_model', cutoff := 'gathering');
+----
+search_sequences_nhmmer: models table 'made1_model': Model 'MADE1' has no gathering cutoff: its gathering_threshold_sequence and gathering_threshold_domain are NULL
+
+# Models the search refuses are refused before the sequences are read, so a large sequences table
+# isn't read only to fail.
+statement error
+SELECT * FROM search_sequences_nhmmer('unreadable_target', 'made1_model', cutoff := 'gathering');
+----
+search_sequences_nhmmer: models table 'made1_model': Model 'MADE1' has no gathering cutoff
+
+statement error
+SELECT * FROM search_sequences_nhmmer('unreadable_target', 'globins4_model');
+----
+search_sequences_nhmmer: models table 'globins4_model': Model 'globins4' is amino: nhmmer expects DNA or RNA
+
+statement error
+SELECT * FROM search_sequences_nhmmer('unreadable_target', 'mixed_models');
+----
+search_sequences_nhmmer: models table 'mixed_models': Model 'MADE1' is DNA and model '5S_rRNA' is RNA
+
+# --- Errors: the sequences ---
+
+statement ok
+CREATE TABLE empty_sequence AS SELECT 'empty_one' AS read_id, '' AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('empty_sequence', 'made1_model');
+----
+search_sequences_nhmmer: sequence 'empty_one' is empty
+
+# A character outside the models' alphabet is given at its place in the target, whichever block
+# holds it: here the second of dna_target's two.
+statement ok
+CREATE TABLE bad_residue AS
+SELECT 'bad_one' AS read_id, substr(sequence1, 1, 299999) || '1' || substr(sequence1, 300001) AS sequence1 FROM dna_target;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('bad_residue', 'made1_model');
+----
+search_sequences_nhmmer: sequence 'bad_one' has '1' at position 300000, not a residue of alphabet DNA
+
+# A BIGINT read_id is named as its number.
+statement ok
+CREATE TABLE bad_residue_bigint AS SELECT 7::BIGINT AS read_id, 'ACG1TACGT' AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('bad_residue_bigint', 'made1_model');
+----
+search_sequences_nhmmer: sequence '7' has '1' at position 4, not a residue of alphabet DNA
+
+# The gap '-' is refused, as nhmmer's FASTA reader refuses it (read_fastx keeps it).
+statement ok
+CREATE TABLE gap_residue AS SELECT 'gap_one' AS read_id, 'ACG-TACGT' AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('gap_residue', 'made1_model');
+----
+search_sequences_nhmmer: sequence 'gap_one' has '-' at position 4, not a residue of alphabet DNA
+
+# Whitespace, which that reader skips between lines (and read_fastx removes), is refused, so that
+# every position of a hit is a position in sequence1.
+statement ok
+CREATE TABLE space_residue AS SELECT 'space_one' AS read_id, 'ACG TACGT' AS sequence1;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('space_residue', 'made1_model');
+----
+search_sequences_nhmmer: sequence 'space_one' has ' ' at position 4, not a residue of alphabet DNA
+
+# A row is one sequence. nhmmer has no pairs: a row with a sequence2, such as read_fastx gives for
+# paired files, is refused rather than searched on sequence1 alone, which would leave its second
+# mate unsearched.
+statement ok
+CREATE TABLE paired_sequences AS SELECT 'pair_one' AS read_id, 'ACGTACGT' AS sequence1, 'ACGTACGT' AS sequence2;
+
+statement error
+SELECT * FROM search_sequences_nhmmer('paired_sequences', 'made1_model');
+----
+search_sequences_nhmmer: sequence 'pair_one' has a sequence2; a search takes one sequence per row
+
+# read_fastx's whole output for a FASTA file, whose sequence2 is NULL, is searched as its read_id
+# and sequence1 are.
+statement ok
+CREATE VIEW dna_target_fastx AS SELECT * FROM read_fastx('data/hmmer/dna_target.fa.gz');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('dna_target_fastx', 'made1_model');
+
+query TTTIT
+SELECT * FROM oracle_mismatches('result', 'MADE1-dna_target', 'default');
+----

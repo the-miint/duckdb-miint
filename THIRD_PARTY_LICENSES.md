@@ -593,7 +593,8 @@ it is recorded here.
 
 ## HMMER and Easel
 
-Profile hidden Markov models. Used by `read_hmm` and `search_sequences_hmmsearch`. Embedded as a statically
+Profile hidden Markov models. Used by `read_hmm`, `search_sequences_hmmsearch` and
+`search_sequences_nhmmer`. Embedded as a statically
 linked C library built from the HMMER and Easel sources listed in
 `cmake/deps/hmmer.cmake`, taken from the-miint's forks: HMMER 3.4 on branch
 `v3.4-miint`, pinned as the `ext/hmmer` submodule, and Easel 0.49 on branch
@@ -607,21 +608,31 @@ are listed in `ext/hmmer/miint/README.md` and `ext/hmmer/easel/miint/README.md`.
   technology limited to HMMER's use, modification and redistribution (in the
   text below); Easel, BSD-2-Clause
 - Code that follows HMMER's own closely, as its comments say where it is
-  defined: `src/HmmerSearch.cpp` sets up and runs a search as `hmmsearch`'s
-  `serial_loop()` (`src/hmmsearch.c`) and `p7_pipeline_Create()`
-  (`src/p7_pipeline.c`) do, and flags a hit as `p7_tophits_Threshold()`
-  (`src/p7_tophits.c`) does; `src/HmmerModel.cpp` checks a model as
+  defined: `src/HmmerInternal.cpp` configures a query's profile as `hmmsearch`
+  and `nhmmer` configure it, and a pipeline as `p7_pipeline_Create()`
+  (`src/p7_pipeline.c`) does; `src/HmmerSearch.cpp` sets up and runs a search
+  as `hmmsearch`'s `serial_loop()` (`src/hmmsearch.c`) does, and flags a hit as
+  `p7_tophits_Threshold()` (`src/p7_tophits.c`) does; `src/HmmerLongTarget.cpp` sets up, runs and
+  finishes a search as `nhmmer`'s `serial_loop()` and `serial_master()`
+  (`src/nhmmer.c`) do, cuts a target's windows as Easel's
+  `esl_sqio_ReadWindow()` (`easel/esl_sqio.c`) does, flags hits by a model's
+  cutoffs as `p7_Pipeline_LongTarget()` (`src/p7_pipeline.c`) does, and settles
+  a profile as the domain definition's `reparameterize_model()`
+  (`src/p7_domaindef.c`) reverts it; `src/HmmerModel.cpp` checks a model as
   `p7_hmm_Validate()` (`src/p7_hmm.c`) does.
 - Test fixtures: the model files and the tutorial's target sequences in
   `data/hmmer/`, and the models written out in `test/cpp/test_HmmerProfile.cpp`
   and `scripts/wasm_browser/steps.json`, come from HMMER's and Easel's source
   distributions, under the same licences, except the few made here, which
-  `data/hmmer/README.md` names (`dice.hmm`, `truncated_fasta.fa.gz`). That
-  README and the test file's header give each one's source; `steps.json`
-  writes out three of the models, M1, ecori and XYPPX. The rest of
-  `data/hmmer/` is written by `make_hmmsearch_expected.sh` from files in
-  HMMER's distribution, or is HMMER's output for the searches; the README
-  gives each one's source.
+  `data/hmmer/README.md` names (`dice.hmm`, `truncated_fasta.fa.gz`), and two
+  from other public databases: `RF00001.hmm.gz`, built from Rfam's seed
+  alignment of the 5S rRNA family (Creative Commons Zero), and
+  `ecoli_5S_regions.fa`, cut from NCBI RefSeq's NC_000913.3, whose data NCBI
+  places no restrictions on. That README and the test file's header give each
+  one's source; `steps.json` writes out three of the models, M1, ecori and
+  XYPPX. The rest of `data/hmmer/` is written by `make_hmmsearch_expected.sh`
+  and `make_nhmmer_expected.sh` from those files, or is HMMER's output for the
+  searches; the README gives each one's source.
 
 ### HMMER license (`ext/hmmer/LICENSE`)
 

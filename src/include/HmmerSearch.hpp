@@ -13,7 +13,9 @@
 #include "HmmerModel.hpp"
 
 // HMMER's hmmsearch, in process: sequences searched against profile HMMs built
-// from rows (HmmerModel.hpp). Nothing here exposes a HMMER or Easel type.
+// from rows (HmmerModel.hpp); and what both searches take (HmmerLongTarget.hpp
+// is the other): cutoffs, the pipeline's options, setup across threads and a
+// target's errors. Nothing here exposes a HMMER or Easel type.
 namespace miint {
 namespace hmmer {
 
@@ -21,13 +23,13 @@ namespace hmmer {
 // inclusion thresholds: HMMER's --cut_ga, --cut_tc and --cut_nc.
 enum class Cutoff { NONE, GATHERING, TRUSTED, NOISE };
 
-// A search's settings, each named for the search_sequences_hmmsearch parameter
-// it comes from. An optional left empty takes HMMER's default (hmmsearch's
-// options table); one that is set was given, which matters for the options
+// The settings of HMMER's pipeline that both searches take (SearchOptions here,
+// LongTargetOptions in HmmerLongTarget.hpp), each named for the parameter of
+// the search table functions it comes from. An optional left empty takes the
+// search's default (hmmsearch's or nhmmer's options table, which differ only
+// in --F2 and --F3); one that is set was given, which matters for the options
 // that exclude each other, as HMMER's do.
-struct SearchOptions {
-	std::optional<double> z;                     // -Z; without it, the number of sequences searched
-	std::optional<double> domain_z;              // --domZ; without it, the sequences a model reports
+struct PipelineOptions {
 	std::optional<int64_t> seed;                 // --seed, 42
 	std::optional<double> max_evalue;            // -E, 10
 	std::optional<double> min_bit_score;         // -T
@@ -36,10 +38,17 @@ struct SearchOptions {
 	Cutoff cutoff = Cutoff::NONE;                // --cut_ga, --cut_tc, --cut_nc
 	std::optional<bool> max_sensitivity;         // --max, false
 	std::optional<double> msv_threshold;         // --F1, 0.02
-	std::optional<double> viterbi_threshold;     // --F2, 0.001
-	std::optional<double> forward_threshold;     // --F3, 1e-5
+	std::optional<double> viterbi_threshold;     // --F2: hmmsearch 0.001, nhmmer 0.003
+	std::optional<double> forward_threshold;     // --F3: hmmsearch 1e-5, nhmmer 3e-5
 	std::optional<bool> bias_filter;             // true; false is --nobias
 	std::optional<bool> null2;                   // true; false is --nonull2
+};
+
+// A search's settings: the pipeline's, and hmmsearch's own, each named for the
+// search_sequences_hmmsearch parameter it comes from.
+struct SearchOptions : PipelineOptions {
+	std::optional<double> z;        // -Z; without it, the number of sequences searched
+	std::optional<double> domain_z; // --domZ; without it, the sequences a model reports
 };
 
 // Checks a search's settings as HMMER checks its options, and more strictly
