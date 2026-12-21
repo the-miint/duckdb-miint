@@ -25,6 +25,7 @@ using miint::hmmer::Model;
 using miint::hmmer::ModelRow;
 using miint::hmmer::RangeWork;
 using miint::hmmer::TRANSITION_FIELDS;
+using miint::hmmer::TransitionsList;
 using miint::hmmer::TransitionsRow;
 
 // The columns of the models table a search reads (the ones BuildModel reads),
@@ -157,13 +158,12 @@ std::optional<TransitionsRow> TransitionsAt(const RecursiveUnifiedVectorFormat &
 	return row;
 }
 
-std::optional<std::vector<std::optional<TransitionsRow>>> TransitionsListAt(const RecursiveUnifiedVectorFormat &format,
-                                                                            idx_t i) {
+std::optional<TransitionsList> TransitionsListAt(const RecursiveUnifiedVectorFormat &format, idx_t i) {
 	const auto list = ListAt(format, i);
 	if (!list) {
 		return std::nullopt;
 	}
-	std::vector<std::optional<TransitionsRow>> nodes;
+	TransitionsList nodes;
 	nodes.reserve(list->length);
 	for (idx_t k = 0; k < list->length; k++) {
 		nodes.push_back(TransitionsAt(format.children[0], list->offset + k));

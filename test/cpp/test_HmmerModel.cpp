@@ -36,6 +36,7 @@ using miint::hmmer::Model;
 using miint::hmmer::ModelDestroyer;
 using miint::hmmer::ModelRow;
 using miint::hmmer::ModelRowError;
+using miint::hmmer::TransitionsList;
 using miint::hmmer::TransitionsRow;
 using miint_test::Nodes;
 using miint_test::RowOf;
@@ -75,10 +76,9 @@ ModelRow ValidRow() {
 	                                  FloatList {0.125f, 0.125f, 0.5f, 0.25f}};
 	row.insert_emissions = FloatLists {FloatList {0.25f, 0.25f, 0.25f, 0.25f}, FloatList {0.375f, 0.125f, 0.25f, 0.25f},
 	                                   FloatList {0.125f, 0.375f, 0.25f, 0.25f}};
-	row.transitions =
-	    std::vector<std::optional<TransitionsRow>> {Transitions(0.75f, 0.125f, 0.125f, 0.5f, 0.5f, 0.75f, 0.25f),
-	                                                Transitions(0.625f, 0.25f, 0.125f, 0.375f, 0.625f, 0.5f, 0.5f),
-	                                                Transitions(0.875f, 0.125f, 0.0f, 0.25f, 0.75f, 1.0f, 0.0f)};
+	row.transitions = TransitionsList {Transitions(0.75f, 0.125f, 0.125f, 0.5f, 0.5f, 0.75f, 0.25f),
+	                                   Transitions(0.625f, 0.25f, 0.125f, 0.375f, 0.625f, 0.5f, 0.5f),
+	                                   Transitions(0.875f, 0.125f, 0.0f, 0.25f, 0.75f, 1.0f, 0.0f)};
 	row.node0_insert_emissions = FloatList {0.25f, 0.25f, 0.375f, 0.125f};
 	row.node0_transitions = Transitions(0.875f, 0.0625f, 0.0625f, 0.5f, 0.5f, 1.0f, 0.0f);
 	row.composition = FloatList {0.3125f, 0.1875f, 0.25f, 0.25f};
@@ -128,7 +128,7 @@ std::vector<float> Flat(const FloatLists &lists) {
 std::vector<float> Flat(const TransitionsRow &t) {
 	return {*t.mm, *t.mi, *t.md, *t.im, *t.ii, *t.dm, *t.dd};
 }
-std::vector<float> Flat(const std::vector<std::optional<TransitionsRow>> &nodes) {
+std::vector<float> Flat(const TransitionsList &nodes) {
 	std::vector<float> values;
 	for (const auto &node : nodes) {
 		REQUIRE(node.has_value());

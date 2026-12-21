@@ -26,6 +26,9 @@ using FloatLists = std::vector<std::optional<FloatList>>;
 struct TransitionsRow {
 	std::optional<float> mm, mi, md, im, ii, dm, dd;
 };
+// A list of those STRUCTs: node k's transitions are element k (1-based, as SQL
+// indexes it), and each may be NULL.
+using TransitionsList = std::vector<std::optional<TransitionsRow>>;
 
 // TransitionsRow's fields with read_hmm's names, in HMMER's order: entry i is
 // HMMER's transition i (p7H_MM to p7H_DD).
@@ -76,7 +79,7 @@ struct ModelRow {
 	std::optional<float> forward_lambda;
 	std::optional<FloatLists> match_emissions;
 	std::optional<FloatLists> insert_emissions;
-	std::optional<std::vector<std::optional<TransitionsRow>>> transitions;
+	std::optional<TransitionsList> transitions;
 	std::optional<FloatList> node0_insert_emissions;
 	std::optional<TransitionsRow> node0_transitions;
 	std::optional<FloatList> composition;

@@ -54,7 +54,7 @@ inline std::vector<float> Nodes(float *const *rows, int first, int last, int val
 inline miint::hmmer::ModelRow RowOf(const miint::hmmer::ProfileHmm &h) {
 	using miint::hmmer::FloatList;
 	using miint::hmmer::FloatLists;
-	using miint::hmmer::TransitionsRow;
+	using miint::hmmer::TransitionsList;
 	const auto K = static_cast<size_t>(h.alphabet_size);
 	const auto nodes = [K](const std::vector<float> &flat) {
 		FloatLists lists;
@@ -87,7 +87,7 @@ inline miint::hmmer::ModelRow RowOf(const miint::hmmer::ProfileHmm &h) {
 	row.forward_lambda = h.forward_lambda;
 	row.match_emissions = nodes(h.match_emissions);
 	row.insert_emissions = nodes(h.insert_emissions);
-	std::vector<std::optional<TransitionsRow>> node_transitions;
+	TransitionsList node_transitions;
 	for (const auto &n : h.transitions) {
 		node_transitions.emplace_back(transitions(n));
 	}
@@ -129,9 +129,8 @@ inline miint::hmmer::ModelRow SmallModel(const std::string &name, const std::str
 	row.forward_lambda = 0.75f;
 	row.match_emissions = miint::hmmer::FloatLists {Distribution(residues), Distribution(residues)};
 	row.insert_emissions = miint::hmmer::FloatLists {Distribution(residues), Distribution(residues)};
-	row.transitions = std::vector<std::optional<miint::hmmer::TransitionsRow>> {
-	    Transitions(0.75f, 0.125f, 0.125f, 0.5f, 0.5f, 0.75f, 0.25f),
-	    Transitions(0.875f, 0.125f, 0.0f, 0.5f, 0.5f, 1.0f, 0.0f)};
+	row.transitions = miint::hmmer::TransitionsList {Transitions(0.75f, 0.125f, 0.125f, 0.5f, 0.5f, 0.75f, 0.25f),
+	                                                 Transitions(0.875f, 0.125f, 0.0f, 0.5f, 0.5f, 1.0f, 0.0f)};
 	row.node0_insert_emissions = Distribution(residues);
 	row.node0_transitions = Transitions(0.875f, 0.0625f, 0.0625f, 0.5f, 0.5f, 1.0f, 0.0f);
 	return row;

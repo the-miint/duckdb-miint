@@ -150,8 +150,7 @@ public:
 	// The transitions of nodes 1..M, copied to HMMER's t[1..M]. The last node
 	// has no next node: md and dd are 0 and dm is 1, as p7_hmm_Validate()
 	// requires.
-	void Transitions(const std::optional<std::vector<std::optional<TransitionsRow>>> &column, int M,
-	                 float *const *t) const {
+	void Transitions(const std::optional<TransitionsList> &column, int M, float *const *t) const {
 		const auto &nodes = Required(column, {"transitions", 0});
 		CheckNodeCount(nodes.size(), "transitions", M);
 		for (int k = 1; k <= M; k++) {
