@@ -1,0 +1,266 @@
+# name: test/sql/sc_class_weight_folds.test
+# description: class_weight := 'balanced' and cross-validation over caller-chosen folds (fold_column)
+# group: [sql]
+
+require miint
+
+require json
+
+statement ok
+PRAGMA enable_verification;
+
+# 126 samples x 150 features from sc's ECAM fixture, as in sc_cross_validate.test.
+statement ok
+CREATE TABLE fx AS SELECT * FROM read_json('ext/sc/oracle/fixtures/forest/agg_ecam.json');
+
+statement ok
+CREATE TABLE counts AS
+  SELECT printf('sample_%03d', unnest(data_coo.rows)) AS sample_id,
+         printf('feat_%03d',   unnest(data_coo.cols)) AS feature_id,
+         unnest(data_coo.vals) AS value
+  FROM fx;
+
+statement ok
+CREATE TABLE month AS
+  SELECT printf('sample_%03d', generate_subscripts(values, 1) - 1) AS sample_id, unnest(values) AS month FROM fx;
+
+# 36 young, 90 old
+statement ok
+CREATE TABLE age AS SELECT sample_id, CASE WHEN month < 6 THEN 'young' ELSE 'old' END AS age FROM month;
+
+# ---- class_weight ----
+
+# A forest of root leaves (no node may split) predicts the root's class shares.
+# Balanced, every class weighs the same in total, so the root says 1/2 each.
+statement ok
+CREATE TABLE stumps AS
+  SELECT * FROM fit_classifier('counts', 'age', name := 'balanced', class_weight := 'balanced', bootstrap := false,
+                               min_samples_split := 1000, n_estimators := 2)
+  UNION ALL
+  SELECT * FROM fit_classifier('counts', 'age', name := 'plain', bootstrap := false, min_samples_split := 1000,
+                               n_estimators := 2);
+
+query T
+SELECT list(DISTINCT round(probability, 12)) FROM predict_proba('counts', 'stumps', name := 'balanced');
+----
+[0.5]
+
+query TT
+SELECT class, list(DISTINCT round(probability, 12)) FROM predict_proba('counts', 'stumps', name := 'plain')
+GROUP BY class ORDER BY class;
+----
+old	[0.714285714286]
+young	[0.285714285714]
+
+# 'none' is the default
+statement ok
+CREATE TABLE plain2 AS
+  SELECT * FROM fit_classifier('counts', 'age', name := 'plain', class_weight := 'none', bootstrap := false,
+                               min_samples_split := 1000, n_estimators := 2);
+
+query I
+SELECT (SELECT md5(model_blob) FROM plain2) = (SELECT md5(model_blob) FROM stumps WHERE name = 'plain');
+----
+true
+
+# With equal classes every balanced weight is 1: the same forest, so the same predictions.
+statement ok
+CREATE TABLE halves AS
+  SELECT sample_id, CASE WHEN sample_id < 'sample_063' THEN 'first' ELSE 'second' END AS half FROM month;
+
+statement ok
+CREATE TABLE equal AS
+  SELECT * FROM fit_classifier('counts', 'halves', name := 'b', class_weight := 'balanced', n_estimators := 10,
+                               random_state := 4)
+  UNION ALL
+  SELECT * FROM fit_classifier('counts', 'halves', name := 'p', n_estimators := 10, random_state := 4);
+
+query I
+SELECT count(*) FROM predict_proba('counts', 'equal', name := 'b') b
+JOIN predict_proba('counts', 'equal', name := 'p') p USING (sample_id, class)
+WHERE b.probability <> p.probability;
+----
+0
+
+# Cross-validation takes it too: each training fold's root leaves, balanced on
+# that fold's own classes, say 1/2 for every held-out sample.
+query I
+SELECT list(DISTINCT round(p, 12)) FROM (
+  SELECT unnest(probabilities) AS p
+  FROM cross_validate_classifier('counts', 'age', class_weight := 'balanced', bootstrap := false,
+                                 min_samples_split := 1000, n_estimators := 2));
+----
+[0.5]
+
+statement error
+SELECT * FROM fit_classifier('counts', 'age', name := 'x', class_weight := 'balanced_subsample');
+----
+class_weight must be 'balanced' or 'none'
+
+statement error
+SELECT * FROM fit_regressor('counts', 'month', name := 'x', class_weight := 'balanced');
+----
+fit_regressor: class_weight applies to a classifier only
+
+# ---- fold_column ----
+
+# Folds labelled 10, 2 and 7: their order is the column's (numeric) order, so
+# fold_scores[1] is fold 2's.
+statement ok
+CREATE TABLE age_folds AS
+  SELECT sample_id, age, [10, 2, 7][(row_number() OVER (ORDER BY sample_id) % 3)::INTEGER + 1] AS fold FROM age;
+
+statement ok
+CREATE TABLE cvf AS
+  SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := 'fold',
+                                          n_estimators := 10, random_state := 1);
+
+query I
+SELECT len(any_value(fold_scores)) FROM cvf;
+----
+3
+
+# Each fold's score is the accuracy of the predictions for that fold's samples:
+# the folds held out are the ones given.
+query I
+SELECT bool_and(abs(score - acc) < 1e-12)
+FROM (
+  SELECT f.fold, avg((c.prediction = c.actual)::INTEGER) AS acc,
+         any_value(c.fold_scores)[list_position([2, 7, 10], f.fold)] AS score
+  FROM cvf c JOIN age_folds f USING (sample_id) GROUP BY f.fold
+);
+----
+true
+
+# With fold_column the fold column is not a target candidate, so a metadata
+# relation of (sample_id, target, fold) needs no target_column.
+query I
+SELECT count(*) FROM cross_validate_classifier('counts', 'age_folds', fold_column := 'fold', n_estimators := 5);
+----
+126
+
+# Same seed and folds, same result
+query I
+SELECT count(*) FROM cvf a
+JOIN cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := 'fold',
+                               n_estimators := 10, random_state := 1) b USING (sample_id)
+WHERE a.probabilities <> b.probabilities;
+----
+0
+
+# a regressor takes folds too
+statement ok
+CREATE TABLE month_folds AS SELECT m.sample_id, m.month, f.fold FROM month m JOIN age_folds f USING (sample_id);
+
+query I
+SELECT len(any_value(fold_scores)) FROM cross_validate_regressor('counts', 'month_folds', target_column := 'month',
+                                                                 fold_column := 'fold', n_estimators := 5);
+----
+3
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := 'fold',
+                                        n_folds := 3);
+----
+pass n_folds (or cv) or fold_column, not both
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := 'age');
+----
+fold_column 'age' is the target column
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := '');
+----
+fold_column must name a metadata column
+
+# A fold column whose name needs quoting.
+statement ok
+CREATE TABLE quoted_folds AS SELECT sample_id, age, fold AS "the ""fold""" FROM age_folds;
+
+query II
+SELECT count(*), len(any_value(fold_scores)) FROM cross_validate_classifier('counts', 'quoted_folds',
+    target_column := 'age', fold_column := 'the "fold"', n_estimators := 5);
+----
+126	3
+
+# The fold column is read before the targets, so it refuses a NULL or repeated
+# sample id in the words the target read uses.
+statement ok
+CREATE TABLE m_nulls AS SELECT * FROM age_folds UNION ALL SELECT NULL, 'old', 2 UNION ALL SELECT NULL, 'old', 7;
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'm_nulls', target_column := 'age', fold_column := 'fold');
+----
+NULL in metadata relation 'm_nulls' (sample_id and age must be non-NULL)
+
+statement ok
+CREATE TABLE m_dup AS SELECT * FROM age_folds UNION ALL SELECT 'sample_000', 'old', 2;
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'm_dup', target_column := 'age', fold_column := 'fold');
+----
+sample 'sample_000' has more than one age in metadata relation 'm_dup'; deduplicate it first
+
+# The fold column is read separately from the targets. A metadata view that
+# returns other rows on another read (here through nextval; the fold column is
+# read first) must fail naming the cause, in either direction.
+statement ok
+CREATE SEQUENCE drop_one;
+
+statement ok
+CREATE VIEW folds_missing AS SELECT * FROM age_folds WHERE nextval('drop_one') <> 5;
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'folds_missing', target_column := 'age', fold_column := 'fold');
+----
+the metadata relation returned different rows on different reads
+
+statement ok
+CREATE SEQUENCE add_one;
+
+statement ok
+CREATE VIEW folds_extra AS
+  SELECT * FROM age_folds
+  UNION ALL
+  SELECT 'sample_extra', 'old', 99 WHERE nextval('add_one') = 1;
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'folds_extra', target_column := 'age', fold_column := 'fold');
+----
+the metadata relation returned different rows on different reads
+
+# sample_id as the fold column would make every sample its own fold.
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := 'sample_id');
+----
+fold_column is 'sample_id', which makes every sample its own fold
+
+# The tuning search's inner folds are sc's stratified ones, which would split the groups.
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := 'fold',
+                                        parameter_tuning := true);
+----
+pass fold_column or parameter_tuning, not both
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'age_folds', target_column := 'age', fold_column := 'nope');
+----
+has no column 'nope'
+
+statement ok
+CREATE TABLE null_folds AS SELECT sample_id, age, CASE WHEN sample_id = 'sample_005' THEN NULL ELSE fold END AS fold
+FROM age_folds;
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'null_folds', target_column := 'age', fold_column := 'fold');
+----
+fold_column 'fold' is NULL for sample 'sample_005'
+
+statement ok
+CREATE TABLE one_fold AS SELECT sample_id, age, 1 AS fold FROM age;
+
+statement error
+SELECT * FROM cross_validate_classifier('counts', 'one_fold', target_column := 'age', fold_column := 'fold');
+----
+fold_column 'fold' has 1 distinct value; cross-validation needs at least 2 folds
