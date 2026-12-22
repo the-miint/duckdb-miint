@@ -342,6 +342,7 @@ const std::vector<Entry> INVENTORY {
 	{"read_alignment_header", Class::ONE_THREAD, ""},
 	{"read_alignments", Class::BATCH_INDEX, ""},
 	{"read_biom", Class::EXEMPT, "4 threads whose loading HDF5's global mutex serializes; left out of batch indexes by choice"},
+	{"read_biom_ids", Class::ONE_THREAD, ""},
 	{"read_ena", Class::ONE_THREAD, ""},
 	{"read_ena_attributes", Class::ONE_THREAD, ""},
 	{"read_ena_sequences", Class::NO_ORDER, ""},

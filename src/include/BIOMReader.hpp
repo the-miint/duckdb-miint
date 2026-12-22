@@ -4,6 +4,7 @@
 #include <string>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include "BIOMTable.hpp"
 #include <hdf5.h>
 
@@ -86,6 +87,8 @@ public:
 	explicit BIOMReader(const std::string &path1);
 	~BIOMReader();
 	BIOMTable read() const;
+	//! The sample ids, then the feature ids, in the file's order, without reading the matrix
+	std::pair<std::vector<std::string>, std::vector<std::string>> ReadIds() const;
 	//! False for a missing file, a file that is not HDF5, and an HDF5 file whose format-version is not two
 	//! values HDF5 reads as integers, the first 2. Throws std::runtime_error naming the HDF5 call that failed
 	//! to open the file or to find its format-version; a Hdf5FailureRecorder covering the call has the reason.

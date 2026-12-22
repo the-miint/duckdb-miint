@@ -141,6 +141,7 @@ list(
   src/unifrac_faith_pd_function.cpp
   src/unifrac_distances_function.cpp
   src/rarefy_feature_table_function.cpp
+  src/rarefy_core.cpp
   src/progressive_pcoa_core.cpp)
 list(
   APPEND
@@ -151,6 +152,8 @@ list(
   src/unifrac_distance.cpp
   src/unifrac_omp_scope.cpp
   src/unifrac_subsample_bridge.cpp
+  src/rarefy_core.cpp
+  test/cpp/test_RarefyCore.cpp
   test/cpp/test_UnifracSupportBiom.cpp
   test/cpp/test_UnifracBptree.cpp
   test/cpp/test_UnifracMetadata.cpp
@@ -172,3 +175,11 @@ if(NOT EMSCRIPTEN)
   list(APPEND MIINT_LINK_LIBRARIES miint_openmp)
 endif()
 list(APPEND MIINT_WASM_LIBS ${UNIFRAC_LIB_PATH} ${SKBB_LIB_PATH})
+
+# The rarefaction samplers' accept/reject tests compare floating-point
+# expressions; contracting them into FMAs on some targets but not others would
+# move a draw that lands at a threshold between platforms.
+if(NOT MSVC)
+  set_source_files_properties(src/rarefy_core.cpp PROPERTIES COMPILE_OPTIONS
+                                                             -ffp-contract=off)
+endif()
