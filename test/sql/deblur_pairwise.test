@@ -1,0 +1,95 @@
+# name: test/sql/deblur_pairwise.test
+# description: deblur(alignment := 'pairwise') aligns each pair of ungapped reads instead of reading an MSA
+# group: [sql]
+
+require miint
+
+statement ok
+CREATE TABLE pw_test2 AS
+SELECT
+    regexp_extract(read_id, '^([^;]+)', 1) AS read_id,
+    upper(sequence1) AS sequence1,
+    CAST(regexp_extract(read_id, 'size=(\d+)', 1) AS BIGINT) AS abundance
+FROM read_fastx('data/deblur/test_seqs_2.fa');
+
+statement error
+SELECT * FROM deblur('pw_test2', alignment := 'banded');
+----
+alignment must be 'msa' or 'pairwise'
+
+statement error
+SELECT * FROM deblur('pw_test2', alignment := NULL);
+----
+not NULL
+
+# Substitution-only data: the pairwise path returns what the MSA path returns.
+query ITI
+SELECT read_id, length(sequence), abundance FROM deblur('pw_test2', alignment := 'pairwise') ORDER BY abundance DESC;
+----
+E.Coli-999	149	720
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM deblur('pw_test2', alignment := 'pairwise')
+     EXCEPT SELECT * FROM deblur('pw_test2'))
+    UNION ALL
+    (SELECT * FROM deblur('pw_test2')
+     EXCEPT SELECT * FROM deblur('pw_test2', alignment := 'pairwise')));
+----
+0
+
+# 'msa' is the default, spelled out.
+query ITI
+SELECT read_id, length(sequence), abundance FROM deblur('pw_test2', alignment := 'msa');
+----
+E.Coli-999	149	720
+
+# An insertion 10 bp in, trimmed back to the same length: ungapped, the reads
+# differ at most positions past 10, so read as an MSA they are unrelated and the
+# neighbor survives. Aligned pairwise it is one indel away and is corrected away.
+statement ok
+CREATE TABLE pw_indel AS
+SELECT * FROM pw_test2 WHERE read_id = 'E.Coli-999'
+UNION ALL
+SELECT 'indel', sequence1[:10] || 'A' || sequence1[11:148], 8 FROM pw_test2 WHERE read_id = 'E.Coli-999';
+
+query I
+SELECT count(*) FROM deblur('pw_indel', indel_prob := 1.0);
+----
+2
+
+query TI
+SELECT read_id, abundance FROM deblur('pw_indel', indel_prob := 1.0, alignment := 'pairwise');
+----
+E.Coli-999	720
+
+# indel_max := 0 turns indel correction off in the pairwise path too.
+query I
+SELECT count(*) FROM deblur('pw_indel', indel_prob := 1.0, indel_max := 0, alignment := 'pairwise');
+----
+2
+
+# Gapped (MSA) input is refused in the pairwise path.
+statement ok
+CREATE TABLE pw_gapped(read_id VARCHAR, sequence1 VARCHAR, abundance BIGINT);
+
+statement ok
+INSERT INTO pw_gapped VALUES ('a', 'ACG-T', 10), ('b', 'ACGTT', 3);
+
+statement error
+SELECT * FROM deblur('pw_gapped', alignment := 'pairwise');
+----
+pairwise alignment takes ungapped sequences
+
+# Per sample, samples run independently.
+statement ok
+CREATE TABLE pw_samples AS
+SELECT 's1' AS sample, * FROM pw_indel
+UNION ALL
+SELECT 's2' AS sample, * FROM pw_indel WHERE read_id = 'indel';
+
+query TTI
+SELECT sample, read_id, abundance FROM deblur('pw_samples', sample_id := 'sample', indel_prob := 1.0, alignment := 'pairwise') ORDER BY sample;
+----
+s1	E.Coli-999	720
+s2	indel	8

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,10 @@ struct DeblurParams {
 	std::vector<double> error_dist; // empty = use default
 	double indel_prob = 0.01;
 	int indel_max = 3;
+	// false: sequences are rows of one MSA (gapped, equal aligned length).
+	// true: sequences are ungapped and of equal length; each pair is aligned on
+	// demand (compute_distance_pairwise) instead of read off an MSA.
+	bool pairwise = false;
 };
 
 struct DeblurSequence {
@@ -48,8 +53,22 @@ HammingResult compute_distance_hamming(const char *seq_a, const char *seq_b, int
 HammingResult compute_distance_hamming(const char *seq_a, const char *seq_b, int len, int prefix_len_a,
                                        int prefix_len_b);
 
+// Pairwise counterpart of compute_distance_hamming for two ungapped sequences of
+// equal length `len`. Aligns them globally with unit costs, at most `band` off the
+// main diagonal, leading gaps counted and trailing overhang free; among alignments
+// with the fewest edits it takes the one with the fewest gap columns. Gap columns
+// are indels, mismatched columns substitutions, and hamming_distance adds the
+// trailing overhang, as the MSA's full-length hamming does. Returns
+// hamming_distance > max_dist when no alignment within the band is that close.
+HammingResult compute_distance_pairwise(const char *seq_a, const char *seq_b, int len, int band, int max_dist);
+
 std::vector<double> get_default_error_profile();
 
-std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const DeblurParams &params = DeblurParams {});
+// Called before each sequence's errors are subtracted from the others (a row of
+// n distances); throws to stop the run.
+using DeblurInterruptCheck = std::function<void()>;
+
+std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const DeblurParams &params = DeblurParams {},
+                                 const DeblurInterruptCheck &interrupt = nullptr);
 
 } // namespace miint

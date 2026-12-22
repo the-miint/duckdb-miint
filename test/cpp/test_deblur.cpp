@@ -3,9 +3,11 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <regex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -363,4 +365,189 @@ TEST_CASE("compute_distance_hamming - internal gaps with equal unaligned lengths
 	REQUIRE(result.hamming_distance == 2);
 	REQUIRE(result.num_indels == 2);
 	REQUIRE(result.num_substitutions == 0);
+}
+
+// ---------------------------------------------------------------------------
+// Pairwise alignment (DeblurParams::pairwise)
+// ---------------------------------------------------------------------------
+
+// The 149 bp E.Coli read from TEST_SEQS_1/2.
+static const std::string kEColi = "TACGGAGGGTGCAAGCGTTAATCGGAATTACTGGGCGTAAAGCGCACGCAGGCGGTTTGTTAAGTCAGATGTGAAATCC"
+                                  "CCGGGCTCAACCTGGGAACTGCATCTGATACTGGCAAGCTTGAGTCTCGTAGAGGGGGGCAGAATTCCAG";
+
+// kEColi with base `c` inserted at `pos` and the last base dropped: the shape an
+// indel takes once reads are trimmed to one length.
+static std::string insert_and_trim(const std::string &seq, size_t pos, char c) {
+	return seq.substr(0, pos) + c + seq.substr(pos, seq.size() - pos - 1);
+}
+
+TEST_CASE("compute_distance_pairwise - substitutions only match ungapped hamming", "[deblur]") {
+	std::string b = kEColi;
+	b[20] = 'C';
+	b[90] = 'T';
+	auto pw = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	auto hd = miint::compute_distance_hamming(kEColi.c_str(), b.c_str(), kEColi.size());
+	REQUIRE(pw.hamming_distance == hd.hamming_distance);
+	REQUIRE(pw.num_indels == 0);
+	REQUIRE(pw.num_substitutions == 2);
+}
+
+TEST_CASE("compute_distance_pairwise - early insertion is one indel, not dozens of substitutions", "[deblur]") {
+	// Ungapped, this pair differs at most positions after 10; an MSA would put one
+	// gap there and trim the trailing one. The pairwise path must see the same.
+	auto b = insert_and_trim(kEColi, 10, 'A');
+	REQUIRE(miint::compute_distance_hamming(kEColi.c_str(), b.c_str(), kEColi.size()).hamming_distance > 11);
+
+	auto pw = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	REQUIRE(pw.num_indels == 1);
+	REQUIRE(pw.num_substitutions == 0);
+	REQUIRE(pw.hamming_distance == 2); // the gap plus the trailing overhang, as the MSA's full hamming counts
+
+	// Symmetric: a deletion relative to the other read.
+	auto rev = miint::compute_distance_pairwise(b.c_str(), kEColi.c_str(), kEColi.size(), 3, 11);
+	REQUIRE(rev.num_indels == 1);
+	REQUIRE(rev.num_substitutions == 0);
+	REQUIRE(rev.hamming_distance == 2);
+}
+
+TEST_CASE("compute_distance_pairwise - indel plus substitution", "[deblur]") {
+	auto b = insert_and_trim(kEColi, 40, 'T');
+	b[100] = (b[100] == 'A') ? 'C' : 'A';
+	auto pw = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	REQUIRE(pw.num_indels == 1);
+	REQUIRE(pw.num_substitutions == 1);
+	REQUIRE(pw.hamming_distance == 3);
+}
+
+TEST_CASE("compute_distance_pairwise - indel outside the band is not found", "[deblur]") {
+	// A 4 bp insertion needs a band of 4; with band 3 the pair is far apart.
+	std::string b = kEColi.substr(0, 30) + "GGGG" + kEColi.substr(30, kEColi.size() - 34);
+	auto narrow = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	REQUIRE(narrow.hamming_distance > 11);
+	auto wide = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 4, 11);
+	REQUIRE(wide.num_indels == 4);
+	REQUIRE(wide.num_substitutions == 0);
+}
+
+TEST_CASE("compute_distance_pairwise - distant pair exceeds max_dist", "[deblur]") {
+	std::string b = kEColi;
+	for (size_t p = 0; p < b.size(); p += 10) {
+		b[p] = (b[p] == 'A') ? 'C' : 'A';
+	}
+	auto pw = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	REQUIRE(pw.hamming_distance > 11);
+}
+
+// Deblur over the ungapped reads must equal deblur over an MSA of them whenever
+// the MSA places gaps where the optimal pairwise alignment does.
+static std::vector<miint::DeblurSequence> ungapped(std::vector<miint::DeblurSequence> seqs) {
+	for (auto &s : seqs) {
+		s.aligned_sequence.erase(std::remove(s.aligned_sequence.begin(), s.aligned_sequence.end(), '-'),
+		                         s.aligned_sequence.end());
+	}
+	return seqs;
+}
+
+static void require_same_results(const std::vector<miint::DeblurResult> &a, const std::vector<miint::DeblurResult> &b) {
+	REQUIRE(a.size() == b.size());
+	for (size_t i = 0; i < a.size(); i++) {
+		REQUIRE(a[i].label == b[i].label);
+		REQUIRE(a[i].sequence == b[i].sequence);
+		REQUIRE(a[i].abundance == b[i].abundance);
+	}
+}
+
+TEST_CASE("deblur pairwise - TEST_SEQS_2 matches the MSA path", "[deblur]") {
+	// Substitution-only data: an ungapped equal-length input is itself a valid MSA.
+	auto seqs = load_test_fasta("data/deblur/test_seqs_2.fa");
+	miint::DeblurParams pairwise;
+	pairwise.pairwise = true;
+	require_same_results(miint::deblur(seqs), miint::deblur(seqs, pairwise));
+}
+
+TEST_CASE("deblur pairwise - indel neighbors match the MSA path", "[deblur]") {
+	// The Python test_deblur_indel case: the MSA path gets gapped rows, the pairwise
+	// path the same reads ungapped. indel1 (30) is removed, indel2 (31) survives.
+	auto seqs = load_test_fasta("data/deblur/test_seqs_2.fa");
+	for (auto &s : seqs) {
+		s.aligned_sequence = s.aligned_sequence.substr(0, 10) + "-" + s.aligned_sequence.substr(10);
+	}
+	std::string base_seq = seqs[0].aligned_sequence;
+	std::string indel_seq = base_seq.substr(0, 10) + "A" + base_seq.substr(11, base_seq.size() - 12) + "-";
+	seqs.push_back({"indel1-read", indel_seq, 30.0});
+	seqs.push_back({"indel2-read", indel_seq, 31.0});
+
+	miint::DeblurParams pairwise;
+	pairwise.pairwise = true;
+	auto msa = miint::deblur(seqs);
+	auto pw = miint::deblur(ungapped(seqs), pairwise);
+	REQUIRE(pw.size() == 2);
+	REQUIRE(pw[1].label == "indel2-read");
+	require_same_results(msa, pw);
+
+	// With indel_max = 0 no indel neighbor is corrected: indel2, whose every
+	// neighbor except its identical twin is an indel away, keeps its full count.
+	pairwise.indel_max = 0;
+	auto no_indels = miint::deblur(ungapped(seqs), pairwise);
+	REQUIRE(no_indels.size() == 2);
+	REQUIRE(no_indels[1].label == "indel2-read");
+	REQUIRE(no_indels[1].abundance == 31);
+	REQUIRE(pw[1].abundance < 31);
+}
+
+TEST_CASE("deblur pairwise - rejects gapped or unequal-length input", "[deblur]") {
+	miint::DeblurParams pairwise;
+	pairwise.pairwise = true;
+	REQUIRE_THROWS_AS(miint::deblur({{"a", "ACG-T", 5}, {"b", "ACGTT", 3}}, pairwise), std::invalid_argument);
+	REQUIRE_THROWS_AS(miint::deblur({{"a", "ACGT", 5}, {"b", "ACGTT", 3}}, pairwise), std::invalid_argument);
+}
+
+TEST_CASE("deblur pairwise - non-ACGT reads take the unpacked path", "[deblur]") {
+	// An N disables the packed prefilter for its pairs; the early insertion must
+	// still be found by the alignment itself.
+	auto b = insert_and_trim(kEColi, 10, 'A');
+	b[120] = 'N';
+	miint::DeblurParams pairwise;
+	pairwise.pairwise = true;
+	pairwise.indel_prob = 1.0;
+	auto results = miint::deblur({{"main", kEColi, 1000}, {"indel", b, 5}}, pairwise);
+	REQUIRE(results.size() == 1);
+	REQUIRE(results[0].label == "main");
+}
+
+TEST_CASE("deblur - the interrupt hook stops the run between rows", "[deblur]") {
+	// A sample runs within one call of the table function, so the hook is what
+	// lets a cancelled query stop before the sample's last row of distances.
+	// Ten unrelated abundant reads: each one's errors are subtracted, so each polls.
+	uint32_t lcg = 580;
+	const char bases[] = {'A', 'C', 'G', 'T'};
+	std::vector<miint::DeblurSequence> input;
+	for (int s = 0; s < 10; s++) {
+		std::string seq(100, 'A');
+		for (auto &c : seq) {
+			lcg = lcg * 1664525u + 1013904223u;
+			c = bases[lcg >> 30];
+		}
+		input.push_back({"s" + std::to_string(s), seq, 100});
+	}
+	for (bool pairwise : {false, true}) {
+		miint::DeblurParams params;
+		params.pairwise = pairwise;
+
+		size_t polls = 0;
+		const auto count = [&polls]() {
+			++polls;
+		};
+		require_same_results(miint::deblur(input, params), miint::deblur(input, params, count));
+		REQUIRE(polls == input.size());
+
+		polls = 0;
+		const auto cancel = [&polls]() {
+			if (++polls == 3) {
+				throw std::runtime_error("cancelled");
+			}
+		};
+		REQUIRE_THROWS_WITH(miint::deblur(input, params, cancel), "cancelled");
+		REQUIRE(polls == 3);
+	}
 }

@@ -1,8 +1,12 @@
 #include "deblur.hpp"
 
+#include "acgt_code.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 
 namespace miint {
@@ -74,11 +78,238 @@ HammingResult compute_distance_hamming(const char *seq_a, const char *seq_b, int
 	return {full_hamming, num_indels, num_substitutions};
 }
 
+HammingResult compute_distance_pairwise(const char *seq_a, const char *seq_b, int len, int band, int max_dist) {
+	band = std::max(0, std::min(band, len));
+	const int width = 2 * band + 1;
+	// Cell cost = edits * edit_weight + gap columns, so the minimum has the fewest
+	// edits and, among those, the fewest gaps (an MSA charges a gap more than a
+	// mismatch). Gap columns never exceed edits <= max_dist < edit_weight.
+	const int edit_weight = max_dist + 1;
+	const int gap_cost = edit_weight + 1;
+	const int cap = (max_dist + 1) * edit_weight; // a cell at or above this cannot lead to a pass
+	const int inf = std::numeric_limits<int>::max() / 2;
+
+	// Row i holds cells (i, j) for j = i + k - band, k in [0, width).
+	std::vector<int> prev(width, inf);
+	std::vector<int> cur(width, inf);
+	for (int k = band; k < width; k++) {
+		prev[k] = (k - band) * gap_cost; // leading gaps in seq_a
+	}
+
+	// Best end cell: the last row (seq_b's tail overhangs) or the last column
+	// (seq_a's tail overhangs). The overhang is free in the cost, as an MSA's
+	// trailing gaps are trimmed, but counts toward hamming_distance.
+	int best = inf;
+	int best_overhang = 0;
+	auto offer_end = [&](int cost, int overhang) {
+		if (cost < best || (cost == best && overhang < best_overhang)) {
+			best = cost;
+			best_overhang = overhang;
+		}
+	};
+
+	for (int i = 1; i <= len; i++) {
+		int row_min = inf;
+		for (int k = 0; k < width; k++) {
+			const int j = i + k - band;
+			if (j < 0 || j > len) {
+				cur[k] = inf;
+				continue;
+			}
+			int v;
+			if (j == 0) {
+				v = i * gap_cost; // leading gaps in seq_b
+			} else {
+				v = prev[k] + (seq_a[i - 1] != seq_b[j - 1]) * edit_weight;
+				if (k + 1 < width) {
+					v = std::min(v, prev[k + 1] + gap_cost);
+				}
+				if (k > 0) {
+					v = std::min(v, cur[k - 1] + gap_cost);
+				}
+			}
+			cur[k] = v;
+			row_min = std::min(row_min, v);
+			if (j == len) {
+				offer_end(v, len - i);
+			}
+		}
+		if (row_min >= cap) {
+			// Costs never decrease along a path, and every end cell not yet offered
+			// lies in a later row.
+			break;
+		}
+		std::swap(prev, cur);
+		if (i == len) {
+			for (int k = 0; k < width; k++) {
+				const int j = len + k - band;
+				if (j >= 0 && j < len) {
+					offer_end(prev[k], len - j);
+				}
+			}
+		}
+	}
+
+	if (best >= cap) {
+		return {max_dist + 1, 0, 0};
+	}
+	const int edits = best / edit_weight;
+	const int gaps = best % edit_weight;
+	return {edits + best_overhang, gaps, edits - gaps};
+}
+
+namespace {
+
+// Two-bit-plane packing of ACGT sequences for word-parallel mismatch masks: the
+// shift-0 popcount is the ungapped hamming distance, and the AND of the masks
+// over every shift in [-band, band] is a lower bound on the edits of any
+// alignment within that band (an aligned, unedited base of seq_a matches seq_b
+// at its own diagonal offset, so it clears that shift's bit).
+class PackedSequences {
+public:
+	PackedSequences(const std::vector<DeblurSequence> &sequences, int len, int band)
+	    : words_((len + 63) / 64), band_(band), n_(sequences.size()) {
+		lo_.assign(n_ * words_, 0);
+		hi_.assign(n_ * words_, 0);
+		acgt_.assign(n_, 1);
+		for (size_t s = 0; s < n_; s++) {
+			const auto &seq = sequences[s].aligned_sequence;
+			for (int p = 0; p < len; p++) {
+				int8_t code = AcgtCode(seq[p]);
+				if (code < 0) {
+					acgt_[s] = 0;
+					code = 0;
+				}
+				lo_[s * words_ + p / 64] |= uint64_t(code & 1) << (p % 64);
+				hi_[s * words_ + p / 64] |= uint64_t(code >> 1) << (p % 64);
+			}
+		}
+		// valid_[(shift + band) * words_ + w]: positions p with p and p + shift in range.
+		valid_.assign((2 * band + 1) * words_, 0);
+		for (int shift = -band; shift <= band; shift++) {
+			for (int p = std::max(0, -shift); p < std::min(len, len - shift); p++) {
+				valid_[(shift + band) * words_ + p / 64] |= uint64_t(1) << (p % 64);
+			}
+		}
+	}
+
+	bool IsACGT(size_t s) const {
+		return acgt_[s];
+	}
+
+	int Hamming(size_t a, size_t b) const {
+		int h = 0;
+		for (int w = 0; w < words_; w++) {
+			h += __builtin_popcountll(Mismatch(a, b, 0, w));
+		}
+		return h;
+	}
+
+	int ShiftedLowerBound(size_t a, size_t b) const {
+		int bound = 0;
+		for (int w = 0; w < words_; w++) {
+			uint64_t all = Mismatch(a, b, 0, w);
+			for (int shift = 1; shift <= band_ && all; shift++) {
+				all &= Mismatch(a, b, shift, w) & Mismatch(a, b, -shift, w);
+			}
+			bound += __builtin_popcountll(all);
+		}
+		return bound;
+	}
+
+private:
+	// Bits [start, start + 64) of sequence s's plane; out-of-range bits are 0
+	// (masked off by valid_ anyway).
+	uint64_t Extract(const std::vector<uint64_t> &plane, size_t s, int start) const {
+		const int wi = start >= 0 ? start / 64 : -((-start + 63) / 64);
+		const int off = start - wi * 64;
+		auto word = [&](int k) -> uint64_t {
+			return (k >= 0 && k < words_) ? plane[s * words_ + k] : 0;
+		};
+		return off == 0 ? word(wi) : (word(wi) >> off) | (word(wi + 1) << (64 - off));
+	}
+
+	uint64_t Mismatch(size_t a, size_t b, int shift, int w) const {
+		const int start = w * 64 + shift;
+		return ((lo_[a * words_ + w] ^ Extract(lo_, b, start)) | (hi_[a * words_ + w] ^ Extract(hi_, b, start))) &
+		       valid_[(shift + band_) * words_ + w];
+	}
+
+	int words_;
+	int band_;
+	size_t n_;
+	std::vector<uint64_t> lo_;
+	std::vector<uint64_t> hi_;
+	std::vector<uint8_t> acgt_;
+	std::vector<uint64_t> valid_;
+};
+
+} // namespace
+
 std::vector<double> get_default_error_profile() {
 	return {1, 0.06, 0.02, 0.02, 0.01, 0.005, 0.005, 0.005, 0.001, 0.001, 0.001, 0.0005};
 }
 
-std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const DeblurParams &params) {
+// The deblur correction loop. distance(i, j) returns the HammingResult between
+// sequences i and j under whichever alignment the caller chose.
+template <typename Distance>
+static void subtract_expected_errors(std::vector<DeblurSequence> &sequences, const std::vector<double> &error_dist,
+                                     const DeblurParams &params, const DeblurInterruptCheck &interrupt,
+                                     Distance &&distance) {
+	const size_t n = sequences.size();
+	const int max_h_dist = static_cast<int>(error_dist.size()) - 1;
+
+	// Pre-allocate num_err buffer (reused per seq_i iteration)
+	std::vector<double> num_err(error_dist.size());
+
+	for (size_t i = 0; i < n; i++) {
+		if (sequences[i].frequency <= 0) {
+			continue;
+		}
+
+		for (size_t k = 0; k < error_dist.size(); k++) {
+			num_err[k] = error_dist[k] * sequences[i].frequency;
+		}
+
+		if (num_err[1] < 0.1) {
+			continue;
+		}
+
+		if (interrupt) {
+			interrupt();
+		}
+
+		for (size_t j = 0; j < n; j++) {
+			if (i == j) {
+				continue;
+			}
+
+			auto dist = distance(i, j);
+
+			if (dist.hamming_distance > max_h_dist) {
+				continue;
+			}
+
+			// Index is safe: num_substitutions <= hamming_distance <= max_h_dist.
+			// When num_indels > 0 and num_substitutions == 0, this indexes
+			// num_err[0] (= error_dist[0] * freq) — matching Python's behavior
+			// where indel-only neighbors get a large base correction, then
+			// reduced by indel_prob.
+			double correction = num_err[dist.num_substitutions];
+
+			if (dist.num_indels > params.indel_max) {
+				correction = 0;
+			} else if (dist.num_indels > 0) {
+				correction *= params.indel_prob;
+			}
+
+			sequences[j].frequency -= correction;
+		}
+	}
+}
+
+std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const DeblurParams &params,
+                                 const DeblurInterruptCheck &interrupt) {
 	if (sequences.empty()) {
 		return {};
 	}
@@ -100,7 +331,8 @@ std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const De
 	const int aligned_len = static_cast<int>(sequences[0].aligned_sequence.size());
 	for (size_t i = 1; i < n; i++) {
 		if (static_cast<int>(sequences[i].aligned_sequence.size()) != aligned_len) {
-			throw std::invalid_argument("Not all sequences have the same aligned length");
+			throw std::invalid_argument(params.pairwise ? "Not all sequences have the same length"
+			                                            : "Not all sequences have the same aligned length");
 		}
 	}
 
@@ -125,6 +357,10 @@ std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const De
 		}
 		prefix_lens[i] = last;
 		int non_gap = aligned_len - static_cast<int>(std::count(seq.begin(), seq.end(), '-'));
+		if (params.pairwise && non_gap != aligned_len) {
+			throw std::invalid_argument("pairwise alignment takes ungapped sequences; found '-' in " +
+			                            sequences[i].label);
+		}
 		if (i == 0) {
 			unaligned_len = non_gap;
 		} else if (non_gap != unaligned_len) {
@@ -141,52 +377,31 @@ std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const De
 
 	const int max_h_dist = static_cast<int>(error_dist.size()) - 1;
 
-	// Pre-allocate num_err buffer (reused per seq_i iteration)
-	std::vector<double> num_err(error_dist.size());
-
-	// Main deblur loop
-	for (size_t i = 0; i < n; i++) {
-		if (sequences[i].frequency <= 0) {
-			continue;
-		}
-
-		for (size_t k = 0; k < error_dist.size(); k++) {
-			num_err[k] = error_dist[k] * sequences[i].frequency;
-		}
-
-		if (num_err[1] < 0.1) {
-			continue;
-		}
-
-		const char *seq_i_data = sequences[i].aligned_sequence.c_str();
-
-		for (size_t j = 0; j < n; j++) {
-			if (i == j) {
-				continue;
+	if (params.pairwise) {
+		// A pair with more than indel_max gap columns gets no correction, and one
+		// with more than max_h_dist cannot pass, so neither needs a wider band.
+		const int band = std::min(params.indel_max, max_h_dist);
+		PackedSequences packed(sequences, aligned_len, band);
+		subtract_expected_errors(sequences, error_dist, params, interrupt, [&](size_t i, size_t j) -> HammingResult {
+			if (packed.IsACGT(i) && packed.IsACGT(j)) {
+				const int h0 = packed.Hamming(i, j);
+				// One mismatch is never beaten by a gapped alignment (a gap is an edit too).
+				if (h0 <= 1 || band == 0) {
+					return {h0, 0, h0};
+				}
+				if (h0 > max_h_dist && packed.ShiftedLowerBound(i, j) > max_h_dist) {
+					return {max_h_dist + 1, 0, 0};
+				}
 			}
-
-			auto dist = compute_distance_hamming(seq_i_data, sequences[j].aligned_sequence.c_str(), aligned_len,
-			                                     prefix_lens[i], prefix_lens[j]);
-
-			if (dist.hamming_distance > max_h_dist) {
-				continue;
-			}
-
-			// Index is safe: num_substitutions <= hamming_distance <= max_h_dist.
-			// When num_indels > 0 and num_substitutions == 0, this indexes
-			// num_err[0] (= error_dist[0] * freq) — matching Python's behavior
-			// where indel-only neighbors get a large base correction, then
-			// reduced by indel_prob.
-			double correction = num_err[dist.num_substitutions];
-
-			if (dist.num_indels > params.indel_max) {
-				correction = 0;
-			} else if (dist.num_indels > 0) {
-				correction *= params.indel_prob;
-			}
-
-			sequences[j].frequency -= correction;
-		}
+			return compute_distance_pairwise(sequences[i].aligned_sequence.c_str(),
+			                                 sequences[j].aligned_sequence.c_str(), aligned_len, band, max_h_dist);
+		});
+	} else {
+		subtract_expected_errors(sequences, error_dist, params, interrupt, [&](size_t i, size_t j) {
+			return compute_distance_hamming(sequences[i].aligned_sequence.c_str(),
+			                                sequences[j].aligned_sequence.c_str(), aligned_len, prefix_lens[i],
+			                                prefix_lens[j]);
+		});
 	}
 
 	// Filter: keep sequences where round(frequency) > 0

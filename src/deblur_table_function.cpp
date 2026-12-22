@@ -144,14 +144,31 @@ static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunction
 		}
 	}
 
+	{
+		auto it = input.named_parameters.find("alignment");
+		if (it != input.named_parameters.end()) {
+			if (it->second.IsNull()) {
+				throw InvalidInputException("deblur: alignment must be 'msa' or 'pairwise', not NULL");
+			}
+			auto alignment = StringUtil::Lower(it->second.GetValue<std::string>());
+			if (alignment == "pairwise") {
+				data->params.pairwise = true;
+			} else if (alignment != "msa") {
+				throw InvalidInputException("deblur: alignment must be 'msa' or 'pairwise' (got '%s')", alignment);
+			}
+		}
+	}
+
 	// error_profile as LIST(DOUBLE)
 	{
 		auto it = input.named_parameters.find("error_profile");
 		if (it != input.named_parameters.end()) {
 			auto &list_val = it->second;
 			auto children = ListValue::GetChildren(list_val);
-			if (children.empty()) {
-				throw InvalidInputException("deblur: error_profile must be a non-empty list");
+			if (children.size() < 2) {
+				// Element 1, the one-error fraction, gates every subtraction.
+				throw InvalidInputException("deblur: error_profile must have at least 2 elements (got %d)",
+				                            static_cast<int>(children.size()));
 			}
 			data->params.error_dist.reserve(children.size());
 			for (idx_t i = 0; i < children.size(); i++) {
@@ -190,6 +207,14 @@ static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunction
 	return_types.emplace_back(LogicalType::BIGINT);
 
 	return data;
+}
+
+// One sample, or the whole table, is deblurred within a single InitGlobal or
+// Execute call, so the run checks the query itself between rows of distances.
+static miint::DeblurInterruptCheck QueryInterruptCheck(ClientContext &context) {
+	return [&context]() {
+		context.BlockingInterruptCheck();
+	};
 }
 
 static unique_ptr<GlobalTableFunctionState> DeblurInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
@@ -237,7 +262,7 @@ static unique_ptr<GlobalTableFunctionState> DeblurInitGlobal(ClientContext &cont
 
 	if (!sequences.empty()) {
 		try {
-			gstate->shared_results = miint::deblur(std::move(sequences), data.params);
+			gstate->shared_results = miint::deblur(std::move(sequences), data.params, QueryInterruptCheck(context));
 		} catch (const std::invalid_argument &e) {
 			throw InvalidInputException("deblur: %s", e.what());
 		}
@@ -264,8 +289,8 @@ static unique_ptr<LocalTableFunctionState> DeblurInitLocal(ExecutionContext &con
 // preserves trailing zeros (e.g. `3.500`) while `ToSQLString()` strips them (`3.5`), so
 // equality can silently miss rows. If DECIMAL sample IDs become a requirement we should
 // switch this (and the other per-sample call sites) to type-aware literals.
-static std::vector<miint::DeblurResult> RunDeblurForSample(Connection &conn, const DeblurData &data,
-                                                           const Value &sample_value) {
+static std::vector<miint::DeblurResult> RunDeblurForSample(ClientContext &context, Connection &conn,
+                                                           const DeblurData &data, const Value &sample_value) {
 	auto q_src = SQLIdentifier::ToString(data.input_table);
 	auto q_col = SQLIdentifier::ToString(data.sample_info.sample_id_col);
 	auto q_id = SQLIdentifier::ToString(data.id_col);
@@ -304,7 +329,7 @@ static std::vector<miint::DeblurResult> RunDeblurForSample(Connection &conn, con
 		return {};
 	}
 	try {
-		return miint::deblur(std::move(sequences), data.params);
+		return miint::deblur(std::move(sequences), data.params, QueryInterruptCheck(context));
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("deblur: %s for sample %s", e.what(), sample_literal);
 	}
@@ -337,7 +362,7 @@ static void EmitRows(const DeblurData &data, DeblurLocalState &lstate, const std
 	output.SetChildCardinality(count);
 }
 
-static void DeblurExecute(ClientContext & /*context*/, TableFunctionInput &data_p, DataChunk &output) {
+static void DeblurExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<DeblurData>();
 	auto &gstate = data_p.global_state->Cast<DeblurGlobalState>();
 	auto &lstate = data_p.local_state->Cast<DeblurLocalState>();
@@ -365,7 +390,7 @@ static void DeblurExecute(ClientContext & /*context*/, TableFunctionInput &data_
 			return;
 		}
 		lstate.sample_value = gstate.sample_values[sample_idx];
-		lstate.sample_results = RunDeblurForSample(*lstate.conn, data, lstate.sample_value);
+		lstate.sample_results = RunDeblurForSample(context, *lstate.conn, data, lstate.sample_value);
 		lstate.current_row = 0;
 	}
 }
@@ -377,6 +402,7 @@ TableFunction DeblurTableFunction::GetFunction() {
 	AddNamedParameter(tf, "error_profile", LogicalType::LIST(LogicalType::DOUBLE));
 	AddNamedParameter(tf, "indel_prob", LogicalType::DOUBLE);
 	AddNamedParameter(tf, "indel_max", LogicalType::INTEGER);
+	AddNamedParameter(tf, "alignment", LogicalType::VARCHAR);
 	AddNamedParameter(tf, "sample_id", LogicalType::VARCHAR);
 	AddNamedParameter(tf, "id_col", LogicalType::VARCHAR);
 	AddNamedParameter(tf, "sequence_col", LogicalType::VARCHAR);
