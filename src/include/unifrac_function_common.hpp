@@ -9,6 +9,7 @@
 // CooRow only -- deliberately NOT unifrac_support_biom.hpp, which would pull in
 // unifrac-binaries' api.hpp and re-couple these generic readers to that feature.
 #include "feature_table_row.hpp"
+#include "memory_reservation.hpp"
 #include "unifrac_metadata.hpp"
 
 namespace duckdb::unifrac_internal {
@@ -73,8 +74,11 @@ std::vector<miint::unifrac::CooRow> ReadFeatureTable(ClientContext &context, con
 // Bray-Curtis/Jaccard/Euclidean table — so ordination and the omnibus test are
 // decoupled from UniFrac.
 struct DenseDistanceMatrix {
+	// the matrix's bytes, counted against memory_limit until it is destroyed; declared first, so it is released after
+	// the matrix it accounts for is freed
+	MemoryReservation reservation;
 	std::vector<float> matrix;           // n*n row-major, symmetric, zero diagonal (mat[i*n+j])
-	std::vector<std::string> sample_ids; // distinct ids from both columns, lexicographically sorted
+	std::vector<std::string> sample_ids; // distinct ids from both columns, sorted as ReadDistanceTable says
 	uint32_t n_samples = 0;
 	// Output type mirrored from sample_a's input column (BIGINT/UUID → same,
 	// else VARCHAR); see ResolveSampleIdOutputType.
@@ -131,11 +135,17 @@ struct DistanceRelationIds {
 	//! type: a predicate whose literal type differs from the column's makes DuckDB
 	//! cast the column, which is the whole cost this avoids.
 	LogicalType sample_id_predicate_type = LogicalType::VARCHAR;
+	//! sorted_ids as BIGINT, in the same order, when the id columns share an integer
+	//! type that fits one (TINYINT to BIGINT, UTINYINT to UINTEGER); empty otherwise.
+	//! Lets a reader match rows on the native value instead of its text. Both come
+	//! from one query's columns, kept or dropped together, so integer_ids[k] is
+	//! sorted_ids[k]'s value; EnumerateDistanceIds checks the sizes agree.
+	std::vector<int64_t> integer_ids;
 };
 
 // Enumerate a condensed distance relation's id dictionary: probe the schema,
 // reject mismatched sample_a/sample_b id types, and return the distinct non-null
-// ids from both columns in lexicographic order. Shared by the progressive PCoA
+// ids from both columns in sorted order (see ReadDistanceTable). Shared by the progressive PCoA
 // functions (which never build a dense matrix) and by ReadDistanceTable, where it
 // is the first of two passes — knowing N up front is what lets the second pass
 // stream cells straight into the matrix instead of parking every row on the heap.
@@ -151,20 +161,30 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 // identity). A row with a valid id pair but a NULL/NaN distance still registers
 // both ids in the dictionary but contributes no distance ("not provided"), so a
 // sample whose every distance is NULL/NaN does NOT silently vanish — it surfaces
-// as a completeness error. Distinct ids are collected from BOTH columns and
-// sorted lexicographically (the build_dictionary convention shared with
-// UnifracSupportBiomView::FromCoo, so sample_a < sample_b holds for VARCHAR ids
-// exactly as for unifrac_distances). The fill + validation (n>=2, completeness,
-// conflicting duplicates, negative/non-finite, nonzero self-distance) is
-// delegated to BuildDenseDistanceMatrix and re-thrown as InvalidInputException
-// prefixed with `caller_name`.
+// as a completeness error. Distinct ids are collected from BOTH columns by
+// EnumerateDistanceIds: when both columns share an integer or UUID type
+// (NativeIdPredicateType), the ids are made distinct and sorted in that type's
+// own order (numerically, for integers) and only then cast to text; any other ids
+// are cast to VARCHAR and sorted as text, as build_dictionary sorts them for
+// UnifracSupportBiomView::FromCoo. Fewer than two ids is refused here; the cells
+// are then streamed into a DenseDistanceMatrixBuilder at their places in that
+// order, which checks completeness, conflicting duplicates, negative/non-finite
+// and nonzero self-distances, and its std::invalid_argument is re-thrown as
+// InvalidInputException prefixed with `caller_name`.
 //
 // sample_a's original SQL type is captured (BIGINT/UUID mirrored, else VARCHAR)
 // into DenseDistanceMatrix::sample_id_type. sample_a and sample_b are merged into
 // one dictionary emitted under that type, so their resolved output types must
 // match (else a BinderException) — sample_a's is mirrored.
+//! `threads` is the caller's resolved thread count (ResolveThreadsParameter): the
+//! read fills the matrix on that many threads from 1,000 samples, on one below.
+//!
+//! The memory guard: the matrix and its fill flags, one byte a pair (4.5 bytes a
+//! cell), are reserved with the buffer manager before the matrix
+//! is allocated. The flags' part is released once they are freed, and the rest is
+//! held by the returned matrix.
 DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string &table_name,
-                                      const std::string &caller_name);
+                                      const std::string &caller_name, int threads);
 
 // A dense point cloud materialized from a coordinate relation in pcoa's long
 // form (`sample_id, axis, coordinate`) — the shape every ordination in this
@@ -188,7 +208,7 @@ struct CoordinateTable {
 //
 // Rows with a NULL sample_id, axis, or coordinate are skipped. Sample ids are
 // sorted lexicographically (the dictionary convention shared with
-// ReadDistanceTable and UnifracSupportBiomView::FromCoo) so a caller's output
+// UnifracSupportBiomView::FromCoo) so a caller's output
 // row order is a function of the data alone.
 //
 // `n_dims <= 0` uses every axis present; a positive value keeps the leading
@@ -220,8 +240,9 @@ inline LogicalType ResolveSampleIdOutputType(const LogicalType &input_type) {
 	return LogicalType::VARCHAR;
 }
 
-// Resolve the user-supplied `threads` named parameter into a concrete count
-// that the libssu / scikit-bio-binaries OpenMP regions will run with.
+// Resolve the user-supplied `threads` named parameter into a concrete count: the
+// threads the libssu / scikit-bio-binaries OpenMP regions run with, and the
+// worker pool ReadDistanceTable fills a matrix with.
 //
 // Convention:
 //   * `user_value == 0` (unset or explicit 0) → fall back to DuckDB's

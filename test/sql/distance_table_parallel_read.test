@@ -1,0 +1,204 @@
+# name: test/sql/distance_table_parallel_read.test
+# description: a distance table read on several threads gives the matrix one thread does, and the same errors.
+# group: [sql]
+
+require miint
+
+# cluster_upgma reads its distances on a miint::WorkerPool of std::threads sized
+# from DuckDB's `threads` setting (it has no `threads` parameter), from 1,000
+# samples. 1,100 samples (a tree of 2,199 nodes), 604,450 pairs: about three hundred chunks, several
+# batches at 4 threads.
+statement ok
+CREATE TABLE dx AS SELECT a.i AS sample_a, b.i AS sample_b, (hash(a.i, b.i) % 100000) / 100000.0 + 0.001 AS distance
+FROM range(1100) a(i), range(1100) b(i) WHERE a.i < b.i;
+
+# the same pairs by name, every pair given both ways, the second time past float precision
+statement ok
+CREATE TABLE dx_text AS
+SELECT 's' || lpad(sample_a::VARCHAR, 4, '0') AS sample_a, 's' || lpad(sample_b::VARCHAR, 4, '0') AS sample_b, distance FROM dx
+UNION ALL
+SELECT 's' || lpad(sample_b::VARCHAR, 4, '0'), 's' || lpad(sample_a::VARCHAR, 4, '0'), nextafter(distance, 1.0) FROM dx;
+
+# integer ids with gaps, looked up rather than offset
+statement ok
+CREATE TABLE dx_gaps AS SELECT sample_a * 3 + 7 AS sample_a, sample_b * 3 + 7 AS sample_b, distance FROM dx;
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE serial_tree AS SELECT * FROM cluster_upgma('dx');
+
+statement ok
+CREATE TABLE serial_gaps AS SELECT * FROM cluster_upgma('dx_gaps');
+
+statement ok
+CREATE TABLE serial_text AS SELECT * FROM cluster_upgma('dx_text');
+
+statement ok
+SET threads = 4;
+
+query I
+SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx') INTERSECT SELECT * FROM serial_tree);
+----
+2199
+
+query I
+SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx_gaps') INTERSECT SELECT * FROM serial_gaps);
+----
+2199
+
+query I
+SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx_text') INTERSECT SELECT * FROM serial_text);
+----
+2199
+
+# the gapped ids' tree is the plain ids' tree with its tips renamed, so the lookup
+# puts each distance where the offset does
+query I
+SELECT count(*) FROM (SELECT * REPLACE (CASE WHEN is_tip THEN (name::BIGINT * 3 + 7)::VARCHAR ELSE name END AS name)
+    FROM serial_tree INTERSECT SELECT * FROM serial_gaps);
+----
+2199
+
+# Errors deep in the table, on several threads, name the row a serial read names;
+# of two conflicting pairs, the first in index order, though the later one comes
+# first in the table. Each INSERT appends its rows after the ones before, and a
+# scan of a table returns them in that order, so both reads meet (800, 900)'s
+# conflict before (350, 351)'s.
+statement ok
+CREATE TABLE dx_conflict AS SELECT * FROM dx;
+
+statement ok
+INSERT INTO dx_conflict VALUES (800, 900, 0.25), (900, 800, 0.5);
+
+statement ok
+INSERT INTO dx_conflict VALUES (351, 350, 0.75), (350, 351, 0.5);
+
+statement ok
+SET threads = 1;
+
+statement error
+SELECT * FROM cluster_upgma('dx_conflict');
+----
+conflicting distances for pair ('350', '351')
+
+statement ok
+SET threads = 4;
+
+statement error
+SELECT * FROM cluster_upgma('dx_conflict');
+----
+conflicting distances for pair ('350', '351')
+
+# A row wrong on its own (here a negative distance, late in the table) is
+# reported before any conflict (here one early in the table, in the first batch
+# of chunks), on one thread or several: conflicts are only recorded until the
+# scan ends.
+statement ok
+CREATE TABLE dx_conflict_then_negative (sample_a BIGINT, sample_b BIGINT, distance DOUBLE);
+
+statement ok
+INSERT INTO dx_conflict_then_negative VALUES (5, 6, 5.0);
+
+statement ok
+INSERT INTO dx_conflict_then_negative
+SELECT sample_a, sample_b, CASE WHEN sample_a = 1000 AND sample_b = 1050 THEN -1.0 ELSE distance END
+FROM dx ORDER BY sample_a, sample_b;
+
+statement ok
+SET threads = 1;
+
+statement error
+SELECT * FROM cluster_upgma('dx_conflict_then_negative');
+----
+negative distance -1.000000 between '1000' and '1050'
+
+statement ok
+SET threads = 4;
+
+statement error
+SELECT * FROM cluster_upgma('dx_conflict_then_negative');
+----
+negative distance -1.000000 between '1000' and '1050'
+
+statement ok
+CREATE TABLE dx_negative AS SELECT sample_a, sample_b, CASE WHEN sample_a = 400 AND sample_b = 401 THEN -1.0 ELSE distance END AS distance FROM dx;
+
+statement error
+SELECT * FROM cluster_upgma('dx_negative');
+----
+negative distance -1.000000 between '400' and '401'
+
+# of two rows wrong on their own, chunks apart in one batch, the first in the table,
+# though its ids are the later ones
+statement ok
+CREATE TABLE dx_negatives (sample_a BIGINT, sample_b BIGINT, distance DOUBLE);
+
+statement ok
+INSERT INTO dx_negatives
+SELECT sample_a, sample_b, CASE WHEN (sample_a, sample_b) IN ((1090, 1095), (1000, 1050)) THEN -1.0 ELSE distance END
+FROM dx ORDER BY sample_a DESC, sample_b;
+
+foreach nthreads 1 4
+
+statement ok
+SET threads = ${nthreads};
+
+statement error
+SELECT * FROM cluster_upgma('dx_negatives');
+----
+negative distance -1.000000 between '1090' and '1095'
+
+endloop
+
+statement ok
+CREATE TABLE dx_gap AS SELECT * FROM dx WHERE NOT (sample_a = 500 AND sample_b = 650);
+
+statement error
+SELECT * FROM cluster_upgma('dx_gap');
+----
+no distance provided for pair ('500', '650')
+
+# NULLs are "not provided", on any thread
+statement ok
+CREATE TABLE dx_nulls AS SELECT * FROM dx UNION ALL SELECT NULL, 3, 0.5 UNION ALL SELECT 3, 4, NULL;
+
+query I
+SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx_nulls') INTERSECT SELECT * FROM serial_tree);
+----
+2199
+
+# A scan that fails partway (a cast, on a row deep in the table) reports its own
+# error, on one thread or several, rather than the pairs it never delivered as an
+# incomplete matrix.
+statement ok
+CREATE TABLE dx_cast AS SELECT sample_a, sample_b,
+    CASE WHEN sample_a = 1000 AND sample_b = 1050 THEN 'abc' ELSE distance::VARCHAR END AS distance
+FROM dx;
+
+statement ok
+SET threads = 1;
+
+statement error
+SELECT * FROM cluster_upgma('dx_cast');
+----
+<REGEX>:Conversion Error: cluster_upgma: failed to read distance-table 'dx_cast': .*Could not convert string 'abc' to DOUBLE.*
+
+statement ok
+SET threads = 4;
+
+statement error
+SELECT * FROM cluster_upgma('dx_cast');
+----
+<REGEX>:Conversion Error: cluster_upgma: failed to read distance-table 'dx_cast': .*Could not convert string 'abc' to DOUBLE.*
+
+# so does the query that collects the ids
+statement ok
+CREATE VIEW dx_id_cast AS SELECT CASE WHEN sample_a = 1000 THEN 'abc' ELSE sample_a::VARCHAR END::BIGINT AS sample_a,
+    sample_b, distance FROM dx;
+
+statement error
+SELECT * FROM cluster_upgma('dx_id_cast');
+----
+<REGEX>:Conversion Error: cluster_upgma: failed to enumerate ids of distance-table 'dx_id_cast': .*Could not convert string 'abc' to INT64.*

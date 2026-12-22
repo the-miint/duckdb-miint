@@ -1,0 +1,55 @@
+# name: test/sql/pcoa_memory_spill.test
+# description: pcoa()/permanova() reserve their dense matrix through DuckDB's buffer manager, so tables that fit under memory_limit are spilled to temp_directory to make room, rather than counted as memory the matrix cannot have.
+# group: [sql]
+
+require miint
+
+require-env UNIFRAC_AVAILABLE
+
+statement ok
+SET temp_directory='{TEST_DIR}/pcoa_spill';
+
+statement ok
+SET threads=1;
+
+statement ok
+SET memory_limit='48MB';
+
+# 1000 samples: ~12 MB of pairs; the dense analysis needs ~4.3 MiB (fp32).
+statement ok
+CREATE TABLE dcoo_spill AS
+SELECT a.i AS sample_a, b.i AS sample_b, abs(a.i - b.i)::DOUBLE AS distance
+FROM range(1000) a(i) JOIN range(1000) b(i) ON a.i < b.i;
+
+# ~28 MB more, so the two tables together sit under the limit but leave less
+# than the matrix needs, and DuckDB has to write some of them out to
+# temp_directory.
+statement ok
+CREATE TABLE filler_spill AS SELECT random() AS x, random() AS y FROM range(1750000);
+
+query I
+SELECT 48000000 - sum(memory_usage_bytes) < 4499500 FROM duckdb_memory();
+----
+true
+
+statement ok
+CREATE TABLE filler_sum AS SELECT sum(hash(x, y)) AS s FROM filler_spill;
+
+query I
+SELECT count(*) FROM pcoa('dcoo_spill', n_dims := 3);
+----
+3000
+
+statement ok
+CREATE TABLE meta_spill AS SELECT i AS sample_id, (i % 2)::VARCHAR AS grp FROM range(1000) t(i);
+
+query I
+SELECT count(*) FROM permanova('dcoo_spill', 'meta_spill', variables := ['grp'], n_permutations := 9);
+----
+1
+
+# the tables are still there and whole after being spilled
+query I
+SELECT count(*) FROM filler_sum WHERE s = (SELECT sum(hash(x, y)) FROM filler_spill);
+----
+1

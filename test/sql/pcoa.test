@@ -163,6 +163,19 @@ SELECT * FROM pcoa('dist_conflict', n_dims := 2);
 ----
 conflicting distances
 
+# A duplicate that differs only past float precision is the same distance to the
+# read, whose fp32 matrix cannot tell the two apart.
+statement ok
+CREATE TABLE dist_near_dup AS SELECT * FROM (VALUES
+    ('A', 'B', 0.1::DOUBLE), ('B', 'A', nextafter(0.1::DOUBLE, 1.0::DOUBLE)),
+    ('A', 'C', 0.6::DOUBLE), ('B', 'C', 0.3::DOUBLE)
+) AS t(sample_a, sample_b, distance);
+
+query I
+SELECT count(*) FROM pcoa('dist_near_dup', n_dims := 1);
+----
+3
+
 # Fewer than 2 distinct samples → error (a single self-pair yields 1 id).
 statement ok
 CREATE TABLE dist_one AS SELECT * FROM (VALUES ('A', 'A', 0.0)) AS t(sample_a, sample_b, distance);
@@ -201,6 +214,54 @@ statement error
 SELECT * FROM pcoa('dist_unstable', n_dims := 2);
 ----
 returned different rows on a second scan
+
+# The same on the integer-id path, which matches rows on the BIGINT value, not text.
+statement ok
+CREATE SEQUENCE seq_unstable_int;
+
+statement ok
+CREATE VIEW dist_unstable_int AS
+    SELECT nextval('seq_unstable_int') AS sample_a, 0::BIGINT AS sample_b, 0.5 AS distance FROM range(4);
+
+statement error
+SELECT * FROM pcoa('dist_unstable_int', n_dims := 2);
+----
+returned different rows on a second scan
+
+# ── Row order does not matter ─────────────────────────────────────────────────
+# The reader guesses that sample_b runs up the sorted ids (as a condensed table
+# written row by row does) and falls back to a lookup when it does not. The same
+# pairs in a shuffled order, with INTEGER, BIGINT and text ids, give one ordination. The integer ids have gaps:
+# ids without one are offset, not looked up.
+statement ok
+CREATE TABLE pts_order AS SELECT i * 3 + 7 AS i, (i * 7 % 11)::DOUBLE AS a, (i * 3 % 5)::DOUBLE AS b FROM range(9) t(i);
+
+statement ok
+CREATE TABLE dist_sorted AS SELECT p.i::BIGINT AS sample_a, q.i::BIGINT AS sample_b,
+    sqrt((p.a - q.a) ^ 2 + (p.b - q.b) ^ 2) AS distance
+FROM pts_order p JOIN pts_order q ON p.i < q.i ORDER BY p.i, q.i;
+
+statement ok
+CREATE TABLE dist_shuffled AS SELECT sample_b::INTEGER AS sample_a, sample_a::INTEGER AS sample_b, distance
+FROM dist_sorted ORDER BY hash(sample_a * 31 + sample_b);
+
+statement ok
+CREATE TABLE dist_text AS SELECT 'id' || sample_a AS sample_a, 'id' || sample_b AS sample_b, distance
+FROM dist_sorted ORDER BY hash(sample_b * 31 + sample_a);
+
+query I
+SELECT count(*) FROM pcoa('dist_sorted', n_dims := 2, seed := 3) s
+JOIN pcoa('dist_shuffled', n_dims := 2, seed := 3) r USING (sample_id, axis)
+WHERE abs(abs(s.coordinate) - abs(r.coordinate)) <= 1e-5 AND abs(s.eigenvalue - r.eigenvalue) <= 1e-6 * s.eigenvalue;
+----
+18
+
+query I
+SELECT count(*) FROM pcoa('dist_sorted', n_dims := 2, seed := 3) s
+JOIN pcoa('dist_text', n_dims := 2, seed := 3) r ON 'id' || s.sample_id = r.sample_id AND s.axis = r.axis
+WHERE abs(abs(s.coordinate) - abs(r.coordinate)) <= 1e-5;
+----
+18
 
 # ── Order-independence: ids are collected from BOTH columns ───────────────────
 # Swapping sample_a<->sample_b (so sample_a > sample_b for every row, and 'A'
@@ -310,3 +371,16 @@ statement error
 EXPLAIN SELECT * FROM pcoa('dist_mixed_types', n_dims := 2);
 ----
 mismatched
+
+# ── NULL parameters and relation names are refused ────────────────────────────
+# named parameters refuse NULL, as permanova's do
+statement error
+SELECT * FROM pcoa('dist', seed := NULL);
+----
+pcoa: seed must not be NULL
+
+# a NULL relation name is refused
+statement error
+SELECT * FROM pcoa(NULL);
+----
+pcoa: the distances must be a relation name, not NULL
