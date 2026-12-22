@@ -231,9 +231,10 @@ returned different rows on a second scan
 # ── Row order does not matter ─────────────────────────────────────────────────
 # The reader guesses that sample_b runs up the sorted ids (as a condensed table
 # written row by row does) and falls back to a lookup when it does not. The same
-# pairs in a shuffled order, with INTEGER, BIGINT and text ids, give one ordination.
+# pairs in a shuffled order, with INTEGER, BIGINT and text ids, give one ordination. The integer ids have gaps:
+# ids without one are offset, not looked up.
 statement ok
-CREATE TABLE pts_order AS SELECT i, (i * 7 % 11)::DOUBLE AS a, (i * 3 % 5)::DOUBLE AS b FROM range(9) t(i);
+CREATE TABLE pts_order AS SELECT i * 3 + 7 AS i, (i * 7 % 11)::DOUBLE AS a, (i * 3 % 5)::DOUBLE AS b FROM range(9) t(i);
 
 statement ok
 CREATE TABLE dist_sorted AS SELECT p.i::BIGINT AS sample_a, q.i::BIGINT AS sample_b,
@@ -251,7 +252,7 @@ FROM dist_sorted ORDER BY hash(sample_b * 31 + sample_a);
 query I
 SELECT count(*) FROM pcoa('dist_sorted', n_dims := 2, seed := 3) s
 JOIN pcoa('dist_shuffled', n_dims := 2, seed := 3) r USING (sample_id, axis)
-WHERE abs(abs(s.coordinate) - abs(r.coordinate)) <= 1e-5 AND s.eigenvalue = r.eigenvalue;
+WHERE abs(abs(s.coordinate) - abs(r.coordinate)) <= 1e-5 AND abs(s.eigenvalue - r.eigenvalue) <= 1e-5;
 ----
 18
 

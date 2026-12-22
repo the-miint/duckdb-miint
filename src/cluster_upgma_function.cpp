@@ -63,7 +63,7 @@ unique_ptr<GlobalTableFunctionState> ClusterUpgmaInitGlobal(ClientContext &conte
 	// ReadDistanceTable validates the (sample_a, sample_b, distance) schema,
 	// completeness, n >= 2, and non-negative/finite distances (throwing a
 	// prefixed InvalidInputException), then hands back a dense fp32 matrix with
-	// lexicographically-sorted sample ids.
+	// sorted sample ids.
 	// no `threads` parameter: the read follows DuckDB's thread count
 	auto dist = ReadDistanceTable(context, data.table_name, "cluster_upgma",
 	                              ResolveThreadsParameter(context, 0, "cluster_upgma"));

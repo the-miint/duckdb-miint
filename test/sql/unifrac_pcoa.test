@@ -95,9 +95,9 @@ FROM unifrac_pcoa('observations', 'tree',
 # Comparison uses a 1e-5 absolute tolerance: skbb_pcoa_fsvd_fp32 + cblas/LAPACKE
 # show ~1e-7 fp32-epsilon-level non-determinism on identical inputs (most
 # likely cblas reduction ordering inside qr/svd; setting OPENBLAS_NUM_THREADS=1
-# does not eliminate it). The rule held here: same seed, same output within 1e-5
-# in every coordinate, eigenvalue and proportion_explained, about a hundred times
-# that noise — not bit for bit (docs/diversity.md, "Reproducibility").
+# does not eliminate it). The randomized FSVD plus fp32 precision is the
+# documented v1 trade-off — for byte-identical PCoA reproducibility a future
+# release can swap in `_fp64` variants. See plan handoff doc §"Deferred".
 query I
 WITH a AS (SELECT * FROM unifrac_pcoa('observations', 'tree',
               variant := 'weighted_normalized', n_dims := 3, seed := 42)),

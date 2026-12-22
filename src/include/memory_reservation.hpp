@@ -9,7 +9,9 @@ namespace duckdb {
 // its memory_limit for as long as this lives. Taking it asks the buffer manager
 // to make room first, evicting what it can (an in-memory table's pages go to
 // temp_directory), and throws OutOfMemoryException if even that is not enough.
-// Move-only; released on destruction.
+// For memory whose owner cannot take a buffer from DuckDB, as the distance matrix,
+// a std::vector the DuckDB-free core builds and hands on. Move-only; released on
+// destruction.
 class MemoryReservation {
 public:
 	MemoryReservation() = default;

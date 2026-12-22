@@ -6,7 +6,7 @@ require miint
 
 # cluster_upgma reads its distances on a miint::WorkerPool of std::threads sized
 # from DuckDB's `threads` setting (it has no `threads` parameter), from 1,000
-# samples. 1,100 samples, 604,450 pairs: about three hundred chunks, several
+# samples. 1,100 samples (a tree of 2,199 nodes), 604,450 pairs: about three hundred chunks, several
 # batches at 4 threads.
 statement ok
 CREATE TABLE dx AS SELECT a.i AS sample_a, b.i AS sample_b, (hash(a.i, b.i) % 100000) / 100000.0 + 0.001 AS distance
@@ -39,19 +39,27 @@ statement ok
 SET threads = 4;
 
 query I
-SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx') EXCEPT SELECT * FROM serial_tree);
+SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx') INTERSECT SELECT * FROM serial_tree);
 ----
-0
+2199
 
 query I
-SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx_gaps') EXCEPT SELECT * FROM serial_gaps);
+SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx_gaps') INTERSECT SELECT * FROM serial_gaps);
 ----
-0
+2199
 
 query I
-SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx_text') EXCEPT SELECT * FROM serial_text);
+SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx_text') INTERSECT SELECT * FROM serial_text);
 ----
-0
+2199
+
+# the gapped ids' tree is the plain ids' tree with its tips renamed, so the lookup
+# puts each distance where the offset does
+query I
+SELECT count(*) FROM (SELECT * REPLACE (CASE WHEN is_tip THEN (name::BIGINT * 3 + 7)::VARCHAR ELSE name END AS name)
+    FROM serial_tree INTERSECT SELECT * FROM serial_gaps);
+----
+2199
 
 # Errors deep in the table, on several threads, name the row a serial read names;
 # of two conflicting pairs, the first in index order, though the later one comes
@@ -122,6 +130,28 @@ SELECT * FROM cluster_upgma('dx_negative');
 ----
 negative distance -1.000000 between '400' and '401'
 
+# of two rows wrong on their own, chunks apart in one batch, the first in the table,
+# though its ids are the later ones
+statement ok
+CREATE TABLE dx_negatives (sample_a BIGINT, sample_b BIGINT, distance DOUBLE);
+
+statement ok
+INSERT INTO dx_negatives
+SELECT sample_a, sample_b, CASE WHEN (sample_a, sample_b) IN ((1090, 1095), (1000, 1050)) THEN -1.0 ELSE distance END
+FROM dx ORDER BY sample_a DESC, sample_b;
+
+foreach nthreads 1 4
+
+statement ok
+SET threads = ${nthreads};
+
+statement error
+SELECT * FROM cluster_upgma('dx_negatives');
+----
+negative distance -1.000000 between '1090' and '1095'
+
+endloop
+
 statement ok
 CREATE TABLE dx_gap AS SELECT * FROM dx WHERE NOT (sample_a = 500 AND sample_b = 650);
 
@@ -135,9 +165,9 @@ statement ok
 CREATE TABLE dx_nulls AS SELECT * FROM dx UNION ALL SELECT NULL, 3, 0.5 UNION ALL SELECT 3, 4, NULL;
 
 query I
-SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx_nulls') EXCEPT SELECT * FROM serial_tree);
+SELECT count(*) FROM (SELECT * FROM cluster_upgma('dx_nulls') INTERSECT SELECT * FROM serial_tree);
 ----
-0
+2199
 
 # A scan that fails partway (a cast, on a row deep in the table) reports its own
 # error, on one thread or several, rather than the pairs it never delivered as an

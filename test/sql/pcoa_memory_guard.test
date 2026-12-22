@@ -56,10 +56,11 @@ CREATE TABLE meta_guard AS SELECT i AS sample_id, (i % 2)::VARCHAR AS grp FROM r
 statement error
 SELECT * FROM permanova('dcoo_guard', 'meta_guard', variables := ['grp'], n_permutations := 9);
 ----
-a full dense analysis needs
+<REGEX>:.*a full dense analysis needs.*raise memory_limit\. DuckDB, asked to make room, reported: .*
 
-# room for the matrix (4,499,500 bytes) but not for the scan of the table
-# beside it: the scan runs out, and the error still says what needs the memory
+# room for the matrix and its fill flags (4,499,500 bytes) but not for the scan of
+# the table beside them: the scan runs out, and the error still says what needs the
+# memory. The scan runs out at every limit tried from 5.0 to 5.6 MB.
 statement ok
 SET memory_limit='5.2MB';
 

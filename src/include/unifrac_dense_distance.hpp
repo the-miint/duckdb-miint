@@ -24,7 +24,7 @@
 namespace miint::unifrac {
 
 // A single off-diagonal distance, addressed by indices into a caller-owned,
-// lexicographically-sorted `ids` vector. `distance` is carried as double (the
+// sorted `ids` vector. `distance` is carried as double (the
 // SQL wire type) and narrowed to fp32 on storage to match libssu's matrices.
 struct DistanceEntry {
 	uint32_t i;

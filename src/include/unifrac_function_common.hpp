@@ -74,9 +74,8 @@ std::vector<miint::unifrac::CooRow> ReadFeatureTable(ClientContext &context, con
 // Bray-Curtis/Jaccard/Euclidean table — so ordination and the omnibus test are
 // decoupled from UniFrac.
 struct DenseDistanceMatrix {
-	// the read's estimated memory, counted against memory_limit until the matrix
-	// is destroyed; declared first, so it is released after the matrix it
-	// accounts for is freed
+	// the matrix's bytes, counted against memory_limit until it is destroyed; declared first, so it is released after
+	// the matrix it accounts for is freed
 	MemoryReservation reservation;
 	std::vector<float> matrix;           // n*n row-major, symmetric, zero diagonal (mat[i*n+j])
 	std::vector<std::string> sample_ids; // distinct ids from both columns, sorted as ReadDistanceTable says
@@ -209,7 +208,7 @@ struct CoordinateTable {
 //
 // Rows with a NULL sample_id, axis, or coordinate are skipped. Sample ids are
 // sorted lexicographically (the dictionary convention shared with
-// ReadDistanceTable and UnifracSupportBiomView::FromCoo) so a caller's output
+// UnifracSupportBiomView::FromCoo) so a caller's output
 // row order is a function of the data alone.
 //
 // `n_dims <= 0` uses every axis present; a positive value keeps the leading

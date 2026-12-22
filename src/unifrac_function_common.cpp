@@ -292,7 +292,7 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 	// Native ids are made distinct before they are cast to text, so only the N
 	// distinct values are cast, not every row's two. UNION alone makes them distinct:
 	// a DISTINCT in each branch too gives every thread three hash tables, not one.
-	// VARCHAR ids keep the original query, where the two orders are the same one.
+	// VARCHAR ids are cast first: their own order is text order already.
 	const bool native_ids = out.sample_id_predicate_type.id() != LogicalTypeId::VARCHAR;
 	const bool integer_ids = IsBigintSafeIdType(out.sample_id_predicate_type);
 	const std::string id_query =
@@ -303,8 +303,7 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 	                     " UNION SELECT sample_b::VARCHAR FROM " + qname + ") WHERE id IS NOT NULL ORDER BY id";
 	auto res = conn.Query(id_query);
 	if (res->HasError()) {
-		throw InvalidInputException("%s: failed to enumerate ids of distance-table '%s': %s", caller_name, table_name,
-		                            res->GetError());
+		res->GetErrorObject().Throw(caller_name + ": failed to enumerate ids of distance-table '" + table_name + "': ");
 	}
 	auto &mat = *res;
 	while (auto chunk = mat.Fetch()) {
@@ -378,27 +377,29 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	MemoryReservation reservation;
 	const idx_t matrix_bytes = static_cast<idx_t>(n) * static_cast<idx_t>(n) * sizeof(float);
 	const idx_t est_bytes = matrix_bytes + miint::unifrac::DenseDistanceMatrixBuilder::FillBytes(n);
+	const std::string ways_out = caller_name == "pcoa"
+	                                 ? "raise memory_limit, or use progressive_pcoa_from_distances (or "
+	                                   "progressive_pcoa_from_unifrac) for large sample counts"
+	                                 : "raise memory_limit";
 	try {
 		reservation = MemoryReservation(context, est_bytes);
 	} catch (std::exception &ex) {
 		// by type, not catch (OutOfMemoryException &): an exception thrown by
 		// DuckDB's buffer manager does not always match the extension's copy of
 		// the type (as loaded into the Python client it did not)
-		if (ErrorData(ex).Type() != ExceptionType::OUT_OF_MEMORY) {
+		const ErrorData error(ex);
+		if (error.Type() != ExceptionType::OUT_OF_MEMORY) {
 			throw;
 		}
 		const auto max_memory = BufferManager::GetBufferManager(context).GetMaxMemory();
 		throw InvalidInputException(
 		    "%s: distance-table '%s' has %u distinct samples; a full dense analysis needs ~%s, more than the %s "
-		    "memory_limit can make room for, even after spilling DuckDB's tables to temp_directory. Raise "
-		    "memory_limit, or use progressive_pcoa_from_distances (or progressive_pcoa_from_unifrac) for large "
-		    "sample counts.",
+		    "memory_limit can make room for; %s. DuckDB, asked to make room, reported: %s",
 		    caller_name, table_name, n, StringUtil::BytesToHumanReadableString(est_bytes),
-		    StringUtil::BytesToHumanReadableString(max_memory));
+		    StringUtil::BytesToHumanReadableString(max_memory), ways_out, error.RawMessage());
 	}
 
-	// id → sorted index. The dictionary is already in the sorted order that is the
-	// contract shared with build_dictionary / FromCoo, so cells can be written at
+	// id → sorted index. The dictionary is already sorted, so cells can be written at
 	// their final positions during the scan — no insertion-order remap step. Integer
 	// ids are matched on their value; others on their text, through views of
 	// sample_ids (no string built per row).
@@ -434,10 +435,22 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	const std::string id_cast = integer_ids ? "::BIGINT" : "::VARCHAR";
 	auto result =
 	    SubmitStream(conn, "SELECT sample_a" + id_cast + ", sample_b" + id_cast + ", distance::DOUBLE FROM " + qname);
-	if (result->HasError()) {
-		throw InvalidInputException("%s: failed to read distance-table '%s': %s", caller_name, table_name,
-		                            result->GetError());
-	}
+	// The reservation leaves the scan only the rest of memory_limit, so running out
+	// names what holds the memory and the ways out, as the size guard does.
+	const auto check_scan = [&]() {
+		if (!result->HasError()) {
+			return;
+		}
+		auto &error = result->GetErrorObject();
+		std::string advice;
+		if (error.Type() == ExceptionType::OUT_OF_MEMORY) {
+			advice = StringUtil::Format(" beside the ~%s that a full dense analysis of its %u distinct samples needs "
+			                            "(%s)",
+			                            StringUtil::BytesToHumanReadableString(est_bytes), n, ways_out);
+		}
+		error.Throw(caller_name + ": failed to read distance-table '" + table_name + "'" + advice + ": ");
+	};
+	check_scan();
 
 	// Both ids came from this same relation in pass 1, so a miss means the relation
 	// did not return the same rows twice — a volatile or concurrently-changing source
@@ -572,22 +585,8 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	// A scan that fails (a cast, out of memory) ends the fetches as the last row
 	// does: Fetch returns null and the result records the error. It is raised, with
 	// its own type, once the fetches stop, before Finish would report the rows the
-	// scan never delivered as an incomplete matrix. The reservation leaves the scan
-	// only the rest of memory_limit, so running out names what holds the memory and
-	// the ways out, as the size guard does.
-	const auto check_scan = [&]() {
-		if (!result->HasError()) {
-			return;
-		}
-		auto &error = result->GetErrorObject();
-		std::string advice;
-		if (error.Type() == ExceptionType::OUT_OF_MEMORY) {
-			advice = StringUtil::Format(" beside the ~%s that a full dense analysis of its %u distinct samples needs "
-			                            "(raise memory_limit, or use progressive_pcoa_from_distances)",
-			                            StringUtil::BytesToHumanReadableString(est_bytes), n);
-		}
-		error.Throw(caller_name + ": failed to read distance-table '" + table_name + "'" + advice + ": ");
-	};
+	// scan never delivered as an incomplete matrix (check_scan).
+
 	DenseDistanceMatrix out;
 	using Builder = miint::unifrac::DenseDistanceMatrixBuilder;
 	const auto fill = [&](Builder &builder) {
