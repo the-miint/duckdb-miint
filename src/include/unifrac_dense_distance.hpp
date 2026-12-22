@@ -82,7 +82,7 @@ public:
 			throw std::invalid_argument("a distance matrix requires at least 2 distinct samples (got " +
 			                            std::to_string(n) + ")");
 		}
-		if (ids.size() != static_cast<size_t>(n)) {
+		if (ids.size() != n) {
 			throw std::invalid_argument("id vector size (" + std::to_string(ids.size()) + ") does not match n (" +
 			                            std::to_string(n) + ")");
 		}
@@ -90,7 +90,7 @@ public:
 		// drives the allocation size and every cell index. On 64-bit this never
 		// fires (uint32 squared fits in size_t); on 32-bit it turns a would-be
 		// silent empty allocation + out-of-bounds write into a clean throw.
-		const uint64_t nn64 = static_cast<uint64_t>(n) * static_cast<uint64_t>(n);
+		const uint64_t nn64 = static_cast<uint64_t>(n) * n;
 		if (nn64 > static_cast<uint64_t>(SIZE_MAX)) {
 			throw std::invalid_argument("distance matrix too large: " + std::to_string(n) + " samples");
 		}
@@ -175,7 +175,7 @@ public:
 	//! Mirrors the upper triangle into the lower on `pool`'s threads (null: this one).
 	std::vector<float> Finish(miint::WorkerPool *pool = nullptr) {
 		CheckConflicts();
-		const uint64_t expected = static_cast<uint64_t>(n_) * static_cast<uint64_t>(n_ - 1) / 2;
+		const uint64_t expected = FillBytes(n_); // one flag, so one byte, per pair
 		if (pairs_filled_ < expected) {
 			for (uint32_t i = 0; i + 1 < n_; ++i) {
 				for (uint32_t j = i + 1; j < n_; ++j) {
@@ -191,23 +191,25 @@ public:
 		// threads filling neighbouring rows do not share the lower triangle's cache
 		// lines. A task per band of kTile rows copies the band's upper cells into
 		// the lower triangle's columns, a tile at a time so both sides stay in cache.
-		const uint32_t bands = (n_ + kTile - 1) / kTile;
-		const auto mirror = [this](int band) {
-			const uint32_t i0 = static_cast<uint32_t>(band) * kTile;
-			const uint32_t i1 = std::min(n_, i0 + kTile);
+		const size_t n = n_;
+		const size_t bands = (n + kTile - 1) / kTile;
+		const auto mirror = [this, n](size_t band) {
+			const size_t i0 = band * kTile;
+			const size_t i1 = std::min(n, i0 + kTile);
 			float *m = matrix_.data();
-			for (uint32_t j0 = i0; j0 < n_; j0 += kTile) {
-				const uint32_t j1 = std::min(n_, j0 + kTile);
-				for (uint32_t i = i0; i < i1; ++i) {
-					for (uint32_t j = std::max(j0, i + 1); j < j1; ++j) {
-						m[static_cast<size_t>(j) * n_ + i] = m[static_cast<size_t>(i) * n_ + j];
+			for (size_t j0 = i0; j0 < n; j0 += kTile) {
+				const size_t j1 = std::min(n, j0 + kTile);
+				for (size_t i = i0; i < i1; ++i) {
+					const float *row = m + i * n;
+					for (size_t j = std::max(j0, i + 1); j < j1; ++j) {
+						m[j * n + i] = row[j];
 					}
 				}
 			}
 		};
 		if (pool == nullptr || pool->Threads() == 1) {
-			for (uint32_t band = 0; band < bands; ++band) {
-				mirror(static_cast<int>(band));
+			for (size_t band = 0; band < bands; ++band) {
+				mirror(band);
 			}
 		} else {
 			pool->Dispatch(static_cast<int>(bands), mirror);
@@ -243,7 +245,8 @@ private:
 
 	// The pair's upper-triangle cell, where it is written until Finish mirrors it.
 	size_t Cell(uint32_t i, uint32_t j) const {
-		return i < j ? static_cast<size_t>(i) * n_ + j : static_cast<size_t>(j) * n_ + i;
+		const size_t lo = std::min(i, j), hi = std::max(i, j);
+		return lo * n_ + hi;
 	}
 
 	// The pair's fill flag: the upper triangle's off-diagonal cells packed row by
@@ -268,7 +271,7 @@ private:
 		return std::invalid_argument("conflicting distances for pair ('" + ids_[cell / n_] + "', '" + ids_[cell % n_] +
 		                             "')");
 	}
-	static constexpr uint32_t kTile = 64;
+	static constexpr size_t kTile = 64;
 
 	uint32_t n_;
 	const std::vector<std::string> &ids_;
