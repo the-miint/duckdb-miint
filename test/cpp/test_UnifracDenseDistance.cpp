@@ -318,8 +318,11 @@ void CheckSharedAgainstSerial(uint32_t n, uint32_t seed) {
 		DenseDistanceMatrixBuilder shared(n, ids);
 		FillShared(shared, entries, 37, pool);
 		REQUIRE(shared.Finish(&pool) == want);
-		// The work reached the pool's threads, not a serial fallback. A build without
-		// threads, or a pids limit, gives the pool fewer than were asked for.
+		// A build without threads, or a pids limit, gives the pool fewer than were asked
+		// for; with more than one, the work reached them.
+		if (threads > 1 && pool.Threads() == 1) {
+			WARN("no worker threads: the shared fill ran on one");
+		}
 		REQUIRE(pool.Threads() <= threads);
 		REQUIRE((pool.Threads() == 1) == (pool.Dispatches() == 0));
 	}

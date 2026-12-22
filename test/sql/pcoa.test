@@ -252,7 +252,7 @@ FROM dist_sorted ORDER BY hash(sample_b * 31 + sample_a);
 query I
 SELECT count(*) FROM pcoa('dist_sorted', n_dims := 2, seed := 3) s
 JOIN pcoa('dist_shuffled', n_dims := 2, seed := 3) r USING (sample_id, axis)
-WHERE abs(abs(s.coordinate) - abs(r.coordinate)) <= 1e-5 AND abs(s.eigenvalue - r.eigenvalue) <= 1e-5;
+WHERE abs(abs(s.coordinate) - abs(r.coordinate)) <= 1e-5 AND abs(s.eigenvalue - r.eigenvalue) <= 1e-6 * s.eigenvalue;
 ----
 18
 

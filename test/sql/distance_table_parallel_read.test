@@ -183,7 +183,7 @@ SET threads = 1;
 statement error
 SELECT * FROM cluster_upgma('dx_cast');
 ----
-<REGEX>:.*cluster_upgma: failed to read distance-table 'dx_cast': .*Could not convert string 'abc' to DOUBLE.*
+<REGEX>:Conversion Error: cluster_upgma: failed to read distance-table 'dx_cast': .*Could not convert string 'abc' to DOUBLE.*
 
 statement ok
 SET threads = 4;
@@ -191,4 +191,14 @@ SET threads = 4;
 statement error
 SELECT * FROM cluster_upgma('dx_cast');
 ----
-<REGEX>:.*cluster_upgma: failed to read distance-table 'dx_cast': .*Could not convert string 'abc' to DOUBLE.*
+<REGEX>:Conversion Error: cluster_upgma: failed to read distance-table 'dx_cast': .*Could not convert string 'abc' to DOUBLE.*
+
+# so does the query that collects the ids
+statement ok
+CREATE VIEW dx_id_cast AS SELECT CASE WHEN sample_a = 1000 THEN 'abc' ELSE sample_a::VARCHAR END::BIGINT AS sample_a,
+    sample_b, distance FROM dx;
+
+statement error
+SELECT * FROM cluster_upgma('dx_id_cast');
+----
+<REGEX>:Conversion Error: cluster_upgma: failed to enumerate ids of distance-table 'dx_id_cast': .*Could not convert string 'abc' to INT64.*

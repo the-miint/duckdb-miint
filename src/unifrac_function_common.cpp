@@ -391,12 +391,16 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 		if (error.Type() != ExceptionType::OUT_OF_MEMORY) {
 			throw;
 		}
+		// without DuckDB's generic advice, such as fewer threads, which cannot shrink
+		// the matrix
+		auto reason = error.RawMessage();
+		reason = reason.substr(0, reason.find("\n\nPossible solutions"));
 		const auto max_memory = BufferManager::GetBufferManager(context).GetMaxMemory();
 		throw InvalidInputException(
 		    "%s: distance-table '%s' has %u distinct samples; a full dense analysis needs ~%s, more than the %s "
 		    "memory_limit can make room for; %s. DuckDB, asked to make room, reported: %s",
 		    caller_name, table_name, n, StringUtil::BytesToHumanReadableString(est_bytes),
-		    StringUtil::BytesToHumanReadableString(max_memory), ways_out, error.RawMessage());
+		    StringUtil::BytesToHumanReadableString(max_memory), ways_out, reason);
 	}
 
 	// id → sorted index. The dictionary is already sorted, so cells can be written at
@@ -435,6 +439,10 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	const std::string id_cast = integer_ids ? "::BIGINT" : "::VARCHAR";
 	auto result =
 	    SubmitStream(conn, "SELECT sample_a" + id_cast + ", sample_b" + id_cast + ", distance::DOUBLE FROM " + qname);
+	// A scan that fails (a cast, out of memory) ends the fetches as the last row
+	// does: Fetch returns null and the result records the error. It is raised, with
+	// its own type, once the fetches stop, before Finish would report the rows the
+	// scan never delivered as an incomplete matrix.
 	// The reservation leaves the scan only the rest of memory_limit, so running out
 	// names what holds the memory and the ways out, as the size guard does.
 	const auto check_scan = [&]() {
@@ -582,11 +590,6 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	// two differ by under a millisecond, so the parallel-read tests stay small.
 	constexpr uint32_t kParallelMinSamples = 1000;
 	miint::WorkerPool pool(n < kParallelMinSamples ? 1 : std::max(1, threads));
-	// A scan that fails (a cast, out of memory) ends the fetches as the last row
-	// does: Fetch returns null and the result records the error. It is raised, with
-	// its own type, once the fetches stop, before Finish would report the rows the
-	// scan never delivered as an incomplete matrix (check_scan).
-
 	DenseDistanceMatrix out;
 	using Builder = miint::unifrac::DenseDistanceMatrixBuilder;
 	const auto fill = [&](Builder &builder) {
