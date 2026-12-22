@@ -280,8 +280,10 @@ TEST_CASE("VsearchSearchWrapper reinitialize with set_database", "[VsearchSearch
 // fatal(), and its destructor switches it back. The mode is per thread, and
 // DuckDB's threads are pooled, so a call that left it switched would change how
 // vsearch fails for whatever that thread runs next. That must hold when the
-// session fails to open, too: vsearch 2.32.0 switches the mode before it checks
-// the parameters, and a constructor that throws never runs its destructor.
+// session fails to open, too: the constructor switches the mode before it checks
+// the parameters, and a constructor that throws never runs its destructor, so the
+// constructor itself must switch it back. vsearch 2.32.0's did not; miint relies
+// on v2.33.0's, which does (5dd9bf9a).
 TEST_CASE("VsearchSearchWrapper leaves the thread's vsearch error mode as it found it when a session fails to open",
           "[VsearchSearch]") {
 	std::vector<std::string> db_labels = {"seqA"};

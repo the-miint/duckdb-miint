@@ -180,14 +180,14 @@ SOFTWARE.
 
 ## VSEARCH
 
-Embedded as a static library (`ext/vsearch`, tag `v2.32.0-miint` from the
-`the-miint/vsearch` fork). Used by `detect_chimera_uchime`,
+Embedded as a static library (`ext/vsearch`, upstream's tag `v2.33.0`, mirrored
+in the `the-miint/vsearch` fork). Used by `detect_chimera_uchime`,
 `detect_chimera_uchime_denovo`, `search_sequences`, `cluster_sequences`,
 `merge_pairs`, and `mask_dust`. We use the BSD-2-Clause license (vsearch is
 dual-licensed BSD-2-Clause / GPL-3.0).
 
 - Upstream: https://github.com/torognes/vsearch
-- Fork: https://github.com/the-miint/vsearch (tag `v2.32.0-miint`)
+- Fork: https://github.com/the-miint/vsearch (tag `v2.33.0`)
 - License: BSD-2-Clause (chosen from dual-license with GPL-3.0)
 
 ### Citations

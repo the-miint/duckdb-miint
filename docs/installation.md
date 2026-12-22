@@ -94,17 +94,16 @@ These are the system-level tools the build invokes directly. CI installs the sam
 
 **macOS (Homebrew):**
 ```shell
-brew install ninja pkg-config autoconf automake libtool autoconf-archive libomp
+brew install ninja pkg-config libomp
 ```
 
 - `ninja` — build driver (`bash build.sh` runs `GEN=ninja make`).
 - `pkg-config` — required by vcpkg's `openssl` port (transitively pulled in by `curl` / `rocksdb`).
-- `autoconf`, `automake`, `libtool`, `autoconf-archive` — vsearch ships `autogen.sh`; without these the configure step fails with `autoreconf: command not found`.
 - `libomp` — required when `MIINT_ENABLE_UNIFRAC=ON` (the default). Apple Clang doesn't ship libomp, and the CMake check looks for Homebrew's `libomp.a` at `/opt/homebrew/opt/libomp` (Apple Silicon) or `/usr/local/opt/libomp` (Intel). Pass `-DMIINT_ENABLE_UNIFRAC=OFF` to build without UniFrac and skip this.
 
 **Linux (Debian/Ubuntu):**
 ```shell
-sudo apt-get install -y ninja-build pkg-config autoconf automake libtool autoconf-archive
+sudo apt-get install -y ninja-build pkg-config
 ```
 OpenMP comes from `libgomp` shipped with gcc, so no separate install is needed for UniFrac.
 
