@@ -475,6 +475,16 @@ WITH c AS (SELECT 1 AS x) SELECT * FROM phylo_independent_contrasts('c', 'nope')
 phylo_independent_contrasts: 'c' is a common table expression
 
 statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM phylo_rpca('c', 'nope');
+----
+phylo_rpca: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM phylo_rpca('nope', 'c');
+----
+phylo_rpca: 'c' is a common table expression
+
+statement error
 WITH c AS (SELECT 1 AS x) SELECT * FROM phylo_independent_contrasts('nope', 'c');
 ----
 phylo_independent_contrasts: 'c' is a common table expression
@@ -528,6 +538,16 @@ statement error
 WITH c AS (SELECT 1 AS x) SELECT * FROM read_sam('data/sam/foo_has_header.sam', reference_lengths := 'c');
 ----
 read_sam: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM rpca('c');
+----
+rpca: 'c' is a common table expression
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT * FROM rpca_distances('c');
+----
+rpca_distances: 'c' is a common table expression
 
 statement error
 WITH c AS (SELECT 1 AS x) SELECT * FROM rype_classify('nope.ryxdi', 'c');

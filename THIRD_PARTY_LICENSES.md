@@ -439,6 +439,61 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
+## gemelli
+
+The RPCA core (`src/rpca_core.cpp`, `src/include/rpca_core.hpp`) is ported from
+gemelli 0.0.13: `gemelli.preprocessing.matrix_rclr` and `fast_unifrac`,
+`gemelli.optspace.OptSpace`, `gemelli.matrix_completion.MatrixCompletion` and
+`gemelli.rpca.optspace_helper`. As a source-derived work it inlines the full
+license text below. gemelli also generated the committed goldens in
+`data/rpca/` and `test/cpp/rpca_oracle.hpp` (`test/scripts/gen_rpca_oracle.py`).
+
+- Repository: https://github.com/biocore/gemelli
+- License: BSD 3-Clause
+
+### Citations
+
+Martino, C.; Morton, J.T.; Marotz, C.A.; Thompson, L.R.; Tripathi, A.; Knight, R.;
+Zengler, K. (2019) "A Novel Sparse Compositional Technique Reveals Microbial
+Perturbations", mSystems 4(1), e00016-19. doi: 10.1128/mSystems.00016-19
+
+Martino, C.; McDonald, D.; Cantrell, K.; Dilmore, A.H.; Vázquez-Baeza, Y.;
+Shenhav, L.; et al. (2022) "Compositionally Aware Phylogenetic Beta-Diversity
+Measures Better Resolve Microbiomes Associated with Phenotype", mSystems 7(3),
+e00050-22. doi: 10.1128/msystems.00050-22
+
+### BSD 3-Clause License
+
+Copyright (c) 2019, Cameron Martino
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of the copyright holder nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+---
+
 ## Pyteomics
 
 Monoisotopic element masses in `src/formula_function.cpp` are derived from the

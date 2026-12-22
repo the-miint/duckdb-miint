@@ -441,13 +441,14 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 }
 
 CoordinateTable ReadCoordinateTable(ClientContext &context, const std::string &table_name,
-                                    const std::string &caller_name, int32_t n_dims) {
+                                    const std::string &caller_name, int32_t n_dims, const std::string &where) {
 	auto conn = MakeReadOnlyHelperConnection(context);
 	const auto qname = SQLIdentifier::ToString(table_name);
 
 	// Schema probe via LIMIT 0 — surfaces missing columns or unsafe casts before
 	// any scan (mirrors ReadFeatureTable / EnumerateDistanceIds).
-	const std::string projection = "SELECT sample_id::VARCHAR, axis::INTEGER, coordinate::DOUBLE FROM " + qname;
+	const std::string projection = "SELECT sample_id::VARCHAR, axis::INTEGER, coordinate::DOUBLE FROM " + qname +
+	                               (where.empty() ? "" : " WHERE " + where);
 	auto probe = conn.Query(projection + " LIMIT 0");
 	if (probe->HasError()) {
 		throw InvalidInputException(

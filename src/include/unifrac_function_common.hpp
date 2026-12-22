@@ -195,12 +195,16 @@ struct CoordinateTable {
 // `n_dims` axes by ascending axis label and drops the rest, which is how a caller
 // restricts an ordination to its leading axes without reshaping the input.
 //
+// `where`, when not empty, is a SQL condition the caller writes (never user text)
+// that keeps only the matching rows, as rpca_distances keeps a fit's
+// 'sample_weights' rows.
+//
 // Fails loud (InvalidInputException prefixed with `caller_name`) on a duplicate
 // `(sample_id, axis)` — which would mean a multi-iteration coordinate table
 // silently averaged into one cloud — on a sample missing one of the used axes,
 // and on a relation with no coordinates at all.
 CoordinateTable ReadCoordinateTable(ClientContext &context, const std::string &table_name,
-                                    const std::string &caller_name, int32_t n_dims);
+                                    const std::string &caller_name, int32_t n_dims, const std::string &where = "");
 
 // Resolve the SQL type that a mirrored sample-id output column should carry.
 // BIGINT and UUID are mirrored (so results join back to typed metadata without

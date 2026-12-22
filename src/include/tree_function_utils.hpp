@@ -90,8 +90,11 @@ struct IndexedTree {
 // matched. `name_type` is the type Bind saw for the tree's name column, which the read
 // checks. A tree that cannot be numbered or indexed, or whose name column has changed
 // type, is an InvalidInputException, "<fn>: the tree '<tree_table>' cannot be <use>: <why>".
+// `branch_length`, when given, receives each node's branch length as the table holds it (NaN
+// for NULL), the root's included, which the index does not keep.
 IndexedTree ReadIndexedTree(ClientContext &context, const char *fn, const std::string &tree_table, TipMatches &tips,
-                            const LogicalType &name_type, miint::LengthPolicy policy, const char *use);
+                            const LogicalType &name_type, miint::LengthPolicy policy, const char *use,
+                            std::vector<double> *branch_length = nullptr);
 
 // Throws InvalidInputException when a name names more than one tip, ending the message
 // "<who> must name exactly one tip".
