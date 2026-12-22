@@ -20,7 +20,7 @@ Designed as a composable SQL building block. Dereplication is native SQL (`GROUP
 
 **Parameters:**
 
-- `input_table` (VARCHAR): Name of a table or view containing pre-dereplicated sequences, rows of one MSA (or, with `alignment := 'pairwise'`, ungapped sequences of one length). By default must have `read_id` (VARCHAR), `sequence1` (VARCHAR), and `abundance` (integer type) columns; use `id_col`/`sequence_col`/`count_col` to override. All sequences in the sequence column must have the same aligned length and the same unaligned length (number of non-gap characters).
+- `input_table` (VARCHAR): Name of a table or view containing pre-dereplicated sequences, rows of one MSA (or, with `alignment := 'pairwise'`, ungapped sequences of one length). By default must have `read_id` (VARCHAR, BIGINT, or UUID), `sequence1` (VARCHAR), and `abundance` (integer type) columns; use `id_col`/`sequence_col`/`count_col` to override. All sequences in the sequence column must have the same aligned length and the same unaligned length (number of non-gap characters).
 - `sample_id` (VARCHAR, optional): Name of a column in `input_table` to partition by. Deblur is applied independently per sample, and the sample column is prepended to the output. Samples run across DuckDB worker threads in parallel (bounded by `min(num_threads, num_samples)`).
 - `id_col` (VARCHAR, default `'read_id'`): Name of the read identifier column in `input_table`.
 - `sequence_col` (VARCHAR, default `'sequence1'`): Name of the sequence column. Set to `'aligned_sequence'` to chain `align_mafft(...)` directly into this function.
@@ -37,7 +37,7 @@ Designed as a composable SQL building block. Dereplication is native SQL (`GROUP
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `read_id` | VARCHAR | Sequence identifier from input |
+| `read_id` | same as the input id column | Sequence identifier from input |
 | `sequence` | VARCHAR | Denoised sequence (gaps stripped) |
 | `abundance` | BIGINT | Corrected abundance (banker's rounding) |
 

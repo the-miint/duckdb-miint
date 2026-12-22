@@ -1,6 +1,7 @@
 #include "deblur_table_function.hpp"
 #include "catalog_utils.hpp"
 #include "deblur.hpp"
+#include "id_column_utils.hpp"
 #include "per_sample_table_function.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -27,6 +28,8 @@ struct DeblurData : public TableFunctionData {
 	std::string id_col = "read_id";
 	std::string sequence_col = "sequence1";
 	std::string count_col = "abundance";
+	// Storage type of the id column, mirrored on the output read_id column.
+	LogicalType id_type = LogicalType::VARCHAR;
 
 	bool has_sample_id = false;
 	PerSampleBindInfo sample_info;
@@ -48,11 +51,12 @@ struct DeblurLocalState : public LocalTableFunctionState {
 	Value sample_value;
 };
 
-// Validate that the table/view has the resolved id (VARCHAR), sequence (VARCHAR),
-// and count (any integer type) columns. Names are resolved from named parameters
-// at bind time.
-static void ValidateDeblurTableSchema(ClientContext &context, const std::string &table_name, const std::string &id_col,
-                                      const std::string &sequence_col, const std::string &count_col) {
+// Validate that the table/view has the resolved id (VARCHAR/BIGINT/UUID), sequence
+// (VARCHAR), and count (any integer type) columns. Names are resolved from named
+// parameters at bind time. Returns the id column's storage type.
+static LogicalType ValidateDeblurTableSchema(ClientContext &context, const std::string &table_name,
+                                             const std::string &id_col, const std::string &sequence_col,
+                                             const std::string &count_col) {
 	auto cols = GetTableOrViewColumns(context, table_name, "Deblur input");
 
 	std::unordered_map<string, idx_t> name_to_idx;
@@ -62,10 +66,12 @@ static void ValidateDeblurTableSchema(ClientContext &context, const std::string 
 
 	auto it = name_to_idx.find(StringUtil::Lower(id_col));
 	if (it == name_to_idx.end()) {
-		throw BinderException("deblur: table '%s' missing required column '%s' (VARCHAR)", table_name, id_col);
+		throw BinderException("deblur: table '%s' missing required column '%s' (%s)", table_name, id_col,
+		                      AllowedIdTypeList());
 	}
-	if (cols.types[it->second].id() != LogicalTypeId::VARCHAR) {
-		throw BinderException("deblur: column '%s' in table '%s' must be VARCHAR", id_col, table_name);
+	auto id_type = cols.types[it->second];
+	if (!IsAllowedIdType(id_type)) {
+		throw BinderException("deblur: column '%s' in table '%s' must be %s", id_col, table_name, AllowedIdTypeList());
 	}
 
 	it = name_to_idx.find(StringUtil::Lower(sequence_col));
@@ -88,6 +94,8 @@ static void ValidateDeblurTableSchema(ClientContext &context, const std::string 
 		throw BinderException("deblur: column '%s' in table '%s' must be an integer type (got %s)", count_col,
 		                      table_name, cols.types[it->second].ToString());
 	}
+
+	return id_type;
 }
 
 static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunctionBindInput &input,
@@ -110,7 +118,8 @@ static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunction
 	get_col_override("sequence_col", data->sequence_col);
 	get_col_override("count_col", data->count_col);
 
-	ValidateDeblurTableSchema(context, data->input_table, data->id_col, data->sequence_col, data->count_col);
+	data->id_type =
+	    ValidateDeblurTableSchema(context, data->input_table, data->id_col, data->sequence_col, data->count_col);
 
 	// Extract named parameters
 	{
@@ -202,7 +211,7 @@ static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunction
 	names.emplace_back("read_id");
 	names.emplace_back("sequence");
 	names.emplace_back("abundance");
-	return_types.emplace_back(LogicalType::VARCHAR);
+	return_types.push_back(data->id_type);
 	return_types.emplace_back(LogicalType::VARCHAR);
 	return_types.emplace_back(LogicalType::BIGINT);
 
@@ -351,12 +360,11 @@ static void EmitRows(const DeblurData &data, DeblurLocalState &lstate, const std
 	auto &read_id_vec = output.data[col++];
 	auto &seq_vec = output.data[col++];
 	auto &abundance_vec = output.data[col++];
-	auto read_id_data = FlatVector::GetDataMutable<string_t>(read_id_vec);
 	auto seq_data = FlatVector::GetDataMutable<string_t>(seq_vec);
 	auto abundance_data = FlatVector::GetDataMutable<int64_t>(abundance_vec);
 	for (idx_t i = 0; i < count; i++) {
 		auto &r = source[lstate.current_row + i];
-		read_id_data[i] = StringVector::AddString(read_id_vec, r.label);
+		EmitIdCell(read_id_vec, i, r.label, data.id_type);
 		seq_data[i] = StringVector::AddString(seq_vec, r.sequence);
 		abundance_data[i] = r.abundance;
 	}
