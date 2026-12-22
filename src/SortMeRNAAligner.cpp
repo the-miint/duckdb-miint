@@ -4,7 +4,9 @@
 #include "smr_api.h"
 
 #include <cstring>
+#include <filesystem>
 #include <memory>
+#include <regex>
 #include <stdexcept>
 #include <vector>
 
@@ -40,12 +42,53 @@ struct SmrOutputDeleter {
 
 using SmrOutputPtr = std::unique_ptr<smr_output_t, SmrOutputDeleter>;
 
+// SortMeRNA's index files: <hash of the reference's file name>.<suffix>.
+bool is_index_file(const std::string &name) {
+	static const std::regex re(R"(^[0-9]+\.((kmer|bursttrie|pos)_[0-9]+\.dat|stats|idx_stats\.yaml)$)");
+	return std::regex_match(name, re);
+}
+
 } // namespace
+
+std::string SortMeRNAAligner::index_reference(const std::string &index_dir) {
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	if (!fs::is_directory(index_dir, ec)) {
+		if (ec && ec != std::errc::no_such_file_or_directory) {
+			throw std::runtime_error("SortMeRNAAligner: cannot read index " + index_dir + ": " + ec.message());
+		}
+		throw std::runtime_error("SortMeRNAAligner: index " + index_dir +
+		                         " is not a directory; build one with save_sortmerna_index");
+	}
+	std::vector<std::string> refs;
+	for (const auto &e : fs::directory_iterator(index_dir, ec)) {
+		// Hidden entries (.DS_Store, NFS .nfsXXXX) and subdirectories are not ours.
+		const auto name = e.path().filename().string();
+		std::error_code type_ec;
+		if (name.empty() || name[0] == '.' || !e.is_regular_file(type_ec) || is_index_file(name)) {
+			continue;
+		}
+		refs.push_back(e.path().generic_string());
+	}
+	if (ec) {
+		throw std::runtime_error("SortMeRNAAligner: failed to list " + index_dir + ": " + ec.message());
+	}
+	if (refs.size() != 1) {
+		throw std::runtime_error("SortMeRNAAligner: index " + index_dir + " holds " + std::to_string(refs.size()) +
+		                         " files other than index files, not one reference FASTA; build it with "
+		                         "save_sortmerna_index");
+	}
+	return refs[0];
+}
 
 SortMeRNAAligner::SortMeRNAAligner(const SortMeRNAConfig &cfg, const std::vector<std::string> &ref_paths)
     : paired_(cfg.paired), evalue_(cfg.evalue) {
 	if (ref_paths.empty()) {
 		throw std::invalid_argument("SortMeRNAAligner: ref_paths is empty");
+	}
+	if (!cfg.index_dir.empty()) {
+		throw std::invalid_argument("SortMeRNAAligner: an index directory holds its own reference; "
+		                            "pass no ref_paths with index_dir");
 	}
 	create_context(cfg);
 
@@ -55,6 +98,16 @@ SortMeRNAAligner::SortMeRNAAligner(const SortMeRNAConfig &cfg, const std::vector
 		ref_ptrs.push_back(p.c_str());
 	}
 	adopt_index(smr_index_load(ctx_.get(), ref_ptrs.data(), static_cast<int32_t>(ref_ptrs.size())), "smr_index_load");
+}
+
+SortMeRNAAligner::SortMeRNAAligner(const SortMeRNAConfig &cfg) : paired_(cfg.paired), evalue_(cfg.evalue) {
+	if (cfg.index_dir.empty()) {
+		throw std::invalid_argument("SortMeRNAAligner: no index_dir");
+	}
+	const auto ref = index_reference(cfg.index_dir);
+	create_context(cfg);
+	const char *ref_ptr = ref.c_str();
+	adopt_index(smr_index_load(ctx_.get(), &ref_ptr, 1), "smr_index_load");
 }
 
 SortMeRNAAligner::SortMeRNAAligner(const SortMeRNAConfig &cfg, const std::vector<AlignmentSubject> &refs)
@@ -76,11 +129,67 @@ SortMeRNAAligner::SortMeRNAAligner(const SortMeRNAConfig &cfg, const std::vector
 void SortMeRNAAligner::create_context(const SortMeRNAConfig &cfg) {
 	smr_config_t c_cfg;
 	apply_config(cfg, c_cfg);
+	index_dir_ = cfg.index_dir;
+	c_cfg.index_dir = index_dir_.empty() ? nullptr : index_dir_.c_str();
 
 	ctx_.reset(smr_ctx_create(&c_cfg));
 	if (!ctx_) {
 		throw std::runtime_error("SortMeRNAAligner: smr_ctx_create returned NULL");
 	}
+}
+
+std::string SortMeRNAAligner::build_index(const SortMeRNAConfig &cfg, const std::string &ref_path,
+                                          const std::string &index_dir) {
+	smr_config_t c_cfg;
+	apply_config(cfg, c_cfg);
+	std::unique_ptr<smr_context, ContextDeleter> ctx(smr_ctx_create(&c_cfg));
+	if (!ctx) {
+		throw std::runtime_error("SortMeRNAAligner: smr_ctx_create returned NULL");
+	}
+	namespace fs = std::filesystem;
+	std::error_code ec;
+	if (!fs::is_regular_file(ref_path, ec)) {
+		throw std::runtime_error("reference file not found: " + ref_path);
+	}
+	const bool created = fs::create_directories(index_dir, ec);
+	if (ec) {
+		throw std::runtime_error("failed to create " + index_dir + ": " + ec.message());
+	}
+	if (!fs::is_empty(index_dir, ec) || ec) {
+		throw std::runtime_error(index_dir + " is not empty: an index directory holds one reference and its "
+		                                     "index, and is never overwritten; remove it to rebuild");
+	}
+	// The index is built from the copy, so it is keyed by the copy's file name,
+	// which is ref_path's.
+	const auto copy = (fs::path(index_dir) / fs::path(ref_path).filename()).generic_string();
+	auto clean = [&]() {
+		std::error_code ignored;
+		if (created) {
+			fs::remove_all(index_dir, ignored);
+			return;
+		}
+		for (const auto &e : fs::directory_iterator(index_dir, ignored)) {
+			fs::remove_all(e.path(), ignored);
+		}
+	};
+	fs::copy_file(ref_path, copy, ec);
+	if (ec) {
+		clean();
+		throw std::runtime_error("failed to copy " + ref_path + " into " + index_dir + ": " + ec.message());
+	}
+	std::vector<char> prefix(index_dir.size() + 4096);
+	int rc = smr_index_build(ctx.get(), copy.c_str(), index_dir.c_str(), prefix.data(), prefix.size());
+	if (rc != SMR_OK) {
+		std::string msg = std::string("smr_index_build: ") + smr_strerror(rc);
+		const char *last = smr_last_error(ctx.get());
+		if (last && *last) {
+			msg += ": ";
+			msg += last;
+		}
+		clean();
+		throw std::runtime_error(msg);
+	}
+	return std::string(prefix.data());
 }
 
 void SortMeRNAAligner::adopt_index(smr_index *idx, const char *loader) {

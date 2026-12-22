@@ -377,6 +377,7 @@ const std::vector<Entry> INVENTORY {
 	{"rype_log_ratio", Class::ONE_THREAD, ""},
 	{"save_bowtie2_index", Class::ONE_THREAD, ""},
 	{"save_minimap2_index", Class::ONE_THREAD, ""},
+	{"save_sortmerna_index", Class::ONE_THREAD, ""},
 	{"search_sequences_hmmsearch", Class::ONE_THREAD, ""},
 	{"search_sequences_nhmmer", Class::ONE_THREAD, ""},
 	{"search_sequences_vsearch", Class::NO_ORDER, ""},
