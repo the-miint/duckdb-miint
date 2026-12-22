@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <random>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -410,6 +411,17 @@ TEST_CASE("compute_distance_pairwise - early insertion is one indel, not dozens 
 	REQUIRE(rev.hamming_distance == 2);
 }
 
+TEST_CASE("compute_distance_pairwise - two mismatches are preferred to a gap", "[deblur]") {
+	// An insertion two bases from the end reads ungapped as two mismatches. A gap
+	// costs two mismatches, so the tie goes to the ungapped alignment, as MAFFT
+	// leaves such tails; a one-mismatch gap would call it an indel instead.
+	auto b = insert_and_trim(kEColi, 147, 'T');
+	REQUIRE(miint::compute_distance_hamming(kEColi.c_str(), b.c_str(), kEColi.size()).hamming_distance == 2);
+	auto pw = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	REQUIRE(pw.num_indels == 0);
+	REQUIRE(pw.num_substitutions == 2);
+}
+
 TEST_CASE("compute_distance_pairwise - indel plus substitution", "[deblur]") {
 	auto b = insert_and_trim(kEColi, 40, 'T');
 	b[100] = (b[100] == 'A') ? 'C' : 'A';
@@ -513,6 +525,56 @@ TEST_CASE("deblur pairwise - non-ACGT reads take the unpacked path", "[deblur]")
 	auto results = miint::deblur({{"main", kEColi, 1000}, {"indel", b, 5}}, pairwise);
 	REQUIRE(results.size() == 1);
 	REQUIRE(results[0].label == "main");
+}
+
+TEST_CASE("deblur pairwise - prefilters agree with the DP on random edits", "[deblur]") {
+	// Edits cross 64-bit word boundaries and include indels that shift the tail,
+	// so a prefilter that rules out a pair the DP keeps fails here.
+	std::mt19937 rng(20261222);
+	const char bases[] = {'A', 'C', 'G', 'T'};
+	auto base = [&]() {
+		return bases[rng() % 4];
+	};
+	const int len = 150;
+	const int band = 3;
+	const int max_dist = 11;
+	int kept = 0;
+	for (int trial = 0; trial < 20000; trial++) {
+		std::string a(len, 'A');
+		for (auto &c : a) {
+			c = base();
+		}
+		std::string b = a;
+		const int edits = static_cast<int>(rng() % 16);
+		for (int e = 0; e < edits; e++) {
+			const int p = static_cast<int>(rng() % len);
+			switch (rng() % 3) {
+			case 0:
+				b[p] = base();
+				break;
+			case 1: // insertion, the tail shifted off the end
+				b.insert(b.begin() + p, base());
+				b.pop_back();
+				break;
+			default: // deletion, a base appended to keep the length
+				b.erase(b.begin() + p);
+				b.push_back(base());
+			}
+		}
+		const auto dp = miint::compute_distance_pairwise(a.c_str(), b.c_str(), len, band, max_dist);
+		const auto fast = miint::compute_distance_pairwise_prefiltered(a, b, band, max_dist);
+		INFO("trial " << trial << "\na " << a << "\nb " << b);
+		REQUIRE((dp.hamming_distance > max_dist) == (fast.hamming_distance > max_dist));
+		if (dp.hamming_distance <= max_dist) {
+			kept++;
+			REQUIRE(fast.hamming_distance == dp.hamming_distance);
+			REQUIRE(fast.num_indels == dp.num_indels);
+			REQUIRE(fast.num_substitutions == dp.num_substitutions);
+		}
+	}
+	// Both sides of max_dist are exercised.
+	REQUIRE(kept > 1000);
+	REQUIRE(kept < 19000);
 }
 
 TEST_CASE("deblur - the interrupt hook stops the run between rows", "[deblur]") {

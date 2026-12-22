@@ -12,7 +12,7 @@ Quality trimming typically happens upstream (see [quality control](qc.md)); the 
 
 Deblur amplicon sequence denoising (Amir et al. 2017, mSystems 2:e00191-16). A greedy deconvolution algorithm that removes sequencing errors from amplicon data by iteratively subtracting expected error-derived reads from less-abundant sequences. Sequences whose corrected abundance rounds to zero are removed as errors; the remainder are denoised "sub-OTUs" (sOTUs).
 
-Designed as a composable SQL building block. Dereplication is native SQL (`GROUP BY`), alignment is `align_mafft()`, and `deblur()` does the core denoising. See the full workflow example below.
+Designed as a composable SQL building block. Dereplication is native SQL (`GROUP BY`), alignment is `align_mafft()` (or deblur's own pairwise alignment, `alignment := 'pairwise'`), and `deblur()` does the core denoising. See the full workflow example below.
 
 **Function signature**:
 
@@ -20,7 +20,7 @@ Designed as a composable SQL building block. Dereplication is native SQL (`GROUP
 
 **Parameters:**
 
-- `input_table` (VARCHAR): Name of a table or view containing pre-aligned, pre-dereplicated sequences. By default must have `read_id` (VARCHAR), `sequence1` (VARCHAR), and `abundance` (integer type) columns; use `id_col`/`sequence_col`/`count_col` to override. All sequences in the sequence column must have the same aligned length and the same unaligned length (number of non-gap characters).
+- `input_table` (VARCHAR): Name of a table or view containing pre-dereplicated sequences, rows of one MSA (or, with `alignment := 'pairwise'`, ungapped sequences of one length). By default must have `read_id` (VARCHAR), `sequence1` (VARCHAR), and `abundance` (integer type) columns; use `id_col`/`sequence_col`/`count_col` to override. All sequences in the sequence column must have the same aligned length and the same unaligned length (number of non-gap characters).
 - `sample_id` (VARCHAR, optional): Name of a column in `input_table` to partition by. Deblur is applied independently per sample, and the sample column is prepended to the output. Samples run across DuckDB worker threads in parallel (bounded by `min(num_threads, num_samples)`).
 - `id_col` (VARCHAR, default `'read_id'`): Name of the read identifier column in `input_table`.
 - `sequence_col` (VARCHAR, default `'sequence1'`): Name of the sequence column. Set to `'aligned_sequence'` to chain `align_mafft(...)` directly into this function.
@@ -29,7 +29,7 @@ Designed as a composable SQL building block. Dereplication is native SQL (`GROUP
 - `error_profile` (LIST(DOUBLE), optional): Override the default 12-element error probability profile. Each element represents the fraction of reads from a true sequence that land at exactly that Hamming distance. Default: `[1, 0.06, 0.02, 0.02, 0.01, 0.005, 0.005, 0.005, 0.001, 0.001, 0.001, 0.0005]`. At least 2 elements; all values must be non-negative.
 - `indel_prob` (DOUBLE, default `0.01`): Multiplicative penalty applied to corrections involving indels. A value of 0 disables indel-based corrections entirely.
 - `indel_max` (INTEGER, default `3`): Maximum number of indels before a sequence is protected from correction (treated as a real variant, not an error).
-- `alignment` (VARCHAR, default `'msa'`): Where the per-pair substitution and indel counts come from. `'msa'` reads them off the input, which must be rows of one multiple alignment (e.g. `align_mafft` output). `'pairwise'` takes **ungapped** sequences of one length (e.g. reads trimmed to 150 bp, no `align_mafft` step) and aligns each pair on demand: a global alignment with unit costs, at most `min(indel_max, len(error_profile) - 1)` off the diagonal, leading gaps counted and the trailing overhang free, preferring fewer gap columns among equally few edits. Gap columns count as indels, mismatches as substitutions, and the overhang adds to the distance checked against the profile length, as an MSA's trailing gaps do. Results equal the `'msa'` path wherever the MSA places a pair's gaps where the best pairwise alignment does; they can differ where it does not.
+- `alignment` (VARCHAR, default `'msa'`): Where the per-pair substitution and indel counts come from. `'msa'` reads them off the input, which must be rows of one multiple alignment (e.g. `align_mafft` output). `'pairwise'` takes **ungapped** sequences of one length (e.g. reads trimmed to 150 bp, no `align_mafft` step) and aligns each pair on demand: a global alignment in which a gap column costs two mismatches, with at most `min(indel_max, len(error_profile) - 1)` more indels in one sequence than the other, leading gaps counted and the trailing overhang free, preferring fewer gap columns on ties. Gap columns count as indels, mismatches as substitutions, and the overhang adds to the distance checked against the profile length, as an MSA's trailing gaps do. Results equal the `'msa'` path wherever the MSA places a pair's gaps where the best pairwise alignment does; they can differ where it does not.
 
 **Error model:** The error profile is normalized by sequence length: `mod_factor = (1 - mean_error)^unaligned_length`. This is the probability a read has zero errors. The profile is divided by `mod_factor`, so longer sequences or higher error rates produce larger corrections. The profile shape was empirically derived from Illumina data and is deliberately lower than a binomial prediction (accounts for error collision). Use `error_profile` to provide custom calibration from mock community data.
 
@@ -45,7 +45,7 @@ Designed as a composable SQL building block. Dereplication is native SQL (`GROUP
 
 - Sequences are uppercased internally (matching the Python deblur reference implementation)
 - Output is ordered by corrected abundance descending
-- Single-threaded (inherently sequential — each sequence's correction depends on all previous corrections)
+- Single-threaded within a sample (inherently sequential — each sequence's correction depends on all previous corrections); with `sample_id`, samples run in parallel
 - Empty input tables return zero rows (not an error)
 - Uses banker's rounding (round half to even) for the final abundance, matching Python 3's `round()`
 
@@ -67,7 +67,7 @@ CREATE TABLE dereplicated AS
   GROUP BY sequence1
   HAVING COUNT(*) >= 2;
 
--- 3. Align (required when sequences may have indels relative to each other)
+-- 3. Align (needed for indels unless deblur aligns pairwise: alignment := 'pairwise')
 -- For same-length amplicons without indels, this step can be skipped.
 CREATE VIEW aligned AS
   SELECT a.read_id, a.aligned_sequence, d.abundance
@@ -114,5 +114,7 @@ SELECT * FROM deblur('aligned_seqs', error_profile := [1, 0.04, 0.01, 0.005]);
 - Error if `abundance` column is not an integer type
 - Error if `mean_error` is not in the open interval (0, 1)
 - Error if `indel_max` is negative
-- Error if `error_profile` contains negative values or is empty
+- Error if `error_profile` contains negative values or has fewer than 2 elements
+- Error if `alignment` is NULL or not `'msa'` or `'pairwise'`
 - Error if sequences have different aligned lengths or different unaligned lengths
+- With `alignment := 'pairwise'`: error if a sequence contains `-`, or the sequences differ in length

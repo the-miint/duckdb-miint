@@ -54,13 +54,20 @@ HammingResult compute_distance_hamming(const char *seq_a, const char *seq_b, int
                                        int prefix_len_b);
 
 // Pairwise counterpart of compute_distance_hamming for two ungapped sequences of
-// equal length `len`. Aligns them globally with unit costs, at most `band` off the
-// main diagonal, leading gaps counted and trailing overhang free; among alignments
-// with the fewest edits it takes the one with the fewest gap columns. Gap columns
+// equal length `len`. Aligns them globally, a gap column costing two mismatches,
+// at most `band` off the main diagonal, leading gaps counted and trailing
+// overhang free; ties go to the alignment with fewer gap columns. Gap columns
 // are indels, mismatched columns substitutions, and hamming_distance adds the
 // trailing overhang, as the MSA's full-length hamming does. Returns
 // hamming_distance > max_dist when no alignment within the band is that close.
 HammingResult compute_distance_pairwise(const char *seq_a, const char *seq_b, int len, int band, int max_dist);
+
+// The distance deblur's pairwise mode uses: compute_distance_pairwise, unless the
+// packed prefilters (ungapped hamming, q-gram lemma, shifted mismatch bound)
+// settle the pair. Equal to compute_distance_pairwise wherever it is within
+// max_dist.
+HammingResult compute_distance_pairwise_prefiltered(const std::string &seq_a, const std::string &seq_b, int band,
+                                                    int max_dist);
 
 std::vector<double> get_default_error_profile();
 
