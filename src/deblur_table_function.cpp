@@ -236,7 +236,8 @@ static unique_ptr<GlobalTableFunctionState> DeblurInitGlobal(ClientContext &cont
 	auto q_seq = SQLIdentifier::ToString(data.sequence_col);
 	auto q_count = SQLIdentifier::ToString(data.count_col);
 	auto result = conn.Query("SELECT " + q_id + ", " + q_seq + ", CAST(" + q_count + " AS BIGINT) FROM " +
-	                         SQLIdentifier::ToString(data.input_table) + " ORDER BY " + q_count + " DESC");
+	                         SQLIdentifier::ToString(data.input_table) + " ORDER BY " + q_count + " DESC, " + q_seq +
+	                         ", " + q_id);
 	if (result->HasError()) {
 		throw InvalidInputException("deblur: failed to read table '%s': %s", data.input_table, result->GetError());
 	}
@@ -299,7 +300,8 @@ static std::vector<miint::DeblurResult> RunDeblurForSample(ClientContext &contex
 	auto sample_literal = sample_value.ToSQLString();
 
 	auto sql = "SELECT " + q_id + ", " + q_seq + ", CAST(" + q_count + " AS BIGINT) FROM " + q_src + " WHERE CAST(" +
-	           q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR) ORDER BY " + q_count + " DESC";
+	           q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR) ORDER BY " + q_count + " DESC, " +
+	           q_seq + ", " + q_id; // ties by sequence, then id: deblur subtracts in this order
 	auto result = conn.Query(sql);
 	if (result->HasError()) {
 		throw InvalidInputException("deblur: failed to read table '%s' for sample %s: %s", data.input_table,

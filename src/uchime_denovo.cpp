@@ -106,7 +106,8 @@ static void LoadDenovoSequences(Connection &conn, const std::string &table_name,
 	if (!where_sql.empty()) {
 		sql += " WHERE " + where_sql;
 	}
-	sql += " ORDER BY " + q_count + " DESC";
+	// Ties broken by sequence, then id: the order sets which parent each query sees.
+	sql += " ORDER BY " + q_count + " DESC, " + q_seq + ", " + q_id;
 	auto result = conn.Query(sql);
 	if (result->HasError()) {
 		throw InvalidInputException("Failed to read table '%s': %s", table_name, result->GetError());

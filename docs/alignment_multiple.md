@@ -23,7 +23,7 @@ MAFFT is embedded as a statically linked C library (no external binary required)
 
 | Column | Type | Description |
 |--------|------|-------------|
-| `sequence_index` | BIGINT | 0-based position matching input order |
+| `sequence_index` | BIGINT | 0-based position in `read_id` order (MAFFT reads its input sorted by `read_id`) |
 | `read_id` | VARCHAR | Sequence identifier from the input `read_id` column |
 | `aligned_sequence` | VARCHAR | Aligned sequence with `-` gap characters |
 | `original_length` | INTEGER | Length of the input sequence (no gaps) |

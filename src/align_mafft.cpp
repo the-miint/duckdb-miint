@@ -202,7 +202,9 @@ static unique_ptr<GlobalTableFunctionState> AlignMafftInitGlobal(ClientContext &
 
 	gstate->max_threads = 1;
 
-	auto loaded = LoadSingleEndSequences(context, data.table_name, "align_mafft", /*strict=*/true);
+	// An MSA depends on input order, and a table's scan order depends on how it was built.
+	auto loaded =
+	    LoadSingleEndSequences(context, data.table_name, "align_mafft", /*strict=*/true, /*order_by_read_id=*/true);
 	ValidateAndAlignInto(/*sample_literal=*/"", loaded, gstate->names, gstate->sequences, gstate->original_lengths,
 	                     gstate->aligned_length, gstate->mafft_threads);
 
@@ -286,7 +288,8 @@ static void AlignMafftExecute(ClientContext & /*context*/, TableFunctionInput &d
 		// Same CAST-as-VARCHAR equality as the other per-sample call sites; see the note
 		// in deblur_table_function.cpp for the DECIMAL caveat.
 		auto where_sql = "CAST(" + q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR)";
-		auto loaded = LoadSingleEndSequences(*lstate.conn, data.table_name, "align_mafft", /*strict=*/true, where_sql);
+		auto loaded = LoadSingleEndSequences(*lstate.conn, data.table_name, "align_mafft", /*strict=*/true, where_sql,
+		                                     /*order_by_read_id=*/true);
 		ValidateAndAlignInto(sample_literal, loaded, lstate.names, lstate.sequences, lstate.original_lengths,
 		                     lstate.aligned_length, gstate.mafft_threads);
 		lstate.current_row = 0;
