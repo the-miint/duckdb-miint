@@ -165,15 +165,26 @@ namespace {
 // over every shift in [-band, band] is a lower bound on the edits of any
 // alignment within that band (an aligned, unedited base of seq_a matches seq_b
 // at its own diagonal offset, so it clears that shift's bit).
+//
+// Each sequence also carries the set of its q-grams, for the q-gram lemma: an
+// edit spoils at most q of seq_a's q-grams and a trailing overhang of up to
+// `band` bases at most `band`, so with e edits at least distinct(a) - q*e - band
+// of seq_a's distinct q-grams occur in seq_b.
 class PackedSequences {
 public:
+	static constexpr int kQ = 6;
+	static constexpr int kQgramWords = (1 << (2 * kQ)) / 64;
+
 	PackedSequences(const std::vector<DeblurSequence> &sequences, int len, int band)
 	    : words_((len + 63) / 64), band_(band), n_(sequences.size()) {
 		lo_.assign(n_ * words_, 0);
 		hi_.assign(n_ * words_, 0);
 		acgt_.assign(n_, 1);
+		qgrams_.assign(n_ * kQgramWords, 0);
+		distinct_qgrams_.assign(n_, 0);
 		for (size_t s = 0; s < n_; s++) {
 			const auto &seq = sequences[s].aligned_sequence;
+			uint32_t gram = 0;
 			for (int p = 0; p < len; p++) {
 				int8_t code = AcgtCode(seq[p]);
 				if (code < 0) {
@@ -182,6 +193,13 @@ public:
 				}
 				lo_[s * words_ + p / 64] |= uint64_t(code & 1) << (p % 64);
 				hi_[s * words_ + p / 64] |= uint64_t(code >> 1) << (p % 64);
+				gram = ((gram << 2) | uint32_t(code)) & ((uint32_t(1) << (2 * kQ)) - 1);
+				if (p >= kQ - 1) {
+					qgrams_[s * kQgramWords + gram / 64] |= uint64_t(1) << (gram % 64);
+				}
+			}
+			for (int w = 0; w < kQgramWords; w++) {
+				distinct_qgrams_[s] += __builtin_popcountll(qgrams_[s * kQgramWords + w]);
 			}
 		}
 		// valid_[(shift + band) * words_ + w]: positions p with p and p + shift in range.
@@ -203,6 +221,16 @@ public:
 			h += __builtin_popcountll(Mismatch(a, b, 0, w));
 		}
 		return h;
+	}
+
+	// True when the q-gram lemma rules out an alignment of a and b with at most
+	// max_edits edits.
+	bool QgramsRuleOut(size_t a, size_t b, int max_edits) const {
+		int shared = 0;
+		for (int w = 0; w < kQgramWords; w++) {
+			shared += __builtin_popcountll(qgrams_[a * kQgramWords + w] & qgrams_[b * kQgramWords + w]);
+		}
+		return shared < distinct_qgrams_[a] - kQ * max_edits - band_;
 	}
 
 	int ShiftedLowerBound(size_t a, size_t b) const {
@@ -242,6 +270,8 @@ private:
 	std::vector<uint64_t> hi_;
 	std::vector<uint8_t> acgt_;
 	std::vector<uint64_t> valid_;
+	std::vector<uint64_t> qgrams_;
+	std::vector<int> distinct_qgrams_;
 };
 
 } // namespace
@@ -389,7 +419,8 @@ std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const De
 				if (h0 <= 1 || band == 0) {
 					return {h0, 0, h0};
 				}
-				if (h0 > max_h_dist && packed.ShiftedLowerBound(i, j) > max_h_dist) {
+				if (h0 > max_h_dist &&
+				    (packed.QgramsRuleOut(i, j, max_h_dist) || packed.ShiftedLowerBound(i, j) > max_h_dist)) {
 					return {max_h_dist + 1, 0, 0};
 				}
 			}
