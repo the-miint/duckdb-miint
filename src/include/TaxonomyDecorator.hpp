@@ -117,8 +117,8 @@ private:
 	std::vector<uint32_t> informative_prefix_;
 	// Per rank, the preorder positions of the informative tips carrying each name, ascending:
 	// name k's are occurrences_[rank][offsets_[rank][k] .. offsets_[rank][k + 1]).
-	std::array<std::vector<uint32_t>, kLineageRanks.size()> offsets_;
-	std::array<std::vector<uint32_t>, kLineageRanks.size()> occurrences_;
+	std::array<std::vector<uint32_t>, kRanks> offsets_;
+	std::array<std::vector<uint32_t>, kRanks> occurrences_;
 };
 
 // A name's lowest eligible nodes at `rank`: the nodes whose count reaches `threshold` while no
@@ -164,6 +164,8 @@ enum class NotPlacedReason {
 	// Its rank is safe somewhere, but at each such node an unsafe shallower rank ended the
 	// node's run of picked ranks first.
 	kBlockedByContiguity,
+	// A strain whose every candidate holds an informative tip without it.
+	kNoCladeOfItsOwn,
 };
 
 struct NotPlacedName {
@@ -206,7 +208,9 @@ private:
 // name_node_score_fold). A node's candidates are its picked ranks (PickedRanks of its
 // RankSafeMasks entry), each for the one name eligible there. A name's best candidate has the
 // highest F1 (F1Score::Compare), then the fewest tips (TipCount), then is the latest in
-// postorder, children visited in ascending index as TreeIndex visits them. Throws
+// postorder, children visited in ascending index as TreeIndex visits them. At the strain rank
+// (kStrainRank), only a candidate whose informative tips all carry the strain (c == m) may take
+// it; a strain with candidates but no such one is placed nowhere (kNoCladeOfItsOwn). Throws
 // std::invalid_argument when min_count is 0.
 NameAssignment AssignNames(const CladeCountIndex &index, uint32_t min_count);
 
@@ -282,6 +286,7 @@ bool EqualIgnoringPolyphyly(size_t rank, std::string_view a, std::string_view b)
 //     node, so an inverted name stays on the node it was placed on, and an inverted-rank node takes
 //     no name at a rank its path holds above it. tax2tree appends the name, which moves an inverted
 //     name up, or gives a label two names at one rank or a shallower name after deeper ones.
+//   - A strain stops the node's promotion (kStrainRank). tax2tree has no strain rank.
 // Labels stay by ascending rank. `labels` must come from BackfillNames over `tree` and `store`.
 std::vector<NodeLabel> PromoteCommonNames(std::vector<NodeLabel> labels, const TaxonomyStore &store,
                                           const TreeIndex &tree);
@@ -305,8 +310,8 @@ enum class PinInjectionOutcome {
 	kDisagrees,
 	// `other_tip`, the first in preorder below `node` (the tip's parent), would take at `rank` a
 	// name it does not name: its pin names another there, or none, or its taxonomy row, when it has
-	// no pin, names one that does not hold the pin's. A tip whose pin cleaning emptied is read as
-	// unpinned, by its row.
+	// no pin, names one that does not hold the pin's, or, at the strain rank, is informative and
+	// names none. A tip whose pin cleaning emptied is read as unpinned, by its row.
 	kParentHoldsOtherNames,
 	// Every tip agrees, but `node`, the first internal node in preorder below the tip's parent
 	// whose label would lose a name, holds one at `rank`, the shallowest such: another name at a
@@ -353,15 +358,17 @@ struct Injection {
 // parent's label when the path holds, at every rank from the domain to the anchor, a name that
 // holds the pin's (HoldsPinnedName), and every other tip below the parent agrees with the names: a
 // pinned tip's pin names each of them, and an unpinned tip's row names nothing at their ranks or a
-// name that holds them. Then no label below the parent may lose a name (kBelowHoldsOtherNames): it
-// may hold the very names at those ranks, which correction removes as a second holder, but not
-// another, a form of them included, and, if it holds one of them, no name deeper than the pin's. A
-// tip whose path holds no name gets its whole pin, under the same checks. Each pin reads the labels
-// as the pins before it left them, so a second tip pinned to the same names under one parent finds
-// them held. tax2tree's backfill_from_secondary differs: it starts below the deepest name of the
-// tip's nearest labeled ancestor and compares none of the ranks above; it injects nothing for a tip
-// with no labeled ancestor or whose anchor is a species; and it refuses a parent whose pinned tips
-// have more than one deepest name, reading no taxonomy row and no label below.
+// name that holds them, except that an informative row naming no strain disagrees with a strain
+// (kStrainRank); a tip with no row, or an uninformative one, names nothing. Then no label
+// below the parent may lose a name (kBelowHoldsOtherNames): it may hold the very names at those
+// ranks, which correction removes as a second holder, but not another, a form of them included,
+// and, if it holds one of them, no name deeper than the pin's. A tip whose path holds no name gets
+// its whole pin, under the same checks. Each pin reads the labels as the pins before it left them,
+// so a second tip pinned to the same names under one parent finds them held. tax2tree's
+// backfill_from_secondary differs: it starts below the deepest name of the tip's nearest labeled
+// ancestor and compares none of the ranks above; it injects nothing for a tip with no labeled
+// ancestor or whose anchor is a species; and it refuses a parent whose pinned tips have more than
+// one deepest name, reading no taxonomy row and no label below.
 // `row_of_node` and `pin_of_node` have one entry per node of `tree`: the store row (as the
 // CladeCountIndex was given) and the store pin a tip carries, or nullopt. Throws
 // std::invalid_argument when `labels`, `row_of_node` or `pin_of_node` differ in size from `tree`,
@@ -413,7 +420,8 @@ struct Recovery {
 // holds at r a name M other than N whose PolyphyleticBase in kLetters is N: with one such M among
 // them all, N becomes M; with two or more, the M of the candidate nearest by path length, then the
 // smallest. Every node reads the labels as they were before the stage, so no replacement depends on
-// the order nodes are visited in. The root has no candidates, so its names never change.
+// the order nodes are visited in. The root has no candidates, so its names never change, and a
+// strain is never renamed (kStrainRank).
 //
 // `lengths` holds the length of the edge above each node, the root's ignored; the path between two
 // nodes is the edges above each up to their lowest common ancestor, negative lengths summed as
@@ -423,8 +431,8 @@ struct Recovery {
 // letter, the M by name. `node_ids` (optional, as TreeIndex::Build's) names nodes in errors. Throws
 // std::invalid_argument when `labels`, `lengths` or `node_ids` differ in size from `tree`.
 // tax2tree measures the path to every candidate holding a form of N, even when they all hold the
-// same one, raises on any missing length on a measured path (scikit-bio's NoLengthError), and fails
-// on a root holding a name with a polyphyletic form elsewhere.
+// same one, reads a missing length as 0 (the t2t command's Newick reader writes 0 for one), and
+// fails on a root holding a name with a polyphyletic form elsewhere. It has no strain rank.
 // `labels` has one entry per node of `tree`, each a label of names in `store` by ascending rank.
 Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyStore &store, const TreeIndex &tree,
                                   const std::vector<std::optional<double>> &lengths,
@@ -633,7 +641,7 @@ struct EmittedLineages {
 	// Per tip, per rank: the shallowest node on the path from the root to the tip whose label
 	// holds the rank, since tax2tree, writing from the tip up, lets the shallower name win; kNone
 	// where no label on the path holds it.
-	std::vector<std::array<uint32_t, kLineageRanks.size()>> holders;
+	std::vector<std::array<uint32_t, kRanks>> holders;
 	// By ascending node, then rank.
 	std::vector<RankRepeat> repeats;
 };
@@ -685,7 +693,7 @@ struct PinCheck {
 	size_t record;
 	// kHeldAsForm: the ranks whose name holds the pin's as a form rather than as written, `rank`
 	// the first. Empty otherwise.
-	std::bitset<kLineageRanks.size()> forms = {};
+	std::bitset<kRanks> forms = {};
 
 	bool operator==(const PinCheck &) const = default;
 };

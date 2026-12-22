@@ -60,8 +60,22 @@ inline constexpr std::array<LineageRank, 8> kLineageRanks = {{{"domain", 'd', &L
                                                               {"species", 's', &Lineage::species},
                                                               {"strain", 't', &Lineage::strain}}};
 
+// The number of rank columns.
+inline constexpr size_t kRanks = kLineageRanks.size();
+
+// Ranks (kLineageRanks indexes) code reads by name. A species name is a genus part, then the rest
+// of the name after a space. A strain names one genome or a few, so decoration gives it only to a
+// clade whose informative tips all carry it; promotion never moves it, and recovery never renames
+// it.
+inline constexpr size_t kGenusRank = 5;
+inline constexpr size_t kSpeciesRank = 6;
+inline constexpr size_t kStrainRank = kRanks - 1;
+static_assert(kLineageRanks[kGenusRank].letter == 'g', "kGenusRank is the genus");
+static_assert(kLineageRanks[kSpeciesRank].letter == 's', "kSpeciesRank is the species");
+static_assert(kLineageRanks[kStrainRank].letter == 't', "kStrainRank is the strain");
+
 // One value per rank column, in kLineageRanks order; nullopt is a missing rank.
-using LineageRanks = std::array<std::optional<std::string>, kLineageRanks.size()>;
+using LineageRanks = std::array<std::optional<std::string>, kRanks>;
 
 // ASCII whitespace. Lineage fields are trimmed of it, and a rank name may contain it
 // ("Escherichia coli") but may not start or end with it.

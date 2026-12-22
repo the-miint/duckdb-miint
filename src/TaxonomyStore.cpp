@@ -10,7 +10,6 @@ namespace miint {
 
 namespace {
 
-constexpr size_t kRanks = kLineageRanks.size();
 constexpr size_t kMaxListedProblems = 10;
 constexpr size_t kMaxListedParents = 3;
 

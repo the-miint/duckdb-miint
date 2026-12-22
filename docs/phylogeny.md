@@ -199,11 +199,11 @@ SELECT * FROM tree_reroot('backbone', 'archaea');
 
 **Differences from tax2tree.**
 
-- Names stay on nodes, and the nodes on the reversed path lose theirs; tax2tree moves names with edges.
-- A split edge with no length has none on either half; tax2tree gives the upper half 0.
+- Names stay on nodes, and the nodes on the reversed path lose theirs; tax2tree's source moves names with edges.
+- A split edge with no length has none on either half; tax2tree reads a missing length as 0, so both halves get 0.
 - Only the old root is spliced out; tax2tree removes every node with one child, name-holders included.
-- New edge ids only on a tree numbered on every node; tax2tree numbers every node without one.
-- When the tips' LCA is the root, the other tips' LCA chooses the edge; tax2tree fails. Its command line's `--out-of-target` first roots on up to ten tips of the root's largest clade.
+- New edge ids only on a tree numbered on every node; tax2tree reads a missing edge id as 0 and numbers only the new root.
+- When the tips' LCA is the root, the other tips' LCA chooses the edge; tax2tree fails. Its command line's `--out-of-target`, as its source reads, first roots on up to ten tips of the root's largest clade.
 - Tips that would not be a clade are an error unless `allow_nonmonophyletic := true`, and a name that is no tip's is an error unless `ignore_missing := true`; tax2tree roots there, and drops the name, without saying so.
 
 **Examples:**

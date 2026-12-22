@@ -62,7 +62,8 @@
 //     draw with a name the two read otherwise.
 // 14. Recovery measures paths only to choose between two or more forms, and a missing length on one
 //     is an error; tax2tree measures every candidate holding a form, and scikit-bio raises on any
-//     missing length.
+//     missing length in the trees this harness gives tax2tree's library (its t2t command reads one
+//     as 0).
 //     Every edge has a length. A path is summed as scikit-bio sums it, the node's edges up and then
 //     the candidate's, compensated as Python's sum is since 3.12, so ties fall alike.
 // 15. Uniquing appends 1, 2, ... in preorder, skipping a name already taken; tax2tree appends node
