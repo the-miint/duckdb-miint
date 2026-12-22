@@ -192,8 +192,8 @@ double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint
 	// can round to either side of the observed M^2, so a bare <= would miss some. The
 	// tolerance is absolute because even at a perfect fit rounding can reach the order of
 	// epsilon, when the points nearly lie in fewer than d dimensions. It grows as
-	// sqrt(n * d), as rounding in a sum typically does; repeated values can accumulate
-	// faster, so at large n a tie could still be missed.
+	// sqrt(n * d), as rounding in a sum typically does; 64 also covers the sums' first-order
+	// worst case, about (d + 4 sqrt(d)) * n * epsilon, up to about 100 rows for d <= 3.
 	const double tie_tol = 64.0 * std::sqrt(static_cast<double>(n) * d) * std::numeric_limits<double>::epsilon();
 
 	uint32_t at_or_below = 0;

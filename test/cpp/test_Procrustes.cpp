@@ -288,27 +288,27 @@ TEST_CASE("procrustes Monte Carlo p-value is 1 when every permutation ties", "[p
 			REQUIRE(MonteCarloPValue(simplex.data(), other.data(), n, d, true_m2, perms, seed) == 1.0);
 		}
 	}
+}
 
-	// The same over many rows, where rounding accumulates. One axis, so M^2 = 1 - r^2; the
-	// reference sets one sample apart and `other` is half one value, half another. Whichever
-	// value the lone sample is paired with, r only changes sign, so every permutation ties.
-	const uint32_t n = 1000;
-	std::vector<double> lone(n, 0.1), halves(n, 0.3);
-	lone[0] = 0.7;
-	for (uint32_t i = 0; i < n; i += 2) {
-		halves[i] = 0.7;
-	}
-	const double true_m2 = FullDisparity(lone.data(), halves.data(), n, 1);
-	REQUIRE(true_m2 == Approx(1.0 - 1.0 / (n - 1)).epsilon(1e-12));
-	REQUIRE(MonteCarloPValue(lone.data(), halves.data(), n, 1, true_m2, perms, 1) == 1.0);
+TEST_CASE("procrustes Monte Carlo p-value counts smaller and equal M^2 together", "[procrustes]") {
+	// WHY: on one axis M^2 = 1 - r^2. The observed order has |r| = 11/14; of the six, two fit
+	// better (14/14 and 13/14) and only the observed one ties, so p estimates 3/6. Counting
+	// only smaller values would give 1/3, only ties 1/6. The bound is five standard errors,
+	// which a standard library's draw sequence exceeds with probability about 6e-7.
+	const std::vector<double> ref = {0.0, 1.0, 3.0};
+	const std::vector<double> other = {1.0, 0.0, 3.0};
+	const uint32_t perms = 9999;
+	const double true_m2 = FullDisparity(ref.data(), other.data(), 3, 1);
+	const double p = MonteCarloPValue(ref.data(), other.data(), 3, 1, true_m2, perms, 42);
+	const double expected = 0.5;
+	REQUIRE(std::abs(p - expected) < 5.0 * std::sqrt(expected * (1.0 - expected) / perms));
 }
 
 TEST_CASE("procrustes Monte Carlo p-value counts the ties a symmetric cloud produces", "[procrustes]") {
 	// WHY: 8 of the 24 orderings of a square's corners are symmetries of the square, so with
 	// the square as both clouds 8 permutations tie the observed M^2 = 0 and none is below it.
 	// Counting ties, p estimates 8/24 = 1/3; counting only smaller values it would sit near 0
-	// and call the fit significant. The bound is five standard errors, which a standard
-	// library's draw sequence exceeds with probability about 6e-7.
+	// and call the fit significant. Same bound as above.
 	const std::vector<double> square = {0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0};
 	const uint32_t perms = 9999;
 	const double true_m2 = FullDisparity(square.data(), square.data(), 4, 2);
@@ -319,8 +319,7 @@ TEST_CASE("procrustes Monte Carlo p-value counts the ties a symmetric cloud prod
 
 TEST_CASE("procrustes Monte Carlo p-value: the tie tolerance is small", "[procrustes]") {
 	// WHY: a wide tolerance would inflate p. Against an equilateral triangle every permutation
-	// has the same M^2 (see above), so all tie it, and none ties a value 1e-13 smaller. Same
-	// data, permutations and seed as the ref_tri case in test/sql/procrustes.test.
+	// has the same M^2 (see above), so all tie it, and none ties a value 1e-13 smaller.
 	const std::vector<double> triangle = regular_simplex(2);
 	const std::vector<double> other = {0.2, 1.7, 2.0, 0.1, -1.0, 0.5};
 	const uint32_t perms = 99;
@@ -328,15 +327,28 @@ TEST_CASE("procrustes Monte Carlo p-value: the tie tolerance is small", "[procru
 	REQUIRE(m2 > 0.01); // a tie away from the perfect fit
 	REQUIRE(MonteCarloPValue(triangle.data(), other.data(), 3, 2, m2, perms, 42) == 1.0);
 	REQUIRE(MonteCarloPValue(triangle.data(), other.data(), 3, 2, m2 - 1e-13, perms, 42) == 1.0 / (perms + 1));
+
+	// The same over many rows, where rounding accumulates but a tolerance growing as n * d
+	// would be too wide. One axis, so M^2 = 1 - r^2; the reference sets one sample apart and
+	// `other` is half one value, half another. Whichever value the lone sample is paired
+	// with, r only changes sign, so every permutation ties.
+	const uint32_t n = 1000;
+	std::vector<double> lone(n, 0.1), halves(n, 0.3);
+	lone[0] = 0.7;
+	for (uint32_t i = 0; i < n; i += 2) {
+		halves[i] = 0.7;
+	}
+	const double m2_many = FullDisparity(lone.data(), halves.data(), n, 1);
+	REQUIRE(m2_many == Approx(1.0 - 1.0 / (n - 1)).epsilon(1e-12));
+	REQUIRE(MonteCarloPValue(lone.data(), halves.data(), n, 1, m2_many, perms, 1) == 1.0);
+	REQUIRE(MonteCarloPValue(lone.data(), halves.data(), n, 1, m2_many - 1e-12, perms, 1) == 1.0 / (perms + 1));
 }
 
 TEST_CASE("procrustes Monte Carlo p-value: a perfect fit without ties sits at the floor", "[procrustes]") {
 	// WHY: nothing is below a perfect fit, so p is (0 + 1)/(N + 1) unless a draw ties it. The
 	// points (i, i^2) lie on a parabola, whose only symmetry is x -> -x, and that does not map
 	// i = 0..11 onto itself: only the observed order ties, and one of 99 draws repeats it with
-	// probability 99/12! = 2e-7. Same points, permutations and seed as the ref_par case in
-	// test/sql/procrustes.test, which holds them in another row order (by id as text); that
-	// does not change which draws repeat the observed order.
+	// probability 99/12! = 2e-7.
 	const uint32_t n = 12, perms = 99;
 	std::vector<double> parabola;
 	for (uint32_t i = 0; i < n; ++i) {
