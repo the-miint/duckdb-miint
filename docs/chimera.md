@@ -116,7 +116,7 @@ De novo chimera detection using the UCHIME algorithm, detecting chimeric sequenc
 **Parameters:**
 
 - `input_table` (VARCHAR): Name of a table or view containing sequences with abundance. By default must have `read_id` (VARCHAR, BIGINT, or UUID — see *Identifier-column types* below), `sequence1` (VARCHAR), and `size` (integer type) columns; use `id_col`/`sequence_col`/`count_col` to override.
-- `sample_id` (VARCHAR, optional): Name of a column in `input_table` to partition by. Each sample gets its own k-mer index and bootstrap; a read_id that appears in multiple samples is therefore scored independently. The sample column is prepended to the output. Samples run one at a time.
+- `sample_id` (VARCHAR, optional): Name of a column in `input_table` to partition by. Each sample gets its own k-mer index and bootstrap; a read_id that appears in multiple samples is therefore scored independently. The sample column is prepended to the output. Samples run concurrently, one per DuckDB thread (`SET threads=N`); each sample is still scored on one thread.
 - `id_col` (VARCHAR, default `'read_id'`): Name of the read identifier column in `input_table`.
 - `sequence_col` (VARCHAR, default `'sequence1'`): Name of the sequence column.
 - `count_col` (VARCHAR, default `'size'`): Name of the per-sequence count column. Set to `'abundance'` to chain `deblur(...)` directly into this function.
@@ -133,7 +133,7 @@ De novo chimera detection using the UCHIME algorithm, detecting chimeric sequenc
 - The first two sequences (most abundant) are unconditionally treated as non-chimeric to seed the reference database
 - Non-chimeric and borderline sequences are added to the reference DB incrementally
 - Chimeric sequences are NOT added to the reference DB
-- Single-threaded (inherently sequential — each result depends on previous classifications)
+- Single-threaded within a sample (inherently sequential — each result depends on previous classifications); with `sample_id`, samples run in parallel
 - One output row per input sequence
 
 **Examples:**

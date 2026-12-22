@@ -134,8 +134,9 @@ static void LoadDenovoSequences(Connection &conn, const std::string &table_name,
 
 // Run the denovo bootstrap + incremental k-mer indexing over a pre-loaded set of
 // size-sorted sequences, returning the full result vector. Used by the per-sample
-// path to materialize one sample's results before emission.
-static std::vector<miint::UchimeResult> RunDenovoForSet(const miint::UchimeParams &params,
+// path to materialize one sample's results before emission. A sample is one
+// Execute call, so it checks the query for an interrupt before each sequence.
+static std::vector<miint::UchimeResult> RunDenovoForSet(ClientContext &context, const miint::UchimeParams &params,
                                                         const std::vector<std::string> &labels,
                                                         const std::vector<std::string> &sequences,
                                                         const std::vector<int64_t> &sizes) {
@@ -147,6 +148,7 @@ static std::vector<miint::UchimeResult> RunDenovoForSet(const miint::UchimeParam
 
 	idx_t indexed_count = 0;
 	for (idx_t i = 0; i < labels.size(); i++) {
+		context.BlockingInterruptCheck();
 		miint::UchimeResult r;
 		if (indexed_count < 2) {
 			// Bootstrap: seed the k-mer index with the two most abundant sequences.
@@ -253,10 +255,10 @@ unique_ptr<GlobalTableFunctionState> UchimeDenovoTableFunction::InitGlobal(Clien
 	auto gstate = make_uniq<GlobalState>();
 
 	if (data.has_sample_id) {
-		// One sample at a time. Each sample builds its own wrapper (RunDenovoForSet),
-		// so nothing but this cap keeps samples from running at once.
+		// One sample per DuckDB thread: each sample builds its own wrapper
+		// (RunDenovoForSet), and vsearch calls run concurrently.
 		auto conn = MakeReadOnlyHelperConnection(context);
-		InitPerSampleGlobal(context, conn, data.sample_info, *gstate, /*max_threads_hint=*/1);
+		InitPerSampleGlobal(context, conn, data.sample_info, *gstate);
 		return gstate;
 	}
 
@@ -291,7 +293,7 @@ unique_ptr<LocalTableFunctionState> UchimeDenovoTableFunction::InitLocal(Executi
 	return lstate;
 }
 
-void UchimeDenovoTableFunction::Execute(ClientContext & /*context*/, TableFunctionInput &data_p, DataChunk &output) {
+void UchimeDenovoTableFunction::Execute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<Data>();
 	auto &gstate = data_p.global_state->Cast<GlobalState>();
 	auto &lstate = data_p.local_state->Cast<LocalState>();
@@ -380,8 +382,9 @@ void UchimeDenovoTableFunction::Execute(ClientContext & /*context*/, TableFuncti
 		lstate.results.clear();
 		lstate.result_offset = 0;
 		if (!labels.empty()) {
-			lstate.results = CallVsearchWrapper("detect_chimera_uchime_denovo",
-			                                    [&] { return RunDenovoForSet(data.params, labels, sequences, sizes); });
+			lstate.results = CallVsearchWrapper("detect_chimera_uchime_denovo", [&] {
+				return RunDenovoForSet(context, data.params, labels, sequences, sizes);
+			});
 		}
 	}
 }
