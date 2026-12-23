@@ -1,6 +1,7 @@
 #include "deblur.hpp"
 
 #include "WFA2Aligner.hpp"
+#include "deblur_pairwise.hpp"
 #include "acgt_code.hpp"
 
 #include <algorithm>
@@ -8,8 +9,9 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <optional>
+#include <memory>
 #include <stdexcept>
+#include <string>
 
 namespace miint {
 
@@ -82,47 +84,30 @@ HammingResult compute_distance_hamming(const char *seq_a, const char *seq_b, int
 
 namespace {
 
-// compute_distance_pairwise's aligner, built once per deblur run and reused for
-// every pair. The cost model: a gap column costs two mismatches, and of the
-// alignments of least cost P = substitutions + 2 * gaps the one with the fewest gaps
-// wins. Charging a gap like a single mismatch places indels near the read's end
-// that MAFFT leaves as substitutions, moving the output away from the MSA path's.
+// PairwiseDistance's aligner. The cost model: a gap column costs two mismatches,
+// and of the alignments of least cost P = substitutions + 2 * gaps the one with
+// the fewest gaps wins. Charging a gap like a single mismatch places indels near
+// the read's end that MAFFT leaves as substitutions, moving the output away from
+// the MSA path's.
 //
-// WFA2's work grows with the score it reaches, so the model takes two passes. With
-// mismatch 2 and gap 4 the score is 2P, and the pass settles every pair whose
-// alignment has no gaps or that is too far apart. Otherwise a second pass with
-// mismatch W = max_dist + 1 and gap 2W + 1 scores W * P + gaps, which orders by P
-// and then by gaps while gaps < W, and its score is bounded by the first
-// alignment's.
+// The model takes two passes to keep each WFA2 score limit tight (see
+// WFA2BandedLinearAligner::align_ends_free). With mismatch 2 and gap 4 the score
+// is 2P, and the pass settles every pair whose alignment has no gaps or that is
+// too far apart. Otherwise a second pass with mismatch W = max_dist + 1 and gap
+// 2W + 1 scores W * P + gaps, which orders by P and then by gaps while gaps < W.
+// Its limit is one past the pass-1 alignment scored under the pass-2 weights:
+// that alignment is itself a candidate, so the second pass always finds one.
 class PairwiseAligner {
 public:
-	PairwiseAligner(int band, int max_dist) : band_(band), max_dist_(max_dist), edit_weight_(max_dist + 1) {
-		if (max_dist < 0 || (2 * int64_t(max_dist) + 1) * edit_weight_ > std::numeric_limits<int>::max()) {
-			throw std::invalid_argument("error_dist is too long for pairwise alignment");
-		}
-		if (band > 0) {
-			least_cost_.emplace(2, 4, band);
-			fewest_gaps_.emplace(edit_weight_, 2 * edit_weight_ + 1, band);
-		}
+	PairwiseAligner(int len, int band, int max_dist)
+	    : end_free_(std::min(band, len)), max_dist_(max_dist), edit_weight_(max_dist + 1), least_cost_(2, 4, band),
+	      fewest_gaps_(edit_weight_, 2 * edit_weight_ + 1, band) {
 	}
 
 	HammingResult Distance(const char *seq_a, const char *seq_b, int len) {
 		const HammingResult far {max_dist_ + 1, 0, 0};
-		if (!least_cost_) { // band 0: no gaps, so the ungapped hamming distance
-			int h = 0;
-			for (int p = 0; p < len; p++) {
-				h += seq_a[p] != seq_b[p];
-			}
-			return h > max_dist_ ? far : HammingResult {h, 0, h};
-		}
-		// Either end may stop up to band bases short: the overhang is free in the
-		// cost, as an MSA's trailing gaps are trimmed, but counts toward
-		// hamming_distance. Of ends that tie on cost, WFA2 takes the first it
-		// reaches, on the lowest diagonal, not the one with the least overhang, so
-		// such a pair's hamming_distance can carry up to band more overhang.
-		const int end_free = std::min(band_, len);
 		// Past P = 2 * max_dist, substitutions + gaps >= P / 2 exceeds max_dist.
-		auto counts = least_cost_->align_ends_free(seq_a, len, seq_b, len, end_free, 4 * max_dist_ + 1);
+		auto counts = least_cost_.align_ends_free(seq_a, len, seq_b, len, end_free_, 4 * max_dist_ + 1);
 		if (!counts) {
 			return far;
 		}
@@ -132,8 +117,8 @@ public:
 			if (least_cost - counts->gaps > max_dist_) {
 				return far;
 			}
-			counts = fewest_gaps_->align_ends_free(seq_a, len, seq_b, len, end_free,
-			                                       edit_weight_ * least_cost + counts->gaps + 1);
+			counts = fewest_gaps_.align_ends_free(seq_a, len, seq_b, len, end_free_,
+			                                      edit_weight_ * least_cost + counts->gaps + 1);
 			if (!counts) {
 				throw std::logic_error("deblur: the fewest-gap pass found no alignment the least-cost pass did");
 			}
@@ -145,20 +130,18 @@ public:
 	}
 
 private:
-	int band_;
+	// Either end may stop up to band bases short: the overhang is free in the
+	// cost, as an MSA's trailing gaps are trimmed, but counts toward
+	// hamming_distance. Of ends that tie, WFA2 takes the first it reaches, the one
+	// on the lowest diagonal (seq_b position minus seq_a position), not the one
+	// with the least overhang, so such a pair's hamming_distance can carry up to
+	// band more overhang.
+	int end_free_;
 	int max_dist_;
 	int edit_weight_;
-	std::optional<WFA2BandedLinearAligner> least_cost_;
-	std::optional<WFA2BandedLinearAligner> fewest_gaps_;
+	WFA2BandedLinearAligner least_cost_;
+	WFA2BandedLinearAligner fewest_gaps_;
 };
-
-} // namespace
-
-HammingResult compute_distance_pairwise(const char *seq_a, const char *seq_b, int len, int band, int max_dist) {
-	return PairwiseAligner(std::max(0, band), max_dist).Distance(seq_a, seq_b, len);
-}
-
-namespace {
 
 // Two-bit-plane packing of ACGT sequences for word-parallel mismatch masks: the
 // shift-0 popcount is the ungapped hamming distance, and the AND of the masks
@@ -274,38 +257,75 @@ private:
 	std::vector<int> distinct_qgrams_;
 };
 
-// compute_distance_pairwise behind the packed prefilters, which settle most pairs
-// of ACGT sequences without aligning them.
-HammingResult PrefilteredPairwiseDistance(const PackedSequences &packed, PairwiseAligner &aligner,
-                                          const std::vector<DeblurSequence> &sequences, size_t i, size_t j, int len,
-                                          int band, int max_dist) {
-	if (packed.IsACGT(i) && packed.IsACGT(j)) {
-		const int h0 = packed.Hamming(i, j);
-		// One mismatch is never beaten by a gapped alignment (a gap is an edit too).
-		if (h0 <= 1 || band == 0) {
-			return {h0, 0, h0};
-		}
-		if (h0 > max_dist && (packed.QgramsRuleOut(i, j, max_dist) || packed.ShiftedLowerBound(i, j) > max_dist)) {
-			return {max_dist + 1, 0, 0};
-		}
-	}
-	return aligner.Distance(sequences[i].aligned_sequence.c_str(), sequences[j].aligned_sequence.c_str(), len);
-}
-
 } // namespace
 
-HammingResult compute_distance_pairwise_prefiltered(const std::string &seq_a, const std::string &seq_b, int band,
-                                                    int max_dist) {
-	if (seq_a.size() != seq_b.size()) {
-		throw std::invalid_argument("compute_distance_pairwise_prefiltered: sequences differ in length");
+struct PairwiseDistance::Impl {
+	const std::vector<DeblurSequence> &sequences;
+	int len;
+	int band;
+	int max_dist;
+	PackedSequences packed;
+	// None at band 0, which Distance answers without aligning.
+	std::unique_ptr<PairwiseAligner> aligner;
+
+	Impl(const std::vector<DeblurSequence> &sequences, int len, int band, int max_dist)
+	    : sequences(sequences), len(len), band(band), max_dist(max_dist), packed(sequences, len, band),
+	      aligner(band > 0 ? std::make_unique<PairwiseAligner>(len, band, max_dist) : nullptr) {
 	}
-	std::vector<DeblurSequence> pair(2);
-	pair[0].aligned_sequence = seq_a;
-	pair[1].aligned_sequence = seq_b;
-	const int len = static_cast<int>(seq_a.size());
-	PackedSequences packed(pair, len, band);
-	PairwiseAligner aligner(band, max_dist);
-	return PrefilteredPairwiseDistance(packed, aligner, pair, 0, 1, len, band, max_dist);
+};
+
+PairwiseDistance::PairwiseDistance(const std::vector<DeblurSequence> &sequences, int band, int max_dist) {
+	if (sequences.empty()) {
+		throw std::invalid_argument("PairwiseDistance: no sequences");
+	}
+	if (band < 0) {
+		throw std::invalid_argument("PairwiseDistance: band must be >= 0");
+	}
+	if (max_dist < 0) {
+		throw std::invalid_argument("PairwiseDistance: max_dist must be >= 0");
+	}
+	// PairwiseAligner's second-pass limit is at most (2 * max_dist + 1) * (max_dist + 1),
+	// which must fit WFA2's int score.
+	static_assert((2 * int64_t(kPairwiseMaxErrorDistSize - 1) + 1) * int64_t(kPairwiseMaxErrorDistSize) <=
+	                  std::numeric_limits<int>::max(),
+	              "kPairwiseMaxErrorDistSize overflows the second pass's score");
+	static_assert((2 * int64_t(kPairwiseMaxErrorDistSize) + 1) * int64_t(kPairwiseMaxErrorDistSize + 1) >
+	                  std::numeric_limits<int>::max(),
+	              "kPairwiseMaxErrorDistSize is not the longest profile that fits");
+	if (size_t(max_dist) + 1 > kPairwiseMaxErrorDistSize) {
+		throw std::invalid_argument("error_profile has " + std::to_string(max_dist + 1) +
+		                            " elements; pairwise alignment takes at most " +
+		                            std::to_string(kPairwiseMaxErrorDistSize));
+	}
+	impl_ = std::make_unique<Impl>(sequences, static_cast<int>(sequences[0].aligned_sequence.size()), band, max_dist);
+}
+
+PairwiseDistance::~PairwiseDistance() = default;
+
+// The packed prefilters settle most pairs of ACGT sequences without aligning them.
+HammingResult PairwiseDistance::Distance(size_t i, size_t j) {
+	auto &m = *impl_;
+	const char *seq_a = m.sequences[i].aligned_sequence.c_str();
+	const char *seq_b = m.sequences[j].aligned_sequence.c_str();
+	if (m.band == 0) {
+		int h = 0;
+		for (int p = 0; p < m.len; p++) {
+			h += seq_a[p] != seq_b[p];
+		}
+		return h > m.max_dist ? HammingResult {m.max_dist + 1, 0, 0} : HammingResult {h, 0, h};
+	}
+	if (m.packed.IsACGT(i) && m.packed.IsACGT(j)) {
+		const int h0 = m.packed.Hamming(i, j);
+		// One mismatch is never beaten by a gapped alignment (a gap is an edit too).
+		if (h0 <= 1) {
+			return {h0, 0, h0};
+		}
+		if (h0 > m.max_dist &&
+		    (m.packed.QgramsRuleOut(i, j, m.max_dist) || m.packed.ShiftedLowerBound(i, j) > m.max_dist)) {
+			return {m.max_dist + 1, 0, 0};
+		}
+	}
+	return m.aligner->Distance(seq_a, seq_b, m.len);
 }
 
 std::vector<double> get_default_error_profile() {
@@ -404,26 +424,11 @@ std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const De
 		}
 	}
 
-	// Two distinct "length" concepts for aligned sequences:
-	//
-	// prefix_lens[i]: index of last non-gap character + 1. Used for trimming
-	//   trailing gaps in pairwise distance computation. Example: "ACG---" has
-	//   prefix_len=3. This is what Python's rstrip('-') produces.
-	//
 	// unaligned_len: total count of non-gap characters. Used for error profile
-	//   normalization (mod_factor). Example: "A-G---" has unaligned_len=2.
-	//
-	// For well-formed MSA output (same input lengths, only internal gap insertion),
-	// these differ only when internal gaps are present.
-	std::vector<int> prefix_lens(n);
+	// normalization (mod_factor). Example: "A-G---" has unaligned_len=2.
 	int unaligned_len = 0;
 	for (size_t i = 0; i < n; i++) {
 		const auto &seq = sequences[i].aligned_sequence;
-		int last = aligned_len;
-		while (last > 0 && seq[last - 1] == '-') {
-			last--;
-		}
-		prefix_lens[i] = last;
 		int non_gap = aligned_len - static_cast<int>(std::count(seq.begin(), seq.end(), '-'));
 		if (params.pairwise && non_gap != aligned_len) {
 			throw std::invalid_argument("pairwise alignment takes ungapped sequences; found '-' in " +
@@ -448,13 +453,24 @@ std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const De
 	if (params.pairwise) {
 		// A pair with more than indel_max gap columns gets no correction, and one
 		// with more than max_h_dist cannot pass, so neither needs a wider band.
-		const int band = std::min(params.indel_max, max_h_dist);
-		PackedSequences packed(sequences, aligned_len, band);
-		PairwiseAligner aligner(band, max_h_dist);
-		subtract_expected_errors(sequences, error_dist, params, interrupt, [&](size_t i, size_t j) -> HammingResult {
-			return PrefilteredPairwiseDistance(packed, aligner, sequences, i, j, aligned_len, band, max_h_dist);
-		});
+		PairwiseDistance pairwise(sequences, std::min(params.indel_max, max_h_dist), max_h_dist);
+		subtract_expected_errors(sequences, error_dist, params, interrupt,
+		                         [&](size_t i, size_t j) { return pairwise.Distance(i, j); });
 	} else {
+		// prefix_lens[i]: index of last non-gap character + 1. Used for trimming
+		// trailing gaps in pairwise distance computation. Example: "ACG---" has
+		// prefix_len=3. This is what Python's rstrip('-') produces. For well-formed
+		// MSA output (same input lengths, only internal gap insertion), it differs
+		// from unaligned_len only when internal gaps are present.
+		std::vector<int> prefix_lens(n);
+		for (size_t i = 0; i < n; i++) {
+			const auto &seq = sequences[i].aligned_sequence;
+			int last = aligned_len;
+			while (last > 0 && seq[last - 1] == '-') {
+				last--;
+			}
+			prefix_lens[i] = last;
+		}
 		subtract_expected_errors(sequences, error_dist, params, interrupt, [&](size_t i, size_t j) {
 			return compute_distance_hamming(sequences[i].aligned_sequence.c_str(),
 			                                sequences[j].aligned_sequence.c_str(), aligned_len, prefix_lens[i],

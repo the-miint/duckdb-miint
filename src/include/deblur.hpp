@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -14,9 +15,12 @@ struct DeblurParams {
 	int indel_max = 3;
 	// false: sequences are rows of one MSA (gapped, equal aligned length).
 	// true: sequences are ungapped and of equal length; each pair is aligned on
-	// demand (compute_distance_pairwise) instead of read off an MSA.
+	// demand (PairwiseDistance, deblur_pairwise.hpp) instead of read off an MSA.
 	bool pairwise = false;
 };
+
+// The longest error_dist pairwise mode takes; see PairwiseDistance in deblur.cpp.
+constexpr size_t kPairwiseMaxErrorDistSize = 32768;
 
 struct DeblurSequence {
 	std::string label;
@@ -52,22 +56,6 @@ HammingResult compute_distance_hamming(const char *seq_a, const char *seq_b, int
 // avoiding redundant scanning in the inner loop of deblur().
 HammingResult compute_distance_hamming(const char *seq_a, const char *seq_b, int len, int prefix_len_a,
                                        int prefix_len_b);
-
-// Pairwise counterpart of compute_distance_hamming for two ungapped sequences of
-// equal length `len`. Aligns them with WFA2, a gap column costing two mismatches,
-// at most `band` off the main diagonal, leading gaps counted and trailing
-// overhang free; ties go to the alignment with fewer gap columns. Gap columns
-// are indels, mismatched columns substitutions, and hamming_distance adds the
-// trailing overhang, as the MSA's full-length hamming does. Returns
-// hamming_distance > max_dist when no alignment within the band is that close.
-HammingResult compute_distance_pairwise(const char *seq_a, const char *seq_b, int len, int band, int max_dist);
-
-// The distance deblur's pairwise mode uses: compute_distance_pairwise, unless the
-// packed prefilters (ungapped hamming, q-gram lemma, shifted mismatch bound)
-// settle the pair. Equal to compute_distance_pairwise wherever it is within
-// max_dist.
-HammingResult compute_distance_pairwise_prefiltered(const std::string &seq_a, const std::string &seq_b, int band,
-                                                    int max_dist);
 
 std::vector<double> get_default_error_profile();
 

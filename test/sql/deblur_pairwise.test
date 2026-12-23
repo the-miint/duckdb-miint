@@ -22,6 +22,19 @@ SELECT * FROM deblur('pw_test2', alignment := NULL);
 ----
 not NULL
 
+# A profile longer than the pairwise path can score is rejected at bind; the MSA
+# path takes it.
+statement error
+SELECT * FROM deblur('pw_test2', alignment := 'pairwise', error_profile := list_resize([1.0, 0.06], 32769, 0.0));
+----
+error_profile has 32769 elements; alignment := 'pairwise' takes at most 32768
+
+statement ok
+SELECT * FROM deblur('pw_test2', alignment := 'pairwise', error_profile := list_resize([1.0, 0.06], 32768, 0.0));
+
+statement ok
+SELECT * FROM deblur('pw_test2', error_profile := list_resize([1.0, 0.06], 32769, 0.0));
+
 # Substitution-only data: the pairwise path returns what the MSA path returns.
 query ITI
 SELECT read_id, length(sequence), abundance FROM deblur('pw_test2', alignment := 'pairwise') ORDER BY abundance DESC;

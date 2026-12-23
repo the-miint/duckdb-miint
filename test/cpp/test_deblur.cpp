@@ -1,15 +1,20 @@
 #include "../../src/include/deblur.hpp"
+#include "../../src/include/deblur_pairwise.hpp"
+#include "../../src/include/WFA2Aligner.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
 #include <fstream>
+#include <limits>
 #include <random>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -382,71 +387,183 @@ static std::string insert_and_trim(const std::string &seq, size_t pos, char c) {
 	return seq.substr(0, pos) + c + seq.substr(pos, seq.size() - pos - 1);
 }
 
-TEST_CASE("compute_distance_pairwise - substitutions only match ungapped hamming", "[deblur]") {
+// The pairwise-mode distance between two equal-length sequences.
+static miint::HammingResult pairwise_distance(const std::string &a, const std::string &b, int band, int max_dist) {
+	const std::vector<miint::DeblurSequence> pair {{"a", a, 1}, {"b", b, 1}};
+	return miint::PairwiseDistance(pair, band, max_dist).Distance(0, 1);
+}
+
+// An independent oracle for the pairwise cost model: an exact DP over the band
+// minimizing (P = substitutions + 2 * gaps, gaps) lexicographically, leading
+// gaps counted and either end free to stop up to `band` bases short.
+struct OracleAlignment {
+	int substitutions;
+	int gaps;
+	int least_overhang; // of the ends that tie on (P, gaps)
+};
+
+static OracleAlignment oracle_alignment(const std::string &a, const std::string &b, int band) {
+	using Cost = std::pair<int, int>; // (P, gaps)
+	const int len = static_cast<int>(a.size());
+	const Cost inf {std::numeric_limits<int>::max() / 2, 0};
+	std::vector<std::vector<Cost>> cell(len + 1, std::vector<Cost>(len + 1, inf));
+	auto add = [](Cost c, int p, int g) {
+		return Cost {c.first + p, c.second + g};
+	};
+	for (int i = 0; i <= len; i++) {
+		for (int j = std::max(0, i - band); j <= std::min(len, i + band); j++) {
+			if (i == 0 && j == 0) {
+				cell[i][j] = {0, 0};
+				continue;
+			}
+			Cost best = inf;
+			if (i > 0 && j > 0) {
+				best = std::min(best, add(cell[i - 1][j - 1], a[i - 1] != b[j - 1], 0));
+			}
+			if (i > 0 && std::abs(i - 1 - j) <= band) {
+				best = std::min(best, add(cell[i - 1][j], 2, 1));
+			}
+			if (j > 0 && std::abs(i - j + 1) <= band) {
+				best = std::min(best, add(cell[i][j - 1], 2, 1));
+			}
+			cell[i][j] = best;
+		}
+	}
+	Cost best = inf;
+	int overhang = 0;
+	for (int k = -band; k <= band; k++) {
+		// The end on diagonal k: the last row when b overhangs, the last column when a does.
+		const int i = k >= 0 ? len - k : len;
+		const int j = k >= 0 ? len : len + k;
+		if (i < 0 || j < 0) {
+			continue;
+		}
+		if (cell[i][j] < best || (cell[i][j] == best && std::abs(k) < overhang)) {
+			best = cell[i][j];
+			overhang = std::abs(k);
+		}
+	}
+	return {best.first - 2 * best.second, best.second, overhang};
+}
+
+TEST_CASE("PairwiseDistance - substitutions only match ungapped hamming", "[deblur]") {
 	std::string b = kEColi;
 	b[20] = 'C';
 	b[90] = 'T';
-	auto pw = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	auto pw = pairwise_distance(kEColi, b, 3, 11);
 	auto hd = miint::compute_distance_hamming(kEColi.c_str(), b.c_str(), kEColi.size());
 	REQUIRE(pw.hamming_distance == hd.hamming_distance);
 	REQUIRE(pw.num_indels == 0);
 	REQUIRE(pw.num_substitutions == 2);
 }
 
-TEST_CASE("compute_distance_pairwise - early insertion is one indel, not dozens of substitutions", "[deblur]") {
+TEST_CASE("PairwiseDistance - early insertion is one indel, not dozens of substitutions", "[deblur]") {
 	// Ungapped, this pair differs at most positions after 10; an MSA would put one
 	// gap there and trim the trailing one. The pairwise path must see the same.
 	auto b = insert_and_trim(kEColi, 10, 'A');
 	REQUIRE(miint::compute_distance_hamming(kEColi.c_str(), b.c_str(), kEColi.size()).hamming_distance > 11);
 
-	auto pw = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	auto pw = pairwise_distance(kEColi, b, 3, 11);
 	REQUIRE(pw.num_indels == 1);
 	REQUIRE(pw.num_substitutions == 0);
 	REQUIRE(pw.hamming_distance == 2); // the gap plus the trailing overhang, as the MSA's full hamming counts
 
 	// Symmetric: a deletion relative to the other read.
-	auto rev = miint::compute_distance_pairwise(b.c_str(), kEColi.c_str(), kEColi.size(), 3, 11);
+	auto rev = pairwise_distance(b, kEColi, 3, 11);
 	REQUIRE(rev.num_indels == 1);
 	REQUIRE(rev.num_substitutions == 0);
 	REQUIRE(rev.hamming_distance == 2);
 }
 
-TEST_CASE("compute_distance_pairwise - two mismatches are preferred to a gap", "[deblur]") {
+TEST_CASE("PairwiseDistance - two mismatches are preferred to a gap", "[deblur]") {
 	// An insertion two bases from the end reads ungapped as two mismatches. A gap
 	// costs two mismatches, so the tie goes to the ungapped alignment, as MAFFT
 	// leaves such tails; a one-mismatch gap would call it an indel instead.
 	auto b = insert_and_trim(kEColi, 147, 'T');
 	REQUIRE(miint::compute_distance_hamming(kEColi.c_str(), b.c_str(), kEColi.size()).hamming_distance == 2);
-	auto pw = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	auto pw = pairwise_distance(kEColi, b, 3, 11);
 	REQUIRE(pw.num_indels == 0);
 	REQUIRE(pw.num_substitutions == 2);
 }
 
-TEST_CASE("compute_distance_pairwise - indel plus substitution", "[deblur]") {
+TEST_CASE("PairwiseDistance - indel plus substitution", "[deblur]") {
 	auto b = insert_and_trim(kEColi, 40, 'T');
 	b[100] = (b[100] == 'A') ? 'C' : 'A';
-	auto pw = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	auto pw = pairwise_distance(kEColi, b, 3, 11);
 	REQUIRE(pw.num_indels == 1);
 	REQUIRE(pw.num_substitutions == 1);
 	REQUIRE(pw.hamming_distance == 3);
 }
 
-TEST_CASE("compute_distance_pairwise - indel outside the band is not found", "[deblur]") {
+TEST_CASE("PairwiseDistance - the fewest-gap pass replaces a gapped least-cost alignment", "[deblur]") {
+	// A G inserted two bases from the end: one gap (plus a free overhang) ties
+	// with two mismatches at P = 2, and the least-cost pass alone takes the gap.
+	auto b = insert_and_trim(kEColi, 147, 'G');
+	const int len = static_cast<int>(kEColi.size());
+	miint::WFA2BandedLinearAligner least_cost(2, 4, 3);
+	auto first = least_cost.align_ends_free(kEColi.c_str(), len, b.c_str(), len, 3, 45);
+	REQUIRE(first.has_value());
+	REQUIRE(first->gaps == 1);
+	REQUIRE(first->score == 4);
+
+	auto pw = pairwise_distance(kEColi, b, 3, 11);
+	REQUIRE(pw.num_indels == 0);
+	REQUIRE(pw.num_substitutions == 2);
+	REQUIRE(pw.hamming_distance == 2);
+}
+
+TEST_CASE("PairwiseDistance - ties on cost go to the lowest diagonal", "[deblur]") {
+	// Two alignments tie on two gaps and the same substitutions: one ends on
+	// diagonal -2 (two bases of b overhang), the other on diagonal 0. WFA2 stops
+	// at the first end it reaches, the lowest diagonal, so the overhang is 2.
+	const std::string a = "ACCGTCGTACTGGTTGAAAGACTACGAAAATTTTGTCATACATACGACGACGAAAGTCTA";
+	const std::string b = "ACCGTCGTACTGGTTGAAGACTACGAAAATTTTGTCATACATACGACGACGAAAGCTCTG";
+	const auto expected = oracle_alignment(a, b, 3);
+	REQUIRE(expected.gaps == 2);
+	REQUIRE(expected.least_overhang == 0);
+
+	auto pw = pairwise_distance(a, b, 3, 11);
+	REQUIRE(pw.num_indels == expected.gaps);
+	REQUIRE(pw.num_substitutions == expected.substitutions);
+	REQUIRE(pw.hamming_distance == expected.substitutions + expected.gaps + 2);
+}
+
+TEST_CASE("PairwiseDistance - band 0 is the ungapped hamming distance", "[deblur]") {
+	auto b = insert_and_trim(kEColi, 140, 'A');
+	const int h = miint::compute_distance_hamming(kEColi.c_str(), b.c_str(), kEColi.size()).hamming_distance;
+	REQUIRE(h > 1);
+	REQUIRE(h <= 11);
+	auto pw = pairwise_distance(kEColi, b, 0, 11);
+	REQUIRE(pw.hamming_distance == h);
+	REQUIRE(pw.num_indels == 0);
+	REQUIRE(pw.num_substitutions == h);
+}
+
+TEST_CASE("PairwiseDistance - rejects an error profile too long to score", "[deblur]") {
+	const std::vector<miint::DeblurSequence> pair {{"a", kEColi, 1}, {"b", kEColi, 1}};
+	const int longest = static_cast<int>(miint::kPairwiseMaxErrorDistSize);
+	REQUIRE_NOTHROW(miint::PairwiseDistance(pair, 3, longest - 1));
+	REQUIRE_THROWS_WITH(miint::PairwiseDistance(pair, 3, longest),
+	                    Catch::Matchers::ContainsSubstring("error_profile has 32769 elements") &&
+	                        Catch::Matchers::ContainsSubstring("at most 32768"));
+}
+
+TEST_CASE("PairwiseDistance - indel outside the band is not found", "[deblur]") {
 	// A 4 bp insertion needs a band of 4; with band 3 the pair is far apart.
 	std::string b = kEColi.substr(0, 30) + "GGGG" + kEColi.substr(30, kEColi.size() - 34);
-	auto narrow = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	auto narrow = pairwise_distance(kEColi, b, 3, 11);
 	REQUIRE(narrow.hamming_distance > 11);
-	auto wide = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 4, 11);
+	auto wide = pairwise_distance(kEColi, b, 4, 11);
 	REQUIRE(wide.num_indels == 4);
 	REQUIRE(wide.num_substitutions == 0);
 }
 
-TEST_CASE("compute_distance_pairwise - distant pair exceeds max_dist", "[deblur]") {
+TEST_CASE("PairwiseDistance - distant pair exceeds max_dist", "[deblur]") {
 	std::string b = kEColi;
 	for (size_t p = 0; p < b.size(); p += 10) {
 		b[p] = (b[p] == 'A') ? 'C' : 'A';
 	}
-	auto pw = miint::compute_distance_pairwise(kEColi.c_str(), b.c_str(), kEColi.size(), 3, 11);
+	auto pw = pairwise_distance(kEColi, b, 3, 11);
 	REQUIRE(pw.hamming_distance > 11);
 }
 
@@ -527,22 +644,28 @@ TEST_CASE("deblur pairwise - non-ACGT reads take the unpacked path", "[deblur]")
 	REQUIRE(results[0].label == "main");
 }
 
-TEST_CASE("deblur pairwise - prefilters agree with the alignment on random edits", "[deblur]") {
+TEST_CASE("deblur pairwise - the distance agrees with an exact DP on random edits", "[deblur]") {
 	// Edits cross 64-bit word boundaries and include indels that shift the tail,
-	// so a prefilter that rules out a pair the alignment keeps fails here.
+	// so a prefilter that rules out a pair the DP keeps, or an alignment that
+	// misses the DP's optimum, fails here. Some reads carry an N, which takes
+	// them past the packed prefilters to the alignment itself, and the band
+	// cycles through 0 (no gaps) to 3.
 	std::mt19937 rng(20261222);
 	const char bases[] = {'A', 'C', 'G', 'T'};
 	auto base = [&]() {
 		return bases[rng() % 4];
 	};
 	const int len = 150;
-	const int band = 3;
 	const int max_dist = 11;
 	int kept = 0;
 	for (int trial = 0; trial < 20000; trial++) {
+		const int band = trial % 4;
 		std::string a(len, 'A');
 		for (auto &c : a) {
 			c = base();
+		}
+		if (trial % 5 == 0) {
+			a[rng() % len] = 'N';
 		}
 		std::string b = a;
 		const int edits = static_cast<int>(rng() % 16);
@@ -561,16 +684,22 @@ TEST_CASE("deblur pairwise - prefilters agree with the alignment on random edits
 				b.push_back(base());
 			}
 		}
-		const auto aligned = miint::compute_distance_pairwise(a.c_str(), b.c_str(), len, band, max_dist);
-		const auto fast = miint::compute_distance_pairwise_prefiltered(a, b, band, max_dist);
-		INFO("trial " << trial << "\na " << a << "\nb " << b);
-		REQUIRE((aligned.hamming_distance > max_dist) == (fast.hamming_distance > max_dist));
-		if (aligned.hamming_distance <= max_dist) {
-			kept++;
-			REQUIRE(fast.hamming_distance == aligned.hamming_distance);
-			REQUIRE(fast.num_indels == aligned.num_indels);
-			REQUIRE(fast.num_substitutions == aligned.num_substitutions);
+		const auto expected = oracle_alignment(a, b, band);
+		const auto got = pairwise_distance(a, b, band, max_dist);
+		INFO("trial " << trial << " band " << band << "\na " << a << "\nb " << b);
+		if (expected.substitutions + expected.gaps > max_dist) {
+			REQUIRE(got.hamming_distance == max_dist + 1);
+			REQUIRE(got.num_indels == 0);
+			REQUIRE(got.num_substitutions == 0);
+			continue;
 		}
+		kept++;
+		REQUIRE(got.num_substitutions == expected.substitutions);
+		REQUIRE(got.num_indels == expected.gaps);
+		// Ends that tie may differ in overhang (see "ties on cost go to the lowest diagonal").
+		const int overhang = got.hamming_distance - got.num_substitutions - got.num_indels;
+		REQUIRE(overhang >= expected.least_overhang);
+		REQUIRE(overhang <= band);
 	}
 	// Both sides of max_dist are exercised.
 	REQUIRE(kept > 1000);

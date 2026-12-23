@@ -189,6 +189,11 @@ static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunction
 				}
 				data->params.error_dist.push_back(v);
 			}
+			if (data->params.pairwise && children.size() > miint::kPairwiseMaxErrorDistSize) {
+				throw InvalidInputException(
+				    "deblur: error_profile has %d elements; alignment := 'pairwise' takes at most %d",
+				    static_cast<int64_t>(children.size()), static_cast<int64_t>(miint::kPairwiseMaxErrorDistSize));
+			}
 		}
 	}
 
