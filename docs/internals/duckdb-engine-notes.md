@@ -280,8 +280,8 @@ pipeline task waits on. In detail:
 
 ### A table function's async tasks
 
-Verified on DuckDB 2.0 (`d54cbbe`). `search_sequences_hmmsearch` uses it
-(`src/search_sequences_hmmsearch.cpp`).
+Verified on DuckDB 2.0 (`d54cbbe`). `search_sequences_hmmsearch` and `search_sequences_nhmmer`
+use it (`src/hmmer_table_common.cpp`).
 
 **A table function can hand work to the scheduler and be called again once it is done.** It
 puts `AsyncResult(tasks, pool)` in `async_result` through `input.HandleBlocked(...)` and returns
@@ -645,7 +645,7 @@ catch of `std::exception` or `std::runtime_error` can receive a DuckDB exception
 (`InterruptException`), so a `catch (const std::runtime_error &)` that turns a library's failures
 into the caller's own error, around a call that runs such a check, turns a cancel or a deadline
 into that error as well: "Invalid Input Error: ...: {"exception_type":"INTERRUPT",...}". Catch
-`duckdb::Exception` first and rethrow it (`SearchUntilDone`, `src/search_sequences_hmmsearch.cpp`).
+`duckdb::Exception` first and rethrow it (`RethrowForSequence`, `src/hmmer_table_common.cpp`).
 
 ## HTTP
 

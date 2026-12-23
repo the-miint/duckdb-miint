@@ -29,19 +29,11 @@ namespace miint {
 // Parameters can be opened again for every call; it writes params, so a
 // Parameters must not be opened on one thread while another reads it. Only
 // fatal() on this thread throws: a fatal() in a worker thread that a *_batch call
-// starts still ends the process.
+// starts still ends the process, and so does one in the calling thread's share of
+// search_batch or chimera_detect_batch.
 template <class FN>
 auto RunInVsearchSession(Parameters &params, FN &&fn) -> decltype(fn()) {
 	try {
-		// vsearch 2.32.0's VsearchSession switches the thread to throwing before it
-		// checks params, and a constructor that throws never runs the destructor that
-		// switches it back. The outer session, on parameters whose check cannot fail,
-		// switches it back on the way out (torognes/vsearch fixed the constructor in
-		// v2.33.0, 5dd9bf9a). opt_threads = 1 spares its fixups counting the
-		// available cores on every call.
-		Parameters outer_params;
-		outer_params.opt_threads = 1;
-		VsearchSession const outer(outer_params);
 		VsearchSession const session(params);
 		return fn();
 	} catch (const VsearchError &e) {

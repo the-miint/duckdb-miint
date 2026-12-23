@@ -140,6 +140,7 @@ add_library(
   ${HMMER_DIR}/src/p7_hmm.c
   ${HMMER_DIR}/src/p7_hmmfile.c
   ${HMMER_DIR}/src/p7_hmmwindow.c
+  ${HMMER_DIR}/src/p7_maxlength.c
   ${HMMER_DIR}/src/p7_pipeline.c
   ${HMMER_DIR}/src/p7_profile.c
   ${HMMER_DIR}/src/p7_scoredata.c
@@ -192,6 +193,11 @@ set(HMMER_INCLUDE_DIRS ${HMMER_CONFIG_DIR} ${HMMER_DIR}/src ${EASEL_DIR})
 target_include_directories(hmmer PRIVATE ${HMMER_INCLUDE_DIRS})
 # Vendored C, compiled as upstream ships it: its warnings are upstream's.
 target_compile_options(hmmer PRIVATE -w)
+# Under -fPIC, GCC assumes any global function may be replaced at link time, so
+# it neither inlines nor calls directly one HMMER function from another
+# (docs/internals/embedded-tools.md, HMMER, measures the cost). Nothing replaces
+# them: the extension exports none of HMMER's or Easel's symbols.
+target_compile_options(hmmer PRIVATE -fno-semantic-interposition)
 if(EMSCRIPTEN)
   set(HMMER_WASM_SIMD_FLAGS -msimd128 -msse -msse2)
   target_compile_options(hmmer PRIVATE ${HMMER_WASM_SIMD_FLAGS}
@@ -207,11 +213,14 @@ message(STATUS "HMMER SIMD implementation: ${HMMER_SIMD}")
 set(HMMER_MIINT_SOURCES
     src/HmmerProfile.cpp
     src/HmmerModel.cpp
+    src/HmmerInternal.cpp
     src/HmmerSearch.cpp
+    src/HmmerLongTarget.cpp
     test/cpp/test_HmmerConfig.cpp
     test/cpp/test_HmmerProfile.cpp
     test/cpp/test_HmmerModel.cpp
-    test/cpp/test_HmmerSearch.cpp)
+    test/cpp/test_HmmerSearch.cpp
+    test/cpp/test_HmmerLongTarget.cpp)
 set_source_files_properties(
   ${HMMER_MIINT_SOURCES} PROPERTIES INCLUDE_DIRECTORIES "${HMMER_INCLUDE_DIRS}")
 if(EMSCRIPTEN)
@@ -228,19 +237,26 @@ list(
   MIINT_EXTENSION_SOURCES
   src/HmmerProfile.cpp
   src/HmmerModel.cpp
+  src/HmmerInternal.cpp
   src/HmmerSearch.cpp
+  src/HmmerLongTarget.cpp
   src/read_hmm.cpp
-  src/search_sequences_hmmsearch.cpp)
+  src/hmmer_table_common.cpp
+  src/search_sequences_hmmsearch.cpp
+  src/search_sequences_nhmmer.cpp)
 list(
   APPEND
   MIINT_TEST_SOURCES
   src/HmmerProfile.cpp
   src/HmmerModel.cpp
+  src/HmmerInternal.cpp
   src/HmmerSearch.cpp
+  src/HmmerLongTarget.cpp
   test/cpp/test_HmmerConfig.cpp
   test/cpp/test_HmmerProfile.cpp
   test/cpp/test_HmmerModel.cpp
-  test/cpp/test_HmmerSearch.cpp)
+  test/cpp/test_HmmerSearch.cpp
+  test/cpp/test_HmmerLongTarget.cpp)
 # Linked by archive path, not target name: miint_extension goes into DuckDB's
 # install(EXPORT) set, which rejects link dependencies on targets outside it.
 list(APPEND MIINT_LINK_LIBRARIES $<TARGET_FILE:hmmer>)

@@ -1486,7 +1486,7 @@ CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE (0::BIGINT AS hmm_length)
 statement error
 SELECT * FROM search_sequences_hmmsearch('globins45', 'bad_models');
 ----
-search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': hmm_length is 0, not in 1..100000
+search_sequences_hmmsearch: models table 'bad_models': Model 'globins4': hmm_length is 0, not in 1..1000000
 
 statement ok
 CREATE OR REPLACE TABLE bad_models AS SELECT * REPLACE ('protein' AS alphabet) FROM globins4_model;

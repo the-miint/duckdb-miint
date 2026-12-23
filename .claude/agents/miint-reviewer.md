@@ -164,6 +164,7 @@ Only rules whose trigger appears in the diff can fire.
 | A function registered a second time under another name | R2 |
 | A named parameter added to a function where another function already takes one of that name | R6, R7 |
 | A member added to a class whose callers keep state of the same kind (a held-back record, a cursor, a buffer) | R6 |
+| A nested template type (`std::optional<std::vector<…>>`, a container of containers) in a new or changed field, signature or local | R6 |
 | A test fixture of several files | R4 |
 | A doc or comment claiming output is the same across thread counts or runs; a doc stating where in a query a rule applies | R7, R4 |
 | A timing, throughput or memory claim in a comment, doc, commit message, benchmark table or PR description | R10 |
@@ -299,6 +300,7 @@ When two similar code paths solve the same problem differently, factor out the s
 - **One parameter name, one meaning.** A named parameter several functions take means the same in each. Where the rule must differ (what a byte limit counts, what NULL means), a comment at each implementation says why, and each function's doc states its own rule.
 - **State a class keeps is not kept again by its callers.** When a class gains state a caller already keeps for itself (a held-back record, a cursor, a buffer), the caller moves to the class's, or a comment says why it keeps its own.
 - **Reader boilerplate comes from `table_function_common.hpp`.** A reader's shared columns, path-argument expansion and file-exists check use the helpers there, not a copy of them.
+- **A compound type that recurs is named.** A nested template type written out at several sites (a field, a signature, a local) gets one `using` beside the types it composes, as a header's aliases for its sibling types do; a long type that a header names for one sibling and spells out for another is the finding.
 - **Elsewhere, a literal with format meaning is named when it recurs.** A record's marker byte, a record or tag type letter, or a field separator compared at several sites becomes a named constant or enum, so each comparison says what it tests; error messages and comments keep the literal.
 - **One table for a library's fixed set.** Code that handles each member of a library's enum or fixed set (its state transitions, a struct's fields) and gives each a name or a member does so from one `constexpr` table in the library's order, indexed by the library's own constants, with a `static_assert` tying each entry to its constant. Each site loops over the table or indexes it, rather than spelling the members out again, and a message takes the name from the table.
 - **Character classes and number parsing come from the standard library or DuckDB** where one matches the grammar. A hand-written one says why the library's does not fit: a locale dependence, or a header the code cannot include. Its bounds are character literals (`' '` to `'~'`), not their numeric codes.

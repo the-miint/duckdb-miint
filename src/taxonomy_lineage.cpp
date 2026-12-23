@@ -128,7 +128,7 @@ std::string FormatLineage(const Lineage &l) {
 	for (size_t i = 0; i < kLineageRanks.size(); ++i) {
 		const auto &rank = kLineageRanks[i];
 		const std::string &name = l.*rank.field;
-		if (i + 1 == kLineageRanks.size() && name.empty()) {
+		if (i == kStrainRank && name.empty()) {
 			break;
 		}
 		if (i > 0) {

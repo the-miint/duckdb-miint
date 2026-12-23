@@ -273,13 +273,13 @@ TEST_CASE("CladeCountIndex matches counts made by walking up from every tip", "[
 			if (v != root) {
 				REQUIRE(index.InformativeTipCount(c.tree.parent[v]) >= index.InformativeTipCount(v));
 			}
-			for (size_t r = 0; r < kRankCount; r++) {
+			for (size_t r = 0; r < kRanks; r++) {
 				for (NameId name = 0; name < store.NameCount(r); name++) {
 					REQUIRE(index.CladeCount(v, r, name) == naive.clade[r][name][v]);
 				}
 			}
 		}
-		for (size_t r = 0; r < kRankCount; r++) {
+		for (size_t r = 0; r < kRanks; r++) {
 			for (NameId name = 0; name < store.NameCount(r); name++) {
 				REQUIRE(index.Total(r, name) == naive.Total(r, name, root));
 			}
@@ -299,7 +299,7 @@ TEST_CASE("CladeCountIndex eligible nodes are closed upward with at most two low
 		const auto index = build_index(c, store);
 		INFO("trial " << trial << ", " << n << " nodes");
 		for (uint32_t min_count = 1; min_count <= 3; min_count++) {
-			for (size_t r = 0; r < kRankCount; r++) {
+			for (size_t r = 0; r < kRanks; r++) {
 				for (NameId name = 0; name < store.NameCount(r); name++) {
 					const uint32_t total = index.Total(r, name);
 					const uint32_t threshold = F1Score::Threshold(total, min_count);
@@ -418,7 +418,7 @@ TEST_CASE("CladeCountIndex lists each name's tips in preorder", "[taxonomy_decor
 		for (uint32_t v = 0; v < n; v++) {
 			REQUIRE(index.NodeAtPreorder(index.Tree().pre(v)) == v);
 		}
-		for (size_t r = 0; r < kRankCount; r++) {
+		for (size_t r = 0; r < kRanks; r++) {
 			REQUIRE(index.NameCount(r) == store.NameCount(r));
 			for (NameId name = 0; name < store.NameCount(r); name++) {
 				INFO("rank " << r << ", name " << name);
@@ -630,7 +630,7 @@ TEST_CASE("LowestEligibleNodes matches the brute-force lowest eligible nodes", "
 		};
 		INFO("trial " << trial << ", " << n << " nodes");
 		for (uint32_t min_count = 1; min_count <= 3; min_count++) {
-			for (size_t r = 0; r < kRankCount; r++) {
+			for (size_t r = 0; r < kRanks; r++) {
 				for (NameId name = 0; name < store.NameCount(r); name++) {
 					const uint32_t total = naive.Total(r, name, root);
 					const uint32_t threshold = F1Score::Threshold(total, min_count);
@@ -770,7 +770,7 @@ TEST_CASE("RankSafeMasks matches brute-force rank safety", "[taxonomy_decorator]
 		for (uint32_t min_count = 1; min_count <= 3; min_count++) {
 			const auto eligible = naive_eligible(c, store, naive, min_count);
 			std::vector<unsigned> expected(n, 0);
-			for (size_t r = 0; r < kRankCount; r++) {
+			for (size_t r = 0; r < kRanks; r++) {
 				const auto &eligible_names = eligible.count[r];
 				std::vector<std::vector<uint32_t>> split_lowest;
 				for (NameId name = 0; name < store.NameCount(r); name++) {
@@ -842,6 +842,13 @@ std::vector<std::vector<NameScore>> AllNames(const NameAssignment &assignment, s
 	for (uint32_t v = 0; v < n; v++) {
 		out[v] = NamesAt(assignment, v);
 	}
+	return out;
+}
+
+// A lineage D1; P1; C1; O1; F1, then `deeper`.
+std::vector<std::string> UnderF1(std::vector<std::string> deeper) {
+	std::vector<std::string> out {"D1", "P1", "C1", "O1", "F1"};
+	out.insert(out.end(), deeper.begin(), deeper.end());
 	return out;
 }
 
@@ -1036,6 +1043,49 @@ TEST_CASE("AssignNames puts singleton strains on their holders, and under min_co
 	                                         {1, {{strain, t1, 1, 1, 1, 1}}},
 	                                         {2, {{species, s1, 2, 1, 1, 2}, {strain, t2, 2, 1, 1, 1}}}}));
 	CHECK(at_one.NotPlaced() == std::vector<NotPlacedName> {{species, s2, 2, NotPlacedReason::kNeverRankSafe}});
+}
+
+// An informative tip whose row names no strain lowers a node's F1 at the strain rank but does not
+// stop the node taking it, and would then emit the strain (kStrainRank). So only a candidate whose
+// informative tips all carry the strain (c == m) may take it, and the best such one does; with
+// none, the strain is placed nowhere. A tip with no row is not informative, so it stops nothing.
+TEST_CASE("AssignNames takes a strain only where every informative tip below carries it", "[taxonomy_decorator]") {
+	const size_t strain = kStrainRank;
+	SECTION("the best clean candidate, over an unclean one that scores higher") {
+		// root(0) +-- b(1) +-- a(3) +-- t4, t5  ...; S1; T1
+		//         |        +-- t6               ...; S1; T1
+		//         |        +-- t7               ...; S1
+		//         +-- t2                        ...; S1
+		// T1 is on 3 genomes: a holds 2 of 2 (F1 4/5), b 3 of 4 (6/7), the root 3 of 5 (6/8), and
+		// every one picks strain. b scores highest but holds t7.
+		const auto with = UnderF1({"G1", "S1", "T1"}), without = UnderF1({"G1", "S1"});
+		auto c =
+		    MakeCase({kNoParent, 0, 0, 1, 3, 3, 1, 1}, {{4, with}, {5, with}, {6, with}, {7, without}, {2, without}});
+		const auto assignment = AssignNames(c.index, 2);
+		const NameId t1 = c.Name(strain, "T1");
+		const auto scores = assignment.Scores();
+		const auto it = std::find_if(scores.begin(), scores.end(),
+		                             [&](const NameScore &s) { return s.rank == strain && s.name == t1; });
+		REQUIRE(it != scores.end());
+		CHECK(*it == NameScore {strain, t1, 3, 2, 2, 3});
+	}
+	// root(0) +-- a(1) +-- t3, t4
+	//         +-- t2
+	SECTION("none, when every candidate holds a genome without it") {
+		auto c = MakeCase({kNoParent, 0, 0, 1, 1},
+		                  {{3, UnderF1({"G1", "S1", "T1"})}, {4, UnderF1({"G1", "S1"})}, {2, UnderF1({"G1", "S1"})}});
+		const auto assignment = AssignNames(c.index, 2);
+		CHECK(AllNames(assignment, 5)[1].empty());
+		CHECK(assignment.NotPlaced() ==
+		      std::vector<NotPlacedName> {{strain, c.Name(strain, "T1"), 1, NotPlacedReason::kNoCladeOfItsOwn}});
+	}
+	SECTION("but a tip with no row stops nothing") {
+		auto c = MakeCase({kNoParent, 0, 0, 1, 1}, {{3, UnderF1({"G1", "S1", "T1"})}, {2, UnderF1({"G1", "S1"})}});
+		const auto assignment = AssignNames(c.index, 2);
+		const NameId t1 = c.Name(strain, "T1");
+		CHECK(AllNames(assignment, 5)[1] == std::vector<NameScore> {{strain, t1, 1, 1, 1, 1}});
+		CHECK(assignment.NotPlaced().empty());
+	}
 }
 
 // Against brute force (naive_assign): eligibility, safety, contiguity and the fold applied at
@@ -1361,13 +1411,6 @@ NodeLabel LabelFrom(const TaxonomyStore &store, std::string_view text) {
 	return label;
 }
 
-// A lineage D1; P1; C1; O1; F1, then `deeper`.
-std::vector<std::string> UnderF1(std::vector<std::string> deeper) {
-	std::vector<std::string> out {"D1", "P1", "C1", "O1", "F1"};
-	out.insert(out.end(), deeper.begin(), deeper.end());
-	return out;
-}
-
 // The labels of n nodes, from text; unlisted nodes have empty labels.
 std::vector<NodeLabel> LabelsOf(const TaxonomyStore &store, size_t n,
                                 std::initializer_list<std::pair<uint32_t, std::string>> labels) {
@@ -1669,6 +1712,35 @@ TEST_CASE("PromoteCommonNames leaves an inverted name where it was placed", "[ta
 	}
 }
 
+// A strain is on a clade whose informative tips all carry it, its name-holder for a strain of one,
+// so moving it up would give it to the other tips there, which do not. Promotion never moves a
+// strain, whatever is above it; a species still moves as tax2tree moves it. Without this
+// a strain on a holder, the lone labeled descendant of its species' node, would go up to that node
+// and to every genome of the species.
+TEST_CASE("PromoteCommonNames never moves a strain", "[taxonomy_decorator]") {
+	// r(0) +-- s(1) +-- h(2) --- t3
+	//      |        +-- t4
+	//      +-- q(5) +-- t6, t7
+	// q's species, unlike s's, keeps r's own promotion from taking what is below s.
+	const auto store = StoreOf({UnderF1({"G1", "S1", "T1"}), UnderF1({"G1", "S2"})});
+	const auto tree = TreeOf({kNoParent, 0, 1, 2, 1, 0, 5, 5});
+	const std::string to_g1 = "d__D1; p__P1; c__C1; o__O1; f__F1; g__G1";
+	SECTION("into a node named above it") {
+		const auto labels =
+		    PromoteCommonNames(LabelsOf(store, 8, {{0, to_g1}, {1, "s__S1"}, {2, "t__T1"}, {5, "s__S2"}}), store, tree);
+		CHECK(LabelTexts(labels, store) == TextsOf(8, {{0, to_g1}, {1, "s__S1"}, {2, "t__T1"}, {5, "s__S2"}}));
+	}
+	SECTION("through nodes with empty labels") {
+		const auto labels = PromoteCommonNames(LabelsOf(store, 8, {{2, "t__T1"}}), store, tree);
+		CHECK(LabelTexts(labels, store) == TextsOf(8, {{2, "t__T1"}}));
+	}
+	SECTION("while a species moves") {
+		const auto labels =
+		    PromoteCommonNames(LabelsOf(store, 8, {{0, to_g1}, {2, "s__S1"}, {5, "s__S2"}}), store, tree);
+		CHECK(LabelTexts(labels, store) == TextsOf(8, {{0, to_g1}, {1, "s__S1"}, {5, "s__S2"}}));
+	}
+}
+
 namespace {
 // A recovery as text, "3 g Bacillus -> Bacillus_A": the node, the rank's letter, the name and what
 // it became.
@@ -1842,8 +1914,8 @@ TEST_CASE("RecoverPolyphyleticNames sums a path as scikit-bio does", "[taxonomy_
 // A tree's lengths may be missing (a table with no branch_length, a NULL, a NaN), and recovery
 // needs them only to choose between two or more forms: then a missing length on a path it measures
 // is an error, as a choice made without it would be arbitrary. tax2tree measures every candidate
-// holding a form, even when they all hold the same one, and scikit-bio raises on any missing length
-// on the path.
+// holding a form, even when they all hold the same one; its t2t command reads a missing length as
+// 0, and scikit-bio raises on one only when given a tree without it.
 TEST_CASE("RecoverPolyphyleticNames reads lengths only to choose between forms", "[taxonomy_decorator]") {
 	const auto store = StoreOf({UnderF1({"Foo"}), UnderF1({"Foo_A"}), UnderF1({"Foo_B"})});
 	const auto tree = TreeOf(kNxTree);
@@ -1940,6 +2012,19 @@ TEST_CASE("RecoverPolyphyleticNames takes only a polyphyletic form of the name, 
 		    TreeOf(kUvTree), std::vector<std::optional<double>>(11, 1.0));
 		CHECK(LabelText(recovered.labels[kA], store) == a_after);
 	}
+}
+
+// Were T1 renamed T1_A, the genomes below A, whose rows name T1, would emit a strain they do not
+// carry. The species on the same label still takes its form.
+TEST_CASE("RecoverPolyphyleticNames never renames a strain", "[taxonomy_decorator]") {
+	const auto store = StoreOf({UnderF1({"G1", "G1 s1", "T1"}), UnderF1({"G1", "G1 s1_A", "T1_A"})});
+	const auto recovered = RecoverPolyphyleticNames(
+	    LabelsOf(
+	        store, 11,
+	        {{kU, "d__D1; p__P1; c__C1; o__O1; f__F1; g__G1"}, {kA, "s__G1 s1; t__T1"}, {kB, "s__G1 s1_A; t__T1_A"}}),
+	    store, TreeOf(kUvTree), std::vector<std::optional<double>>(11, 1.0));
+	CHECK(LabelText(recovered.labels[kA], store) == "s__G1 s1_A; t__T1");
+	CHECK(RecoveryTexts(recovered.recovered, store) == std::vector<std::string> {"3 s G1 s1 -> G1 s1_A"});
 }
 
 TEST_CASE("RecoverPolyphyleticNames rejects inputs of the wrong size", "[taxonomy_decorator]") {
@@ -2696,6 +2781,24 @@ TEST_CASE("Decorate places, backfills and promotes", "[taxonomy_decorator]") {
 	CHECK(result.inverted.empty());
 }
 
+// Strain-level decoration on a tree with a name-holder above every genome, the way the docs ask
+// for it: each strain stays on its genome's holder, and a genome of the same species without a
+// strain emits none.
+TEST_CASE("Decorate keeps each strain on the genomes that carry it", "[taxonomy_decorator]") {
+	// root(0) +-- x(1) +-- h3 --- t7   ...; S1; T1
+	//         |        +-- h4 --- t8   ...; S1
+	//         +-- y(2) +-- h5 --- t9   ...; S2
+	//                  +-- h6 --- t10  ...; S2
+	Lineages lineages;
+	Add(lineages, {"D1", "P1", "C1", "O1", "F1", "G1", "S1", "T1"}, {7});
+	Add(lineages, {"D1", "P1", "C1", "O1", "F1", "G1", "S1"}, {8});
+	Add(lineages, {"D1", "P1", "C1", "O1", "F1", "G1", "S2"}, {9, 10});
+	auto c = MakeCase({kNoParent, 0, 0, 1, 1, 2, 2, 3, 4, 5, 6}, lineages);
+	const auto result = Decorate(c.index, c.store, 2);
+	CHECK(LabelTexts(result.labels, c.store) ==
+	      TextsOf(11, {{0, "d__D1; p__P1; c__C1; o__O1; f__F1; g__G1"}, {1, "s__S1"}, {2, "s__S2"}, {3, "t__T1"}}));
+}
+
 // tax2tree's validate_all_paths, on our own output: on random trees, every label survives
 // FormatLabel and ParseNodeLabel, and wherever no inverted-rank backfill was recorded, each tip's
 // path holds every rank at most once, in order from the root, so EmitLineages records no repeat.
@@ -3163,14 +3266,61 @@ TEST_CASE("InjectPins gives a tip with no name above it its whole pin", "[taxono
 }
 
 // Injection fills the ranks below the anchor whatever its rank, so a strain pin under a species
-// adds the strain. tax2tree starts at the species, and skips a path that already ends in one.
+// adds the strain, here where tip 6's row carries it too. tax2tree starts at the species, and skips
+// a path that already ends in one.
 TEST_CASE("InjectPins injects below a species anchor", "[taxonomy_decorator]") {
-	const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo", "Foo bar"})}, {6, UnderF1({"Foo", "Foo bar"})}},
-	                           {{5, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}});
+	const auto c =
+	    MakePinCase(kUvTree, {{5, UnderF1({"Foo", "Foo bar"})}, {6, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}},
+	                {{5, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}});
 	const auto injection = InjectInto(c, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}});
 	CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 3 t"});
 	CHECK(LabelTexts(injection.labels, c.store) ==
 	      TextsOf(11, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar; t__Foo bar s1"}}));
+}
+
+// Another informative tip below the parent whose row names no strain would emit the pinned one,
+// so it stops the pin, unlike a tip whose row stops above a species, which stops no species pin. A
+// tip with no row, or with a row cleaning emptied, names nothing, so it stops nothing.
+TEST_CASE("InjectPins does not inject a strain onto a parent holding a genome without it", "[taxonomy_decorator]") {
+	const Lineages pins {{5, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}};
+	const std::initializer_list<std::pair<uint32_t, std::string>> labels {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}};
+	SECTION("a genome whose row names no strain") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo", "Foo bar"})}, {6, UnderF1({"Foo", "Foo bar"})}}, pins);
+		const auto injection = InjectInto(c, labels);
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: others 3 t 6"});
+		CHECK(LabelTexts(injection.labels, c.store) == TextsOf(11, {{kU, kToF1}, {kA, "g__Foo; s__Foo bar"}}));
+	}
+	SECTION("but not a tip with no row") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo", "Foo bar"})}}, pins);
+		const auto injection = InjectInto(c, labels);
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 3 t"});
+	}
+	SECTION("nor a tip whose row cleaning emptied") {
+		const auto c = MakePinCase(kUvTree, {{5, UnderF1({"Foo", "Foo bar"})}, {6, {"uncultured"}}}, pins);
+		REQUIRE(c.row_of_node[6]);
+		REQUIRE_FALSE(c.store.IsInformative(*c.row_of_node[6]));
+		const auto injection = InjectInto(c, labels);
+		CHECK(InjectionTexts(injection.pins) == Texts {"5: injected 3 t"});
+	}
+}
+
+// r(0) +-- p(1) +-- t2, t3, t4
+//      +-- t5
+// Of a tip naming no strain and one naming another, the reason names the first in preorder.
+TEST_CASE("InjectPins names the first tip that stops a strain pin", "[taxonomy_decorator]") {
+	const std::vector<uint32_t> tree {kNoParent, 0, 1, 1, 1, 0};
+	const Lineages pins {{2, UnderF1({"Foo", "Foo bar", "Foo bar s1"})}};
+	const auto strainless = UnderF1({"Foo", "Foo bar"});
+	const auto other = UnderF1({"Foo", "Foo bar", "Foo bar s2"});
+	const std::initializer_list<std::pair<uint32_t, std::string>> labels {{0, kToF1}, {1, "g__Foo; s__Foo bar"}};
+	SECTION("the tip naming no strain first") {
+		const auto c = MakePinCase(tree, {{2, strainless}, {3, strainless}, {4, other}}, pins);
+		CHECK(InjectionTexts(InjectInto(c, labels).pins) == Texts {"2: others 1 t 3"});
+	}
+	SECTION("the tip naming another strain first") {
+		const auto c = MakePinCase(tree, {{2, strainless}, {3, other}, {4, strainless}}, pins);
+		CHECK(InjectionTexts(InjectInto(c, labels).pins) == Texts {"2: others 1 t 3"});
+	}
 }
 
 // A path that holds the pin needs nothing. Pins are injected one at a time, by ascending tip, each
@@ -3638,7 +3788,7 @@ TEST_CASE("CheckPins blames a recovery only of the name the lineage takes", "[ta
 	CorrectedDecoration corrected;
 	corrected.labels = PartLabelsOf(11, {{kU, kToF1}, {kV, "g__Bar"}, {kA, "g__Foo_C"}});
 	const auto emitted = EmitLineages(c.tree, corrected.labels);
-	const size_t genus = kSpeciesRank - 1;
+	const size_t genus = kGenusRank;
 	SECTION("a recovery below the name the lineage takes") {
 		corrected.recovered = {{kA, genus, 0, 0}};
 		CHECK(CheckTexts(CheckPins(injection.pins, corrected, emitted, c.store, c.tree)) ==
@@ -3663,7 +3813,7 @@ TEST_CASE("CheckPins names the record that explains a lost pin", "[taxonomy_deco
 	CorrectedDecoration corrected;
 	corrected.labels = PartLabelsOf(11, {{kU, kToF1}, {kV, "g__Bar"}});
 	const auto emitted = EmitLineages(c.tree, corrected.labels);
-	const size_t genus = kSpeciesRank - 1;
+	const size_t genus = kGenusRank;
 	const auto removal = [](uint32_t node, size_t first_rank) {
 		return LabelRemoval {node, {{first_rank, 0}},   first_rank,  LabelConflict::kDifferentName,
 		                     0,    LabelRemoval::kNone, kMissingName};
@@ -3761,7 +3911,7 @@ TEST_CASE("CheckPins rejects inputs for another store or tree", "[taxonomy_decor
 	}
 	SECTION("lineages emitted over a larger tree") {
 		auto larger = emitted;
-		larger.holders[0][kSpeciesRank - 1] = 20;
+		larger.holders[0][kGenusRank] = 20;
 		CHECK_THROWS_WITH(CheckPins(run.injection.pins, run.corrected, larger, c.store, c.tree),
 		                  "CheckPins: tip 5's emitted lineage takes the genus from node 20, past the tree's 11 nodes");
 	}

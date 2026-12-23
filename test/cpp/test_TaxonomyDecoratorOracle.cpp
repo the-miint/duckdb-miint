@@ -69,7 +69,7 @@ void Load(duckdb::Connection &con, const TaxonomyCase &c, const TaxonomyStore &s
 		if (!row || !store.IsInformative(*row)) {
 			continue;
 		}
-		for (size_t r = 0; r < kRankCount; r++) {
+		for (size_t r = 0; r < kRanks; r++) {
 			const NameId name = store.Name(*row, r);
 			if (name != kMissingName) {
 				names += (names.empty() ? "(" : ", (") + std::to_string(v) + ", " + std::to_string(r) + ", " +
@@ -110,7 +110,7 @@ totals AS (SELECT rank, name, count(*) AS total FROM tip_name GROUP BY rank, nam
 )";
 
 // After kCounts: rank safety, the contiguity rule and the fold. MIN_COUNT is replaced by the
-// case's min_count. Strain is rank 7.
+// case's min_count, and each STRAIN_RANK by kStrainRank.
 //
 // The fold orders by F1 as a double, which is exact here: 2c and total + m are integers of at
 // most 100, division is correctly rounded, so equal fractions give equal doubles, and two
@@ -130,7 +130,7 @@ internal AS (SELECT DISTINCT parent AS node FROM tree WHERE parent IS NOT NULL),
 eligible AS (
     SELECT counts.node, counts.rank, counts.name, counts.c, totals.total
     FROM counts JOIN totals USING (rank, name)
-    WHERE counts.c >= greatest(CASE WHEN counts.rank = 7 THEN 1 ELSE MIN_COUNT END, (totals.total + 1) // 2)
+    WHERE counts.c >= greatest(CASE WHEN counts.rank = STRAIN_RANK THEN 1 ELSE MIN_COUNT END, (totals.total + 1) // 2)
 ),
 safe AS (
     SELECT node, rank, any_value(name) AS name FROM eligible
@@ -152,6 +152,8 @@ winners AS (
     JOIN informative USING (node)
     JOIN tips USING (node)
     JOIN post USING (node)
+    -- A strain only on a node whose informative tips all carry it.
+    WHERE picked.rank <> STRAIN_RANK OR eligible.c = informative.m
     QUALIFY row_number() OVER (
         PARTITION BY picked.rank, picked.name
         ORDER BY (2 * eligible.c)::DOUBLE / (eligible.total + informative.m) DESC, tips.tip_count ASC,
@@ -166,19 +168,24 @@ const char *kNotPlaced = R"(
 SELECT t.rank, t.name, t.total,
        CASE WHEN NOT EXISTS (SELECT 1 FROM eligible e WHERE e.rank = t.rank AND e.name = t.name) THEN 0
             WHEN NOT EXISTS (SELECT 1 FROM safe s WHERE s.rank = t.rank AND s.name = t.name) THEN 1
-            ELSE 2 END
+            WHEN NOT EXISTS (SELECT 1 FROM picked p WHERE p.rank = t.rank AND p.name = t.name) THEN 2
+            ELSE 3 END
 FROM totals t
 WHERE NOT EXISTS (SELECT 1 FROM winners w WHERE w.rank = t.rank AND w.name = t.name)
 ORDER BY t.rank, t.name
 )";
 
-// kAssign with its one MIN_COUNT replaced.
-std::string WithMinCount(std::string sql, uint32_t min_count) {
+// kAssign with its one MIN_COUNT replaced by `min_count`, and each STRAIN_RANK by kStrainRank.
+std::string FilledAssign(std::string sql, uint32_t min_count) {
 	const std::string token = "MIN_COUNT";
 	const auto at = sql.find(token);
 	REQUIRE(at != std::string::npos);
 	REQUIRE(sql.find(token, at + 1) == std::string::npos);
 	sql.replace(at, token.size(), std::to_string(min_count));
+	const std::string strain = "STRAIN_RANK";
+	for (auto pos = sql.find(strain); pos != std::string::npos; pos = sql.find(strain, pos)) {
+		sql.replace(pos, strain.size(), std::to_string(kStrainRank));
+	}
 	return sql;
 }
 
@@ -226,14 +233,14 @@ TEST_CASE("CladeCountIndex agrees with recursive-CTE counts", "[taxonomy_decorat
 			REQUIRE(index.InformativeTipCount(v) == (informative_tip_count.count(v) ? informative_tip_count[v] : 0));
 			// Every node has a tip below it, so every node has a row.
 			REQUIRE(index.TipCount(v) == tip_count.at(v));
-			for (size_t r = 0; r < kRankCount; r++) {
+			for (size_t r = 0; r < kRanks; r++) {
 				for (NameId name = 0; name < store.NameCount(r); name++) {
 					auto found = clade.find({v, r, name});
 					REQUIRE(index.CladeCount(v, r, name) == (found == clade.end() ? 0 : found->second));
 				}
 			}
 		}
-		for (size_t r = 0; r < kRankCount; r++) {
+		for (size_t r = 0; r < kRanks; r++) {
 			for (NameId name = 0; name < store.NameCount(r); name++) {
 				auto found = total.find({r, name});
 				REQUIRE(index.Total(r, name) == (found == total.end() ? 0 : found->second));
@@ -272,7 +279,7 @@ TEST_CASE("AssignNames agrees with a relational assignment", "[taxonomy_decorato
 		Load(con, c, store);
 		for (uint32_t min_count = 1; min_count <= 3; min_count++) {
 			INFO("trial " << k << ", " << n << " nodes, min_count " << min_count);
-			const std::string ctes = std::string(kCounts) + WithMinCount(kAssign, min_count);
+			const std::string ctes = std::string(kCounts) + FilledAssign(kAssign, min_count);
 			Trial trial {c, min_count, {}, {}};
 			ForEachRow(con, ctes + kWinners, [&](auto col) {
 				trial.winners.push_back({col(0), col(1), col(2), col(3), col(4), col(5)});
@@ -437,7 +444,7 @@ SqlExpected ExpectedFromStages(size_t trial, const TaxonomyCase &c, uint32_t min
 	const auto lineages = EmitLineages(TreeIndex::Build(c.tree.parent, c.tree.length), parts);
 	for (size_t i = 0; i < lineages.tips.size(); i++) {
 		std::vector<std::string> row {"T" + std::to_string(lineages.tips[i])};
-		for (size_t r = 0; r < kRankCount; r++) {
+		for (size_t r = 0; r < kRanks; r++) {
 			const std::string name = HolderName(parts, lineages.holders[i][r], r);
 			row.push_back(name.empty() ? kNull : name);
 		}

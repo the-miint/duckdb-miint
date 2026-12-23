@@ -15,8 +15,13 @@
 namespace miint {
 
 namespace {
-constexpr size_t kRanks = kLineageRanks.size();
 static_assert(kRanks <= 8, "a rank mask is one byte");
+
+// Whether a tip's row, if it has one, kept a lineage after cleaning. Placement counts only such
+// tips, and injection reads only such a row as naming no strain, so the two agree on them.
+bool HasInformativeRow(const TaxonomyStore &store, const std::optional<size_t> &row) {
+	return row && store.IsInformative(*row);
+}
 
 // See F1Score::Threshold for why min_count 0 is rejected.
 void RequireMinCount(const char *caller, uint32_t min_count) {
@@ -120,7 +125,7 @@ CladeCountIndex::CladeCountIndex(TreeIndex tree, const TaxonomyStore &store,
 	}
 
 	auto informative = [&](uint32_t v) {
-		return row_of_node[v] && store.IsInformative(*row_of_node[v]);
+		return HasInformativeRow(store, row_of_node[v]);
 	};
 	// Calls f(rank, name) for each named rank of v's row, if v is an informative tip.
 	auto for_each_name = [&](uint32_t v, auto &&f) {
@@ -239,7 +244,7 @@ std::vector<uint32_t> LowestEligibleNodes(const CladeCountIndex &index, size_t r
 }
 
 uint32_t MinCountAt(size_t rank, uint32_t min_count) {
-	return rank == kRanks - 1 ? 1 : min_count;
+	return rank == kStrainRank ? 1 : min_count;
 }
 
 namespace {
@@ -391,7 +396,7 @@ NameAssignment AssignNames(const CladeCountIndex &index, uint32_t min_count) {
 			// the LCA too: the LCA and its ancestors are on the first walk's path, which either went
 			// through them or stopped below them at a node where every ancestor is unsafe.
 			std::optional<NameScore> best;
-			bool ever_safe = false;
+			bool ever_safe = false, ever_picked = false;
 			auto walk = [&](uint32_t from, std::optional<uint32_t> stop) {
 				for (uint32_t v = from;; v = tree.parent(v)) {
 					if (stop && v == *stop) {
@@ -400,9 +405,12 @@ NameAssignment AssignNames(const CladeCountIndex &index, uint32_t min_count) {
 					if (masks[v] & bit) {
 						ever_safe = true;
 						if (PickedRanks(masks[v]) & bit) {
+							ever_picked = true;
 							const NameScore candidate {
 							    r, name, v, index.CladeCount(v, r, name), index.InformativeTipCount(v), total};
-							if (!best || beats(candidate, *best)) {
+							// A strain only on a node whose informative tips all carry it.
+							const bool clean = r != kStrainRank || candidate.c == candidate.m;
+							if (clean && (!best || beats(candidate, *best))) {
 								best = candidate;
 							}
 						}
@@ -421,9 +429,10 @@ NameAssignment AssignNames(const CladeCountIndex &index, uint32_t min_count) {
 			if (best) {
 				scores.push_back(*best);
 			} else {
-				not_placed.push_back(
-				    {r, name, total,
-				     ever_safe ? NotPlacedReason::kBlockedByContiguity : NotPlacedReason::kNeverRankSafe});
+				const auto reason = ever_picked ? NotPlacedReason::kNoCladeOfItsOwn
+				                    : ever_safe ? NotPlacedReason::kBlockedByContiguity
+				                                : NotPlacedReason::kNeverRankSafe;
+				not_placed.push_back({r, name, total, reason});
 			}
 		}
 	}
@@ -566,7 +575,8 @@ std::vector<NodeLabel> PromoteCommonNames(std::vector<NodeLabel> labels, const T
 		}
 		for (bool more = !descendants.empty(); more;) {
 			const auto name = AgreedName(descendants, labels, store);
-			if (!name || name->rank < bound) {
+			// A strain never moves (kStrainRank).
+			if (!name || name->rank < bound || name->rank == kStrainRank) {
 				break;
 			}
 			labels[v].push_back(*name);
@@ -620,6 +630,9 @@ struct TipsAtRank {
 	NameId name = kMissingName;
 	uint32_t other_named = kNone;
 	NameId other_name = kMissingName;
+	// At the strain rank, the first unpinned tip whose row is informative and gives no strain: a
+	// genome without the strain, which does not carry it.
+	uint32_t strainless = kNone;
 	// A name `name` and `other_name` both hold, once one has been asked about, and the first
 	// unpinned tip whose row's name does not hold it.
 	NameId held_by_both = kMissingName;
@@ -763,6 +776,9 @@ private:
 				} else if (!pinned && name != kMissingName && at.other_named == kNone && name != at.name) {
 					at.other_named = v;
 					at.other_name = name;
+				} else if (!pinned && name == kMissingName && r == kStrainRank && at.strainless == kNone &&
+				           HasInformativeRow(store_, row_of_node_[v])) {
+					at.strainless = v;
 				}
 			}
 		}
@@ -786,7 +802,8 @@ private:
 
 	// The first tip in preorder below `parent` that does not agree with `name` at `rank`: a pinned
 	// tip whose pin gives another name there, or none, or an unpinned tip whose row gives a name
-	// that does not hold it (HoldsPinnedName); kNone when every tip agrees.
+	// that does not hold it (HoldsPinnedName), or, at the strain rank, is informative and gives
+	// none; kNone when every tip agrees.
 	uint32_t FirstDisagreeingAt(uint32_t parent, TipsAtRank &at, size_t rank, NameId name) {
 		const auto holds = [&](NameId given) {
 			return HoldsPinnedName(rank, store_.NameText(rank, given), store_.NameText(rank, name));
@@ -817,6 +834,9 @@ private:
 				}
 			}
 			unpinned = at.not_holding;
+		}
+		if (at.strainless != kNone && (unpinned == kNone || tree_.pre(at.strainless) < tree_.pre(unpinned))) {
+			unpinned = at.strainless;
 		}
 		if (pinned == kNone || unpinned == kNone) {
 			return pinned == kNone ? unpinned : pinned;
@@ -995,6 +1015,10 @@ Recovery RecoverPolyphyleticNames(std::vector<NodeLabel> labels, const TaxonomyS
 		const uint32_t p = tree.parent(v);
 		group[v] = labels[p].empty() ? group[p] : p;
 		for (const auto &[rank, name] : labels[v]) {
+			// A strain has no forms here, so none is renamed (kStrainRank).
+			if (rank == kStrainRank) {
+				continue;
+			}
 			const std::string &text = store.NameText(rank, name);
 			const std::string_view base = PolyphyleticBase(text, SuffixClass::kLetters);
 			if (base.size() != text.size()) {
@@ -1422,7 +1446,6 @@ LabelPart *PartAt(std::vector<LabelPart> &label, size_t rank) {
 Binomials CorrectSpeciesBinomials(std::vector<std::vector<LabelPart>> labels, const TreeIndex &tree) {
 	RequireLabelPerNode("CorrectSpeciesBinomials", labels.size(), tree);
 	constexpr uint32_t kNone = TreeIndex::NO_PARENT;
-	constexpr size_t kGenusRank = kSpeciesRank - 1;
 	// Per internal node, the nearest node on its path from the root, itself included, whose label
 	// holds a genus.
 	std::vector<uint32_t> genus_holder(tree.size(), kNone);

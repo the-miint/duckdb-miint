@@ -706,11 +706,11 @@ GROUP BY ALL ORDER BY 1;
 data/hmmer/XYPPX.hmm	1
 data/hmmer/XYPPX.hmm.gz	1
 
-# globins4, fn3, Pkinase, MADE1, two in example.hmm.gz, and XYPPX.
+# globins4, fn3, Pkinase, MADE1, two in example.hmm.gz, XYPPX, RF00001 and RF00001_cutoffs.
 query I
 SELECT count(*) FROM read_hmm('data/hmmer/*.hmm.gz');
 ----
-7
+9
 
 query I
 SELECT count(*) FROM read_hmm(['data/hmmer/example.hmm.gz', 'data/hmmer/example.hmm2.gz', 'data/hmmer/ecori.hmm2']);
@@ -892,13 +892,13 @@ RESET threads;
 # Defects no fixture has, each written from XYPPX, with the message and line HMMER gives
 # (p7_hmmfile_Read on the same text).
 statement ok
-COPY (SELECT rtrim(replace(content, 'LENG  5' || chr(10), 'LENG  100001' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+COPY (SELECT rtrim(replace(content, 'LENG  5' || chr(10), 'LENG  1000001' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
 TO '{TEST_DIR}/leng_big.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
 
 statement error
 SELECT * FROM read_hmm('{TEST_DIR}/leng_big.hmm');
 ----
-read_hmm: {TEST_DIR}/leng_big.hmm: model 1 (line 5): Invalid model length 100001 on LENG line (must be 1..100000)
+read_hmm: {TEST_DIR}/leng_big.hmm: model 1 (line 5): Invalid model length 1000001 on LENG line (must be 1..1000000)
 
 statement ok
 COPY (SELECT rtrim(replace(content, 'NAME  XYPPX' || chr(10), ''), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
@@ -969,8 +969,8 @@ SELECT sequence_count IS NULL FROM read_hmm('{TEST_DIR}/nseq_0.hmm2');
 ----
 true
 
-# HMMER reads MAXL from HMMER3/c on: it skips the line in an older model, and rejects one that
-# reads as 0 in a later one. XYPPX is HMMER3/e, with no MAXL.
+# HMMER reads MAXL from HMMER3/c on: it skips the line in an older model, and in a later one rejects
+# a MAXL that isn't a whole number from 1 to 20000000. XYPPX is HMMER3/e, with no MAXL.
 statement ok
 COPY (SELECT rtrim(replace(replace(content, 'HMMER3/e', 'HMMER3/b'), 'LENG  5' || chr(10), 'LENG  5' || chr(10) || 'MAXL  426' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
 TO '{TEST_DIR}/maxl_3b.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
@@ -987,7 +987,43 @@ TO '{TEST_DIR}/maxl0_3c.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DEL
 statement error
 SELECT * FROM read_hmm('{TEST_DIR}/maxl0_3c.hmm');
 ----
-read_hmm: {TEST_DIR}/maxl0_3c.hmm: model 1 (line 6): Invalid max length 0 on MAXL line
+read_hmm: {TEST_DIR}/maxl0_3c.hmm: model 1 (line 6): Invalid max length 0 on MAXL line (must be 1..20000000)
+
+statement ok
+COPY (SELECT rtrim(replace(content, 'LENG  5' || chr(10), 'LENG  5' || chr(10) || 'MAXL  -1' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/maxl_neg.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/maxl_neg.hmm');
+----
+read_hmm: {TEST_DIR}/maxl_neg.hmm: model 1 (line 6): Invalid max length -1 on MAXL line (must be 1..20000000)
+
+statement ok
+COPY (SELECT rtrim(replace(content, 'LENG  5' || chr(10), 'LENG  5' || chr(10) || 'MAXL  5x' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/maxl_5x.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/maxl_5x.hmm');
+----
+read_hmm: {TEST_DIR}/maxl_5x.hmm: model 1 (line 6): Invalid max length 5x on MAXL line (must be 1..20000000)
+
+statement ok
+COPY (SELECT rtrim(replace(content, 'LENG  5' || chr(10), 'LENG  5' || chr(10) || 'MAXL  20000001' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/maxl_big.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+statement error
+SELECT * FROM read_hmm('{TEST_DIR}/maxl_big.hmm');
+----
+read_hmm: {TEST_DIR}/maxl_big.hmm: model 1 (line 6): Invalid max length 20000001 on MAXL line (must be 1..20000000)
+
+statement ok
+COPY (SELECT rtrim(replace(content, 'LENG  5' || chr(10), 'LENG  5' || chr(10) || 'MAXL  20000000' || chr(10)), chr(10)) FROM read_text('data/hmmer/XYPPX.hmm'))
+TO '{TEST_DIR}/maxl_limit.hmm' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER E'\x01');
+
+query I
+SELECT max_instance_length FROM read_hmm('{TEST_DIR}/maxl_limit.hmm');
+----
+20000000
 
 # A cutoff must be a finite number; HMMER refuses anything else, naming the line. Pfam ends a cutoff
 # line with ';', which HMMER allows.

@@ -26,6 +26,9 @@ using FloatLists = std::vector<std::optional<FloatList>>;
 struct TransitionsRow {
 	std::optional<float> mm, mi, md, im, ii, dm, dd;
 };
+// A list of those STRUCTs: node k's transitions are element k (1-based, as SQL
+// indexes it), and each may be NULL.
+using TransitionsList = std::vector<std::optional<TransitionsRow>>;
 
 // TransitionsRow's fields with read_hmm's names, in HMMER's order: entry i is
 // HMMER's transition i (p7H_MM to p7H_DD).
@@ -46,20 +49,21 @@ inline constexpr TransitionField TRANSITION_FIELDS[] = {
 // NULL is refused in hmm_name, hmm_length, alphabet, consensus, the six
 // statistics and the five model columns (match_emissions to
 // node0_transitions), and inside any list. NULL is allowed in hmm_accession,
-// in a cutoff pair (both of the pair, or neither), in composition and in
-// model_mask: the model then has no such field, as when HMMER reads a file
-// without it.
+// in max_instance_length, in a cutoff pair (both of the pair, or neither), in
+// composition and in model_mask: the model then has no such field, as when
+// HMMER reads a file without it.
 //
 // read_hmm's other columns are not read: hmm_description, format,
-// max_instance_length, sequence_count, effective_sequence_count, checksum,
-// alignment_map, reference_annotation and consensus_structure. Their HMMER
-// fields don't change a search's results: they label alignments, which a search
-// doesn't return, or are for building and pressing models.
+// sequence_count, effective_sequence_count, checksum, alignment_map,
+// reference_annotation and consensus_structure. Their HMMER fields don't change
+// a search's results: they label alignments, which a search doesn't return, or
+// are for building and pressing models.
 struct ModelRow {
 	std::optional<std::string> hmm_name;
 	std::optional<std::string> hmm_accession;
 	std::optional<int64_t> hmm_length;
 	std::optional<std::string> alphabet;
+	std::optional<int64_t> max_instance_length;
 	std::optional<float> gathering_threshold_sequence;
 	std::optional<float> gathering_threshold_domain;
 	std::optional<float> trusted_cutoff_sequence;
@@ -75,7 +79,7 @@ struct ModelRow {
 	std::optional<float> forward_lambda;
 	std::optional<FloatLists> match_emissions;
 	std::optional<FloatLists> insert_emissions;
-	std::optional<std::vector<std::optional<TransitionsRow>>> transitions;
+	std::optional<TransitionsList> transitions;
 	std::optional<FloatList> node0_insert_emissions;
 	std::optional<TransitionsRow> node0_transitions;
 	std::optional<FloatList> composition;
@@ -98,6 +102,9 @@ public:
 	~Model();
 
 	const p7_hmm_s &Hmm() const;
+	// For the model's owner to change it: a long-target search sets the MAXL it
+	// computes for a model without one, as nhmmer does.
+	p7_hmm_s &Hmm();
 
 private:
 	struct Parts; // defined in HmmerModel.cpp
@@ -111,8 +118,10 @@ private:
 // HMMER's p7_hmm_Validate() at the tolerance HMMER's tests give it, 0.0001, and
 // those that a file's layout makes for HMMER's reader:
 // - Each column ModelRow requires is non-NULL, and no list holds a NULL.
-// - hmm_length is in 1..100000, HMMER's limit; alphabet is one HMMER reads
+// - hmm_length is in 1..1000000, HMMER's limit (p7_MAXM); alphabet is one HMMER reads
 //   (amino, DNA, RNA, coins or dice, in any case, as HMMER reads ALPH).
+// - max_instance_length, when given, is in 1..20000000, the MAXL HMMER's reader
+//   takes (p7_MAXL_LIMIT).
 // - Each list of nodes has hmm_length nodes, and each emission list (and
 //   composition) one value per residue of the alphabet; consensus and
 //   model_mask have one character per node.

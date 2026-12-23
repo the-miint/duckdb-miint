@@ -50,7 +50,7 @@ TaxonomyColumns BindTaxonomyColumns(const char *fn, const std::string &taxonomy,
 void ReadTaxonomy(ClientContext &context, const char *fn, const std::string &taxonomy, const TaxonomyColumns &columns,
                   std::vector<miint::TaxonomyRow> &rows, std::vector<bool> &id_null, miint::TaxonomyRelation relation) {
 	const char *kind = KindText(relation);
-	constexpr size_t kRanks = miint::kLineageRanks.size();
+	using miint::kRanks;
 	std::vector<std::pair<std::string, LogicalType>> read {{SQLIdentifier::ToString("feature_id"), columns.id_type}};
 	for (size_t r = 0; r < kRanks; r++) {
 		read.emplace_back(SQLIdentifier::ToString(miint::kLineageRanks[r].column), columns.rank_types[r]);
