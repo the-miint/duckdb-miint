@@ -231,6 +231,50 @@ static miint::DeblurInterruptCheck QueryInterruptCheck(ClientContext &context) {
 	};
 }
 
+// Read (id, sequence, count) rows of the whole table, or of the rows where_sql
+// selects, dropping rows with a NULL or empty value.
+static std::vector<miint::DeblurSequence> LoadDeblurSequences(Connection &conn, const DeblurData &data,
+                                                              const std::string &where_sql) {
+	auto q_id = SQLIdentifier::ToString(data.id_col);
+	auto q_seq = SQLIdentifier::ToString(data.sequence_col);
+	auto q_count = SQLIdentifier::ToString(data.count_col);
+	auto sql = "SELECT " + q_id + ", " + q_seq + ", CAST(" + q_count + " AS BIGINT) FROM " +
+	           SQLIdentifier::ToString(data.input_table);
+	if (!where_sql.empty()) {
+		sql += " WHERE " + where_sql;
+	}
+	// Ties by sequence, then id: deblur subtracts in this order.
+	sql += " ORDER BY " + q_count + " DESC, " + q_seq + ", " + q_id;
+	auto result = conn.Query(sql);
+	if (result->HasError()) {
+		throw InvalidInputException("deblur: failed to read table '%s': %s", data.input_table, result->GetError());
+	}
+
+	std::vector<miint::DeblurSequence> sequences;
+	std::vector<std::string> ids;
+	std::vector<bool> id_nulls;
+	auto &materialized = *result;
+	while (auto chunk = materialized.Fetch()) {
+		ExtractIdColumnAsStrings(*chunk, 0, data.id_type, ids, id_nulls);
+		UnifiedVectorFormat seq_fmt;
+		UnifiedVectorFormat count_fmt;
+		chunk->data[1].ToUnifiedFormat(seq_fmt);
+		chunk->data[2].ToUnifiedFormat(count_fmt);
+		auto seqs = UnifiedVectorFormat::GetData<string_t>(seq_fmt);
+		auto counts = UnifiedVectorFormat::GetData<int64_t>(count_fmt);
+		for (idx_t i = 0; i < chunk->size(); i++) {
+			const auto si = seq_fmt.sel->get_index(i);
+			const auto ci = count_fmt.sel->get_index(i);
+			if (id_nulls[i] || !seq_fmt.validity.RowIsValid(si) || !count_fmt.validity.RowIsValid(ci) ||
+			    seqs[si].GetSize() == 0) {
+				continue;
+			}
+			sequences.push_back({std::move(ids[i]), seqs[si].GetString(), static_cast<double>(counts[ci])});
+		}
+	}
+	return sequences;
+}
+
 static unique_ptr<GlobalTableFunctionState> DeblurInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
 	auto &data = input.bind_data->Cast<DeblurData>();
 	auto gstate = make_uniq<DeblurGlobalState>();
@@ -246,34 +290,7 @@ static unique_ptr<GlobalTableFunctionState> DeblurInitGlobal(ClientContext &cont
 
 	// Non-sample path: load whole table once, deblur, hold for single-threaded drain.
 	auto conn = MakeReadOnlyHelperConnection(context);
-	auto q_id = SQLIdentifier::ToString(data.id_col);
-	auto q_seq = SQLIdentifier::ToString(data.sequence_col);
-	auto q_count = SQLIdentifier::ToString(data.count_col);
-	auto result = conn.Query("SELECT " + q_id + ", " + q_seq + ", CAST(" + q_count + " AS BIGINT) FROM " +
-	                         SQLIdentifier::ToString(data.input_table) + " ORDER BY " + q_count + " DESC, " + q_seq +
-	                         ", " + q_id);
-	if (result->HasError()) {
-		throw InvalidInputException("deblur: failed to read table '%s': %s", data.input_table, result->GetError());
-	}
-
-	std::vector<miint::DeblurSequence> sequences;
-	auto &materialized = *result;
-	while (auto chunk = materialized.Fetch()) {
-		for (idx_t i = 0; i < chunk->size(); i++) {
-			auto read_id_val = chunk->GetValue(0, i);
-			auto seq_val = chunk->GetValue(1, i);
-			auto abundance_val = chunk->GetValue(2, i);
-			if (read_id_val.IsNull() || seq_val.IsNull() || abundance_val.IsNull()) {
-				continue;
-			}
-			auto seq_str = seq_val.GetValue<std::string>();
-			if (seq_str.empty()) {
-				continue;
-			}
-			sequences.push_back({read_id_val.GetValue<std::string>(), std::move(seq_str),
-			                     static_cast<double>(abundance_val.GetValue<int64_t>())});
-		}
-	}
+	auto sequences = LoadDeblurSequences(conn, data, "");
 
 	if (!sequences.empty()) {
 		try {
@@ -306,40 +323,10 @@ static unique_ptr<LocalTableFunctionState> DeblurInitLocal(ExecutionContext &con
 // switch this (and the other per-sample call sites) to type-aware literals.
 static std::vector<miint::DeblurResult> RunDeblurForSample(ClientContext &context, Connection &conn,
                                                            const DeblurData &data, const Value &sample_value) {
-	auto q_src = SQLIdentifier::ToString(data.input_table);
 	auto q_col = SQLIdentifier::ToString(data.sample_info.sample_id_col);
-	auto q_id = SQLIdentifier::ToString(data.id_col);
-	auto q_seq = SQLIdentifier::ToString(data.sequence_col);
-	auto q_count = SQLIdentifier::ToString(data.count_col);
 	auto sample_literal = sample_value.ToSQLString();
-
-	auto sql = "SELECT " + q_id + ", " + q_seq + ", CAST(" + q_count + " AS BIGINT) FROM " + q_src + " WHERE CAST(" +
-	           q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR) ORDER BY " + q_count + " DESC, " +
-	           q_seq + ", " + q_id; // ties by sequence, then id: deblur subtracts in this order
-	auto result = conn.Query(sql);
-	if (result->HasError()) {
-		throw InvalidInputException("deblur: failed to read table '%s' for sample %s: %s", data.input_table,
-		                            sample_literal, result->GetError());
-	}
-
-	std::vector<miint::DeblurSequence> sequences;
-	auto &materialized = *result;
-	while (auto chunk = materialized.Fetch()) {
-		for (idx_t i = 0; i < chunk->size(); i++) {
-			auto read_id_val = chunk->GetValue(0, i);
-			auto seq_val = chunk->GetValue(1, i);
-			auto abundance_val = chunk->GetValue(2, i);
-			if (read_id_val.IsNull() || seq_val.IsNull() || abundance_val.IsNull()) {
-				continue;
-			}
-			auto seq_str = seq_val.GetValue<std::string>();
-			if (seq_str.empty()) {
-				continue;
-			}
-			sequences.push_back({read_id_val.GetValue<std::string>(), std::move(seq_str),
-			                     static_cast<double>(abundance_val.GetValue<int64_t>())});
-		}
-	}
+	auto sequences =
+	    LoadDeblurSequences(conn, data, "CAST(" + q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR)");
 
 	if (sequences.empty()) {
 		return {};
