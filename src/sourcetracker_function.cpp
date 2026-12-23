@@ -15,6 +15,7 @@
 #include "id_column_utils.hpp"
 #include "sourcetracker_dataset.hpp"
 #include "unifrac_function_common.hpp"
+#include "rust_glue.hpp"
 
 #include "duckdb/common/arrow/arrow.hpp"
 #include "duckdb/common/arrow/arrow_appender.hpp"
@@ -256,9 +257,8 @@ unique_ptr<FunctionData> SourcetrackerBind(ClientContext &context, TableFunction
 	// st3's own `jobs = 0` means every core; DuckDB's thread count decides here.
 	int jobs = ResolveThreadsParameter(context, threads, kCaller);
 #ifdef __EMSCRIPTEN__
-	// st3 builds a rayon pool per call whenever jobs != 1, and there are no
-	// worker threads to build it from under wasm (unifrac_omp_scope.cpp does the
-	// same for OpenMP).
+	// st3 builds a rayon pool per call whenever jobs != 1, and miint starts no
+	// threads in wasm (docs/internals/embedded-tools.md, "Threads in WASM").
 	jobs = 1;
 #endif
 	c.jobs = jobs;
@@ -447,6 +447,7 @@ std::unique_ptr<St3Table, St3TableDeleter> ImportDataset(ClientContext &context,
 	St3Table *raw = nullptr;
 	ArrowArray feature_child = *features.array.arrow_array.children[0];
 	features.array.arrow_array.children[0]->release = nullptr;
+	miint_rust_glue_enter_thread();
 	const St3Status status = st3_table_from_arrow(&coo.array.arrow_array, &coo.schema.arrow_schema, &feature_child,
 	                                              features.schema.arrow_schema.children[0], &meta.array.arrow_array,
 	                                              &meta.schema.arrow_schema, &raw);
@@ -574,6 +575,7 @@ std::vector<std::vector<TallyCell>> ReadContingency(const St3Result *result, idx
                                                     idx_t n_features) {
 	ArrowArrayStreamWrapper holder;
 	ArrowArrayStream &stream = holder.arrow_array_stream;
+	miint_rust_glue_enter_thread();
 	const St3Status status = st3_result_contingency_stream(result, &stream);
 	if (status != ST3_STATUS_OK) {
 		ThrowSt3("st3_result_contingency_stream", status);
@@ -687,6 +689,7 @@ unique_ptr<GlobalTableFunctionState> SourcetrackerInitGlobal(ClientContext &cont
 	St3Result *result_raw = nullptr;
 	// One blocking call; Ctrl-C and max_execution_time are honoured only between
 	// phases (st3 has no cancellation hook).
+	miint_rust_glue_enter_thread();
 	const St3Status run_status = st3_run(table.get(), &config, &result_raw);
 	if (run_status != ST3_STATUS_OK) {
 		ThrowSt3("st3_run", run_status);

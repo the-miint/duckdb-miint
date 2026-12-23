@@ -2,6 +2,7 @@
 #include "rype_input_stream.hpp"
 #include "catalog_utils.hpp"
 #include "rype_common.hpp"
+#include "rust_glue.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
@@ -171,6 +172,7 @@ static void ExecuteExtraction(RypeExtractGlobalState &gstate, RypeExtractLocalSt
 		return;
 	}
 
+	miint_rust_glue_enter_thread();
 	// Fetch next batch if needed
 	auto batch_length = gstate.current_chunk ? gstate.current_chunk->arrow_array.length : 0;
 	while (gstate.batch_offset >= static_cast<idx_t>(batch_length) || !gstate.current_chunk) {
@@ -268,6 +270,7 @@ unique_ptr<GlobalTableFunctionState> RypeExtractMinimizerSetTableFunction::InitG
 
 	auto gstate = BuildExtractionInputStream(context, bind_data, "rype_extract_minimizer_set");
 
+	miint_rust_glue_enter_thread();
 	int result = rype_extract_minimizer_set_arrow(&gstate->input_stream->stream, bind_data.k, bind_data.w,
 	                                              bind_data.salt, &gstate->output_stream);
 	if (result != 0) {
@@ -346,6 +349,7 @@ RypeExtractStrandMinimizersTableFunction::InitGlobal(ClientContext &context, Tab
 
 	auto gstate = BuildExtractionInputStream(context, bind_data, "rype_extract_strand_minimizers");
 
+	miint_rust_glue_enter_thread();
 	int result = rype_extract_strand_minimizers_arrow(&gstate->input_stream->stream, bind_data.k, bind_data.w,
 	                                                  bind_data.salt, &gstate->output_stream);
 	if (result != 0) {

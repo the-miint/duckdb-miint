@@ -3,6 +3,7 @@
 #include "id_column_utils.hpp"
 #include "miint_log.hpp"
 #include "miint_streaming_query.hpp"
+#include "rust_glue.hpp"
 
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
@@ -596,6 +597,7 @@ void LoadModelFromRelation(duckdb::Connection &conn, const std::string &relation
 	}
 
 	const auto bytes = blob.GetValueUnsafe<duckdb::string_t>();
+	miint_rust_glue_enter_thread();
 	if (auto st =
 	        sc_model_deserialize(ctx, reinterpret_cast<const uint8_t *>(bytes.GetData()), bytes.GetSize(), &out.ptr);
 	    st != SC_OK) {

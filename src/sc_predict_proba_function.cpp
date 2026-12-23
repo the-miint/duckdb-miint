@@ -4,6 +4,7 @@
 #include "miint_log.hpp"
 #include "id_column_utils.hpp"
 #include "sc_common.hpp"
+#include "rust_glue.hpp"
 #include "sc_coo_builder.hpp"
 
 #include "duckdb/common/string_util.hpp"
@@ -103,6 +104,7 @@ void ScProbaExecute(ClientContext &context, TableFunctionInput &input, DataChunk
 		gstate.sample_ids = table->SampleIds();
 		gstate.known_fraction = table->KnownFeatureFraction();
 
+		miint_rust_glue_enter_thread();
 		miint::OwnedArrowArray proba, classes;
 		if (auto st = sc_predict_proba(ctx.ptr, model.ptr, table->get(), proba.array(), proba.schema(), classes.array(),
 		                               classes.schema());

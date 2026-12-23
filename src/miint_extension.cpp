@@ -184,10 +184,9 @@
 #include <install_report.hpp>
 #endif
 
-namespace fs = std::filesystem;
+#include <rust_glue.hpp>
 
-// ext/miint-rust-glue/src/lib.rs: seeds rayon's global pool under Emscripten.
-extern "C" void miint_rust_glue_init();
+namespace fs = std::filesystem;
 
 namespace duckdb {
 

@@ -2,6 +2,7 @@
 #include "rype_input_stream.hpp"
 #include "catalog_utils.hpp"
 #include "rype_common.hpp"
+#include "rust_glue.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
@@ -126,6 +127,7 @@ unique_ptr<GlobalTableFunctionState> RypeLogRatioTableFunction::InitGlobal(Clien
 	// Step 1: Load numerator index
 	gstate->local_indexes.Add(
 	    miint::RemoteFileHelper::ResolveToLocal(FileSystem::GetFileSystem(context), context, bind_data.numerator_path));
+	miint_rust_glue_enter_thread();
 	gstate->numerator_index = rype_index_load(gstate->local_indexes.Files().back().local_path.c_str());
 	if (!gstate->numerator_index) {
 		throw IOException("Failed to load numerator index '%s': %s", bind_data.numerator_path,
@@ -244,6 +246,7 @@ void RypeLogRatioTableFunction::Execute(ClientContext &context, TableFunctionInp
 		return;
 	}
 
+	miint_rust_glue_enter_thread();
 	// Fetch next batch if needed
 	auto batch_length = gstate.current_chunk ? gstate.current_chunk->arrow_array.length : 0;
 	while (gstate.batch_offset >= static_cast<idx_t>(batch_length) || !gstate.current_chunk) {

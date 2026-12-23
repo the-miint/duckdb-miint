@@ -109,8 +109,9 @@ void ValidateBlockMatchesRequest(const DistanceBlock &block, const std::vector<s
 // How many of a wave's batches may actually run at once.
 size_t ResolveWorkers(uint32_t batch_workers) {
 #ifdef __EMSCRIPTEN__
-	// WASM builds have no threads to fan out to (libssu/libskbb are compiled
-	// single-threaded there); batches run one at a time whatever the caller asked.
+	// miint starts no threads in WASM (docs/internals/embedded-tools.md, "Threads in
+	// WASM"), and libssu/libskbb are compiled single-threaded there; batches run one
+	// at a time whatever the caller asked.
 	(void)batch_workers;
 	return 1;
 #else

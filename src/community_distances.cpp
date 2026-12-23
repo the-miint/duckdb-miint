@@ -178,6 +178,10 @@ void RunPairLoop(uint32_t row_end, unsigned n_threads, const std::function<void(
 	if (row_end == 0) {
 		return;
 	}
+#ifdef __EMSCRIPTEN__
+	// Serial in wasm, where a thread is a Web Worker that may not start while the thread that asked for it waits on it.
+	n_threads = 1;
+#endif
 	if (n_threads <= 1) {
 		for (uint32_t i = 0; i < row_end; ++i) {
 			compute_row(i);

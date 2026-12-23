@@ -188,7 +188,7 @@ say "commit $SHORT: on origin/$BRANCH"
 # shift the fields after it.
 run="$(gh run list --repo "$MIINT_REPO" --workflow "$WORKFLOW" --branch "$TAG" --event push --limit 1 \
     --json headSha,status,conclusion,url --jq '.[0] // empty | "\(.headSha) \(.status) \(.url) \(.conclusion)"')"
-[[ -n "$run" ]] || die "no CI run of $WORKFLOW for the push of $TAG. Only a tag push builds wasm_eh."
+[[ -n "$run" ]] || die "no CI run of $WORKFLOW for the push of $TAG. Only a tag push builds wasm_eh and wasm_threads."
 read -r run_sha run_status run_url run_conclusion <<< "$run"
 [[ "$run_sha" == "$SHA" ]] || die "the newest CI run for $TAG tested ${run_sha:0:7}, not $SHORT: $run_url"
 [[ "$run_status" == completed && "$run_conclusion" == success ]] ||

@@ -42,7 +42,7 @@ jobs:
     if: github.event_name != 'schedule'
     uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
     with:
-      duckdb_version: v2.0.0
+      duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
       extension_name: miint
       extra_toolchains: 'rust;omp'
@@ -73,13 +73,15 @@ jobs:
       # the tracked branches. PRs now ride the base-branch cache read-only.
       save_cache: ${{ github.event_name != 'pull_request' }}
       # Always exclude: windows MSVC (broken), windows_amd64_rtools (broken),
-      # windows_amd64_mingw (not shipped), osx_amd64 (Intel mac, sunsetting), wasm_mvp +
-      # wasm_threads (we only ship wasm_eh).
-      # WASM (wasm_eh) is an expensive build, so it runs ONLY on tag pushes:
-      # excluded on branch pushes, and tag builds drop it from the exclude list
-      # so release artifacts carry it. A pull request builds linux_amd64 alone
-      # (reduced CI mode; see `on:` above), whatever this list says.
-      exclude_archs: ${{ startsWith(github.ref, 'refs/tags/') && 'windows_amd64_rtools;windows_amd64;windows_amd64_mingw;osx_amd64;wasm_mvp;wasm_threads' || 'windows_amd64_rtools;windows_amd64;windows_amd64_mingw;osx_amd64;wasm_eh;wasm_mvp;wasm_threads' }}
+      # windows_amd64_mingw (not shipped), osx_amd64 (Intel mac, sunsetting), wasm_mvp
+      # (community-extensions builds and publishes it; miint's CI does not build it).
+      # WASM (wasm_eh, wasm_threads) is an expensive build, so it runs only on tag
+      # pushes: excluded on branch pushes, and tag builds drop both from the exclude
+      # list, so release artifacts carry them and a wasm_threads break shows here
+      # before the community build (docs/internals/releasing.md). A pull request
+      # builds linux_amd64 alone (reduced CI mode; see `on:` above), whatever this
+      # list says.
+      exclude_archs: ${{ startsWith(github.ref, 'refs/tags/') && 'windows_amd64_rtools;windows_amd64;windows_amd64_mingw;osx_amd64;wasm_mvp' || 'windows_amd64_rtools;windows_amd64;windows_amd64_mingw;osx_amd64;wasm_eh;wasm_mvp;wasm_threads' }}
 
   cmake-format:
     name: cmake-format (cmake/)
@@ -197,7 +199,7 @@ jobs:
         # is v2.0.0-devN even on the v2.0.0 tag, run_tests.sh cannot INSTALL httpfs for it, and
         # the tutorials skip. scripts/check-duckdb-version.sh holds it to the pinned tag.
         env:
-          DUCKDB_VERSION: v2.0.0
+          DUCKDB_VERSION: v2.0.1
         run: |
           VCPKG_BINARY_SOURCES="clear;files,${{ github.workspace }}/vcpkg_bincache,readwrite" \
             make release
@@ -339,7 +341,7 @@ jobs:
   #  steps:
   #    - uses: actions/download-artifact@v4
   #      with:
-  #        name: miint-v2.0.0-extension-${{ matrix.wasm_arch }}
+  #        name: miint-v2.0.1-extension-${{ matrix.wasm_arch }}
 
   #    - name: Find WASM file
   #      id: find-wasm
@@ -440,7 +442,7 @@ jobs:
     if: github.event_name != 'schedule'
     uses: duckdb/extension-ci-tools/.github/workflows/_extension_code_quality.yml@v2.0-cyanoptera
     with:
-      duckdb_version: v2.0.0
+      duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
       extension_name: miint
       format_checks: 'format;tidy'
@@ -458,9 +460,9 @@ jobs:
     # was built against. This job is seconds long and turns that class of drift
     # into a red check.
     steps:
-      # No submodules: the check reads the duckdb gitlink straight out of the
-      # tree and resolves the target tag with `git ls-remote`, so it needs
-      # neither a submodule clone nor a token.
+      # No submodules: the check reads the duckdb gitlink from the index and
+      # resolves the target tag with `git ls-remote`, so it needs neither a
+      # submodule clone nor a token.
       - uses: actions/checkout@v4
 
       - name: Check every DuckDB version reference agrees

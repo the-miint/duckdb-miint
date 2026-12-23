@@ -4,6 +4,7 @@
 #include "miint_log.hpp"
 #include "id_column_utils.hpp"
 #include "sc_common.hpp"
+#include "rust_glue.hpp"
 #include "unifrac_function_common.hpp"
 #include "sc_coo_builder.hpp"
 
@@ -237,6 +238,7 @@ void LoadInput(ClientContext &context, const ScShapData &bind, ScShapGlobalState
 	gstate.predicted.assign(n_samples, 0);
 	gstate.n_outputs = 1;
 	if (bind.classification) {
+		miint_rust_glue_enter_thread();
 		miint::OwnedArrowArray proba, classes;
 		if (auto st = sc_predict_proba(gstate.ctx.ptr, gstate.model.ptr, gstate.table->get(), proba.array(),
 		                               proba.schema(), classes.array(), classes.schema());
@@ -292,6 +294,7 @@ void LoadBatch(const ScShapData &bind, ScShapGlobalState &gstate, size_t first) 
 	const size_t count = std::min(gstate.batch_size, n_samples - first);
 	auto batch = gstate.batcher->Batch(first, count);
 
+	miint_rust_glue_enter_thread();
 	sc_shap_result_t res {};
 	const auto st = sc_shap(gstate.ctx.ptr, gstate.model.ptr, batch->get(), &res);
 	miint::OwnedArrowArray base_values, shap_classes;

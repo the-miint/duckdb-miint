@@ -16,8 +16,8 @@
 #
 #   tagged  — the latest push run of a release tag (CI builds tags matching
 #             v[0-9]+*), published if it passed. Tag runs additionally carry
-#             the wasm_eh build, so this stream is what serves the in-browser
-#             DuckDB-Wasm console.
+#             the wasm_eh and wasm_threads builds, so this stream is what
+#             serves the in-browser DuckDB-Wasm console.
 #             Published, keyed by DuckDB version (latest tag wins), to:
 #                 $DEST_BASE/tagged/<duckdb_version>
 #
@@ -101,7 +101,7 @@ fi
 # DUCKDB_VERSION must match both the duckdb submodule pin and the
 # duckdb_version input in .github/workflows/MainDistributionPipeline.yml.
 # When the extension targets a new DuckDB version, bump all three together.
-: "${DUCKDB_VERSION:=v2.0.0}"
+: "${DUCKDB_VERSION:=v2.0.1}"
 
 : "${DEST_USER:?DEST_USER is required}"
 : "${DEST_HOST:?DEST_HOST is required}"
@@ -591,7 +591,7 @@ log "All streams processed ($prefix)."
 #   REPO=the-miint/duckdb-miint
 #   BRANCH=v2.0-cyanoptera
 #   WORKFLOW=MainDistributionPipeline.yml
-#   DUCKDB_VERSION=v2.0.0
+#   DUCKDB_VERSION=v2.0.1
 #   STREAMS="branch tagged"          # or just "branch" / just "tagged"
 #   DEST_USER=deploy
 #   DEST_HOST=repo.example.com

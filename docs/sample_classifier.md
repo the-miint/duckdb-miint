@@ -75,7 +75,7 @@ SELECT * FROM fit_classifier('counts', 'meta', name := 'site', n_estimators := 5
 | `model` | `random_forest` | the algorithm; `random_forest` is the one accepted |
 | `n_estimators` | 100 | trees, at most 100,000 |
 | `random_state` | 0 | seed |
-| `threads` | 0 | 0 = DuckDB's `threads` setting, otherwise a count; ignored in DuckDB-Wasm, which has one |
+| `threads` | 0 | 0 = DuckDB's `threads` setting, otherwise a count; ignored in DuckDB-Wasm, where sc runs on the calling thread |
 | `max_depth` | unbounded | `<= 0` is scikit-learn's `None` |
 | `criterion` | `gini` / `squared_error` | classifier: `'gini'` or `'entropy'`; regressor: `'squared_error'` |
 | `max_features` | `sqrt` / `all` | features each split may consider: `'sqrt'`, `'log2'`, `'all'` (or `'none'`), a fraction in (0, 1], or an integer count |
@@ -212,7 +212,7 @@ CREATE VIEW common AS
 - **Cancelling:** Ctrl-C and a `max_execution_time` deadline stop a function while it reads its data relation, and `shap` between batches too; `fit_*` and `cross_validate_*` cannot be stopped once sc is running.
 - **Very large values are refused.** A regression target above about 1e154 in magnitude overflows sc's node statistics, and a feature value beyond the float32 range (about ±3.4e38) cannot be split on, so the fit errors and asks you to rescale. scikit-learn fits the first; it refuses the second too.
 - **`shap`** holds the input table in full, as prediction does, plus one batch of attributions (see `max_attributions` under [Explaining a prediction](#explaining-a-prediction)); fewer features is the way to go further.
-- **DuckDB-Wasm** gives DuckDB and the extension one 4 GiB memory and one thread, so expect a much lower ceiling than native. `threads` has no effect there; results are the same as native. `cross_validate_*` needs the `wasm_eh` build, the one miint publishes, and refuses to run in a build without wasm-native exceptions.
+- **DuckDB-Wasm** gives DuckDB and the extension one 4 GiB memory, and sc runs on the calling thread alone, so expect a much lower ceiling than native. `threads` has no effect there; results are the same as native. `cross_validate_*` needs a build with wasm-native exceptions, which `wasm_eh` and `wasm_threads` are (`PRAGMA platform` names the one you are on), and refuses to run in one without them.
 
 ### Citations
 

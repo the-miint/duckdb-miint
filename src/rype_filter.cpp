@@ -5,6 +5,7 @@
 #include "miint_log.hpp"
 #include "miint_named_parameter.hpp"
 #include "rype_common.hpp"
+#include "rust_glue.hpp"
 #include "table_function_common.hpp"
 
 #include "duckdb/common/arrow/arrow_wrapper.hpp"
@@ -286,6 +287,7 @@ shared_ptr<RypeFilterGroup> ClassifyGroup(Schedule &s) {
 	// The input stream stays owned by the schedule whatever RYpe does with it;
 	// see the ownership note in rype_input_stream.hpp. The stream ends after one
 	// group, so RYpe sees exactly the rows that group holds.
+	miint_rust_glue_enter_thread();
 	ArrowArrayStreamWrapper output;
 	if (rype_classify_arrow_ex(s.index, nullptr, &input.stream, s.threshold, s.group_rows,
 	                           &output.arrow_array_stream) != 0) {
@@ -812,6 +814,7 @@ unique_ptr<GlobalTableFunctionState> RypeFilterTableFunction::InitGlobal(ClientC
 
 	s.local_indexes.Add(
 	    miint::RemoteFileHelper::ResolveToLocal(FileSystem::GetFileSystem(context), context, bind_data.index_path));
+	miint_rust_glue_enter_thread();
 	s.index = rype_index_load(s.local_indexes.Files().back().local_path.c_str());
 	if (!s.index) {
 		throw IOException("Failed to load RYpe index '%s': %s", bind_data.index_path,

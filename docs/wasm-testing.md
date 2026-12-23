@@ -10,8 +10,8 @@ of verification, each catching different classes of bugs.
   v2.0, installed and activated (`emcc` in PATH)
 - **VCPKG_TOOLCHAIN_PATH** set, or `vcpkg/` symlinked in repo root
 - **rustup**. The build installs the pinned toolchain (1.96.0), its
-  `wasm32-unknown-emscripten` target and, for `wasm_eh`, its `rust-src`
-  component; configure stops without rustup
+  `wasm32-unknown-emscripten` target and, for `wasm_eh` and `wasm_threads`, its
+  `rust-src` component; configure stops without rustup
 - **Node.js** for Levels 2 and 3; Level 4 needs **Node.js 22.12 or newer** and
   **npm**
 - **Google Chrome** or Chromium, and network access to cdn.jsdelivr.net, for
@@ -36,6 +36,9 @@ Catches: linker errors, missing symbols, `-fPIC` issues, Rust PIC problems.
 
 This runs `make wasm_eh` which builds the extension as a WASM side module.
 The output is `build/wasm_eh/extension/miint/miint.duckdb_extension.wasm`.
+`--threads` builds `wasm_threads` instead, in `build/wasm_threads/`, with the
+`wasm32-emscripten-threads` triplet CI uses (miint's copy, in
+`custom-triplets/`), and runs the same Level 2 checks.
 
 DuckDB 2.0 takes its version from `DUCKDB_VERSION`. Unless it is set, the
 script sets it to the `duckdb_version` CI builds
@@ -100,8 +103,8 @@ The verification script checks:
 1. No direct `env.*` imports of library symbols (= not linked at all)
 2. No `GOT.*` imports without matching exports (= linked but PIC broken)
 3. `miint_duckdb_cpp_init` export exists (extension entry point)
-4. In a build with wasm-native exceptions (`wasm_eh`), no imports of
-   Emscripten's JS exception-handling helpers (`invoke_*`,
+4. In a build with wasm-native exceptions (`wasm_eh` and `wasm_threads`), no
+   imports of Emscripten's JS exception-handling helpers (`invoke_*`,
    `__cxa_find_matching_catch_*`, `__resumeException`). The build records its
    exception model as `MIINT_WASM_NATIVE_EH` in `CMakeCache.txt`; a build that
    does not record it fails the check rather than skipping it
@@ -109,8 +112,9 @@ The verification script checks:
 ### Exceptions
 
 The [Rust glue](internals/embedded-tools.md#rust-crates-via-the-miint_rust_glue-umbrella)
-uses the C++ side's exception model, which on `wasm_eh` means wasm-native
-exceptions, and check 4 fails a build that still imports the JS helpers. Its
+uses the C++ side's exception model, which on `wasm_eh` and `wasm_threads`
+means wasm-native exceptions, and check 4 fails a build that still imports the
+JS helpers. Its
 "Emscripten exceptions" entry says why, and what that does not fix.
 
 ## Level 3: Headless Load Test
@@ -187,6 +191,7 @@ playground uses.
 ```bash
 ./scripts/test_wasm_browser.sh            # the build/wasm_eh extension
 ./scripts/test_wasm_browser.sh path/to/miint.duckdb_extension.wasm
+./scripts/test_wasm_browser.sh --threads  # the build/wasm_threads extension
 ```
 
 It boots duckdb-wasm in headless Chrome the way the playground does (the
@@ -201,6 +206,17 @@ bundle other than base, or the pin running a DuckDB core other than the
 workflow's `duckdb_version` fails it. Timeouts: in the browser, 2 min for boot
 and for `LOAD`, 3 min per step and 20 s for the alive check after it; in native
 mode, 15 min for the whole run and 256 MiB of shell output.
+
+`--threads` checks a `wasm_threads` extension in duckdb-wasm's threads bundle
+instead. Every response then carries `Cross-Origin-Opener-Policy: same-origin`
+and `Cross-Origin-Embedder-Policy: require-corp`, so the page is cross-origin
+isolated, and the bundle's files are served from the page's origin, each
+fetched once from the CDN. The run fails unless duckdb-wasm picked its threads
+module, reports `wasm_threads` and runs DuckDB's tasks on more than one thread.
+miint starts no thread of its own there
+([Threads in WASM](internals/embedded-tools.md#threads-in-wasm)), so this is
+the only WASM check that runs miint's code on threads other than the one that
+loaded it.
 
 **This is the check for Rust code paths.** Level 3 links a main module and JS
 glue built from the `duckdb/` submodule; this check runs the duckdb-wasm release
@@ -240,13 +256,32 @@ Take `expect` from a native build, which runs the same steps:
 The rype steps pass whether the Rust glue is built with JS or wasm-native
 exceptions, so check 4 in Level 2 is what fails a build with JS exceptions.
 
+Under `--threads`, a step that reaches one of miint's WASM thread guards can
+still pass with that guard removed
+([Threads in WASM](internals/embedded-tools.md#threads-in-wasm) gives the
+inferred reason a thread can start). So check a step meant to hold a guard:
+remove the guard, rebuild, and run `--threads`; the step must time out. Of the
+steps that reach a guard:
+
+- `community_distances_threads`, `vsearch_search_threads`, `vsearch_search`,
+  `vsearch_chimera_reference` and `vsearch_cluster` time out without their
+  guards. `community_distances_threads` passes `threads := 16`, because at
+  `threads := 2` it passed without its guard. It starts ten threads without the
+  guard only on a host with at least 11 logical cores; whether it times out on a
+  smaller one is not known.
+- `mmvec_fit_worker_pool`, `read_sra_remote` and `vsearch_chimera_denovo` pass
+  without theirs, so they show only that the guarded code is reached.
+  `vsearch_chimera_denovo` runs vsearch at one thread, so its `dust_all` starts
+  one worker. Why the other two pass is not known: `read_sra_remote` starts four
+  fetch threads, as many as `vsearch_search_threads` starts.
+
 ## CI Integration
 
-On push to a tag, the distribution pipeline builds `wasm_eh` (Level 1); pull
-requests and branch pushes do not. The jobs for Levels 2 and 3 (`verify-wasm`,
-`test-wasm-load`) and the WASM-compatible native build are commented out in
-`.github/workflows/MainDistributionPipeline.yml`, so run Levels 2–4 locally
-before a release.
+On push to a tag, the distribution pipeline builds `wasm_eh` and `wasm_threads`
+(Level 1); pull requests and branch pushes do not. The jobs for Levels 2 and 3
+(`verify-wasm`, `test-wasm-load`) and the WASM-compatible native build are
+commented out in `.github/workflows/MainDistributionPipeline.yml`, so run Levels
+2–4 locally before a release.
 
 ## Build Artifacts
 
@@ -256,7 +291,7 @@ These files are generated by the scripts and should **not** be committed:
 - `scripts/test_wasm_harness.wasm` — compiled test harness WASM binary
 - `scripts/test_wasm_harness.data` — preloaded extension data
 - `scripts/wasm_browser/node_modules/` — puppeteer-core, installed by `test_wasm_browser.sh`
-- `build/wasm_eh/` — WASM extension build directory
+- `build/wasm_eh/`, `build/wasm_threads/` — WASM extension build directories
 - `build/wasm_shell/` — DuckDB WASM build directory
 
 ## Troubleshooting

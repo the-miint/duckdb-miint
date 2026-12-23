@@ -3,6 +3,7 @@
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
 #include "sc_common.hpp"
+#include "rust_glue.hpp"
 #include "unifrac_function_common.hpp"
 #include "sc_coo_builder.hpp"
 #include "sc_rf_common.hpp"
@@ -73,8 +74,8 @@ unique_ptr<FunctionData> ScCvBind(ClientContext &context, TableFunctionBindInput
 #if defined(__EMSCRIPTEN__) && !defined(__wasm_exception_handling__)
 	// Without wasm-native exceptions the Rust glue unwinds through duckdb-wasm's
 	// JS invoke_* path, where cross-validation traps or returns wrong scores.
-	throw NotImplementedException("%s needs a DuckDB-Wasm build with wasm-native exceptions (wasm_eh), and this one "
-	                              "has none",
+	throw NotImplementedException("%s needs a DuckDB-Wasm build with wasm-native exceptions (wasm_eh or "
+	                              "wasm_threads), and this one has none",
 	                              data->caller);
 #endif
 	data->classification = classification;
@@ -194,6 +195,7 @@ void RunCrossValidation(ClientContext &context, const ScCvData &bind, ScCvGlobal
 	miint::ScContext ctx;
 	miint::OpenScContext(bind.threads, bind.caller, ctx);
 
+	miint_rust_glue_enter_thread();
 	sc_cv_result_t res {};
 	const auto st = sc_cross_validate(ctx.ptr, table->get(), targets.array(), targets.schema(), &bind.params, &res);
 	// Every field, including the probabilities and classes a regressor's rows do

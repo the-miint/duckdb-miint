@@ -111,6 +111,17 @@ endif()
 # ---------------------------------------------------------------------------
 # Toolchain, system libraries and embedded dependencies
 # ---------------------------------------------------------------------------
+# wasm_threads: wasm-native exceptions, as duckdb-wasm's threads module uses and
+# wasm_eh is built. extension-ci-tools gives wasm_threads no exception flag: its
+# WASM_CXX_THREADS_FLAGS starts with $(WASM_COMPILE_TIME_EH_FLAGS), which
+# nothing defines (makefiles/duckdb_extension.Makefile:245 at e97b2bf). Without
+# one, Emscripten compiles every catch block out. cmake/deps/rust_glue.cmake
+# reads the flag to build the glue to match.
+if(EMSCRIPTEN
+   AND DUCKDB_EXPLICIT_PLATFORM STREQUAL "wasm_threads"
+   AND NOT CMAKE_CXX_FLAGS MATCHES "-fwasm-exceptions")
+  string(APPEND CMAKE_CXX_FLAGS " -fwasm-exceptions")
+endif()
 # Each file below appends to the MIINT_* registration lists that
 # miint_configure_target() applies. Include order is link order: a library must
 # come after every library that uses it. Start every list empty: this file runs
@@ -669,6 +680,21 @@ foreach(target ${EXTENSION_NAME} ${LOADABLE_EXTENSION_NAME})
   miint_configure_target(${target})
   target_compile_definitions(${target} PRIVATE RYPE_ARROW MIINT_STATIC_BUILD)
 endforeach()
+# Under Emscripten the loadable extension is a static library, and the emcc
+# command that links the .wasm runs after that archive is built, so only when
+# one of its objects changes. An empty source regenerated whenever an archive in
+# MIINT_WASM_LIBS changes makes a change to any of them relink the .wasm too.
+# LINK_DEPENDS cannot: CMake ignores it for static libraries.
+if(EMSCRIPTEN)
+  set(MIINT_WASM_LIBS_STAMP
+      ${CMAKE_CURRENT_BINARY_DIR}/miint_wasm_libs_stamp.cpp)
+  add_custom_command(
+    OUTPUT ${MIINT_WASM_LIBS_STAMP}
+    COMMAND ${CMAKE_COMMAND} -E touch ${MIINT_WASM_LIBS_STAMP}
+    DEPENDS ${MIINT_WASM_LIBS}
+    COMMENT "Relinking the miint .wasm: a library it links changed")
+  target_sources(${LOADABLE_EXTENSION_NAME} PRIVATE ${MIINT_WASM_LIBS_STAMP})
+endif()
 # The loadable extension is dlopen'd at runtime. When the host DuckDB is loaded
 # via Python (RTLD_LOCAL), duckdb_je_* symbols from the host are not visible.
 # Link stubs that forward to system malloc so the .so is self-contained.

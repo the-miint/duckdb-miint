@@ -3,6 +3,7 @@
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
 #include "sc_common.hpp"
+#include "rust_glue.hpp"
 #include "sc_coo_builder.hpp"
 #include "miint_log.hpp"
 
@@ -96,6 +97,7 @@ void ScPredictExecute(ClientContext &context, TableFunctionInput &input, DataChu
 		gstate.sample_ids = table->SampleIds();
 		gstate.known_fraction = table->KnownFeatureFraction();
 
+		miint_rust_glue_enter_thread();
 		miint::OwnedArrowArray pred;
 		if (auto st = sc_predict(ctx.ptr, model.ptr, table->get(), pred.array(), pred.schema()); st != SC_OK) {
 			miint::ThrowSc("sc_predict", ctx.ptr, st);

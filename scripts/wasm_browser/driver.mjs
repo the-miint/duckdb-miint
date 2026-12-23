@@ -1,7 +1,7 @@
 // Run steps.json against the miint extension and compare each step to its
 // expected value.
 //
-//   node driver.mjs --wasm <miint.duckdb_extension.wasm> --chrome <chrome binary> --duckdb-version <vX.Y.Z>
+//   node driver.mjs --wasm <miint.duckdb_extension.wasm> --chrome <chrome binary> --duckdb-version <vX.Y.Z> [--bundle threads]
 //   node driver.mjs --native <duckdb shell with miint built in>
 //
 // --wasm boots duckdb-wasm in headless Chrome the way the playground does
@@ -9,6 +9,10 @@
 // like GitHub Pages, so duckdb-wasm picks the same bundle the playground gets.
 // --duckdb-version is the core the extension targets; the run fails if the
 // pinned duckdb-wasm reports another.
+// --bundle threads is for a wasm_threads extension: every response carries
+// COOP/COEP, so the page is cross-origin isolated, and duckdb-wasm's threads
+// bundle is served from the page's origin at /duckdb-wasm/<version>/, each file
+// fetched once from the CDN. The run fails unless duckdb-wasm picked that bundle.
 // --native runs the same steps in a native shell. A new step's `expect` comes
 // from there. Run it again after changing code a step exercises: a value that
 // changes is a finding to raise, not a value to update (CLAUDE.md: expected
@@ -231,17 +235,45 @@ function runNative(duckdb) {
   }
 }
 
-async function runWasm(wasmFile, chrome, duckdbVersion) {
+async function runWasm(wasmFile, chrome, duckdbVersion, threads) {
   const { default: puppeteer } = await import('puppeteer-core');
   const files = { '/': [path.join(here, 'index.html'), 'text/html'],
                   '/miint.duckdb_extension.wasm': [wasmFile, 'application/wasm'] };
-  const server = http.createServer((req, res) => {
+  const isolation = threads ? { 'cross-origin-opener-policy': 'same-origin',
+                                'cross-origin-embedder-policy': 'require-corp' } : {};
+  // The threads bundle's files, by path; each pthread fetches the main worker again.
+  const cdn = new Map();
+  const fromCdn = (version, file) => {
+    const url = `https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@${version}/dist/${file}`;
+    if (!cdn.has(url)) {
+      cdn.set(url, fetch(url).then(async r => {
+        if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+        return Buffer.from(await r.arrayBuffer());
+      }));
+    }
+    return cdn.get(url);
+  };
+  const server = http.createServer(async (req, res) => {
     const p = new URL(req.url, 'http://localhost').pathname;
+    const m = threads && p.match(/^\/duckdb-wasm\/([0-9A-Za-z.-]+)\/(duckdb-threads\.wasm|duckdb-browser-threads(?:\.pthread)?\.worker\.js)$/);
+    if (m) {
+      let body;
+      try {
+        body = await fromCdn(m[1], m[2]);
+      } catch (e) {
+        res.writeHead(502, isolation);
+        return res.end(String(e.message));
+      }
+      res.writeHead(200, { ...isolation, 'content-type': m[2].endsWith('.wasm') ? 'application/wasm' : 'text/javascript',
+                           'content-length': body.length, 'cache-control': 'no-store' });
+      return res.end(req.method === 'HEAD' ? undefined : body);
+    }
     const d = p.startsWith('/data/') && path.join(dataDir, path.normalize(decodeURIComponent(p.slice('/data/'.length))));
     const f = files[p] ?? (d && d.startsWith(dataDir + path.sep) && fs.statSync(d, { throwIfNoEntry: false })?.isFile()
                            && [d, 'application/octet-stream']);
-    if (!f) { res.writeHead(404); return res.end(); }
-    res.writeHead(200, { 'content-type': f[1], 'content-length': fs.statSync(f[0]).size, 'cache-control': 'no-store' });
+    if (!f) { res.writeHead(404, isolation); return res.end(); }
+    res.writeHead(200, { ...isolation, 'content-type': f[1], 'content-length': fs.statSync(f[0]).size,
+                         'cache-control': 'no-store' });
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(f[0]).pipe(res);
   }).listen(0, '127.0.0.1');
@@ -255,12 +287,12 @@ async function runWasm(wasmFile, chrome, duckdbVersion) {
     page.on('workercreated', w => w.on('console', m => log.push(m.text())));
     await page.goto(`${base}/`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => window.__ready === true, { timeout: 120_000 });
-    const boot = await page.evaluate(v => window.__boot(v), duckdbVersion);
+    const boot = await page.evaluate((v, t) => window.__boot(v, t), duckdbVersion, threads);
     if (!boot.ok) {
       aborted = `boot: ${boot.error}`;
       return;
     }
-    console.log(`duckdb-wasm ${boot.version}, platform ${boot.platform}, bundle ${boot.mainModule}`);
+    console.log(`duckdb-wasm ${boot.version}, platform ${boot.platform}, ${boot.threads} threads, bundle ${boot.mainModule}`);
     const load = await page.evaluate(u => window.__load(u), `${base}/miint.duckdb_extension.wasm`);
     if (!load.ok) {
       aborted = `LOAD: ${load.error}`;
@@ -287,9 +319,10 @@ async function runWasm(wasmFile, chrome, duckdbVersion) {
 }
 
 if (args.native) runNative(args.native);
-else if (args.wasm && args.chrome && args['duckdb-version']) await runWasm(args.wasm, args.chrome, args['duckdb-version']);
-else {
-  console.error('usage: driver.mjs --wasm <file> --chrome <binary> --duckdb-version <vX.Y.Z> | --native <duckdb>');
+else if (args.wasm && args.chrome && args['duckdb-version'] && [undefined, 'threads'].includes(args.bundle)) {
+  await runWasm(args.wasm, args.chrome, args['duckdb-version'], args.bundle === 'threads');
+} else {
+  console.error('usage: driver.mjs --wasm <file> --chrome <binary> --duckdb-version <vX.Y.Z> [--bundle threads] | --native <duckdb>');
   process.exit(2);
 }
 const notRun = steps.length - passed - failed;

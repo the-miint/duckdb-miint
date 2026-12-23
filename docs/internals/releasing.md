@@ -7,7 +7,7 @@ How a duckdb-miint release is numbered, cut, and delivered to `INSTALL miint FRO
 - The descriptor, `extensions/miint/description.yml` in [duckdb/community-extensions](https://github.com/duckdb/community-extensions), names one miint commit per DuckDB release series, under a key: `ref` for DuckDB's latest stable release, the series' codename (`variegata`, ...) for an older one, `ref_next` for an upcoming one. `extension.version` is a single field shared by all of them, so it follows `ref`.
 - A merged descriptor change rebuilds only the keys it changed, on every platform the descriptor allows (wasm_mvp among them, which miint's CI never builds), and publishes the result over the previous build. There are no versioned installs.
 - Only a key's commit triggers its build: community-extensions' `scripts/build.py` builds a DuckDB release series when its `repo.<key>` changed. A change to an `extension:` field alone, such as `excluded_platforms`, builds and publishes nothing, so ship it in the same PR as a new `ref`. The script never edits those fields: add the change by hand as a second commit on the script's PR branch, which a later run of the script keeps.
-- One failed platform fails the whole build, and its `deploy` then publishes no platform. So `excluded_platforms` lists `wasm_threads`. Its link uses `--shared-memory`, which refuses objects built without the atomics and bulk-memory features, and Rust's standard library for `wasm32-unknown-emscripten` is built without them: the link fails on miint's Rust objects (st3's, in the logs) and on Rust's own `compiler_builtins`. v1.1.0 and v1.2.0 were never published because of it (community-extensions runs 44058940770 and 44945231475).
+- One failed platform fails the whole build, and its `deploy` then publishes no platform. So a platform miint cannot build goes in `excluded_platforms`, and one it can build comes out only once miint's own tag builds include it (`exclude_archs` in `.github/workflows/MainDistributionPipeline.yml`).
 - At every DuckDB release, community-extensions rebuilds every extension from `ref` without asking. So `ref` only ever names a release tag.
 - DuckDB staff review every descriptor PR, so release when there is something to ship, at most about monthly, and not per merge.
 
@@ -42,7 +42,7 @@ When DuckDB opens its next release's feature freeze (a `vX.Y-<codename>` branch 
    git tag -a v1.2.0-rc.1 -m "Release v1.2.0-rc.1 ..." <commit>
    git push origin v1.2.0-rc.1
    ```
-   The tag push adds wasm_eh to the platforms CI builds, which branch pushes and pull requests skip.
+   The tag push adds wasm_eh and wasm_threads to the platforms CI builds, which branch pushes and pull requests skip.
 3. When that run passes, propose it:
    ```bash
    ./scripts/release-community-extension.sh v1.2.0-rc.1
@@ -78,7 +78,7 @@ A patch release on a frozen series names its key, `./scripts/release-community-e
 | The tag is not on origin, or origin is not the descriptor's `repo.github` | community-extensions checks the commit out from `repo.github`. |
 | A local copy of the tag, or of another release tag on the commit, differs from origin's | The checks would read another commit, or `git describe` another set of tags, than community-extensions sees. |
 | The commit is not on the key's release branch | Only merged code ships. |
-| The tag push's CI run is missing, has not passed, or tested another commit | Only a tag push builds wasm_eh. |
+| The tag push's CI run is missing, has not passed, or tested another commit | Only a tag push builds wasm_eh and wasm_threads. |
 | The key does not already hold a commit | So `repo.github` or an `extension:` field is never rewritten. |
 | `origin` is not your fork of duckdb/community-extensions, or `upstream` is not duckdb/community-extensions | The change is proposed against upstream's descriptor, from a branch on your fork. |
 | Your fork has the release's branch but no open PR from it | It holds an unfinished attempt on an old upstream; the script prints the command that deletes it. |

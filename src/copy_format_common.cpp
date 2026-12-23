@@ -220,8 +220,9 @@ BoundStatement SequenceCopyPlan(Binder &binder, CopyStatement &stmt, const strin
 	auto &info = *stmt.info;
 	// DuckDB checks its own options against the writer it binds, so its errors for the ones these formats cannot take
 	// would name the writer (_miint_fasta). They are refused here, with DuckDB's messages, under the format the
-	// statement names. File rotation is among them: DuckDB writes a rotating COPY on all threads, which drops an
-	// ORDER BY. Option names are identifiers, which compare case-insensitively.
+	// statement names. File rotation is among them: no miint writer has been checked under it, though DuckDB 2.0.1
+	// keeps a sorted source's order across rotated files (duckdb#28949). Option names are identifiers, which compare
+	// case-insensitively.
 	const auto &format = info.format;
 	if (info.options.find("file_size_bytes") != info.options.end()) {
 		throw BinderException("FILE_SIZE_BYTES not implemented for \"%s\"", StringUtil::Lower(format));

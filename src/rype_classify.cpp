@@ -1,6 +1,7 @@
 #include "rype_classify.hpp"
 #include "catalog_utils.hpp"
 #include "rype_common.hpp"
+#include "rust_glue.hpp"
 #include "rype_input_stream.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/main/config.hpp"
@@ -126,6 +127,7 @@ unique_ptr<GlobalTableFunctionState> RypeClassifyTableFunction::InitGlobal(Clien
 	// Step 1: Load RYpe index
 	gstate->local_indexes.Add(
 	    miint::RemoteFileHelper::ResolveToLocal(FileSystem::GetFileSystem(context), context, bind_data.index_path));
+	miint_rust_glue_enter_thread();
 	gstate->index = rype_index_load(gstate->local_indexes.Files().back().local_path.c_str());
 	if (!gstate->index) {
 		throw IOException("Failed to load RYpe index '%s': %s", bind_data.index_path,
@@ -251,6 +253,7 @@ void RypeClassifyTableFunction::Execute(ClientContext &context, TableFunctionInp
 		return;
 	}
 
+	miint_rust_glue_enter_thread();
 	// Fetch next batch if needed
 	auto batch_length = gstate.current_chunk ? gstate.current_chunk->arrow_array.length : 0;
 	while (gstate.batch_offset >= static_cast<idx_t>(batch_length) || !gstate.current_chunk) {

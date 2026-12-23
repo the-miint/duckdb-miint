@@ -6,10 +6,11 @@
 namespace miint {
 
 // vsearch's batch and whole-database entry points start opt_threads worker threads
-// even when opt_threads is 1. A wasm build without -pthread cannot start any:
-// std::thread's constructor fails. There, the wrappers default to the
-// single-threaded stand-ins in vsearch_serial.hpp instead.
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+// even when opt_threads is 1. In wasm, the wrappers default to the single-threaded
+// stand-ins in vsearch_serial.hpp instead: a thread there is a Web Worker that may
+// not start while the thread that asked for it waits on it, and a build without
+// -pthread cannot start any (std::thread's constructor fails).
+#ifdef __EMSCRIPTEN__
 constexpr bool kVsearchSerialByDefault = true;
 #else
 constexpr bool kVsearchSerialByDefault = false;

@@ -222,9 +222,10 @@ void Minimap2Aligner::LoadIndexFromFile(const std::string &path, const mm_idxopt
 // Minimap2IndexReader implementation.
 Minimap2IndexReader::Minimap2IndexReader(const std::string &index_path, const Minimap2Config &config, int n_threads)
     : index_path_(index_path), n_threads_(n_threads < 1 ? 1 : n_threads) {
-#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
-	// minimap2 would start its threads with pthread_create, which a wasm build
-	// without -pthread does not have.
+#ifdef __EMSCRIPTEN__
+	// minimap2 would start its threads with pthread_create: in wasm a thread is a
+	// Web Worker that may not start while the thread that asked for it waits on it,
+	// and a build without -pthread has none.
 	n_threads_ = 1;
 #endif
 	mm_idxopt_t iopt;
