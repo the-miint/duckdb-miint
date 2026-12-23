@@ -1,4 +1,5 @@
 #include "save_sortmerna_index.hpp"
+#include "align_sortmerna_common.hpp"
 #include "duckdb/common/exception.hpp"
 #include "miint_named_parameter.hpp"
 
@@ -19,10 +20,7 @@ unique_ptr<FunctionData> SaveSortMeRNAIndexTableFunction::Bind(ClientContext &co
 	if (data->ref_path.empty() || data->index_dir.empty()) {
 		throw BinderException("save_sortmerna_index: ref_path and index_dir must not be empty");
 	}
-	auto win = input.named_parameters.find("seed_win_len");
-	if (win != input.named_parameters.end() && !win->second.IsNull()) {
-		data->config.seed_win_len = win->second.GetValue<uint32_t>();
-	}
+	ParseSortMeRNAConfigParams(input.named_parameters, data->config, "save_sortmerna_index");
 
 	names.emplace_back("success");
 	return_types.emplace_back(LogicalType::BOOLEAN);

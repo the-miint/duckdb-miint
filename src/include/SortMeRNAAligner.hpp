@@ -107,9 +107,8 @@ public:
 	// Copy ref_path into index_dir (created if missing; it must be empty) and
 	// build its index there, with cfg.seed_win_len, for
 	// SortMeRNAConfig::index_dir. Writes only there, and on failure removes
-	// what it wrote, index_dir included if it created it. Returns the path prefix of the index files.
-	static std::string build_index(const SortMeRNAConfig &cfg, const std::string &ref_path,
-	                               const std::string &index_dir);
+	// what it wrote, index_dir included if it created it.
+	static void build_index(const SortMeRNAConfig &cfg, const std::string &ref_path, const std::string &index_dir);
 
 	// The reference FASTA in an index directory: its one regular, non-hidden
 	// file that is not an index file. Throws if there is none or more than one.

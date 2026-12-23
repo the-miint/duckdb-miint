@@ -138,8 +138,8 @@ void SortMeRNAAligner::create_context(const SortMeRNAConfig &cfg) {
 	}
 }
 
-std::string SortMeRNAAligner::build_index(const SortMeRNAConfig &cfg, const std::string &ref_path,
-                                          const std::string &index_dir) {
+void SortMeRNAAligner::build_index(const SortMeRNAConfig &cfg, const std::string &ref_path,
+                                   const std::string &index_dir) {
 	smr_config_t c_cfg;
 	apply_config(cfg, c_cfg);
 	std::unique_ptr<smr_context, ContextDeleter> ctx(smr_ctx_create(&c_cfg));
@@ -177,8 +177,7 @@ std::string SortMeRNAAligner::build_index(const SortMeRNAConfig &cfg, const std:
 		clean();
 		throw std::runtime_error("failed to copy " + ref_path + " into " + index_dir + ": " + ec.message());
 	}
-	std::vector<char> prefix(index_dir.size() + 4096);
-	int rc = smr_index_build(ctx.get(), copy.c_str(), index_dir.c_str(), prefix.data(), prefix.size());
+	int rc = smr_index_build(ctx.get(), copy.c_str(), index_dir.c_str(), nullptr, 0);
 	if (rc != SMR_OK) {
 		std::string msg = std::string("smr_index_build: ") + smr_strerror(rc);
 		const char *last = smr_last_error(ctx.get());
@@ -189,7 +188,6 @@ std::string SortMeRNAAligner::build_index(const SortMeRNAConfig &cfg, const std:
 		clean();
 		throw std::runtime_error(msg);
 	}
-	return std::string(prefix.data());
 }
 
 void SortMeRNAAligner::adopt_index(smr_index *idx, const char *loader) {

@@ -531,6 +531,19 @@ std::vector<std::tuple<std::string, uintmax_t, fs::file_time_type>> Snapshot(con
 	return out;
 }
 
+// The one file in an index directory whose name ends with suffix.
+fs::path IndexFile(const fs::path &dir, const std::string &suffix) {
+	std::vector<fs::path> found;
+	for (auto &e : fs::directory_iterator(dir)) {
+		const auto name = e.path().filename().string();
+		if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+			found.push_back(e.path());
+		}
+	}
+	REQUIRE(found.size() == 1);
+	return found[0];
+}
+
 miint::SortMeRNAQueryBatch ReadQueries(const std::string &path, size_t n) {
 	miint::SequenceReader reader(path);
 	auto batch = reader.read(n);
@@ -600,10 +613,9 @@ TEST_CASE("SortMeRNAAligner with a prebuilt index aligns identically and writes 
 	}
 
 	ScratchDir index("index");
-	const auto prefix = miint::SortMeRNAAligner::build_index(cfg, ref, index.path.string());
-	REQUIRE(fs::path(prefix).parent_path() == index.path);
+	miint::SortMeRNAAligner::build_index(cfg, ref, index.path.string());
 	for (const char *sfx : {".kmer_0.dat", ".bursttrie_0.dat", ".pos_0.dat", ".stats", ".idx_stats.yaml"}) {
-		REQUIRE(fs::is_regular_file(prefix + sfx));
+		REQUIRE(fs::is_regular_file(IndexFile(index.path, sfx)));
 	}
 	// The directory holds its own copy of the reference.
 	const auto copy = index.path / fs::path(ref).filename();
@@ -707,8 +719,8 @@ TEST_CASE("SortMeRNAAligner refuses a missing, incomplete or mismatched prebuilt
 	}
 
 	SECTION("an index file missing") {
-		const auto prefix = miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
-		fs::remove(prefix + ".pos_0.dat");
+		miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
+		fs::remove(IndexFile(index.path, ".pos_0.dat"));
 		cfg.index_dir = index.path.string();
 		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg), Catch::Matchers::ContainsSubstring("is missing or empty"));
 	}
