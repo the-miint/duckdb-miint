@@ -1,4 +1,5 @@
 #include "match_short_barcodes.hpp"
+#include "acgt_code.hpp"
 #include "catalog_utils.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -35,22 +36,11 @@ struct PackedBarcode {
 };
 
 static inline uint8_t Encode(char c, const char *fn_name) {
-	switch (c) {
-	case 'A':
-	case 'a':
-		return 0;
-	case 'C':
-	case 'c':
-		return 1;
-	case 'G':
-	case 'g':
-		return 2;
-	case 'T':
-	case 't':
-		return 3;
-	default:
+	const int8_t code = miint::AcgtCode(c);
+	if (code < 0) {
 		throw InvalidInputException("%s: invalid base '%c' (only ACGT allowed)", fn_name, c);
 	}
+	return static_cast<uint8_t>(code);
 }
 
 static void Pack(const std::string &seq, std::vector<uint64_t> &out, const char *fn_name) {

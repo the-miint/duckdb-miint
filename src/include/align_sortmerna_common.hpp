@@ -45,11 +45,14 @@ inline std::vector<std::string> ParseSortMeRNARefPaths(const Value &ref_paths, c
 	return result;
 }
 
-// Where the references come from: one FASTA file (ref_paths) or a relation
-// with read_id and sequence1 columns (subject_table). Bind fills exactly one.
+// Where the references come from: one FASTA file (ref_paths), a relation
+// with read_id and sequence1 columns (subject_table), or an index directory
+// built by save_sortmerna_index, which holds its reference (index). Bind fills
+// exactly one.
 struct SortMeRNAReferences {
 	std::vector<std::string> ref_paths;
 	std::string subject_table;
+	std::string index_dir;
 	SequenceTableSchema subject_schema;
 
 	// Type of the output reference column(s). FASTA header ids are VARCHAR; a
@@ -74,8 +77,26 @@ inline SortMeRNAReferences BindSortMeRNAReferences(ClientContext &context, Table
 		refs.subject_table = subject_it->second.ToString();
 		RejectCTERelationName(input, refs.subject_table);
 	}
+	auto index_it = params.find("index");
+	if (index_it != params.end() && !index_it->second.IsNull()) {
+		if (has_paths || has_subject) {
+			throw BinderException("%s: an index directory holds its own reference: pass index without ref_paths "
+			                      "or subject_table",
+			                      fn_name);
+		}
+		refs.index_dir = index_it->second.GetValue<string>();
+		if (refs.index_dir.empty()) {
+			throw BinderException("%s: index must be a directory path, not an empty string", fn_name);
+		}
+		try {
+			miint::SortMeRNAAligner::index_reference(refs.index_dir);
+		} catch (const std::exception &e) {
+			throw BinderException("%s: %s", fn_name, e.what());
+		}
+		return refs;
+	}
 	if (has_paths == has_subject) {
-		throw BinderException("%s requires exactly one of ref_paths or subject_table", fn_name);
+		throw BinderException("%s requires exactly one of ref_paths, subject_table or index", fn_name);
 	}
 	if (has_subject) {
 		refs.subject_schema = ValidateSequenceTableSchema(context, refs.subject_table, /*allow_bigint=*/true);
@@ -88,6 +109,11 @@ inline SortMeRNAReferences BindSortMeRNAReferences(ClientContext &context, Table
 // InitGlobal half: build the index from whichever source Bind recorded.
 inline std::unique_ptr<miint::SortMeRNAAligner>
 MakeSortMeRNAAligner(ClientContext &context, const miint::SortMeRNAConfig &cfg, const SortMeRNAReferences &refs) {
+	if (!refs.index_dir.empty()) {
+		auto index_cfg = cfg;
+		index_cfg.index_dir = refs.index_dir;
+		return std::make_unique<miint::SortMeRNAAligner>(index_cfg);
+	}
 	if (refs.subject_table.empty()) {
 		return std::make_unique<miint::SortMeRNAAligner>(cfg, refs.ref_paths);
 	}
@@ -164,6 +190,7 @@ inline void RegisterSortMeRNANamedParameters(TableFunction &tf) {
 	AddNamedParameter(tf, "forward_only", LogicalType::BOOLEAN);
 	AddNamedParameter(tf, "reverse_only", LogicalType::BOOLEAN);
 	AddNamedParameter(tf, "full_search", LogicalType::BOOLEAN);
+	AddNamedParameter(tf, "index", LogicalType::VARCHAR);
 }
 
 } // namespace duckdb

@@ -102,6 +102,7 @@
 #ifdef MIINT_HAS_SORTMERNA
 #include <align_sortmerna.hpp>
 #include <align_sortmerna_rrna.hpp>
+#include <save_sortmerna_index.hpp>
 #endif
 #include <absquant.hpp>
 #include <cluster_kmeans.hpp>
@@ -564,6 +565,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 #ifdef MIINT_HAS_SORTMERNA
 	AlignSortMeRNATableFunction::Register(loader);
 	AlignSortMeRNARRNATableFunction::Register(loader);
+	SaveSortMeRNAIndexTableFunction::Register(loader);
 #endif
 #ifdef MIINT_HAS_HMMER
 	// Before any HMMER call can happen; why is in miint::hmmer::Initialize().

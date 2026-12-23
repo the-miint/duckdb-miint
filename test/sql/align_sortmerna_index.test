@@ -1,0 +1,139 @@
+# name: test/sql/align_sortmerna_index.test
+# description: save_sortmerna_index builds a self-contained index directory; align_sortmerna(_rrna) index := loads it read-only
+# group: [sql]
+
+require miint
+
+require-env SORTMERNA_AVAILABLE
+
+statement ok
+CREATE TABLE smr_ix_q AS
+  SELECT read_id, sequence1
+  FROM read_fastx('ext/sortmerna/test_data/set2_environmental_study_550_amplicon.fasta')
+  LIMIT 5000;
+
+# --- Build: one row, the directory to pass as index, the five files of a
+# one-part index, then the copy of the reference under its fixed name ---
+query IIIII
+SELECT success, index_path = '{TEST_DIR}/smr_index', len(files),
+       list_transform(files[1:5], lambda f: regexp_replace(f, '^.*/[0-9]+', '')) = ['.bursttrie_0.dat', '.idx_stats.yaml', '.kmer_0.dat', '.pos_0.dat', '.stats'],
+       files[6] = '{TEST_DIR}/smr_index/reference.fasta'
+FROM save_sortmerna_index('ext/sortmerna/test_data/gg_13_8_ref_set.fasta', '{TEST_DIR}/smr_index');
+----
+true	true	6	true	true
+
+query I
+SELECT (SELECT content FROM read_blob('{TEST_DIR}/smr_index/reference.fasta'))
+     = (SELECT content FROM read_blob('ext/sortmerna/test_data/gg_13_8_ref_set.fasta'));
+----
+true
+
+# The directory holds nothing else.
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/smr_index/*');
+----
+6
+
+# A directory that is not empty is never built into.
+statement error
+SELECT * FROM save_sortmerna_index('ext/sortmerna/test_data/gg_13_8_ref_set.fasta', '{TEST_DIR}/smr_index');
+----
+is not empty
+
+statement error
+SELECT * FROM save_sortmerna_index('ext/sortmerna/test_data/test_ref.fasta', '{TEST_DIR}/smr_index');
+----
+is not empty
+
+# --- The prebuilt index aligns exactly as an index built per call ---
+statement ok
+CREATE TABLE smr_ix_built AS
+  SELECT * FROM align_sortmerna_rrna('smr_ix_q',
+       ref_paths := ['ext/sortmerna/test_data/gg_13_8_ref_set.fasta']);
+
+statement ok
+CREATE TABLE smr_ix_loaded AS
+  SELECT * FROM align_sortmerna_rrna('smr_ix_q',
+       index := '{TEST_DIR}/smr_index');
+
+query III
+SELECT (SELECT count(*) FROM smr_ix_loaded),
+       (SELECT count(*) FROM (SELECT * FROM smr_ix_built EXCEPT ALL SELECT * FROM smr_ix_loaded)),
+       (SELECT count(*) FROM (SELECT * FROM smr_ix_loaded EXCEPT ALL SELECT * FROM smr_ix_built));
+----
+5000	0	0
+
+# Enough hits that the comparison means something.
+query I
+SELECT count(*) > 1000 FROM smr_ix_loaded WHERE aligned = 1;
+----
+true
+
+query III
+SELECT (SELECT count(*) FROM (
+          SELECT * FROM align_sortmerna('smr_ix_q', ref_paths := ['ext/sortmerna/test_data/gg_13_8_ref_set.fasta'])
+          EXCEPT ALL
+          SELECT * FROM align_sortmerna('smr_ix_q', index := '{TEST_DIR}/smr_index'))),
+       (SELECT count(*) FROM (
+          SELECT * FROM align_sortmerna('smr_ix_q', index := '{TEST_DIR}/smr_index')
+          EXCEPT ALL
+          SELECT * FROM align_sortmerna('smr_ix_q', ref_paths := ['ext/sortmerna/test_data/gg_13_8_ref_set.fasta']))),
+       (SELECT count(*) FROM glob('{TEST_DIR}/smr_index/*'));
+----
+0	0	6
+
+# --- index carries its own reference, so ref_paths with it is an error ---
+statement error
+SELECT * FROM align_sortmerna_rrna('smr_ix_q',
+    ref_paths := ['ext/sortmerna/test_data/gg_13_8_ref_set.fasta'], index := '{TEST_DIR}/smr_index');
+----
+holds its own reference
+
+# --- A directory with no index is an error, not a build ---
+statement error
+SELECT * FROM align_sortmerna_rrna('smr_ix_q', index := '{TEST_DIR}/no_such_index');
+----
+is not a directory
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/smr_index/*');
+----
+6
+
+# --- An index of another seed_win_len is refused ---
+statement ok
+SELECT * FROM save_sortmerna_index('ext/sortmerna/test_data/test_ref.fasta', '{TEST_DIR}/smr_index_l16',
+                                   seed_win_len := 16);
+
+statement error
+SELECT * FROM align_sortmerna_rrna('smr_ix_q', index := '{TEST_DIR}/smr_index_l16');
+----
+seed_win_len 16, not 18
+
+statement ok
+SELECT * FROM align_sortmerna_rrna('smr_ix_q', index := '{TEST_DIR}/smr_index_l16', seed_win_len := 16);
+
+# --- index holds its reference, so subject_table cannot go with it ---
+statement ok
+CREATE TABLE smr_ix_subj AS SELECT read_id, sequence1 FROM read_fastx('ext/sortmerna/test_data/test_ref.fasta');
+
+statement error
+SELECT * FROM align_sortmerna_rrna('smr_ix_q', subject_table := 'smr_ix_subj', index := '{TEST_DIR}/smr_index');
+----
+holds its own reference
+
+statement error
+SELECT * FROM align_sortmerna('smr_ix_q', index := '');
+----
+index must be a directory path
+
+statement error
+SELECT * FROM save_sortmerna_index('ext/sortmerna/test_data/no_such.fasta', '{TEST_DIR}/smr_index_missing');
+----
+reference file not found
+
+# A failed build leaves the directory empty.
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/smr_index_missing/*');
+----
+0
