@@ -110,8 +110,10 @@ public:
 	// what it wrote, index_dir included if it created it.
 	static void build_index(const SortMeRNAConfig &cfg, const std::string &ref_path, const std::string &index_dir);
 
-	// The reference FASTA in an index directory: its one regular, non-hidden
-	// file that is not an index file. Throws if there is none or more than one.
+	// File name of the reference copy in an index directory.
+	static constexpr const char *kIndexReferenceName = "reference.fasta";
+
+	// Path of the reference copy in index_dir. Throws if it is missing.
 	static std::string index_reference(const std::string &index_dir);
 
 private:

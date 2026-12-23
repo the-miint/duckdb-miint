@@ -868,7 +868,7 @@ Copy a reference FASTA file into a directory and build its SortMeRNA index there
 
 **Parameters:**
 
-- `ref_path` (VARCHAR): Path of the reference FASTA file. It is copied into `index_dir`. NULL is an error.
+- `ref_path` (VARCHAR): Path of the reference FASTA file. It is copied into `index_dir` as `reference.fasta`. NULL is an error.
 - `index_dir` (VARCHAR): Directory to build the index in. It is created if it does not exist, and must be empty if it does: it holds one reference and its index. Nothing is written outside it. NULL is an error.
 - `seed_win_len` (UINTEGER, default 18): Seed window length. An alignment that loads the index must use the same value. NULL means the default.
 
@@ -878,15 +878,15 @@ Copy a reference FASTA file into a directory and build its SortMeRNA index there
 | --- | --- | --- |
 | `success` | BOOLEAN | Always true if the function completes |
 | `index_path` | VARCHAR | `index_dir`, the value to pass as `index` |
-| `files` | VARCHAR[] | The files in `index_dir`: `<hash of the reference's file name>.bursttrie_0.dat`, `.idx_stats.yaml`, `.kmer_0.dat`, `.pos_0.dat` and `.stats` (more parts when an index file would exceed SortMeRNA's 3072 MB part size, which the aligners refuse), then the copy of the reference under its own file name |
+| `files` | VARCHAR[] | The files in `index_dir`: `<hash>.bursttrie_0.dat`, `.idx_stats.yaml`, `.kmer_0.dat`, `.pos_0.dat` and `.stats` (more parts when an index file would exceed SortMeRNA's 3072 MB part size, which the aligners refuse), then the copy of the reference, `reference.fasta` |
 
 **Behavior:**
 
 - A directory that is not empty is an error: an index is never overwritten. Remove the directory to rebuild it. A build that fails removes what it wrote, and the directory too if the build created it.
 - The build runs on one thread.
 - The index is the one `align_sortmerna` builds per query without `index`, so alignments with and without it are identical.
-- The index files are named by a hash of the reference's file name, and `.stats` records the reference's size, which a load checks along with `seed_win_len` and the part count, so the index of another reference with the same file name is refused unless the two are the same size. Neither the reference's nor the index files' contents are checked. The hash is the C++ standard library's `std::hash`, so an index built on one platform may not load on another (macOS's libc++ and Linux's libstdc++ differ); build it where it is used.
-- The directory can be moved or copied: the absolute path of the reference that `.stats` and `.idx_stats.yaml` record is not read back. Building the same reference into the same path writes the same bytes.
+- The index files are named by a hash of the copy's file name, `reference.fasta`, so their names are the same in every index directory. `.stats` records the reference's size, which a load checks along with `seed_win_len` and the part count, so a `reference.fasta` changed in place is refused unless its size is unchanged. Neither the reference's nor the index files' contents are checked. The hash is the C++ standard library's `std::hash`, so an index built on one platform may not load on another (macOS's libc++ and Linux's libstdc++ differ); build it where it is used.
+- The directory can be moved or copied: the absolute path of the reference that `.stats` and `.idx_stats.yaml` record is not read back. Building the same reference into the same path writes the same bytes, whatever the source file is named.
 
 **Example:**
 
@@ -911,7 +911,7 @@ Emits the standard 21-column SAM schema shared with `align_minimap2` / `align_bo
 - `ref_paths` (VARCHAR[]): A one-element list holding the path of the reference FASTA file. More than one path is an error: SortMeRNA builds one index from one file, so concatenate the files, or load them into a table and pass `subject_table`.
 - `subject_table` (VARCHAR): Name of a table or view holding the references, with columns `read_id` (VARCHAR, BIGINT, or UUID) and `sequence1` (VARCHAR). A VARCHAR id containing whitespace is an error when the query runs. Rows with a NULL `read_id` or `sequence1` are skipped; a non-NULL `sequence2` is an error.
 - **Exactly one of `ref_paths`, `subject_table` or `index` must be given.** With `ref_paths` or `subject_table` the index is built once per query, in a temporary directory under `TMPDIR`.
-- `index` (VARCHAR, default: none): Directory built by [`save_sortmerna_index`](#index-creation-with-sortmerna), holding a reference and its index. The index is loaded from it instead of built, against the reference in it, and the query writes nothing anywhere: the directory is only read, so it may be read-only and shared, and the per-query scratch is kept in memory. NULL is the same as leaving `index` out. The results are identical to those with `ref_paths` naming the same reference. It is an error, and nothing is built, when the directory does not hold exactly one reference and its index files (hidden files and subdirectories are ignored), or the index was built with another `seed_win_len`, or its `.stats` records another size for the reference.
+- `index` (VARCHAR, default: none): Directory built by [`save_sortmerna_index`](#index-creation-with-sortmerna), holding a reference and its index. The index is loaded from it instead of built, against the reference in it, and the query writes nothing anywhere: the directory is only read, so it may be read-only and shared, and the per-query scratch is kept in memory. NULL is the same as leaving `index` out. The results are identical to those with `ref_paths` naming the same reference. The reference is the directory's `reference.fasta`; other files in it are ignored. It is an error, and nothing is built, when the directory holds no `reference.fasta` or misses an index file, or the index was built with another `seed_win_len`, or its `.stats` records another size for the reference.
 - `num_threads` (INTEGER, default = DuckDB's thread count): Number of threads SortMeRNA's internal pool uses. The DuckDB function runs on a single DuckDB thread; parallelism is inside SortMeRNA.
 - `match`, `mismatch`, `gap_open`, `gap_ext`, `score_N` (INTEGER): SW scoring. Defaults `2 / -3 / 5 / 2 / -3`.
 - `evalue` (DOUBLE, default: none): Keep a hit only when its e-value is at most this; a read whose hit is above it is reported unaligned. By default every hit is kept. The e-values are per query and differ from the CLI's (see *Caveats*), so this does not reproduce the CLI's `-e`.

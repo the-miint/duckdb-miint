@@ -41,15 +41,11 @@ unique_ptr<GlobalTableFunctionState> SaveSortMeRNAIndexTableFunction::InitGlobal
 		throw IOException("save_sortmerna_index: failed to build the index of '%s' in '%s': %s", data.ref_path,
 		                  data.index_dir, e.what());
 	}
-	// The directory was empty: it holds the index files, then the reference.
-	const auto ref = miint::SortMeRNAAligner::index_reference(data.index_dir);
+	// The directory was empty, so it holds only what the build wrote.
 	for (const auto &entry : std::filesystem::directory_iterator(data.index_dir)) {
-		if (entry.path().generic_string() != ref) {
-			gstate->files.push_back(entry.path().generic_string());
-		}
+		gstate->files.push_back(entry.path().generic_string());
 	}
 	std::sort(gstate->files.begin(), gstate->files.end());
-	gstate->files.push_back(ref);
 	return gstate;
 }
 

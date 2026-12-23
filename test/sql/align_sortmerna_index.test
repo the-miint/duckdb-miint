@@ -13,17 +13,17 @@ CREATE TABLE smr_ix_q AS
   LIMIT 5000;
 
 # --- Build: one row, the directory to pass as index, the five files of a
-# one-part index, then the copy of the reference ---
+# one-part index, then the copy of the reference under its fixed name ---
 query IIIII
 SELECT success, index_path = '{TEST_DIR}/smr_index', len(files),
        list_transform(files[1:5], lambda f: regexp_replace(f, '^.*/[0-9]+', '')) = ['.bursttrie_0.dat', '.idx_stats.yaml', '.kmer_0.dat', '.pos_0.dat', '.stats'],
-       files[6] = '{TEST_DIR}/smr_index/gg_13_8_ref_set.fasta'
+       files[6] = '{TEST_DIR}/smr_index/reference.fasta'
 FROM save_sortmerna_index('ext/sortmerna/test_data/gg_13_8_ref_set.fasta', '{TEST_DIR}/smr_index');
 ----
 true	true	6	true	true
 
 query I
-SELECT (SELECT content FROM read_blob('{TEST_DIR}/smr_index/gg_13_8_ref_set.fasta'))
+SELECT (SELECT content FROM read_blob('{TEST_DIR}/smr_index/reference.fasta'))
      = (SELECT content FROM read_blob('ext/sortmerna/test_data/gg_13_8_ref_set.fasta'));
 ----
 true

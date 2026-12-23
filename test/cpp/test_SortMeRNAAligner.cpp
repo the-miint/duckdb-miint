@@ -618,7 +618,7 @@ TEST_CASE("SortMeRNAAligner with a prebuilt index aligns identically and writes 
 		REQUIRE(fs::is_regular_file(IndexFile(index.path, sfx)));
 	}
 	// The directory holds its own copy of the reference.
-	const auto copy = index.path / fs::path(ref).filename();
+	const auto copy = index.path / miint::SortMeRNAAligner::kIndexReferenceName;
 	REQUIRE(miint::SortMeRNAAligner::index_reference(index.path.string()) == copy.generic_string());
 	REQUIRE(fs::file_size(copy) == fs::file_size(ref));
 	const auto before = Snapshot(index.path);
@@ -690,6 +690,13 @@ TEST_CASE("SortMeRNAAligner index directory can be copied, and a rebuild writes 
 	fs::remove_all(built);
 	miint::SortMeRNAAligner::build_index(cfg, fs::absolute(kGgRef).string(), built.string());
 	REQUIRE(contents(built) == first);
+
+	// The copy has a fixed name, so the source file's name does not reach the index.
+	const auto renamed = root.path / "renamed.fa";
+	fs::copy_file(kGgRef, renamed);
+	fs::remove_all(built);
+	miint::SortMeRNAAligner::build_index(cfg, renamed.string(), built.string());
+	REQUIRE(contents(built) == first);
 }
 
 TEST_CASE("SortMeRNAAligner refuses a missing, incomplete or mismatched prebuilt index",
@@ -701,7 +708,7 @@ TEST_CASE("SortMeRNAAligner refuses a missing, incomplete or mismatched prebuilt
 	SECTION("an empty directory") {
 		cfg.index_dir = index.path.string();
 		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg),
-		                    Catch::Matchers::ContainsSubstring("holds 0 files other than index files"));
+		                    Catch::Matchers::ContainsSubstring("holds no reference.fasta"));
 		REQUIRE(fs::is_empty(index.path));
 	}
 
@@ -710,12 +717,12 @@ TEST_CASE("SortMeRNAAligner refuses a missing, incomplete or mismatched prebuilt
 		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg), Catch::Matchers::ContainsSubstring("is not a directory"));
 	}
 
-	SECTION("a second reference in the directory") {
+	SECTION("the reference missing") {
 		miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
-		fs::copy_file(kGgRef, index.path / "other.fasta");
+		fs::rename(index.path / miint::SortMeRNAAligner::kIndexReferenceName, index.path / "test_ref.fasta");
 		cfg.index_dir = index.path.string();
 		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg),
-		                    Catch::Matchers::ContainsSubstring("holds 2 files other than index files"));
+		                    Catch::Matchers::ContainsSubstring("holds no reference.fasta"));
 	}
 
 	SECTION("an index file missing") {
@@ -728,7 +735,7 @@ TEST_CASE("SortMeRNAAligner refuses a missing, incomplete or mismatched prebuilt
 	// The .stats check guards against a reference changed in place.
 	SECTION("a reference of another size") {
 		miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
-		std::ofstream(index.path / fs::path(kTestRef).filename(), std::ios::app) << "acgt\n";
+		std::ofstream(index.path / miint::SortMeRNAAligner::kIndexReferenceName, std::ios::app) << "acgt\n";
 		cfg.index_dir = index.path.string();
 		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg),
 		                    Catch::Matchers::ContainsSubstring("was built from a 1585-byte reference"));
@@ -753,12 +760,17 @@ TEST_CASE("SortMeRNAAligner refuses a missing, incomplete or mismatched prebuilt
 		REQUIRE(Snapshot(index.path) == before);
 	}
 
-	SECTION("hidden entries and subdirectories are not references") {
+	// Only reference.fasta is the reference: a second FASTA, a hidden file or a
+	// subdirectory beside it is ignored, so the directory loads as built.
+	SECTION("other files in the directory are ignored") {
 		miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
+		fs::copy_file(kGgRef, index.path / "other.fasta");
 		std::ofstream(index.path / ".DS_Store") << "x";
 		fs::create_directory(index.path / "lost+found");
 		REQUIRE(miint::SortMeRNAAligner::index_reference(index.path.string()) ==
-		        (index.path / fs::path(kTestRef).filename()).generic_string());
+		        (index.path / miint::SortMeRNAAligner::kIndexReferenceName).generic_string());
+		cfg.index_dir = index.path.string();
+		miint::SortMeRNAAligner aligner(cfg);
 	}
 
 	SECTION("a failed build removes the directory it created") {

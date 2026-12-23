@@ -6,7 +6,6 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
-#include <regex>
 #include <stdexcept>
 #include <vector>
 
@@ -42,12 +41,6 @@ struct SmrOutputDeleter {
 
 using SmrOutputPtr = std::unique_ptr<smr_output_t, SmrOutputDeleter>;
 
-// SortMeRNA's index files: <hash of the reference's file name>.<suffix>.
-bool is_index_file(const std::string &name) {
-	static const std::regex re(R"(^[0-9]+\.((kmer|bursttrie|pos)_[0-9]+\.dat|stats|idx_stats\.yaml)$)");
-	return std::regex_match(name, re);
-}
-
 } // namespace
 
 std::string SortMeRNAAligner::index_reference(const std::string &index_dir) {
@@ -60,25 +53,12 @@ std::string SortMeRNAAligner::index_reference(const std::string &index_dir) {
 		throw std::runtime_error("SortMeRNAAligner: index " + index_dir +
 		                         " is not a directory; build one with save_sortmerna_index");
 	}
-	std::vector<std::string> refs;
-	for (const auto &e : fs::directory_iterator(index_dir, ec)) {
-		// Hidden entries (.DS_Store, NFS .nfsXXXX) and subdirectories are not ours.
-		const auto name = e.path().filename().string();
-		std::error_code type_ec;
-		if (name.empty() || name[0] == '.' || !e.is_regular_file(type_ec) || is_index_file(name)) {
-			continue;
-		}
-		refs.push_back(e.path().generic_string());
+	const auto ref = (fs::path(index_dir) / kIndexReferenceName).generic_string();
+	if (!fs::is_regular_file(ref, ec)) {
+		throw std::runtime_error("SortMeRNAAligner: index " + index_dir + " holds no " + kIndexReferenceName +
+		                         "; build it with save_sortmerna_index");
 	}
-	if (ec) {
-		throw std::runtime_error("SortMeRNAAligner: failed to list " + index_dir + ": " + ec.message());
-	}
-	if (refs.size() != 1) {
-		throw std::runtime_error("SortMeRNAAligner: index " + index_dir + " holds " + std::to_string(refs.size()) +
-		                         " files other than index files, not one reference FASTA; build it with "
-		                         "save_sortmerna_index");
-	}
-	return refs[0];
+	return ref;
 }
 
 SortMeRNAAligner::SortMeRNAAligner(const SortMeRNAConfig &cfg, const std::vector<std::string> &ref_paths)
@@ -159,9 +139,7 @@ void SortMeRNAAligner::build_index(const SortMeRNAConfig &cfg, const std::string
 		throw std::runtime_error(index_dir + " is not empty: an index directory holds one reference and its "
 		                                     "index, and is never overwritten; remove it to rebuild");
 	}
-	// The index is built from the copy, so it is keyed by the copy's file name,
-	// which is ref_path's.
-	const auto copy = (fs::path(index_dir) / fs::path(ref_path).filename()).generic_string();
+	const auto copy = (fs::path(index_dir) / kIndexReferenceName).generic_string();
 	auto clean = [&]() {
 		std::error_code ignored;
 		if (created) {
