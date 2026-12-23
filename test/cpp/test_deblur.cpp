@@ -527,9 +527,9 @@ TEST_CASE("deblur pairwise - non-ACGT reads take the unpacked path", "[deblur]")
 	REQUIRE(results[0].label == "main");
 }
 
-TEST_CASE("deblur pairwise - prefilters agree with the DP on random edits", "[deblur]") {
+TEST_CASE("deblur pairwise - prefilters agree with the alignment on random edits", "[deblur]") {
 	// Edits cross 64-bit word boundaries and include indels that shift the tail,
-	// so a prefilter that rules out a pair the DP keeps fails here.
+	// so a prefilter that rules out a pair the alignment keeps fails here.
 	std::mt19937 rng(20261222);
 	const char bases[] = {'A', 'C', 'G', 'T'};
 	auto base = [&]() {
@@ -561,15 +561,15 @@ TEST_CASE("deblur pairwise - prefilters agree with the DP on random edits", "[de
 				b.push_back(base());
 			}
 		}
-		const auto dp = miint::compute_distance_pairwise(a.c_str(), b.c_str(), len, band, max_dist);
+		const auto aligned = miint::compute_distance_pairwise(a.c_str(), b.c_str(), len, band, max_dist);
 		const auto fast = miint::compute_distance_pairwise_prefiltered(a, b, band, max_dist);
 		INFO("trial " << trial << "\na " << a << "\nb " << b);
-		REQUIRE((dp.hamming_distance > max_dist) == (fast.hamming_distance > max_dist));
-		if (dp.hamming_distance <= max_dist) {
+		REQUIRE((aligned.hamming_distance > max_dist) == (fast.hamming_distance > max_dist));
+		if (aligned.hamming_distance <= max_dist) {
 			kept++;
-			REQUIRE(fast.hamming_distance == dp.hamming_distance);
-			REQUIRE(fast.num_indels == dp.num_indels);
-			REQUIRE(fast.num_substitutions == dp.num_substitutions);
+			REQUIRE(fast.hamming_distance == aligned.hamming_distance);
+			REQUIRE(fast.num_indels == aligned.num_indels);
+			REQUIRE(fast.num_substitutions == aligned.num_substitutions);
 		}
 	}
 	// Both sides of max_dist are exercised.

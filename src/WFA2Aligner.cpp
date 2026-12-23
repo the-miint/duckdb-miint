@@ -157,4 +157,83 @@ std::optional<WFA2CigarResult> WFA2Aligner::align_cigar_semiglobal_iupac(const s
 	return result;
 }
 
+struct WFA2BandedLinearAligner::Impl {
+	int mismatch;
+	int indel;
+	wfa::WFAlignerGapLinear aligner;
+
+	Impl(int mismatch, int indel)
+	    : mismatch(mismatch), indel(indel),
+	      aligner(mismatch, indel, wfa::WFAligner::Alignment, wfa::WFAligner::MemoryHigh) {
+	}
+};
+
+WFA2BandedLinearAligner::WFA2BandedLinearAligner(int mismatch, int indel, int band) {
+	if (mismatch <= 0 || indel <= 0) {
+		throw std::invalid_argument("mismatch and indel must be > 0");
+	}
+	if (band < 1) {
+		throw std::invalid_argument("band must be >= 1");
+	}
+	impl_ = std::make_unique<Impl>(mismatch, indel);
+	impl_->aligner.setHeuristicNone();
+	// WFA2's static band admits one diagonal past each limit: the cut-off runs
+	// after a wavefront is extended and checked for the end, and the cut
+	// diagonal's offsets stay readable to the next score. So [-(band - 1), band - 1]
+	// confines alignments to [-band, band] exactly, and band 0 cannot be expressed.
+	impl_->aligner.setHeuristicBandedStatic(-(band - 1), band - 1);
+}
+
+WFA2BandedLinearAligner::~WFA2BandedLinearAligner() = default;
+
+std::optional<WFA2ColumnCounts> WFA2BandedLinearAligner::align_ends_free(const char *pattern, int pattern_len,
+                                                                         const char *text, int text_len, int end_free,
+                                                                         int max_score) {
+	if (max_score <= 0) {
+		throw std::invalid_argument("max_score must be > 0");
+	}
+	impl_->aligner.setMaxAlignmentSteps(max_score);
+	auto status = impl_->aligner.alignEndsFree(pattern, pattern_len, 0, end_free, text, text_len, 0, end_free);
+	switch (status) {
+	case wfa::WFAligner::StatusAlgCompleted:
+		break;
+	case wfa::WFAligner::StatusMaxStepsReached: // every alignment scores max_score or more
+	case wfa::WFAligner::StatusAlgPartial:      // the band cuts off every path to the ends
+		return std::nullopt;
+	default:
+		throw std::runtime_error("WFA2BandedLinearAligner: WFA2 alignment failed with status " +
+		                         std::to_string(static_cast<int>(status)));
+	}
+	uint32_t *ops;
+	int num_ops;
+	impl_->aligner.getCIGAR(true, &ops, &num_ops);
+	WFA2ColumnCounts counts {0, 0, 0, 0};
+	for (int i = 0; i < num_ops; i++) {
+		const int len = static_cast<int>(ops[i] >> 4);
+		switch (ops[i] & 0xf) {
+		case 7: // =
+			break;
+		case 8: // X
+			counts.mismatches += len;
+			break;
+		case 1: // I
+		case 2: // D
+			counts.gaps += len;
+			break;
+		default:
+			throw std::runtime_error("WFA2BandedLinearAligner: unexpected CIGAR operation");
+		}
+	}
+	// WFA2 appends the free tail to the CIGAR as I or D columns. The score, which
+	// leaves it out, tells the aligned gaps apart from it.
+	counts.score = -impl_->aligner.getAlignmentScore();
+	const int gap_score = counts.score - counts.mismatches * impl_->mismatch;
+	if (gap_score < 0 || gap_score % impl_->indel != 0 || gap_score / impl_->indel > counts.gaps) {
+		throw std::runtime_error("WFA2BandedLinearAligner: score does not match the CIGAR");
+	}
+	counts.free_end_gaps = counts.gaps - gap_score / impl_->indel;
+	counts.gaps -= counts.free_end_gaps;
+	return counts;
+}
+
 } // namespace miint

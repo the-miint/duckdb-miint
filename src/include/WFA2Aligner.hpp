@@ -64,4 +64,37 @@ private:
 	std::unique_ptr<Impl> impl_;
 };
 
+// Column counts of an ends-free alignment, read off its CIGAR.
+struct WFA2ColumnCounts {
+	int score;
+	int mismatches;
+	int gaps;          // insertion plus deletion columns within the alignment
+	int free_end_gaps; // the unaligned tail of the longer remainder, free in the score
+};
+
+// Gap-linear aligner (match 0) for ends-free alignment confined to diagonals
+// [-band, band], band >= 1. Exact within the band: WFA2's default adaptive
+// heuristic, which can prune the optimal path, is turned off. Configured once and
+// reused across pairs; not thread-safe.
+class WFA2BandedLinearAligner {
+public:
+	WFA2BandedLinearAligner(int mismatch, int indel, int band);
+	~WFA2BandedLinearAligner();
+
+	WFA2BandedLinearAligner(const WFA2BandedLinearAligner &) = delete;
+	WFA2BandedLinearAligner &operator=(const WFA2BandedLinearAligner &) = delete;
+
+	// Aligns pattern[0, pattern_len) to text[0, text_len), both anchored at the
+	// start; the alignment may stop up to end_free bases short of either end.
+	// nullopt when no alignment within the band scores below max_score: WFA2's
+	// work grows with the score it reaches, so a tight limit is what makes a
+	// distant pair cheap to give up on. Throws on any other WFA2 failure.
+	std::optional<WFA2ColumnCounts> align_ends_free(const char *pattern, int pattern_len, const char *text,
+	                                                int text_len, int end_free, int max_score);
+
+private:
+	struct Impl;
+	std::unique_ptr<Impl> impl_;
+};
+
 } // namespace miint

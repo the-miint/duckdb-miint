@@ -399,3 +399,61 @@ TEST_CASE("align_cigar_semiglobal_iupac - degenerate in subject too", "[WFA2Alig
 	REQUIRE(result.has_value());
 	REQUIRE(result->cigar == "1=");
 }
+
+TEST_CASE("WFA2BandedLinearAligner - band is exact and the free tail is counted apart", "[WFA2Aligner]") {
+	// Two bases inserted at 10, trimmed back to one length: the alignment sits on
+	// diagonal 2 from there on, and its last two text bases hang off the end.
+	const std::string pattern = "TACGGAGGGTGCAAGCGTTAATCGGAATTACTGGGCGTAAAGCG";
+	const std::string text = pattern.substr(0, 10) + "CA" + pattern.substr(10, pattern.size() - 12);
+	const int len = static_cast<int>(pattern.size());
+
+	miint::WFA2BandedLinearAligner band2(2, 4, 2);
+	miint::WFA2BandedLinearAligner band1(2, 4, 1);
+	// Mirrored, the insertion is a deletion on diagonal -2: the band is symmetric.
+	for (bool mirrored : {false, true}) {
+		const auto &p = mirrored ? text : pattern;
+		const auto &t = mirrored ? pattern : text;
+		auto counts = band2.align_ends_free(p.c_str(), len, t.c_str(), len, 2, 9);
+		REQUIRE(counts.has_value());
+		REQUIRE(counts->gaps == 2);
+		REQUIRE(counts->mismatches == 0);
+		REQUIRE(counts->free_end_gaps == 2); // in WFA2's CIGAR, but not in its score
+		REQUIRE(counts->score == 8);
+
+		// WFA2's own static band reaches one diagonal further; the wrapper corrects for it.
+		REQUIRE_FALSE(band1.align_ends_free(p.c_str(), len, t.c_str(), len, 2, 9).has_value());
+	}
+	REQUIRE_THROWS_AS(miint::WFA2BandedLinearAligner(2, 4, 0), std::invalid_argument);
+}
+
+TEST_CASE("WFA2BandedLinearAligner - a mismatch on the band's edge diagonal", "[WFA2Aligner]") {
+	// The insertion puts the alignment on diagonal 2, and a substitution after it
+	// needs a wavefront computed on that diagonal, the one WFA2's band cuts off.
+	const std::string pattern = "TACGGAGGGTGCAAGCGTTAATCGGAATTACTGGGCGTAAAGCG";
+	std::string text = pattern.substr(0, 10) + "CA" + pattern.substr(10, pattern.size() - 12);
+	text[30] = text[30] == 'A' ? 'C' : 'A';
+	const int len = static_cast<int>(pattern.size());
+
+	miint::WFA2BandedLinearAligner band2(2, 4, 2);
+	auto counts = band2.align_ends_free(pattern.c_str(), len, text.c_str(), len, 2, 11);
+	REQUIRE(counts.has_value());
+	REQUIRE(counts->gaps == 2);
+	REQUIRE(counts->mismatches == 1);
+	REQUIRE(counts->free_end_gaps == 2);
+	REQUIRE(counts->score == 10);
+
+	miint::WFA2BandedLinearAligner band1(2, 4, 1);
+	REQUIRE_FALSE(band1.align_ends_free(pattern.c_str(), len, text.c_str(), len, 2, 11).has_value());
+}
+
+TEST_CASE("WFA2BandedLinearAligner - no alignment when the band cuts off the ends", "[WFA2Aligner]") {
+	// Four bases longer than the text, with no free end to absorb them: no path
+	// within band 1 reaches both ends, however high the score limit.
+	const std::string pattern = "TACGGAGGGTGCAAGCGTTAATCGGAATTACTGGGCGTAAAGCG";
+	const std::string text = pattern.substr(0, pattern.size() - 4);
+	miint::WFA2BandedLinearAligner band1(2, 4, 1);
+	REQUIRE_FALSE(band1
+	                  .align_ends_free(pattern.c_str(), static_cast<int>(pattern.size()), text.c_str(),
+	                                   static_cast<int>(text.size()), 0, 100000)
+	                  .has_value());
+}

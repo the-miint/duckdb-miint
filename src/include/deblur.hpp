@@ -54,7 +54,7 @@ HammingResult compute_distance_hamming(const char *seq_a, const char *seq_b, int
                                        int prefix_len_b);
 
 // Pairwise counterpart of compute_distance_hamming for two ungapped sequences of
-// equal length `len`. Aligns them globally, a gap column costing two mismatches,
+// equal length `len`. Aligns them with WFA2, a gap column costing two mismatches,
 // at most `band` off the main diagonal, leading gaps counted and trailing
 // overhang free; ties go to the alignment with fewer gap columns. Gap columns
 // are indels, mismatched columns substitutions, and hamming_distance adds the
