@@ -141,3 +141,17 @@ query I
 SELECT COUNT(*) FROM consensus_abpoa('tiny', progressive := true);
 ----
 1
+
+# --- Input is read in read_id order, whatever the table's order ---
+
+statement ok
+CREATE TABLE tiny_reversed AS SELECT read_id, sequence1 FROM tiny ORDER BY read_id DESC;
+
+query I
+SELECT count(*) FROM (
+  (SELECT * FROM consensus_abpoa('tiny') EXCEPT ALL SELECT * FROM consensus_abpoa('tiny_reversed'))
+  UNION ALL
+  (SELECT * FROM consensus_abpoa('tiny_reversed') EXCEPT ALL SELECT * FROM consensus_abpoa('tiny'))
+);
+----
+0
