@@ -4,6 +4,7 @@
 #include "sequence_utils.hpp"
 
 #include <WFA2-lib/bindings/cpp/WFAligner.hpp>
+#include <initializer_list>
 #include <stdexcept>
 
 namespace miint {
@@ -21,6 +22,8 @@ struct WFA2Aligner::Impl {
 		                                                          wfa::WFAligner::MemoryMed);
 		alignment_aligner = std::make_unique<wfa::WFAlignerGapAffine>(
 		    mismatch, gap_open, gap_extend, wfa::WFAligner::Alignment, wfa::WFAligner::MemoryMed);
+		score_aligner->setHeuristicNone();
+		alignment_aligner->setHeuristicNone();
 	}
 };
 
@@ -43,6 +46,16 @@ WFA2Aligner::WFA2Aligner(int mismatch, int gap_open, int gap_extend) {
 WFA2Aligner::~WFA2Aligner() = default;
 WFA2Aligner::WFA2Aligner(WFA2Aligner &&) noexcept = default;
 WFA2Aligner &WFA2Aligner::operator=(WFA2Aligner &&) noexcept = default;
+
+void WFA2Aligner::use_adaptive_heuristic() {
+	// WFA2-lib's defaults (wavefront_aligner_attr_default).
+	constexpr int min_wavefront_length = 10;
+	constexpr int max_distance_threshold = 50;
+	constexpr int steps_between_cutoffs = 1;
+	for (auto *aligner : {impl_->score_aligner.get(), impl_->alignment_aligner.get()}) {
+		aligner->setHeuristicWFadaptive(min_wavefront_length, max_distance_threshold, steps_between_cutoffs);
+	}
+}
 
 std::optional<int> WFA2Aligner::align_score(const std::string &query, const std::string &subject) {
 	if (query.empty() && subject.empty()) {

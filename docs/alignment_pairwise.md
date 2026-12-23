@@ -40,6 +40,8 @@ Every family comes in three variants, distinguished by a suffix on the function 
 
 Gap-affine pairwise sequence alignment powered by [WFA2-lib](https://github.com/smarco/WFA2-lib). Scores are penalty-style: `0` means identical, and larger values mean more divergent. The CIGAR uses the extended alphabet (`=` for a match, `X` for a mismatch), so match and mismatch are distinguishable.
 
+Alignments are exact: WFA2's adaptive heuristic, which can miss the best alignment, is off. Its time grows with the score, so unrelated sequences take longest (about 5 ms for a 2 kb pair).
+
 Functions: `align_pairwise_wfa2_score`, `align_pairwise_wfa2_cigar`, `align_pairwise_wfa2_full`.
 
 **Function signatures:**

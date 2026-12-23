@@ -457,3 +457,24 @@ TEST_CASE("WFA2BandedLinearAligner - no alignment when the band cuts off the end
 	                                   static_cast<int>(text.size()), 0, 100000)
 	                  .has_value());
 }
+
+TEST_CASE("WFA2Aligner - scores are exact where WFA2's adaptive heuristic is not", "[WFA2Aligner]") {
+	// WFA2's default adaptive heuristic scores this pair 298; an exact affine DP
+	// (mismatch 4, gap open 6, extend 2) gives 278.
+	const std::string query =
+	    "ACCAAGCACGCCAACCAAAGCAAGCCGCCCGGGAACGGGGGCCACCCAACCCGACGCCGGAAGGCGGGCCAGGGAGCGGCAGGCACCGGACC"
+	    "GCGGAGAGGGGCGCGAGGAGCCCAACGAGCAAGAGGAACCCCCGGACAACCACACGGAGCCGGAGGAAGAGGCCCAGGACCCGGACAGAA"
+	    "CGGAGCACAA";
+	const std::string subject =
+	    "ACCAAGCACGCCAACCAAAGCACAGGCACCGGACCGCGGAGAGGGGCGCGAGGAGCCCAACGAGCAAGAGGAACCCCCGGACAACCAC"
+	    "ACGGGGTCGGAGAGCAGGCAAAGCGAGGGCGCGAGAACAGGGAGGAGGCTGAGGACGAGCAACACCGACACGCACCCAAACACGCCGA"
+	    "GACCGGACAGAACGGAGCACAA";
+	WFA2Aligner aligner;
+	REQUIRE(aligner.align_score(query, subject) == 278);
+	auto cigar = aligner.align_cigar(query, subject);
+	REQUIRE(cigar.has_value());
+	REQUIRE(cigar->score == 278);
+
+	aligner.use_adaptive_heuristic();
+	REQUIRE(aligner.align_score(query, subject) == 298);
+}

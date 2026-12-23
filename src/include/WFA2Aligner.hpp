@@ -36,6 +36,10 @@ public:
 	WFA2Aligner(WFA2Aligner &&) noexcept;
 	WFA2Aligner &operator=(WFA2Aligner &&) noexcept;
 
+	// Alignments are exact by default. This switches to WFA2's default adaptive
+	// heuristic: faster on divergent pairs, but it can miss the best alignment.
+	void use_adaptive_heuristic();
+
 	// Returns nullopt on alignment failure (StatusMaxStepsReached, StatusOOM)
 	std::optional<int> align_score(const std::string &query, const std::string &subject);
 	std::optional<WFA2CigarResult> align_cigar(const std::string &query, const std::string &subject);
