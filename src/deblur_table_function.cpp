@@ -325,8 +325,13 @@ static std::vector<miint::DeblurResult> RunDeblurForSample(ClientContext &contex
                                                            const DeblurData &data, const Value &sample_value) {
 	auto q_col = SQLIdentifier::ToString(data.sample_info.sample_id_col);
 	auto sample_literal = sample_value.ToSQLString();
-	auto sequences =
-	    LoadDeblurSequences(conn, data, "CAST(" + q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR)");
+	std::vector<miint::DeblurSequence> sequences;
+	try {
+		sequences =
+		    LoadDeblurSequences(conn, data, "CAST(" + q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR)");
+	} catch (const InvalidInputException &e) {
+		throw InvalidInputException("%s for sample %s", ErrorData(e).RawMessage(), sample_literal);
+	}
 
 	if (sequences.empty()) {
 		return {};

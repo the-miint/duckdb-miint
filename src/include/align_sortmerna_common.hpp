@@ -4,7 +4,6 @@
  * parameters, the Bind-time check of where the references come from, and the
  * InitGlobal-time construction of the aligner from them. Bind/InitGlobal/
  * Execute themselves stay in each table function's .cpp and call these.
- * save_sortmerna_index parses its config parameters here too.
  */
 
 #include "SortMeRNAAligner.hpp"

@@ -55,6 +55,9 @@ std::string SortMeRNAAligner::index_reference(const std::string &index_dir) {
 	}
 	const auto ref = (fs::path(index_dir) / kIndexReferenceName).generic_string();
 	if (!fs::is_regular_file(ref, ec)) {
+		if (ec && ec != std::errc::no_such_file_or_directory) {
+			throw std::runtime_error("SortMeRNAAligner: cannot read " + ref + ": " + ec.message());
+		}
 		throw std::runtime_error("SortMeRNAAligner: index " + index_dir + " holds no " + kIndexReferenceName +
 		                         "; build it with save_sortmerna_index");
 	}
