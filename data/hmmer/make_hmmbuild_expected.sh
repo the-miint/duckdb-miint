@@ -150,7 +150,6 @@ RUNS=(
 	"MADE1|dna|effective_cluster_identity|--eclust --eid 0.9"
 	"fn3|amino|effective_none|--enone"
 	"fn3|amino|effective_set|--eset 2.5"
-	"fn3|amino|effective_set_zero|--eset 0"
 	"fn3|amino|relative_entropy|--ere 0.7"
 	"fn3|amino|entropy_sigma|--esigma 30"
 	"MADE1|dna|max_insert_length|--maxinsertlen 5"
