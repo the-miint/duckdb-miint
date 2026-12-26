@@ -117,9 +117,11 @@ miint_hmmer_config(
 set(HMMER_IMPL_DIR ${HMMER_DIR}/src/impl_${HMMER_SIMD})
 add_library(
   hmmer STATIC
+  ${HMMER_DIR}/src/build.c
   ${HMMER_DIR}/src/emit.c
   ${HMMER_DIR}/src/errors.c
   ${HMMER_DIR}/src/evalues.c
+  ${HMMER_DIR}/src/eweight.c
   ${HMMER_DIR}/src/fm_alphabet.c
   ${HMMER_DIR}/src/fm_general.c
   ${HMMER_DIR}/src/fm_sse.c
@@ -133,6 +135,7 @@ add_library(
   ${HMMER_DIR}/src/modelstats.c
   ${HMMER_DIR}/src/p7_alidisplay.c
   ${HMMER_DIR}/src/p7_bg.c
+  ${HMMER_DIR}/src/p7_builder.c
   ${HMMER_DIR}/src/p7_domain.c
   ${HMMER_DIR}/src/p7_domaindef.c
   ${HMMER_DIR}/src/p7_gmx.c
@@ -142,11 +145,13 @@ add_library(
   ${HMMER_DIR}/src/p7_hmmwindow.c
   ${HMMER_DIR}/src/p7_maxlength.c
   ${HMMER_DIR}/src/p7_pipeline.c
+  ${HMMER_DIR}/src/p7_prior.c
   ${HMMER_DIR}/src/p7_profile.c
   ${HMMER_DIR}/src/p7_scoredata.c
   ${HMMER_DIR}/src/p7_spensemble.c
   ${HMMER_DIR}/src/p7_tophits.c
   ${HMMER_DIR}/src/p7_trace.c
+  ${HMMER_DIR}/src/seqmodel.c
   ${HMMER_DIR}/src/tracealign.c
   ${HMMER_IMPL_DIR}/decoding.c
   ${HMMER_IMPL_DIR}/fwdback.c
@@ -165,25 +170,38 @@ add_library(
   ${EASEL_DIR}/esl_arr3.c
   ${EASEL_DIR}/esl_bitfield.c
   ${EASEL_DIR}/esl_cluster.c
+  ${EASEL_DIR}/esl_composition.c
   ${EASEL_DIR}/esl_dirichlet.c
+  ${EASEL_DIR}/esl_distance.c
+  ${EASEL_DIR}/esl_dmatrix.c
   ${EASEL_DIR}/esl_exponential.c
   ${EASEL_DIR}/esl_fileparser.c
   ${EASEL_DIR}/esl_getopts.c
+  ${EASEL_DIR}/esl_graph.c
   ${EASEL_DIR}/esl_gumbel.c
   ${EASEL_DIR}/esl_hmm.c
   ${EASEL_DIR}/esl_keyhash.c
+  ${EASEL_DIR}/esl_matrixops.c
   ${EASEL_DIR}/esl_mem.c
   ${EASEL_DIR}/esl_minimizer.c
+  ${EASEL_DIR}/esl_mixdchlet.c
   ${EASEL_DIR}/esl_msa.c
+  ${EASEL_DIR}/esl_msacluster.c
+  ${EASEL_DIR}/esl_msaweight.c
+  ${EASEL_DIR}/esl_quicksort.c
   ${EASEL_DIR}/esl_rand64.c
   ${EASEL_DIR}/esl_random.c
   ${EASEL_DIR}/esl_randomseq.c
+  ${EASEL_DIR}/esl_ratematrix.c
+  ${EASEL_DIR}/esl_rootfinder.c
+  ${EASEL_DIR}/esl_scorematrix.c
   ${EASEL_DIR}/esl_sq.c
   ${EASEL_DIR}/esl_${HMMER_SIMD}.c
   ${EASEL_DIR}/esl_ssi.c
   ${EASEL_DIR}/esl_stack.c
   ${EASEL_DIR}/esl_stats.c
   ${EASEL_DIR}/esl_stopwatch.c
+  ${EASEL_DIR}/esl_tree.c
   ${EASEL_DIR}/esl_vectorops.c
   ${EASEL_DIR}/esl_wuss.c)
 set_target_properties(hmmer PROPERTIES POSITION_INDEPENDENT_CODE ON)
