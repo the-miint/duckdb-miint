@@ -335,6 +335,36 @@ TEST_CASE("HMMER build - a sequence the alignment can't hold is refused, naming 
 	ExpectThrows<std::invalid_argument>([&] { BuildProfile(none, Amino()); }, "Alignment 'none' has no sequences");
 }
 
+TEST_CASE("HMMER build - one sequence under single_matrix needs a residue, or is refused naming it", "[hmmer]") {
+	Initialize();
+	// p7_SingleBuilder builds a model of one sequence from the matrix's rows for
+	// its residues: Easel drops its gaps and '~', and '*' is no residue. With none
+	// left, hmmbuild aborts: on a model of length 0 (gaps and '~'), or on
+	// calibration's forward underflow ('*').
+	const auto single = [](const std::string &alphabet) {
+		return With(alphabet, [](BuildOptions &o) { o.single_matrix = true; });
+	};
+	ExpectBuildError([&] { BuildProfile(Aligned("gaps", {"-._~-"}), single("amino")); }, "has no residues", 0);
+	ExpectBuildError([&] { BuildProfile(Aligned("stops", {"*-*"}), single("amino")); }, "has no residues", 0);
+	ExpectBuildError([&] { BuildProfile(Aligned("dna_gaps", {"--~~"}), single("DNA")); }, "has no residues", 0);
+	ExpectBuildError([&] { BuildProfile(Aligned("rna_stop", {"*"}), single("RNA")); }, "has no residues", 0);
+
+	// One residue is enough, degenerate or beside '*', as hmmbuild builds them.
+	CHECK_NOTHROW(BuildProfile(Aligned("stop_around", {"*A*"}), single("amino")));
+	CHECK_NOTHROW(BuildProfile(Aligned("unknown", {"X"}), single("amino")));
+	CHECK_NOTHROW(BuildProfile(Aligned("dna_unknown", {"-N*"}), single("DNA")));
+
+	// Only p7_SingleBuilder needs one. Without single_matrix, or with more
+	// sequences, p7_Builder refuses such an alignment in HMMER's words.
+	ExpectBuildError([] { BuildProfile(Aligned("gaps", {"-----"}), Amino()); },
+	                 "Alignment gaps has no consensus columns w/ > 50% residues - can't build a model.", std::nullopt);
+	ExpectBuildError(
+	    [&] {
+		    BuildProfile(Aligned("stops", {"**", "**"}), single("amino"));
+	    },
+	    "Alignment stops has no consensus columns w/ > 50% residues - can't build a model.", std::nullopt);
+}
+
 TEST_CASE("HMMER build - an alignment HMMER refuses fails with HMMER's message", "[hmmer]") {
 	Initialize();
 	// With no fragments, each column is a third residues: none is a consensus column.
