@@ -206,6 +206,14 @@ ProfileHmm ParseProfile(std::string_view record) {
 		throw std::bad_alloc(); // its only failure
 	}
 
+	return ToProfileHmm(hmm.get(), hfp->format);
+}
+
+ProfileHmm ToProfileHmm(const P7_HMM *hmm, int format) {
+	if (!(hmm->flags & p7H_CONS)) {
+		throw std::logic_error(std::string("HMMER profile: model '") + (hmm->name ? hmm->name : "") +
+		                       "' has no consensus");
+	}
 	ProfileHmm h;
 	h.name = hmm->name; // HMMER rejects a model without one
 	if (hmm->flags & p7H_ACC) {
@@ -216,7 +224,7 @@ ProfileHmm ParseProfile(std::string_view record) {
 	}
 	h.length = hmm->M;
 	h.alphabet = esl_abc_DecodeType(hmm->abc->type);
-	h.format = FormatName(hfp->format);
+	h.format = FormatName(format);
 	// No flag marks these three: they are present when HMMER would write them
 	// back out (p7_hmmfile_WriteASCII).
 	if (hmm->max_length > 0) {

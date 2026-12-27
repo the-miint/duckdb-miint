@@ -2,8 +2,8 @@
 
 #include "catalog_utils.hpp"
 #include "id_column_utils.hpp"
+#include "hmm_columns.hpp"
 #include "miint_named_parameter.hpp"
-#include "read_hmm.hpp"
 #include "table_function_common.hpp"
 #include "tree_function_utils.hpp"
 #include "duckdb/common/exception.hpp"
@@ -319,7 +319,7 @@ void CheckModelsTable(const char *fn, ClientContext &context, const std::string 
 		if (!FindColumnType(columns, column, type)) {
 			throw BinderException("%s: models table '%s' has no column '%s'", fn, models, column);
 		}
-		const LogicalType expected = ReadHmmTableFunction::ColumnType(column);
+		const LogicalType expected = hmm_columns::Type(column);
 		if (type != expected) {
 			throw BinderException("%s: column '%s' of models table '%s' is %s; read_hmm's is %s", fn, column, models,
 			                      type.ToString(), expected.ToString());
@@ -385,7 +385,7 @@ std::vector<Model> ReadModels(const char *fn, ClientContext &context, const std:
                               ModelColumns which) {
 	std::vector<std::pair<std::string, LogicalType>> read;
 	for (idx_t c = 0; c < ColumnCount(which); c++) {
-		read.emplace_back(MODEL_COLUMNS[c], ReadHmmTableFunction::ColumnType(MODEL_COLUMNS[c]));
+		read.emplace_back(MODEL_COLUMNS[c], hmm_columns::Type(MODEL_COLUMNS[c]));
 	}
 	std::vector<Model> models;
 	std::vector<RecursiveUnifiedVectorFormat> columns(ColumnCount(which));

@@ -81,6 +81,13 @@ inline std::string Number(double value) {
 	return text;
 }
 
+// <hmm> as one row of read_hmm (ProfileHmm), which names <format>, a
+// p7_HMMFILE_* code of a text format. <hmm> must have a consensus (p7H_CONS):
+// HMMER's reader sets one only for formats older than HMMER3/e, so ParseProfile
+// sets it first. Throws std::logic_error when it has none, or for another
+// format code. Defined in HmmerProfile.cpp.
+ProfileHmm ToProfileHmm(const P7_HMM *hmm, int format);
+
 // CheckSearchOptions (HmmerSearch.hpp), defined with it in HmmerSearch.cpp,
 // giving <max_sensitivity_reason> as why max_sensitivity excludes a filter
 // setting: each search words its own (HmmerLongTarget.cpp, Configure, says what
