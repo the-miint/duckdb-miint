@@ -234,11 +234,13 @@ set(HMMER_MIINT_SOURCES
     src/HmmerInternal.cpp
     src/HmmerSearch.cpp
     src/HmmerLongTarget.cpp
+    src/HmmerBuild.cpp
     test/cpp/test_HmmerConfig.cpp
     test/cpp/test_HmmerProfile.cpp
     test/cpp/test_HmmerModel.cpp
     test/cpp/test_HmmerSearch.cpp
-    test/cpp/test_HmmerLongTarget.cpp)
+    test/cpp/test_HmmerLongTarget.cpp
+    test/cpp/test_HmmerBuild.cpp)
 set_source_files_properties(
   ${HMMER_MIINT_SOURCES} PROPERTIES INCLUDE_DIRECTORIES "${HMMER_INCLUDE_DIRS}")
 if(EMSCRIPTEN)
@@ -258,6 +260,7 @@ list(
   src/HmmerInternal.cpp
   src/HmmerSearch.cpp
   src/HmmerLongTarget.cpp
+  src/HmmerBuild.cpp
   src/hmm_columns.cpp
   src/read_hmm.cpp
   src/hmmer_table_common.cpp
@@ -271,11 +274,13 @@ list(
   src/HmmerInternal.cpp
   src/HmmerSearch.cpp
   src/HmmerLongTarget.cpp
+  src/HmmerBuild.cpp
   test/cpp/test_HmmerConfig.cpp
   test/cpp/test_HmmerProfile.cpp
   test/cpp/test_HmmerModel.cpp
   test/cpp/test_HmmerSearch.cpp
-  test/cpp/test_HmmerLongTarget.cpp)
+  test/cpp/test_HmmerLongTarget.cpp
+  test/cpp/test_HmmerBuild.cpp)
 # Linked by archive path, not target name: miint_extension goes into DuckDB's
 # install(EXPORT) set, which rejects link dependencies on targets outside it.
 list(APPEND MIINT_LINK_LIBRARIES $<TARGET_FILE:hmmer>)
