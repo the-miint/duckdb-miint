@@ -79,13 +79,6 @@ size_t FindFormatTag(std::string_view record, int64_t &line) {
 	return std::string_view::npos;
 }
 
-// HMMER ends some of its messages with a newline, which the error's reader
-// does not need.
-std::string WithoutTrailingWhitespace(std::string_view message) {
-	const size_t end = message.find_last_not_of(" \t\r\n");
-	return std::string(message.substr(0, end == std::string_view::npos ? 0 : end + 1));
-}
-
 // One node's row of HMMER's transitions, t[k][0..p7H_NTRANSITIONS).
 NodeTransitions Transitions(const float *t) {
 	NodeTransitions n;
@@ -100,6 +93,11 @@ NodeTransitions Transitions(const float *t) {
 }
 
 } // namespace
+
+std::string WithoutTrailingWhitespace(std::string_view message) {
+	const size_t end = message.find_last_not_of(" \t\r\n");
+	return std::string(message.substr(0, end == std::string_view::npos ? 0 : end + 1));
+}
 
 std::string_view FirstWord(std::string_view line) {
 	// As esl_fileparser_NextLine() and GetTokenOnLine() take it: NextLine skips

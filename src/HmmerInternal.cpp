@@ -6,11 +6,6 @@
 namespace miint {
 namespace hmmer {
 
-namespace {
-
-// A character of a sequence, as a message shows it: printable ASCII (' ' to
-// '~', whatever the locale, which std::isprint follows) in quotes ('x'), any
-// other byte by its value (byte 0x0A).
 std::string Character(unsigned char c) {
 	if (c >= ' ' && c <= '~') {
 		return std::string("'") + static_cast<char>(c) + "'";
@@ -19,8 +14,6 @@ std::string Character(unsigned char c) {
 	std::snprintf(text, sizeof(text), "byte 0x%02X", c);
 	return text;
 }
-
-} // namespace
 
 std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> NewAlphabet(int type) {
 	std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> abc(esl_alphabet_Create(type));

@@ -89,10 +89,10 @@ struct BuildOptions {
 // Throws std::invalid_argument naming the parameter.
 void CheckBuildOptions(const BuildOptions &options);
 
-// A model that can't be built from its alignment. what() says why: HMMER's own
-// message where HMMER refuses it, this layer's where the alignment is not one.
-// Sequence() is the index in Alignment::sequences of the sequence at fault,
-// when this layer refused one.
+// A model that can't be built from its alignment, or no model from a build's
+// settings. what() says why: HMMER's own message where HMMER refuses them, this
+// layer's where the alignment is not one. Sequence() is the index in
+// Alignment::sequences of the sequence at fault, when this layer refused one.
 class BuildError : public std::runtime_error {
 public:
 	explicit BuildError(const std::string &message, std::optional<size_t> sequence = std::nullopt)
@@ -124,11 +124,14 @@ private:
 // reader, it refuses whitespace, so that a column of the alignment is a column
 // of each sequence.
 //
-// Throws std::invalid_argument as CheckBuildOptions does, from the
-// constructor; BuildError for an alignment it can't build, naming the sequence
-// when one has a character the alphabet doesn't take, no columns, or another
-// number of columns than the first; std::invalid_argument for an alignment of
-// no sequences; std::bad_alloc when HMMER runs out of memory. Initialize()
+// The constructor throws std::invalid_argument as CheckBuildOptions does, and
+// BuildError where HMMER can't load single_matrix's score system, a matrix
+// Easel doesn't have for the alphabet among them: hmmbuild loads it before it
+// reads an alignment. Build throws BuildError for an alignment it can't build,
+// naming the sequence when one has a character the alphabet doesn't take, no
+// columns, or another number of columns than the first; std::invalid_argument
+// for an alignment of no sequences, or of more than HMMER takes (INT_MAX).
+// Either throws std::bad_alloc when HMMER runs out of memory. Initialize()
 // must have run.
 class ProfileBuilder {
 public:

@@ -8,6 +8,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "HmmerProfile.hpp"
@@ -80,6 +81,15 @@ inline std::string Number(double value) {
 	std::snprintf(text, sizeof(text), "%g", value);
 	return text;
 }
+
+// <message>, one of HMMER's, without the newline some of them end with, which
+// the error's reader does not need. Defined in HmmerProfile.cpp.
+std::string WithoutTrailingWhitespace(std::string_view message);
+
+// A character of a sequence, as a message shows it: printable ASCII (' ' to
+// '~', whatever the locale, which std::isprint follows) in quotes ('x'), any
+// other byte by its value (byte 0x0A). Defined in HmmerInternal.cpp.
+std::string Character(unsigned char c);
 
 // <hmm> as one row of read_hmm (ProfileHmm), which names <format>, a
 // p7_HMMFILE_* code of a text format. <hmm> must have a consensus (p7H_CONS):

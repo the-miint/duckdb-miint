@@ -1,30 +1,389 @@
 #include "HmmerBuild.hpp"
 
+#include <cctype>
+#include <climits>
 #include <stdexcept>
+#include <string>
+
+#include "HmmerInternal.hpp"
 
 namespace miint {
 namespace hmmer {
 
-void CheckBuildOptions(const BuildOptions &) {
-	throw std::logic_error("not built yet");
+namespace {
+
+struct BuilderDestroyer {
+	void operator()(P7_BUILDER *bld) const {
+		p7_builder_Destroy(bld);
+	}
+};
+struct MsaDestroyer {
+	void operator()(ESL_MSA *msa) const {
+		esl_msa_Destroy(msa);
+	}
+};
+using DigitalMsa = std::unique_ptr<ESL_MSA, MsaDestroyer>;
+
+// <alphabet>'s Easel type (eslAMINO, eslDNA, eslRNA), in any case, or eslUNKNOWN when
+// HMMER's hmmbuild has no option for it.
+int AlphabetType(const std::string &alphabet) {
+	std::string lower;
+	for (char c : alphabet) {
+		lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+	if (lower == "amino") {
+		return eslAMINO;
+	}
+	if (lower == "dna") {
+		return eslDNA;
+	}
+	if (lower == "rna") {
+		return eslRNA;
+	}
+	return eslUNKNOWN;
 }
 
-struct ProfileBuilder::State {};
+std::string Shown(double value) {
+	return Number(value);
+}
+std::string Shown(int32_t value) {
+	return std::to_string(value);
+}
 
-ProfileBuilder::ProfileBuilder(const BuildOptions &) {
-	throw std::logic_error("not built yet");
+// Throws std::invalid_argument when <value> is given and not <in> <range>,
+// which says what <in> takes. A NaN is in no range.
+template <typename T, typename In>
+void Require(const std::optional<T> &value, const char *name, const char *range, In in) {
+	if (value && !in(*value)) {
+		throw std::invalid_argument(std::string(name) + " must be " + range + " (got " + Shown(*value) + ")");
+	}
+}
+
+bool UnitInterval(double x) {
+	return x >= 0 && x <= 1;
+}
+bool Positive(double x) {
+	return x > 0;
+}
+bool PositiveInteger(int32_t x) {
+	return x > 0;
+}
+
+// Throws for a HMMER call's <status> other than eslOK: std::bad_alloc for
+// eslEMEM, else BuildError with HMMER's message as hmmbuild prints it, which is
+// <errbuf> where the call wrote one there, else the exception it raised.
+void CheckBuildStatus(int status, const char *errbuf) {
+	if (status == eslOK) {
+		return;
+	}
+	if (status == eslEMEM) {
+		ThrowOutOfMemory();
+	}
+	const std::string exception = TakeExceptionMessage();
+	const std::string message = WithoutTrailingWhitespace(errbuf[0] != '\0' ? errbuf : exception);
+	throw BuildError(message.empty() ? "HMMER's model builder failed (Easel status " + std::to_string(status) + ")"
+	                                 : message);
+}
+
+// <alignment> as a digital ESL_MSA of <abc>, named, with each sequence read as
+// esl_msafile_afa_Read() reads it (easel/esl_msafile_afa.c): through the
+// alphabet's input map, which takes residues and their synonyms in either case,
+// '*', the gaps '-', '.' and '_', and '~'. That reader's own copy of the map
+// also takes ' ', which it drops, and NUL; the alphabet's refuses both.
+DigitalMsa Digitize(const Alignment &alignment, const ESL_ALPHABET *abc) {
+	const auto &sequences = alignment.sequences;
+	if (sequences.empty()) {
+		throw std::invalid_argument("Alignment '" + alignment.name + "' has no sequences");
+	}
+	// esl_msa_CreateDigital() takes an int.
+	if (sequences.size() > static_cast<size_t>(INT_MAX)) {
+		throw std::invalid_argument("Alignment '" + alignment.name + "' has " + std::to_string(sequences.size()) +
+		                            " sequences; HMMER takes at most " + std::to_string(INT_MAX));
+	}
+	const size_t columns = sequences.front().residues.size();
+	if (columns == 0) {
+		throw BuildError("has no columns", 0);
+	}
+
+	DigitalMsa msa(esl_msa_CreateDigital(abc, static_cast<int>(sequences.size()), static_cast<int64_t>(columns)));
+	if (!msa) {
+		ThrowOutOfMemory();
+	}
+	CheckBuildStatus(esl_msa_SetName(msa.get(), alignment.name.c_str(), -1), "");
+	for (size_t i = 0; i < sequences.size(); i++) {
+		const std::string &residues = sequences[i].residues;
+		if (residues.size() != columns) {
+			throw BuildError("has " + std::to_string(residues.size()) + " columns; the model's first sequence has " +
+			                     std::to_string(columns),
+			                 i);
+		}
+		ESL_DSQ *ax = msa->ax[i];
+		for (size_t j = 0; j < columns; j++) {
+			const auto c = static_cast<unsigned char>(residues[j]);
+			const ESL_DSQ x = c < 128 ? abc->inmap[c] : eslDSQ_ILLEGAL;
+			if (!esl_abc_XIsValid(abc, x)) {
+				throw BuildError("has " + Character(c) + " at column " + std::to_string(j + 1) + ", which alphabet " +
+				                     esl_abc_DecodeType(abc->type) + " does not take",
+				                 i);
+			}
+			ax[j + 1] = x; // ax[0] and ax[columns + 1] are sentinels
+		}
+		CheckBuildStatus(esl_msa_SetSeqName(msa.get(), static_cast<int>(i), sequences[i].name.c_str(), -1), "");
+	}
+	CheckBuildStatus(esl_msa_SetDefaultWeights(msa.get()), "");
+	return msa;
+}
+
+// apply_fixed_gap_params() of HMMER's src/hmmbuild.c (static there), as hmmbuild
+// applies it after p7_Builder(): <popen> and <pextend>, either -1 for unset, set
+// every node's transitions, after calibration.
+void ApplyFixedGapParams(P7_HMM *hmm, double popen, double pextend) {
+	for (int k = 0; k <= hmm->M; k++) {
+		if (popen != -1) {
+			hmm->t[k][p7H_MM] = 1.0 - 2 * popen;
+			hmm->t[k][p7H_MI] = popen;
+			hmm->t[k][p7H_MD] = popen;
+		}
+		if (pextend != -1) {
+			hmm->t[k][p7H_IM] = 1.0 - pextend;
+			hmm->t[k][p7H_II] = pextend;
+			hmm->t[k][p7H_DM] = 1.0 - pextend;
+			hmm->t[k][p7H_DD] = pextend;
+		}
+	}
+	// Node M's special transitions, overwriting a little of the above.
+	if (popen != -1) {
+		hmm->t[hmm->M][p7H_MM] = 1.0 - popen;
+	}
+	hmm->t[hmm->M][p7H_MD] = 0.;
+	hmm->t[hmm->M][p7H_DM] = 1.0;
+	hmm->t[hmm->M][p7H_DD] = 0.;
+}
+
+} // namespace
+
+void CheckBuildOptions(const BuildOptions &options) {
+	if (AlphabetType(options.alphabet) == eslUNKNOWN) {
+		throw std::invalid_argument("alphabet must be amino, DNA or RNA (got '" + options.alphabet + "')");
+	}
+
+	const char *unit = "in [0, 1]";
+	Require(options.symbol_fraction, "symbol_fraction", unit, UnitInterval);
+	Require(options.fragment_threshold, "fragment_threshold", unit, UnitInterval);
+	Require(options.weighting_identity, "weighting_identity", unit, UnitInterval);
+	Require(options.cluster_identity, "cluster_identity", unit, UnitInterval);
+	Require(options.window_beta, "window_beta", unit, UnitInterval);
+	Require(options.effective_sequence_count, "effective_sequence_count", "> 0", Positive);
+	Require(options.relative_entropy, "relative_entropy", "> 0", Positive);
+	Require(options.entropy_sigma, "entropy_sigma", "> 0", Positive);
+	Require(options.gap_open, "gap_open", "in [0, 0.5)", [](double x) { return x >= 0 && x < 0.5; });
+	Require(options.gap_extend, "gap_extend", "in [0, 1)", [](double x) { return x >= 0 && x < 1; });
+	Require(options.forward_tail_mass, "forward_tail_mass", "in (0, 1)", [](double x) { return x > 0 && x < 1; });
+	Require(options.msv_length, "msv_length", "> 0", PositiveInteger);
+	Require(options.msv_count, "msv_count", "> 0", PositiveInteger);
+	Require(options.viterbi_length, "viterbi_length", "> 0", PositiveInteger);
+	Require(options.viterbi_count, "viterbi_count", "> 0", PositiveInteger);
+	Require(options.forward_length, "forward_length", "> 0", PositiveInteger);
+	Require(options.forward_count, "forward_count", "> 0", PositiveInteger);
+	Require(options.window_length, "window_length", "> 0", PositiveInteger);
+	Require(options.max_insert_length, "max_insert_length", ">= 5", [](int32_t x) { return x >= 5; });
+	if (options.seed && *options.seed <= 0) {
+		throw std::invalid_argument("seed must be > 0 (got " + std::to_string(*options.seed) +
+		                            "): HMMER takes 0 to mean an arbitrary seed, so results would vary between runs");
+	}
+
+	if (options.weighting_identity && options.weighting != Weighting::BLOSUM) {
+		throw std::invalid_argument("weighting_identity is only for weighting blosum, as hmmbuild's --wid needs "
+		                            "--wblosum");
+	}
+	if (options.cluster_identity && options.effective_weighting != EffectiveWeighting::CLUSTER) {
+		throw std::invalid_argument("cluster_identity is only for effective_weighting cluster, as hmmbuild's --eid "
+		                            "needs --eclust");
+	}
+	// effective_sequence_count is hmmbuild's --eset, another effective weighting.
+	const bool entropy =
+	    !options.effective_sequence_count &&
+	    options.effective_weighting.value_or(EffectiveWeighting::ENTROPY) == EffectiveWeighting::ENTROPY;
+	if (options.relative_entropy && !entropy) {
+		throw std::invalid_argument("relative_entropy is only for effective_weighting entropy: hmmbuild ignores --ere "
+		                            "otherwise");
+	}
+	if (options.entropy_sigma && !entropy) {
+		throw std::invalid_argument("entropy_sigma is only for effective_weighting entropy: hmmbuild ignores --esigma "
+		                            "otherwise");
+	}
+	if (options.effective_sequence_count && options.effective_weighting) {
+		throw std::invalid_argument("effective_sequence_count and effective_weighting exclude each other, as "
+		                            "hmmbuild's --eset and its other effective weightings do");
+	}
+	if (options.matrix && !options.single_matrix.value_or(false)) {
+		throw std::invalid_argument("matrix is only for single_matrix: hmmbuild ignores --mx otherwise");
+	}
+}
+
+struct ProfileBuilder::State {
+	// Declared in the order they are made: each refers to those before it.
+	std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> abc;
+	std::unique_ptr<P7_BG, BackgroundDestroyer> bg;
+	std::unique_ptr<P7_BUILDER, BuilderDestroyer> bld;
+	bool single_matrix = false;
+};
+
+ProfileBuilder::ProfileBuilder(const BuildOptions &options) : state(std::make_unique<State>()) {
+	CheckBuildOptions(options);
+	TakeExceptionMessage(); // anything an earlier call on this thread left is not this builder's
+
+	// As hmmbuild's usual_master() sets up each builder (src/hmmbuild.c), from
+	// p7_builder_Create()'s defaults without options, which are hmmbuild's
+	// (src/p7_builder.c), and then the options given.
+	const int type = AlphabetType(options.alphabet);
+	state->abc = NewAlphabet(type);
+	state->bg = NewBackground(state->abc.get());
+	state->bld.reset(p7_builder_Create(nullptr, state->abc.get()));
+	if (!state->bld) {
+		ThrowOutOfMemory();
+	}
+	P7_BUILDER *bld = state->bld.get();
+
+	// p7_builder_Create()'s share.
+	if (options.weighting) {
+		switch (*options.weighting) {
+		case Weighting::POSITION_BASED:
+			bld->wgt_strategy = p7_WGT_PB;
+			break;
+		case Weighting::GSC:
+			bld->wgt_strategy = p7_WGT_GSC;
+			break;
+		case Weighting::BLOSUM:
+			bld->wgt_strategy = p7_WGT_BLOSUM;
+			break;
+		case Weighting::NONE:
+			bld->wgt_strategy = p7_WGT_NONE;
+			break;
+		}
+	}
+	if (options.effective_weighting) {
+		switch (*options.effective_weighting) {
+		case EffectiveWeighting::ENTROPY:
+			bld->effn_strategy = p7_EFFN_ENTROPY;
+			break;
+		case EffectiveWeighting::CLUSTER:
+			bld->effn_strategy = p7_EFFN_CLUST;
+			break;
+		case EffectiveWeighting::NONE:
+			bld->effn_strategy = p7_EFFN_NONE;
+			break;
+		}
+	}
+	if (options.effective_sequence_count) {
+		bld->effn_strategy = p7_EFFN_SET;
+		bld->eset = *options.effective_sequence_count;
+	}
+	if (options.relative_entropy) {
+		bld->re_target = *options.relative_entropy;
+	}
+	bld->symfrac = options.symbol_fraction.value_or(bld->symfrac);
+	bld->fragthresh = options.fragment_threshold.value_or(bld->fragthresh);
+	bld->wid = options.weighting_identity.value_or(bld->wid);
+	bld->esigma = options.entropy_sigma.value_or(bld->esigma);
+	bld->eid = options.cluster_identity.value_or(bld->eid);
+	bld->EmL = options.msv_length.value_or(bld->EmL);
+	bld->EmN = options.msv_count.value_or(bld->EmN);
+	bld->EvL = options.viterbi_length.value_or(bld->EvL);
+	bld->EvN = options.viterbi_count.value_or(bld->EvN);
+	bld->EfL = options.forward_length.value_or(bld->EfL);
+	bld->EfN = options.forward_count.value_or(bld->EfN);
+	bld->Eft = options.forward_tail_mass.value_or(bld->Eft);
+	if (options.seed) {
+		// CheckBuildOptions has refused seed 0, so calibration reseeds for each model.
+		esl_randomness_Destroy(bld->r);
+		bld->r = esl_randomness_CreateFast(static_cast<uint32_t>(*options.seed));
+		if (!bld->r) {
+			ThrowOutOfMemory();
+		}
+	}
+	if (options.prior && *options.prior != Prior::DEFAULT) {
+		p7_prior_Destroy(bld->prior);
+		bld->prior = nullptr; // --pnone
+		if (*options.prior == Prior::LAPLACE) {
+			bld->prior = p7_prior_CreateLaplace(state->abc.get());
+			if (!bld->prior) {
+				ThrowOutOfMemory();
+			}
+		}
+	}
+
+	// usual_master()'s share.
+	if (options.max_insert_length) {
+		bld->max_insert_len = *options.max_insert_length;
+	}
+	const bool nucleic = type == eslDNA || type == eslRNA;
+	const double popen = options.gap_open.value_or(nucleic ? 0.03125 : 0.02);
+	const double pextend = options.gap_extend.value_or(nucleic ? 0.75 : 0.4);
+	state->single_matrix = options.single_matrix.value_or(false);
+	if (state->single_matrix) {
+		// hmmbuild's --mx defaults to BLOSUM62, and Easel takes an option given its
+		// default's text as not given (esl_opt_IsUsed()), so under DNA or RNA
+		// BLOSUM62 is DNA1. The score system also sets the builder's gap
+		// probabilities.
+		std::string matrix = options.matrix.value_or("BLOSUM62");
+		if (nucleic && matrix == "BLOSUM62") {
+			matrix = "DNA1";
+		}
+		CheckBuildStatus(p7_builder_LoadScoreSystem(bld, matrix.c_str(), popen, pextend, state->bg.get()), bld->errbuf);
+	} else {
+		if (options.gap_open) {
+			bld->popen = popen;
+		}
+		if (options.gap_extend) {
+			bld->pextend = pextend;
+		}
+	}
+	if (options.window_length) {
+		bld->w_len = *options.window_length;
+	}
+	bld->w_beta = options.window_beta.value_or(bld->w_beta);
 }
 
 ProfileBuilder::~ProfileBuilder() = default;
 ProfileBuilder::ProfileBuilder(ProfileBuilder &&other) noexcept = default;
 ProfileBuilder &ProfileBuilder::operator=(ProfileBuilder &&other) noexcept = default;
 
-ProfileHmm ProfileBuilder::Build(const Alignment &) {
-	throw std::logic_error("not built yet");
+ProfileHmm ProfileBuilder::Build(const Alignment &alignment) {
+	TakeExceptionMessage(); // anything an earlier call on this thread left is not this build's
+	const DigitalMsa msa = Digitize(alignment, state->abc.get());
+	P7_BUILDER *bld = state->bld.get();
+	bld->errbuf[0] = '\0'; // p7_Builder() leaves it as it was where it fails without a message
+
+	// As hmmbuild's serial_loop() builds each model (src/hmmbuild.c).
+	P7_HMM *built = nullptr;
+	std::unique_ptr<P7_HMM, ModelDestroyer> hmm;
+	if (msa->nseq == 1 && state->single_matrix) {
+		ESL_SQ *sequence = nullptr;
+		const int fetched = esl_sq_FetchFromMSA(msa.get(), 0, &sequence);
+		const std::unique_ptr<ESL_SQ, SequenceDestroyer> sq(sequence);
+		CheckBuildStatus(fetched, "");
+		const int status = p7_SingleBuilder(bld, sq.get(), state->bg.get(), &built, nullptr, nullptr, nullptr);
+		hmm.reset(built);
+		CheckBuildStatus(status, bld->errbuf);
+		hmm->eff_nseq = 1;
+		// p7_SingleBuilder() names the model after its sequence; every model here
+		// takes its alignment's name.
+		CheckBuildStatus(p7_hmm_SetName(hmm.get(), const_cast<char *>(alignment.name.c_str())), "");
+	} else {
+		const int status = p7_Builder(bld, msa.get(), state->bg.get(), &built, nullptr, nullptr, nullptr, nullptr);
+		hmm.reset(built);
+		CheckBuildStatus(status, bld->errbuf);
+		if (bld->popen != -1 || bld->pextend != -1) {
+			ApplyFixedGapParams(hmm.get(), bld->popen, bld->pextend);
+		}
+	}
+	// hmmbuild writes the model with p7_hmmfile_WriteASCII(fp, -1, hmm): the newest format.
+	return ToProfileHmm(hmm.get(), p7_HMMFILE_3f);
 }
 
-ProfileHmm BuildProfile(const Alignment &, const BuildOptions &) {
-	throw std::logic_error("not built yet");
+ProfileHmm BuildProfile(const Alignment &alignment, const BuildOptions &options) {
+	return ProfileBuilder(options).Build(alignment);
 }
 
 } // namespace hmmer
