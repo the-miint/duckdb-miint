@@ -50,7 +50,9 @@ struct BuildOptions {
 	std::optional<double> cluster_identity;                // --eid, 0.62; CLUSTER only
 	std::optional<Prior> prior;                            // DEFAULT
 	std::optional<bool> single_matrix;                     // --singlemx, false
-	std::optional<std::string> matrix;        // --mx, BLOSUM62 (amino) or DNA1 (DNA, RNA); single_matrix only
+	std::optional<std::string> matrix;        // --mx, BLOSUM62 (amino) or DNA1 (DNA, RNA); single_matrix only.
+	                                          // BLOSUM62 under DNA or RNA is DNA1, as hmmbuild takes --mx given
+	                                          // its default text as not given
 	std::optional<double> gap_open;           // --popen; under single_matrix 0.02 (amino), 0.03125
 	std::optional<double> gap_extend;         // --pextend; under single_matrix 0.4 (amino), 0.75
 	std::optional<int32_t> msv_length;        // --EmL, 200
@@ -111,6 +113,8 @@ private:
 // Build builds each model as hmmbuild's serial loop does:
 // - an alignment of one sequence under single_matrix from the matrix, by
 //   p7_SingleBuilder; any other by p7_Builder;
+// - each model named by its alignment, where hmmbuild names a model of one
+//   sequence under single_matrix after that sequence;
 // - then, for an alignment of more than one sequence under single_matrix, or
 //   any alignment given gap_open or gap_extend, the transitions are set from
 //   them, after calibration (hmmbuild's apply_fixed_gap_params).

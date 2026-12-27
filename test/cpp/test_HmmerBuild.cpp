@@ -649,14 +649,20 @@ Numbers NumbersOf(const std::vector<NodeTransitions> &nodes) {
 // they compare a posterior probability (NearPosterior).
 enum class Kind { EXACT, SCORE, PROBABILITY };
 
-// Whether to compare hmm_name: a run's model and its file's default model have
-// the same name but under single_matrix (hmmbuild names a model of one sequence
-// after it), and the name alone doesn't make an option tested.
-enum class Name { COMPARE, IGNORE };
+// The name hmmbuild gives <run>'s model: its -n, but for a model of one
+// sequence under --singlemx, which p7_SingleBuilder names after that sequence
+// (src/p7_builder.c). build_hmm names every model by its alignment instead, so
+// that a model's name is its group's.
+std::string HmmbuildName(const Run &run) {
+	const bool by_matrix = run.options.single_matrix.value_or(false) && run.alignment.sequences.size() == 1;
+	return by_matrix ? run.alignment.sequences.front().name : run.alignment.name;
+}
 
 // The first of the oracle's 33 columns in which <h> differs from <row>, with
-// the values, or "" when it differs in none.
-std::string Difference(const ProfileHmm &h, const OracleRow &row, Name name = Name::COMPARE) {
+// the values, or "" when it differs in none. hmm_name is compared with <name>,
+// the name <h> was built under, not with the oracle's (HmmbuildName says why),
+// and not at all when <name> is nullopt.
+std::string Difference(const ProfileHmm &h, const OracleRow &row, const std::optional<std::string> &name) {
 	std::ostringstream found;
 	found.precision(9);
 	size_t compared = 0;
@@ -697,10 +703,9 @@ std::string Difference(const ProfileHmm &h, const OracleRow &row, Name name = Na
 			}
 		}
 	};
-	if (name == Name::COMPARE) {
-		text("hmm_name", h.name);
-	} else {
-		compared++;
+	compared++;
+	if (name && found.tellp() == 0 && h.name != *name) {
+		found << "hmm_name: built '" << h.name << "', expected '" << *name << "'";
 	}
 	text("hmm_accession", h.accession);
 	text("hmm_description", h.description);
@@ -757,33 +762,39 @@ TEST_CASE("HMMER build - each fixture's model is hmmbuild's", "[hmmer]") {
 		}
 		INFO(row.at("file"));
 		const Run run = RunOf(row);
+		CHECK(row.at("hmm_name") == HmmbuildName(run));
 		const auto built = Attempt(row.at("file"), [&] { return BuildProfile(run.alignment, run.options); });
 		if (built) {
-			CHECK(Difference(*built, row) == "");
+			CHECK(Difference(*built, row, run.alignment.name) == "");
 		}
 		compared++;
 	}
-	CHECK(compared == 15);
+	CHECK(compared == 17);
 }
 
 TEST_CASE("HMMER build - each option's model is hmmbuild's, and differs from the default's", "[hmmer]") {
 	Initialize();
 	size_t compared = 0;
+	size_t renamed = 0; // runs whose model hmmbuild names after its one sequence
 	for (const auto &row : OracleRows()) {
 		if (row.at("run") == "default") {
 			continue;
 		}
 		INFO(row.at("file") << " " << row.at("run"));
 		const Run run = RunOf(row);
+		CHECK(row.at("hmm_name") == HmmbuildName(run));
+		renamed += HmmbuildName(run) != run.alignment.name;
 		const auto built = Attempt(row.at("run"), [&] { return BuildProfile(run.alignment, run.options); });
 		if (built) {
-			CHECK(Difference(*built, row) == "");
-			// Or the option made no difference here, and is not tested.
-			CHECK(Difference(*built, OracleRowOf(row.at("file"), "default"), Name::IGNORE) != "");
+			CHECK(Difference(*built, row, run.alignment.name) == "");
+			// Or the option made no difference here, and is not tested. The
+			// names are not compared: they alone don't make an option tested.
+			CHECK(Difference(*built, OracleRowOf(row.at("file"), "default"), std::nullopt) != "");
 		}
 		compared++;
 	}
 	CHECK(compared == 37);
+	CHECK(renamed == 5);
 }
 
 TEST_CASE("HMMER build - each built-in amino matrix gives one sequence's model emissions of its own", "[hmmer]") {
@@ -817,8 +828,8 @@ TEST_CASE("HMMER build - each built-in amino matrix gives one sequence's model e
 		FAIL("no model of " << matrix);
 		throw std::logic_error("unreachable");
 	};
-	CHECK(Difference(model("BLOSUM62"), OracleRowOf("single", "single_matrix")) == "");
-	CHECK(Difference(model("BLOSUM45"), OracleRowOf("single", "single_matrix_mx")) == "");
+	CHECK(Difference(model("BLOSUM62"), OracleRowOf("single", "single_matrix"), "single") == "");
+	CHECK(Difference(model("BLOSUM45"), OracleRowOf("single", "single_matrix_mx"), "single") == "");
 }
 
 TEST_CASE("HMMER build - one DNA sequence's model is DNA1's, under matrix BLOSUM62 too, as hmmbuild's", "[hmmer]") {
@@ -832,7 +843,7 @@ TEST_CASE("HMMER build - one DNA sequence's model is DNA1's, under matrix BLOSUM
 			                         o.matrix = matrix;
 		                         }));
 		if (built) {
-			CHECK(Difference(*built, OracleRowOf("single_dna", "single_matrix")) == "");
+			CHECK(Difference(*built, OracleRowOf("single_dna", "single_matrix"), "single_dna") == "");
 		}
 	}
 }
@@ -844,7 +855,7 @@ TEST_CASE("HMMER build - gap probabilities are set after calibration, as hmmbuil
 	const auto gapped = Built("globins4", "globins4", Amino([](BuildOptions &o) { o.gap_open = 0.1; }));
 	REQUIRE(plain);
 	REQUIRE(gapped);
-	CHECK(Difference(*gapped, OracleRowOf("globins4", "gap_open")) == "");
+	CHECK(Difference(*gapped, OracleRowOf("globins4", "gap_open"), "globins4") == "");
 	CHECK(gapped->msv_mu == plain->msv_mu);
 	CHECK(gapped->msv_lambda == plain->msv_lambda);
 	CHECK(gapped->viterbi_mu == plain->viterbi_mu);
@@ -863,8 +874,8 @@ TEST_CASE("HMMER build - a model's sequences are taken in the order given", "[hm
 	const auto reversed = Built("fn3_reversed", "fn3_reversed", gsc);
 	REQUIRE(forward);
 	REQUIRE(reversed);
-	CHECK(Difference(*forward, OracleRowOf("fn3", "weighting_gsc")) == "");
-	CHECK(Difference(*reversed, OracleRowOf("fn3_reversed", "weighting_gsc")) == "");
+	CHECK(Difference(*forward, OracleRowOf("fn3", "weighting_gsc"), "fn3") == "");
+	CHECK(Difference(*reversed, OracleRowOf("fn3_reversed", "weighting_gsc"), "fn3_reversed") == "");
 	CHECK(forward->match_emissions != reversed->match_emissions);
 }
 

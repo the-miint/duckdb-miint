@@ -30,6 +30,13 @@
 #   made1_8.afa           MADE1.afa's first 8 records.
 #   made1_8_u.afa         the same with T written as U in records 2, 4, 6 and 8: DNA's U is T.
 #   made1_8_rna.afa       the same with every T written as U, built as RNA.
+#   globins4_stop.afa     globins4.afa with a '*' after each sequence, and HBA_HUMAN's 30th residue
+#                         written as '*': Easel's nonresidue, which is neither a residue nor a gap.
+#   made1_8_degenerate.afa
+#                         made1_8.afa with its first record in lower case; its third record's
+#                         residues 5, 10, ..., 55 written as R Y M K S W H B V D N, DNA's degenerate
+#                         codes; and its fifth record's residues 10, 20, 30 and 40 written as X and I
+#                         (which Easel reads as N and A) and as n and r.
 #   hmmbuild_oracle.tsv.gz
 #                         every run's row from the oracle, at full precision: the alignment's
 #                         file, the run's name and hmmbuild options in front. gzip -n, so the
@@ -102,6 +109,26 @@ records "$D/MADE1.afa" | awk 'NR <= 8' | write > "$D/made1_8.afa"
 records "$D/made1_8.afa" | awk -F'\t' 'NR % 2 == 0 { gsub(/T/, "U", $2) } { print $1 "\t" $2 }' | write > "$D/made1_8_u.afa"
 records "$D/made1_8.afa" | awk -F'\t' '{ gsub(/T/, "U", $2); print $1 "\t" $2 }' | write > "$D/made1_8_rna.afa"
 
+# put(<sequence>, <"k1 k2 ...">, <"c1 c2 ...">): the sequence with its residue k1 (counting residues,
+# not the '.' gaps, from 1) written as c1, and so on.
+PUT='function put(s, ks, cs,   k, c, n, i, j, m, ch, out) {
+	n = split(ks, k, " "); split(cs, c, " "); j = 0; out = ""
+	for (i = 1; i <= length(s); i++) {
+		ch = substr(s, i, 1)
+		if (ch != ".") { j++; for (m = 1; m <= n; m++) if (j == k[m]) ch = c[m] }
+		out = out ch
+	}
+	return out
+}'
+records "$D/globins4.afa" | awk -F'\t' "$PUT"'
+	$1 == ">HBA_HUMAN" { $2 = put($2, "30", "*") }
+	{ print $1 "\t" $2 "*" }' | write > "$D/globins4_stop.afa"
+records "$D/made1_8.afa" | awk -F'\t' "$PUT"'
+	NR == 1 { $2 = tolower($2) }
+	NR == 3 { $2 = put($2, "5 10 15 20 25 30 35 40 45 50 55", "R Y M K S W H B V D N") }
+	NR == 5 { $2 = put($2, "10 20 30 40", "X I n r") }
+	{ print $1 "\t" $2 }' | write > "$D/made1_8_degenerate.afa"
+
 # <file>|<alphabet>|<run>|<options>
 RUNS=(
 	"globins4|amino|default|"
@@ -128,6 +155,8 @@ RUNS=(
 	"made1_8|dna|default|"
 	"made1_8_u|dna|default|"
 	"made1_8_rna|rna|default|"
+	"globins4_stop|amino|default|"
+	"made1_8_degenerate|dna|default|"
 	"globins4|amino|symbol_fraction|--symfrac 0.8"
 	"globins4|amino|prior_none|--pnone"
 	"globins4|amino|prior_laplace|--plaplace"
