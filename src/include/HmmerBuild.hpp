@@ -129,7 +129,9 @@ private:
 // Easel doesn't have for the alphabet among them: hmmbuild loads it before it
 // reads an alignment. Build throws BuildError for an alignment it can't build,
 // naming the sequence when one has a character the alphabet doesn't take, no
-// columns, or another number of columns than the first; std::invalid_argument
+// columns, or another number of columns than the first, or when the one
+// sequence of a model built from the matrix has no residues (hmmbuild aborts
+// there, on gaps, '~' and '*' alone); std::invalid_argument
 // for an alignment of no sequences, or of more than HMMER takes (INT_MAX).
 // Either throws std::bad_alloc when HMMER runs out of memory. Initialize()
 // must have run.

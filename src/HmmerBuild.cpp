@@ -1,5 +1,6 @@
 #include "HmmerBuild.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <climits>
 #include <stdexcept>
@@ -363,6 +364,14 @@ ProfileHmm ProfileBuilder::Build(const Alignment &alignment) {
 		const int fetched = esl_sq_FetchFromMSA(msa.get(), 0, &sequence);
 		const std::unique_ptr<ESL_SQ, SequenceDestroyer> sq(sequence);
 		CheckBuildStatus(fetched, "");
+		// The sequence, without its gaps and '~', gives the model's match states
+		// the matrix's rows for its residues. With no residue, hmmbuild aborts:
+		// on a model of length 0, which HMMER reports here as eslEMEM, or on
+		// calibration's forward underflow for '*' alone.
+		const ESL_DSQ *dsq = sq->dsq + 1;
+		if (std::none_of(dsq, dsq + sq->n, [this](ESL_DSQ x) { return esl_abc_XIsResidue(state->abc.get(), x); })) {
+			throw BuildError("has no residues", 0);
+		}
 		const int status = p7_SingleBuilder(bld, sq.get(), state->bg.get(), &built, nullptr, nullptr, nullptr);
 		hmm.reset(built);
 		CheckBuildStatus(status, bld->errbuf);
