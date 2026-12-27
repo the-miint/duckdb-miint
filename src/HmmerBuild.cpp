@@ -44,30 +44,8 @@ int AlphabetType(const std::string &alphabet) {
 	return eslUNKNOWN;
 }
 
-std::string Shown(double value) {
-	return Number(value);
-}
-std::string Shown(int32_t value) {
-	return std::to_string(value);
-}
-
-// Throws std::invalid_argument when <value> is given and not <in> <range>,
-// which says what <in> takes. A NaN is in no range.
-template <typename T, typename In>
-void Require(const std::optional<T> &value, const char *name, const char *range, In in) {
-	if (value && !in(*value)) {
-		throw std::invalid_argument(std::string(name) + " must be " + range + " (got " + Shown(*value) + ")");
-	}
-}
-
 bool UnitInterval(double x) {
 	return x >= 0 && x <= 1;
-}
-bool Positive(double x) {
-	return x > 0;
-}
-bool PositiveInteger(int32_t x) {
-	return x > 0;
 }
 
 // Throws for a HMMER call's <status> other than eslOK: std::bad_alloc for
@@ -161,92 +139,10 @@ void ApplyFixedGapParams(P7_HMM *hmm, double popen, double pextend) {
 	hmm->t[hmm->M][p7H_DD] = 0.;
 }
 
-} // namespace
-
-void CheckBuildOptions(const BuildOptions &options) {
-	if (AlphabetType(options.alphabet) == eslUNKNOWN) {
-		throw std::invalid_argument("alphabet must be amino, DNA or RNA (got '" + options.alphabet + "')");
-	}
-
-	const char *unit = "in [0, 1]";
-	Require(options.symbol_fraction, "symbol_fraction", unit, UnitInterval);
-	Require(options.fragment_threshold, "fragment_threshold", unit, UnitInterval);
-	Require(options.weighting_identity, "weighting_identity", unit, UnitInterval);
-	Require(options.cluster_identity, "cluster_identity", unit, UnitInterval);
-	Require(options.window_beta, "window_beta", unit, UnitInterval);
-	Require(options.effective_sequence_count, "effective_sequence_count", "> 0", Positive);
-	Require(options.relative_entropy, "relative_entropy", "> 0", Positive);
-	Require(options.entropy_sigma, "entropy_sigma", "> 0", Positive);
-	Require(options.gap_open, "gap_open", "in [0, 0.5)", [](double x) { return x >= 0 && x < 0.5; });
-	Require(options.gap_extend, "gap_extend", "in [0, 1)", [](double x) { return x >= 0 && x < 1; });
-	Require(options.forward_tail_mass, "forward_tail_mass", "in (0, 1)", [](double x) { return x > 0 && x < 1; });
-	Require(options.msv_length, "msv_length", "> 0", PositiveInteger);
-	Require(options.msv_count, "msv_count", "> 0", PositiveInteger);
-	Require(options.viterbi_length, "viterbi_length", "> 0", PositiveInteger);
-	Require(options.viterbi_count, "viterbi_count", "> 0", PositiveInteger);
-	Require(options.forward_length, "forward_length", "> 0", PositiveInteger);
-	Require(options.forward_count, "forward_count", "> 0", PositiveInteger);
-	Require(options.window_length, "window_length", "> 0", PositiveInteger);
-	Require(options.max_insert_length, "max_insert_length", ">= 5", [](int32_t x) { return x >= 5; });
-	if (options.seed && *options.seed <= 0) {
-		throw std::invalid_argument("seed must be > 0 (got " + std::to_string(*options.seed) +
-		                            "): HMMER takes 0 to mean an arbitrary seed, so results would vary between runs");
-	}
-
-	if (options.weighting_identity && options.weighting != Weighting::BLOSUM) {
-		throw std::invalid_argument("weighting_identity is only for weighting blosum, as hmmbuild's --wid needs "
-		                            "--wblosum");
-	}
-	if (options.cluster_identity && options.effective_weighting != EffectiveWeighting::CLUSTER) {
-		throw std::invalid_argument("cluster_identity is only for effective_weighting cluster, as hmmbuild's --eid "
-		                            "needs --eclust");
-	}
-	// effective_sequence_count is hmmbuild's --eset, another effective weighting.
-	const bool entropy =
-	    !options.effective_sequence_count &&
-	    options.effective_weighting.value_or(EffectiveWeighting::ENTROPY) == EffectiveWeighting::ENTROPY;
-	if (options.relative_entropy && !entropy) {
-		throw std::invalid_argument("relative_entropy is only for effective_weighting entropy: hmmbuild ignores --ere "
-		                            "otherwise");
-	}
-	if (options.entropy_sigma && !entropy) {
-		throw std::invalid_argument("entropy_sigma is only for effective_weighting entropy: hmmbuild ignores --esigma "
-		                            "otherwise");
-	}
-	if (options.effective_sequence_count && options.effective_weighting) {
-		throw std::invalid_argument("effective_sequence_count and effective_weighting exclude each other, as "
-		                            "hmmbuild's --eset and its other effective weightings do");
-	}
-	if (options.matrix && !options.single_matrix.value_or(false)) {
-		throw std::invalid_argument("matrix is only for single_matrix: hmmbuild ignores --mx otherwise");
-	}
-}
-
-struct ProfileBuilder::State {
-	// Declared in the order they are made: each refers to those before it.
-	std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> abc;
-	std::unique_ptr<P7_BG, BackgroundDestroyer> bg;
-	std::unique_ptr<P7_BUILDER, BuilderDestroyer> bld;
-	bool single_matrix = false;
-};
-
-ProfileBuilder::ProfileBuilder(const BuildOptions &options) : state(std::make_unique<State>()) {
-	CheckBuildOptions(options);
-	TakeExceptionMessage(); // anything an earlier call on this thread left is not this builder's
-
-	// As hmmbuild's usual_master() sets up each builder (src/hmmbuild.c), from
-	// p7_builder_Create()'s defaults without options, which are hmmbuild's
-	// (src/p7_builder.c), and then the options given.
-	const int type = AlphabetType(options.alphabet);
-	state->abc = NewAlphabet(type);
-	state->bg = NewBackground(state->abc.get());
-	state->bld.reset(p7_builder_Create(nullptr, state->abc.get()));
-	if (!state->bld) {
-		ThrowOutOfMemory();
-	}
-	P7_BUILDER *bld = state->bld.get();
-
-	// p7_builder_Create()'s share.
+// Sets <bld>'s fields as p7_builder_Create() sets them from hmmbuild's options
+// (src/p7_builder.c). <bld> holds p7_builder_Create()'s defaults without
+// options, which are hmmbuild's defaults.
+void ApplyCreateOptions(P7_BUILDER *bld, const BuildOptions &options) {
 	if (options.weighting) {
 		switch (*options.weighting) {
 		case Weighting::POSITION_BASED:
@@ -307,22 +203,25 @@ ProfileBuilder::ProfileBuilder(const BuildOptions &options) : state(std::make_un
 		p7_prior_Destroy(bld->prior);
 		bld->prior = nullptr; // --pnone
 		if (*options.prior == Prior::LAPLACE) {
-			bld->prior = p7_prior_CreateLaplace(state->abc.get());
+			bld->prior = p7_prior_CreateLaplace(bld->abc);
 			if (!bld->prior) {
 				ThrowOutOfMemory();
 			}
 		}
 	}
+}
 
-	// usual_master()'s share.
+// Sets <bld>'s fields as hmmbuild's usual_master() sets them (src/hmmbuild.c):
+// the longest insert, the gap probabilities, single_matrix's score system from
+// <bg>, and the window length.
+void ApplyMasterOptions(P7_BUILDER *bld, const BuildOptions &options, P7_BG *bg) {
 	if (options.max_insert_length) {
 		bld->max_insert_len = *options.max_insert_length;
 	}
-	const bool nucleic = type == eslDNA || type == eslRNA;
+	const bool nucleic = bld->abc->type == eslDNA || bld->abc->type == eslRNA;
 	const double popen = options.gap_open.value_or(nucleic ? 0.03125 : 0.02);
 	const double pextend = options.gap_extend.value_or(nucleic ? 0.75 : 0.4);
-	state->single_matrix = options.single_matrix.value_or(false);
-	if (state->single_matrix) {
+	if (options.single_matrix.value_or(false)) {
 		// hmmbuild's --mx defaults to BLOSUM62, and Easel takes an option given its
 		// default's text as not given (esl_opt_IsUsed()), so under DNA or RNA
 		// BLOSUM62 is DNA1. The score system also sets the builder's gap
@@ -331,7 +230,7 @@ ProfileBuilder::ProfileBuilder(const BuildOptions &options) : state(std::make_un
 		if (nucleic && matrix == "BLOSUM62") {
 			matrix = "DNA1";
 		}
-		CheckBuildStatus(p7_builder_LoadScoreSystem(bld, matrix.c_str(), popen, pextend, state->bg.get()), bld->errbuf);
+		CheckBuildStatus(p7_builder_LoadScoreSystem(bld, matrix.c_str(), popen, pextend, bg), bld->errbuf);
 	} else {
 		if (options.gap_open) {
 			bld->popen = popen;
@@ -344,6 +243,88 @@ ProfileBuilder::ProfileBuilder(const BuildOptions &options) : state(std::make_un
 		bld->w_len = *options.window_length;
 	}
 	bld->w_beta = options.window_beta.value_or(bld->w_beta);
+}
+
+} // namespace
+
+void CheckBuildOptions(const BuildOptions &options) {
+	if (AlphabetType(options.alphabet) == eslUNKNOWN) {
+		throw std::invalid_argument("alphabet must be amino, DNA or RNA (got '" + options.alphabet + "')");
+	}
+
+	const char *unit = "in [0, 1]";
+	Require(options.symbol_fraction, "symbol_fraction", unit, UnitInterval);
+	Require(options.fragment_threshold, "fragment_threshold", unit, UnitInterval);
+	Require(options.weighting_identity, "weighting_identity", unit, UnitInterval);
+	Require(options.cluster_identity, "cluster_identity", unit, UnitInterval);
+	Require(options.window_beta, "window_beta", unit, UnitInterval);
+	Require(options.effective_sequence_count, "effective_sequence_count", "> 0", Positive);
+	Require(options.relative_entropy, "relative_entropy", "> 0", Positive);
+	Require(options.entropy_sigma, "entropy_sigma", "> 0", Positive);
+	Require(options.gap_open, "gap_open", "in [0, 0.5)", [](double x) { return x >= 0 && x < 0.5; });
+	Require(options.gap_extend, "gap_extend", "in [0, 1)", [](double x) { return x >= 0 && x < 1; });
+	Require(options.forward_tail_mass, "forward_tail_mass", "in (0, 1)", [](double x) { return x > 0 && x < 1; });
+	Require(options.msv_length, "msv_length", "> 0", Positive);
+	Require(options.msv_count, "msv_count", "> 0", Positive);
+	Require(options.viterbi_length, "viterbi_length", "> 0", Positive);
+	Require(options.viterbi_count, "viterbi_count", "> 0", Positive);
+	Require(options.forward_length, "forward_length", "> 0", Positive);
+	Require(options.forward_count, "forward_count", "> 0", Positive);
+	Require(options.window_length, "window_length", "> 0", Positive);
+	Require(options.max_insert_length, "max_insert_length", ">= 5", [](int32_t x) { return x >= 5; });
+	CheckSeed(options.seed);
+
+	if (options.weighting_identity && options.weighting != Weighting::BLOSUM) {
+		throw std::invalid_argument("weighting_identity is only for weighting blosum, as hmmbuild's --wid needs "
+		                            "--wblosum");
+	}
+	if (options.cluster_identity && options.effective_weighting != EffectiveWeighting::CLUSTER) {
+		throw std::invalid_argument("cluster_identity is only for effective_weighting cluster, as hmmbuild's --eid "
+		                            "needs --eclust");
+	}
+	// effective_sequence_count is hmmbuild's --eset, another effective weighting.
+	const bool entropy =
+	    !options.effective_sequence_count &&
+	    options.effective_weighting.value_or(EffectiveWeighting::ENTROPY) == EffectiveWeighting::ENTROPY;
+	if (options.relative_entropy && !entropy) {
+		throw std::invalid_argument("relative_entropy is only for effective_weighting entropy: hmmbuild ignores --ere "
+		                            "otherwise");
+	}
+	if (options.entropy_sigma && !entropy) {
+		throw std::invalid_argument("entropy_sigma is only for effective_weighting entropy: hmmbuild ignores --esigma "
+		                            "otherwise");
+	}
+	if (options.effective_sequence_count && options.effective_weighting) {
+		throw std::invalid_argument("effective_sequence_count and effective_weighting exclude each other, as "
+		                            "hmmbuild's --eset and its other effective weightings do");
+	}
+	if (options.matrix && !options.single_matrix.value_or(false)) {
+		throw std::invalid_argument("matrix is only for single_matrix: hmmbuild ignores --mx otherwise");
+	}
+}
+
+struct ProfileBuilder::State {
+	// Declared in the order they are made: each refers to those before it.
+	std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> abc;
+	std::unique_ptr<P7_BG, BackgroundDestroyer> bg;
+	std::unique_ptr<P7_BUILDER, BuilderDestroyer> bld;
+	bool single_matrix = false;
+};
+
+ProfileBuilder::ProfileBuilder(const BuildOptions &options) : state(std::make_unique<State>()) {
+	CheckBuildOptions(options);
+	TakeExceptionMessage(); // anything an earlier call on this thread left is not this builder's
+
+	// As hmmbuild's usual_master() sets up each builder (src/hmmbuild.c).
+	state->abc = NewAlphabet(AlphabetType(options.alphabet));
+	state->bg = NewBackground(state->abc.get());
+	state->bld.reset(p7_builder_Create(nullptr, state->abc.get()));
+	if (!state->bld) {
+		ThrowOutOfMemory();
+	}
+	ApplyCreateOptions(state->bld.get(), options);
+	ApplyMasterOptions(state->bld.get(), options, state->bg.get());
+	state->single_matrix = options.single_matrix.value_or(false);
 }
 
 ProfileBuilder::~ProfileBuilder() = default;
@@ -368,8 +349,9 @@ ProfileHmm ProfileBuilder::Build(const Alignment &alignment) {
 		// the matrix's rows for its residues. With no residue, hmmbuild aborts:
 		// on a model of length 0, which HMMER reports here as eslEMEM, or on
 		// calibration's forward underflow for '*' alone.
+		const ESL_ALPHABET *abc = state->abc.get();
 		const ESL_DSQ *dsq = sq->dsq + 1;
-		if (std::none_of(dsq, dsq + sq->n, [this](ESL_DSQ x) { return esl_abc_XIsResidue(state->abc.get(), x); })) {
+		if (std::none_of(dsq, dsq + sq->n, [abc](ESL_DSQ x) { return esl_abc_XIsResidue(abc, x); })) {
 			throw BuildError("has no residues", 0);
 		}
 		const int status = p7_SingleBuilder(bld, sq.get(), state->bg.get(), &built, nullptr, nullptr, nullptr);

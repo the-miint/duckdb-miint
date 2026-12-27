@@ -7,8 +7,11 @@
 #include <cstdio>
 #include <memory>
 #include <new>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "HmmerProfile.hpp"
@@ -81,6 +84,29 @@ inline std::string Number(double value) {
 	std::snprintf(text, sizeof(text), "%g", value);
 	return text;
 }
+
+// Throws std::invalid_argument "<name> must be <range> (got <value>)" when
+// <value> is given and <in> refuses it; <range> says what <in> takes. A NaN
+// fails every comparison, so every range refuses it.
+template <typename T, typename In>
+void Require(const std::optional<T> &value, const char *name, const char *range, In in) {
+	if (value && !in(*value)) {
+		std::string got;
+		if constexpr (std::is_floating_point_v<T>) {
+			got = Number(*value);
+		} else {
+			got = std::to_string(*value);
+		}
+		throw std::invalid_argument(std::string(name) + " must be " + range + " (got " + got + ")");
+	}
+}
+inline constexpr auto Positive = [](auto x) {
+	return x > 0;
+};
+
+// Throws std::invalid_argument for a <seed> of 0 or less: HMMER takes 0 to mean
+// an arbitrary seed. Defined in HmmerInternal.cpp.
+void CheckSeed(const std::optional<int64_t> &seed);
 
 // <message>, one of HMMER's, without the newline some of them end with, which
 // the error's reader does not need. Defined in HmmerProfile.cpp.

@@ -15,6 +15,13 @@ std::string Character(unsigned char c) {
 	return text;
 }
 
+void CheckSeed(const std::optional<int64_t> &seed) {
+	if (seed && *seed <= 0) {
+		throw std::invalid_argument("seed must be > 0 (got " + std::to_string(*seed) +
+		                            "): HMMER takes 0 to mean an arbitrary seed, so results would vary between runs");
+	}
+}
+
 std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> NewAlphabet(int type) {
 	std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> abc(esl_alphabet_Create(type));
 	if (!abc) {

@@ -15,18 +15,6 @@ namespace {
 // longer one).
 constexpr int64_t MAX_SEQUENCE_LENGTH = 100000;
 
-void RequirePositive(const std::optional<double> &value, const char *name) {
-	if (value && !(*value > 0)) {
-		throw std::invalid_argument(std::string(name) + " must be > 0 (got " + Number(*value) + ")");
-	}
-}
-
-void RequireProbability(const std::optional<double> &value, const char *name) {
-	if (value && !(*value > 0 && *value <= 1)) {
-		throw std::invalid_argument(std::string(name) + " must be in (0, 1] (got " + Number(*value) + ")");
-	}
-}
-
 // Sets <pli>'s fields as p7_pipeline_Create() sets them from hmmsearch's
 // options (src/p7_pipeline.c). <pli> holds p7_pipeline_Create()'s defaults,
 // which are hmmsearch's.
@@ -127,17 +115,17 @@ void CheckSearchOptions(const SearchOptions &options) {
 }
 
 void CheckSearchOptions(const SearchOptions &options, const char *max_sensitivity_reason) {
-	RequirePositive(options.z, "z");
-	RequirePositive(options.domain_z, "domain_z");
-	if (options.seed && *options.seed <= 0) {
-		throw std::invalid_argument("seed must be > 0 (got " + std::to_string(*options.seed) +
-		                            "): HMMER takes 0 to mean an arbitrary seed, so results would vary between runs");
-	}
-	RequirePositive(options.max_evalue, "max_evalue");
-	RequirePositive(options.include_max_evalue, "include_max_evalue");
-	RequireProbability(options.msv_threshold, "msv_threshold");
-	RequireProbability(options.viterbi_threshold, "viterbi_threshold");
-	RequireProbability(options.forward_threshold, "forward_threshold");
+	const auto probability = [](double x) {
+		return x > 0 && x <= 1;
+	};
+	Require(options.z, "z", "> 0", Positive);
+	Require(options.domain_z, "domain_z", "> 0", Positive);
+	CheckSeed(options.seed);
+	Require(options.max_evalue, "max_evalue", "> 0", Positive);
+	Require(options.include_max_evalue, "include_max_evalue", "> 0", Positive);
+	Require(options.msv_threshold, "msv_threshold", "in (0, 1]", probability);
+	Require(options.viterbi_threshold, "viterbi_threshold", "in (0, 1]", probability);
+	Require(options.forward_threshold, "forward_threshold", "in (0, 1]", probability);
 
 	if (options.max_evalue && options.min_bit_score) {
 		throw std::invalid_argument("max_evalue and min_bit_score exclude each other, as HMMER's -E and -T do");
