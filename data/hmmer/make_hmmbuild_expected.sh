@@ -2,10 +2,12 @@
 # Writes the build_hmm tests' alignments and expected values: HMMER's own models, built by
 # hmmbuild's serial loop from this directory's aligned FASTA files.
 #
-# Usage: data/hmmer/make_hmmbuild_expected.sh <oracle_hmmbuild> <esl-reformat>
+# Usage: data/hmmer/make_hmmbuild_expected.sh <oracle_hmmbuild> <esl-reformat> <hmmbuild> <hmmsearch> <nhmmer>
 #   <oracle_hmmbuild>  the parity oracle, built from ext/hmmer/miint/oracle_hmmbuild.c as
 #                      ext/hmmer/miint/README.md says
 #   <esl-reformat>     Easel's esl-reformat, built from ext/hmmer
+#   <hmmbuild> <hmmsearch> <nhmmer>
+#                      HMMER's own programs, built from ext/hmmer
 # Run from the repository's root, on x86-64: the tests hold x86-64's values, and other
 # platforms within the tolerances docs/internals/embedded-tools.md gives (HMMER, "The expected
 # values are x86-64 values"). Reads the tutorial's alignments, ext/hmmer/tutorial/*.sto, and
@@ -41,6 +43,15 @@
 #                         every run's row from the oracle, at full precision: the alignment's
 #                         file, the run's name and hmmbuild options in front. gzip -n, so the
 #                         bytes depend only on the rows.
+#   hmmbuild_hmmsearch_domtblout.tsv.gz, hmmbuild_hmmsearch_tblout.tsv.gz
+#                         hmmsearch's --domtblout and --tblout for hmmbuild's own model of
+#                         globins4.afa against globins45.fa (pair globins4-globins45);
+#   hmmbuild_nhmmer_tblout.tsv.gz
+#                         nhmmer --cpu 0's --tblout for hmmbuild's own model of MADE1.afa against
+#                         MADE1_seeds.fa (pair MADE1-MADE1_seeds). Each without the comment lines
+#                         (which name paths and the date): each line as HMMER writes it, with the
+#                         pair in front, as make_hmmsearch_expected.sh and make_nhmmer_expected.sh
+#                         write theirs. gzip -n.
 #
 # Each model is named for its file, with -n. The runs: each file built with hmmbuild's defaults;
 # each build_hmm parameter's hmmbuild option on an alignment whose model it changes, so that no
@@ -54,6 +65,9 @@
 set -euo pipefail
 ORACLE=$1
 REFORMAT=$2
+HMMBUILD=$3
+HMMSEARCH=$4
+NHMMER=$5
 D=data/hmmer
 T=ext/hmmer/tutorial
 TMP=$(mktemp -d)
@@ -201,3 +215,15 @@ for r in "${RUNS[@]}"; do
 done
 
 { printf 'file\trun\toptions\t%s\n' "$HEADER"; cat "$TMP/rows.tsv"; } | gzip -n -9 > "$D/hmmbuild_oracle.tsv.gz"
+
+# The built rows, searched: hmmbuild's own models, searched by hmmsearch and nhmmer (build_hmm.test).
+table() { # <table file> <pair> <output>
+	{ printf 'pair\tline\n'; grep -v '^#' "$1" | awk -v p="$2" 'BEGIN { OFS = "\t" } { print p, $0 }'; } | gzip -n -9 > "$3"
+}
+"$HMMBUILD" --informat afa --amino -n globins4 "$TMP/globins4.hmm" "$D/globins4.afa" > /dev/null
+"$HMMSEARCH" --noali -o /dev/null --tblout "$TMP/tbl" --domtblout "$TMP/domtbl" "$TMP/globins4.hmm" "$D/globins45.fa"
+table "$TMP/domtbl" globins4-globins45 "$D/hmmbuild_hmmsearch_domtblout.tsv.gz"
+table "$TMP/tbl" globins4-globins45 "$D/hmmbuild_hmmsearch_tblout.tsv.gz"
+"$HMMBUILD" --informat afa --dna -n MADE1 "$TMP/MADE1.hmm" "$D/MADE1.afa" > /dev/null
+"$NHMMER" --cpu 0 --noali -o /dev/null --tblout "$TMP/tbl" "$TMP/MADE1.hmm" "$D/MADE1_seeds.fa"
+table "$TMP/tbl" MADE1-MADE1_seeds "$D/hmmbuild_nhmmer_tblout.tsv.gz"

@@ -1,0 +1,46 @@
+# name: test/sql/build_hmm_mafft.test
+# description: build_hmm takes align_mafft's per-sample alignments, one model per sample
+# group: [sql]
+
+require miint
+
+require-env HMMER_AVAILABLE
+
+require-env MAFFT_AVAILABLE
+
+statement ok
+CREATE TABLE mafft_base AS SELECT read_id, sequence1 FROM read_fastx('data/mafft/tiny.fa');
+
+statement ok
+CREATE TABLE two_samples AS SELECT 'A' AS sample, * FROM mafft_base UNION ALL SELECT 'B' AS sample, * FROM mafft_base;
+
+# align_mafft's rows for each sample, each sample's in its alignment's order (sequence_index): one model per sample,
+# named by it.
+statement ok
+CREATE VIEW sample_alignments AS
+SELECT sample AS hmm_name, read_id, aligned_sequence FROM align_mafft('two_samples', sample_id := 'sample')
+ORDER BY sample, sequence_index;
+
+statement ok
+CREATE TABLE per_sample AS SELECT * FROM build_hmm('sample_alignments', alphabet := 'DNA');
+
+query TII
+SELECT hmm_name, hmm_length, sequence_count FROM per_sample ORDER BY hmm_name;
+----
+A	8	3
+B	8	3
+
+# Each sample's model is the one its sequences give aligned and built alone.
+statement ok
+CREATE VIEW one_alignment AS SELECT read_id, aligned_sequence FROM align_mafft('mafft_base') ORDER BY sequence_index;
+
+statement ok
+CREATE TABLE alone AS SELECT * FROM build_hmm('one_alignment', alphabet := 'DNA', name := 'alone');
+
+query II
+SELECT (SELECT count(*) FROM (SELECT * EXCLUDE (hmm_name) FROM per_sample WHERE hmm_name = 'A'
+                              EXCEPT ALL SELECT * EXCLUDE (hmm_name) FROM alone)),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (hmm_name) FROM per_sample WHERE hmm_name = 'B'
+                              EXCEPT ALL SELECT * EXCLUDE (hmm_name) FROM alone));
+----
+0	0

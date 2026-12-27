@@ -261,6 +261,7 @@ list(
   src/HmmerSearch.cpp
   src/HmmerLongTarget.cpp
   src/HmmerBuild.cpp
+  src/build_hmm.cpp
   src/hmm_columns.cpp
   src/read_hmm.cpp
   src/hmmer_table_common.cpp
