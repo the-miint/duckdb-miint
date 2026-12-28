@@ -218,8 +218,11 @@ void ReadAlignmentsTableFunction::Execute(ClientContext &context, TableFunctionI
 		    global_state.readers[local_state.current_file_idx]->read(STANDARD_VECTOR_SIZE, bind_data.max_batch_bytes);
 		current_filepath = global_state.filepaths[local_state.current_file_idx];
 
-		// If this file is exhausted, release it and try to claim another
+		// If this file is exhausted, destroy its reader and try to claim another. The reader holds its descriptor
+		// and buffers until it is destroyed, so this bounds them by thread count, not file count. Safe without the
+		// lock for the reasons given at OpenReader above; read_fastx's Execute has the full argument.
 		if (batch.empty()) {
+			global_state.readers[local_state.current_file_idx].reset();
 			local_state.has_file = false;
 			continue;
 		}

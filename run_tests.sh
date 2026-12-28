@@ -723,17 +723,17 @@ fi
 # A few seconds long, so it runs after either pass rather than as one of its jobs.
 ./build/release/extension/miint/tests_duckdb
 
-# read_fastx_fd_release.test must run under a low RLIMIT_NOFILE: it asserts that one scan
+# The *_fd_release.test files must run under a low RLIMIT_NOFILE: each asserts that one scan
 # over many paths holds descriptors proportional to thread count, not to path count, and
 # a process with the usual limit cannot tell those two apart. The main pass above has no way
-# to set a limit, so the file holds itself back with `require-env MIINT_LOW_FD_TEST` and
+# to set a limit, so each file holds itself back with `require-env MIINT_LOW_FD_TEST` and
 # runs here instead.
 #
 # Lowering the soft limit needs no privilege. If a hard limit already sits below the target
 # we run anyway rather than skipping -- a tighter limit only makes the assertion stronger.
-FD_RELEASE_TEST="test/sql/read_fastx_fd_release.test"
+FD_RELEASE_TESTS="test/sql/read_fastx_fd_release.test test/sql/read_alignments_fd_release.test"
 FD_RELEASE_LIMIT=256
-echo "Running $FD_RELEASE_TEST with RLIMIT_NOFILE<=$FD_RELEASE_LIMIT..."
+echo "Running $FD_RELEASE_TESTS with RLIMIT_NOFILE<=$FD_RELEASE_LIMIT..."
 (
     ulimit -n "$FD_RELEASE_LIMIT" 2>/dev/null || true
     echo "  RLIMIT_NOFILE soft=$(ulimit -Sn) hard=$(ulimit -Hn)"
@@ -744,10 +744,12 @@ echo "Running $FD_RELEASE_TEST with RLIMIT_NOFILE<=$FD_RELEASE_LIMIT..."
     # descriptor pressure and pass without exercising anything.
     if [ "$(ulimit -Sn)" -gt "$FD_RELEASE_LIMIT" ]; then
         echo "  ERROR: RLIMIT_NOFILE is still $(ulimit -Sn), above the $FD_RELEASE_LIMIT target;" \
-             "refusing to run $FD_RELEASE_TEST without real descriptor pressure" >&2
+             "refusing to run $FD_RELEASE_TESTS without real descriptor pressure" >&2
         exit 1
     fi
-    MIINT_LOW_FD_TEST=1 ./build/release/test/unittest -w NoTests "$FD_RELEASE_TEST"
+    for test_file in $FD_RELEASE_TESTS; do
+        MIINT_LOW_FD_TEST=1 ./build/release/test/unittest -w NoTests "$test_file" || exit 1
+    done
 ) || exit 1
 
 # sylph_index_create_thread_limit.test must run where no new thread can start: it asserts that
