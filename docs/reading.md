@@ -105,7 +105,7 @@ SELECT * FROM read_fastx('both_mates.fastq', interleaved_shuffled = true);
 
 Reads are paired by read ID within each file, wherever the two mates are. Every read ID must end in `/1` or `/2`. The `/1` read goes in `sequence1` and `qual1`, the `/2` read in `sequence2` and `qual2`, and `comment` is the `/1` read's. A read with no mate in the file, `/1` or `/2`, is a single-end row, in `sequence1` and `qual1`. The `mate` column, present only in this mode, says which mate it was. One `COPY ... (FORMAT FASTQ)` or `(FORMAT FASTA)` cannot write pairs and single-end rows together, so write them separately, selecting pairs with `WHERE mate IS NULL`.
 
-Rows come out in no particular order, and `sequence_index` numbers them as they come. Reads wait in memory, outside DuckDB's `memory_limit`, until their mate is read, or to the end of the file if they have none. That is few reads when nearly all have a mate close by, and half the file when all the `/1` reads come first. A read ID that repeats while the first copy waits for its mate fails the query, but a repeat after the pair is complete is not detected and gives an extra row.
+Rows come out in no particular order, and `sequence_index` numbers them as they come. Reads wait in memory, outside DuckDB's `memory_limit`, until their mate is read. A read with no mate waits until the end of its file, so a file with many of them holds them all. Mates that are close together add little, but if all the `/1` reads come first, half the file waits. Allow roughly 0.5 KB for each waiting short read. A read ID that repeats while the first copy waits for its mate fails the query, but a repeat after the pair is complete is not detected and gives an extra row.
 
 #### Parameters
 
