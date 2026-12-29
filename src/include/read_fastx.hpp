@@ -28,16 +28,22 @@ public:
 		bool uses_stdin;
 		uint8_t qual_offset;
 		uint64_t max_batch_bytes;
-		bool allow_empty; // read an empty file as no records instead of failing
+		bool allow_empty;          // read an empty file as no records instead of failing
+		bool interleaved_shuffled; // each file holds both mates of its pairs, in any order
 
 		std::vector<std::string> names; // field names
 		std::vector<LogicalType> types; // field types
 
 		Data(const std::vector<std::string> &r1_paths, const std::optional<std::vector<std::string>> &r2_paths,
-		     bool include_fp, bool stdin_used, uint8_t offset, uint64_t max_bytes, bool allow_empty_p)
+		     bool include_fp, bool stdin_used, uint8_t offset, uint64_t max_bytes, bool allow_empty_p,
+		     bool interleaved_shuffled_p = false)
 		    : sequence1_paths(r1_paths), sequence2_paths(r2_paths), include_filepath(include_fp),
 		      uses_stdin(stdin_used), qual_offset(offset), max_batch_bytes(max_bytes), allow_empty(allow_empty_p),
-		      names(SequenceColumnNames()), types(SequenceColumnTypes()) {
+		      interleaved_shuffled(interleaved_shuffled_p), names(SequenceColumnNames()), types(SequenceColumnTypes()) {
+			if (interleaved_shuffled) {
+				names.emplace_back("mate");
+				types.emplace_back(LogicalType::UTINYINT);
+			}
 			if (include_filepath) {
 				names.emplace_back("filepath");
 				types.emplace_back(LogicalType::VARCHAR);

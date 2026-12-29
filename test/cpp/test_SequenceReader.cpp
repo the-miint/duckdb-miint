@@ -1683,3 +1683,27 @@ TEST_CASE("SequenceReader rejects text before the first FASTQ record", "[Sequenc
 		REQUIRE(reader.read(5).size() == 1);
 	}
 }
+
+TEST_CASE("SequenceReader interleaved_shuffled can be interrupted while reads wait for mates", "[SequenceReader]") {
+	// No read here has a mate, so the first call reads the whole file before it has a batch to
+	// return. Without a check inside that call, a query could not be cancelled until it ended.
+	TempFileFixture fixture;
+	auto path = "interleaved_interrupt.fq";
+	std::vector<std::string> records;
+	for (int i = 0; i < 100; i++) {
+		records.push_back(fixture.simple_read("r" + std::to_string(i) + "/1", "ACGT", "IIII"));
+	}
+	fixture.write_temp_fastq(path, records);
+
+	miint::SequenceReader reader(path);
+	std::vector<uint8_t> mates;
+	int checks = 0;
+	REQUIRE_THROWS_WITH(reader.read_interleaved_shuffled(10, SIZE_MAX, mates,
+	                                                     [&checks] {
+		                                                     if (++checks == 3) {
+			                                                     throw std::runtime_error("interrupted");
+		                                                     }
+	                                                     }),
+	                    "interrupted");
+	REQUIRE(checks == 3);
+}

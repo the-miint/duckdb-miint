@@ -125,10 +125,15 @@ unique_ptr<FunctionData> ReadFastxTableFunction::Bind(ClientContext &context, Ta
 		allow_empty = empty_param->second.GetValue<bool>();
 	}
 
+	const bool interleaved_shuffled = GetBoolParam(input, "interleaved_shuffled", false);
+	if (interleaved_shuffled && sequence2_paths.has_value()) {
+		throw InvalidInputException("interleaved_shuffled cannot be used with sequence2");
+	}
+
 	ScanBatchIndex::KeepForSeveralFiles(input.table_function, sequence1_paths.size());
 
 	auto data = duckdb::make_uniq<Data>(sequence1_paths, sequence2_paths, include_filepath, uses_stdin, qual_offset,
-	                                    max_batch_bytes, allow_empty);
+	                                    max_batch_bytes, allow_empty, interleaved_shuffled);
 	for (auto &name : data->names) {
 		names.emplace_back(name);
 	}
@@ -161,6 +166,7 @@ void ReadFastxTableFunction::Execute(ClientContext &context, TableFunctionInput 
 	auto &local_state = data_p.local_state->Cast<LocalState>();
 
 	miint::SequenceRecordBatch batch;
+	std::vector<uint8_t> mates; // interleaved_shuffled only
 	std::string current_filepath;
 	uint64_t start_sequence_index;
 
@@ -190,8 +196,11 @@ void ReadFastxTableFunction::Execute(ClientContext &context, TableFunctionInput 
 		}
 
 		// Read from claimed file (no lock needed)
-		batch =
-		    global_state.readers[local_state.current_file_idx]->read(STANDARD_VECTOR_SIZE, bind_data.max_batch_bytes);
+		auto &file_reader = *global_state.readers[local_state.current_file_idx];
+		batch = bind_data.interleaved_shuffled
+		            ? file_reader.read_interleaved_shuffled(STANDARD_VECTOR_SIZE, bind_data.max_batch_bytes, mates,
+		                                                    [&context] { context.BlockingInterruptCheck(); })
+		            : file_reader.read(STANDARD_VECTOR_SIZE, bind_data.max_batch_bytes);
 		current_filepath = global_state.sequence1_filepaths[local_state.current_file_idx];
 
 		// If this file is exhausted, release it and try to claim another.
@@ -256,11 +265,20 @@ void ReadFastxTableFunction::Execute(ClientContext &context, TableFunctionInput 
 		SetResultVectorListUInt8(output.data[field_idx++], batch.quals1, bind_data.qual_offset);
 	}
 
-	// QUAL2 - null for unpaired or FASTA
-	if (!batch.is_paired || !reader.IsFastq(1)) {
+	// QUAL2 - null for unpaired or FASTA. Interleaved mates come from the one file, segment 0.
+	if (!batch.is_paired || !reader.IsFastq(bind_data.interleaved_shuffled ? 0 : 1)) {
 		SetResultVectorNull(output.data[field_idx++]);
 	} else {
 		SetResultVectorListUInt8(output.data[field_idx++], batch.quals2, bind_data.qual_offset);
+	}
+
+	// MATE - which mate an unpaired read is, null for a pair
+	if (bind_data.interleaved_shuffled) {
+		if (batch.is_paired) {
+			SetResultVectorNull(output.data[field_idx++]);
+		} else {
+			SetResultVectorUInt8(output.data[field_idx++], mates);
+		}
 	}
 
 	if (bind_data.include_filepath) {
@@ -292,6 +310,7 @@ TableFunction ReadFastxTableFunction::GetFunction() {
 	AddNamedParameter(tf, "qual_offset", LogicalType::BIGINT);
 	AddNamedParameter(tf, "max_batch_bytes", LogicalType::VARCHAR);
 	AddNamedParameter(tf, "allow_empty", LogicalType::BOOLEAN);
+	AddNamedParameter(tf, "interleaved_shuffled", LogicalType::BOOLEAN);
 	tf.cardinality = ReadFastxCardinality;
 	tf.get_partition_data = ScanBatchIndex::GetPartitionData<LocalState>;
 	return tf;

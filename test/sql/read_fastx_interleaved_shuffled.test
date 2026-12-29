@@ -1,0 +1,180 @@
+# name: test/sql/read_fastx_interleaved_shuffled.test
+# description: read_fastx pairs the mates of one file by read ID (issue #600)
+# group: [sql]
+
+require miint
+
+# The fixture has a pair with /2 first, a pair with other records between its mates, and a /1 and
+# a /2 with no mate. sequence1 must hold mate 1 whatever the order in the file; the lengths and
+# qualities of the first pair differ, so swapped mates or qualities show. A read with no mate is a
+# single-end row, a /2 included, and only mate says which it was. The comment is mate 1's, as with
+# sequence2.
+query TTTTIII
+SELECT read_id, comment, sequence1, sequence2, qual1[1], qual2[1], mate
+FROM read_fastx('data/fastq/interleaved_shuffled.fq', interleaved_shuffled := true) ORDER BY read_id;
+----
+A:1:1101:10000:44672	first	TTGCATG	ACGTACGTAA	40	32	NULL
+A:1:1101:10000:48716	NULL	GGGGCCCCAA	NULL	40	NULL	1
+A:1:1101:10000:51885	NULL	CCCCAAAATT	AAAATTTTGG	40	40	NULL
+A:1:1101:10001:28036	lone	GATTACA	NULL	40	NULL	2
+
+# mate comes after read_fastx's own columns, and filepath stays last.
+query I
+SELECT list(column_name) FROM (DESCRIBE FROM read_fastx('data/fastq/interleaved_shuffled.fq', interleaved_shuffled := true, include_filepath := true));
+----
+[sequence_index, read_id, comment, sequence1, sequence2, qual1, qual2, mate, filepath]
+
+query II
+SELECT DISTINCT filepath, count(mate) OVER () FROM read_fastx('data/fastq/interleaved_shuffled.fq', interleaved_shuffled := true, include_filepath := true);
+----
+data/fastq/interleaved_shuffled.fq	2
+
+# Without the option there is no mate column.
+statement error
+SELECT mate FROM read_fastx('data/fastq/interleaved_shuffled.fq');
+----
+Referenced column "mate" not found
+
+# Off by default: one single-end row per record.
+query III
+SELECT count(*), count(sequence2), count(qual2) FROM read_fastx('data/fastq/interleaved_shuffled.fq');
+----
+6	0	0
+
+query I
+SELECT count(*) FROM read_fastx('data/fastq/interleaved_shuffled.fq', interleaved_shuffled := false);
+----
+6
+
+query I
+SELECT count(*) FROM read_fastx('data/fastq/interleaved_shuffled.fq', interleaved_shuffled := NULL);
+----
+6
+
+# Mates pair within a file, not across files, and each file's rows are its own, numbered from 1.
+statement ok
+COPY (SELECT E'>x/1\nA') TO '{TEST_DIR}/only1.fa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT E'>x/2\nC') TO '{TEST_DIR}/only2.fa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query ITTTIT
+SELECT sequence_index, read_id, sequence1, sequence2, mate, parse_filename(filepath)
+FROM read_fastx(['{TEST_DIR}/only1.fa', '{TEST_DIR}/only2.fa'], interleaved_shuffled := true, include_filepath := true)
+ORDER BY filepath;
+----
+1	x	A	NULL	1	only1.fa
+1	x	C	NULL	2	only2.fa
+
+query I
+SELECT count(*) FROM read_fastx('data/fastq/empty.fq', interleaved_shuffled := true, allow_empty := true);
+----
+0
+
+# At scale: 10,000 pairs, 3,000 lone /1 and 3,000 lone /2, shuffled, so that pairs and single-end
+# rows each fill several chunks. Each sequence encodes its read and mate.
+statement ok
+CREATE TABLE records AS
+SELECT i, mate, 'r' || i || '/' || mate AS read_id,
+       CASE mate WHEN 1 THEN 'A' ELSE 'C' END
+           || translate(lpad(i::VARCHAR, 5, '0'), '0123456789', 'ACGTNRYKMS') AS sequence1
+FROM range(16000) t(i), (VALUES (1), (2)) m(mate)
+WHERE i < 10000 OR (i < 13000 AND mate = 1) OR (i >= 13000 AND mate = 2);
+
+statement ok
+COPY (SELECT '@' || read_id || E'\n' || sequence1 || E'\n+\nIIIIII' FROM records ORDER BY hash(read_id))
+TO '{TEST_DIR}/shuffled.fq' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT '>' || read_id || E'\n' || sequence1 FROM records ORDER BY mate, i)
+TO '{TEST_DIR}/shuffled.fa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+CREATE TABLE expected AS
+SELECT 'r' || i AS read_id,
+       coalesce(max(sequence1) FILTER (mate = 1), max(sequence1)) AS sequence1,
+       CASE WHEN count(*) = 2 THEN max(sequence1) FILTER (mate = 2) END AS sequence2,
+       CASE WHEN count(*) = 1 THEN max(mate) END AS mate
+FROM records GROUP BY i;
+
+# Read-ahead off (one thread) and on, each with the default batch budget and with one so small that
+# every batch closes on it. No row may be lost, repeated or mispaired where a batch ends.
+foreach threads 1 4
+
+statement ok
+SET threads = {threads};
+
+foreach budget 64MiB 40B
+
+query IIII
+SELECT count(*), count(sequence2), min(sequence_index), count(DISTINCT sequence_index)
+FROM read_fastx('{TEST_DIR}/shuffled.fq', interleaved_shuffled := true, max_batch_bytes := '{budget}');
+----
+16000	10000	1	16000
+
+query I
+SELECT count(*) FROM (
+    SELECT read_id, sequence1, sequence2, mate
+    FROM read_fastx('{TEST_DIR}/shuffled.fq', interleaved_shuffled := true, max_batch_bytes := '{budget}')
+    EXCEPT ALL FROM expected);
+----
+0
+
+endloop
+
+endloop
+
+statement ok
+RESET threads;
+
+# FASTA, every /1 before every /2: no qualities for either mate.
+query IIII
+SELECT count(*), count(sequence2), count(qual1), count(qual2)
+FROM read_fastx('{TEST_DIR}/shuffled.fa', interleaved_shuffled := true);
+----
+16000	10000	0	0
+
+query I
+SELECT count(*) FROM (
+    SELECT read_id, sequence1, sequence2, mate FROM read_fastx('{TEST_DIR}/shuffled.fa', interleaved_shuffled := true)
+    EXCEPT ALL FROM expected);
+----
+0
+
+# A read that does not say which mate it is cannot be placed, so it fails rather than passing as
+# single-end. /3 is a suffix read_id drops, but not a mate.
+statement error
+SELECT * FROM read_fastx('data/fastq/small_a.fq', interleaved_shuffled := true);
+----
+does not end in /1 or /2
+
+statement ok
+COPY (SELECT E'>x/1\nA\n>x/3\nC') TO '{TEST_DIR}/mate3.fa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement error
+SELECT * FROM read_fastx('{TEST_DIR}/mate3.fa', interleaved_shuffled := true);
+----
+read ID 'x/3' does not end in /1 or /2
+
+# A header line with no ID at all.
+statement ok
+COPY (SELECT E'>x/1\nA\n>\nC') TO '{TEST_DIR}/no_id.fa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement error
+SELECT * FROM read_fastx('{TEST_DIR}/no_id.fa', interleaved_shuffled := true);
+----
+read ID '' does not end in /1 or /2
+
+# The same mate twice is not a pair.
+statement ok
+COPY (SELECT E'>x/1\nA\n>x/1\nC') TO '{TEST_DIR}/repeated.fa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement error
+SELECT * FROM read_fastx('{TEST_DIR}/repeated.fa', interleaved_shuffled := true);
+----
+read ID 'x/1' appears more than once
+
+statement error
+SELECT * FROM read_fastx('data/fastq/small_a_r1.fq', sequence2 := 'data/fastq/small_a_r2.fq', interleaved_shuffled := true);
+----
+interleaved_shuffled cannot be used with sequence2
