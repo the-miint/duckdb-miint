@@ -30,6 +30,16 @@ ORDER BY filepath, sequence_index;
 
 Reads are paired by position. Each pair must have matching read IDs after removing mate suffixes such as `/1` and `/2`.
 
+#### Read one file that holds both mates
+
+```sql
+SELECT * FROM read_fastx('both_mates.fastq', interleaved_shuffled = true);
+```
+
+Reads are paired by read ID within each file, wherever the two mates are. Every read ID must end in `/1` or `/2`. The `/1` read goes in `sequence1` and `qual1`, the `/2` read in `sequence2` and `qual2`, and `comment` is the `/1` read's. A read with no mate in the file, `/1` or `/2`, is a single-end row, in `sequence1` and `qual1`. The `mate` column, present only in this mode, says which mate it was.
+
+Rows come out in no particular order, and `sequence_index` numbers them as they come. Reads wait in memory, outside DuckDB's `memory_limit`, until their mate is read. That is few reads when mates are near each other, and half the file when all the `/1` reads come first. A read ID that repeats while the first copy waits for its mate fails the query, but a repeat after the pair is complete is not detected and gives an extra row.
+
 <!-- manual:parameters -->
 #### Parameters
 
@@ -40,6 +50,7 @@ Reads are paired by position. Each pair must have matching read IDs after removi
 | `include_filepath` | `BOOLEAN` | `false` | Include the source path. |
 | `qual_offset` | `INTEGER` | `33` | Decode quality scores using Phred+33 or Phred+64. |
 | `allow_empty` | `BOOLEAN` | `false` | Accept empty files as zero records. A pair with exactly one empty mate fails. |
+| `interleaved_shuffled` | `BOOLEAN` | `false` | Pair the `/1` and `/2` reads of each file by read ID, in any order. Cannot be used with `sequence2`. |
 | `max_batch_bytes` | `VARCHAR` | `'64MiB'` | Set the soft limit on the bytes of the records produced at a time. See [Memory and parallel reads](#memory-and-parallel-reads). |
 
 <!-- manual:columns -->
@@ -48,12 +59,13 @@ Reads are paired by position. Each pair must have matching read IDs after removi
 | Column | Type | Meaning |
 | --- | --- | --- |
 | `sequence_index` | `BIGINT` | 1-based record index, starting over for each file. |
-| `read_id` | `VARCHAR` | Sequence ID without the leading `@` or `>`. |
+| `read_id` | `VARCHAR` | Sequence ID without the leading `@` or `>`, and without a mate suffix (`/1` to `/9`), in single-end reads too. |
 | `comment` | `VARCHAR` | Comment after the ID, or `NULL` if absent. |
 | `sequence1` | `VARCHAR` | Sequence, or R1 for paired reads. |
 | `sequence2` | `VARCHAR` | R2 sequence, or `NULL` for single-end reads. |
 | `qual1` | `UINT8[]` | Integer quality scores for R1, or `NULL` for FASTA. A FASTQ record with no bases has an empty list. |
 | `qual2` | `UINT8[]` | Integer quality scores for R2, or `NULL` for FASTA or single-end reads. A FASTQ record with no bases has an empty list. |
+| `mate` | `UTINYINT` | `1` or `2` for a read with no mate in the file, `NULL` for a pair. Included only with `interleaved_shuffled = true`. |
 | `filepath` | `VARCHAR` | Source path, included only with `include_filepath = true`. |
 
 <!-- manual:notes -->

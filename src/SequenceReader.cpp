@@ -868,6 +868,66 @@ SequenceRecordBatch SequenceReader::read_pe(const int n, const size_t max_bytes)
 	return batch;
 }
 
+SequenceRecordBatch SequenceReader::read_interleaved_shuffled(const int n, const size_t max_bytes,
+                                                              std::vector<uint8_t> &mates) {
+	mates.clear();
+	SequenceRecordBatch pairs(true);
+	size_t cumulative_bytes = 0;
+
+	while ((int)pairs.size() < n && cumulative_bytes < max_bytes) {
+		// The record peeked at construction, or put back by a prior call, comes first.
+		auto next = first_read_ ? std::move(buffered_read1_) : poll(0, 1, max_bytes);
+		first_read_ = false;
+		buffered_read1_.clear();
+		if (next.empty()) {
+			break;
+		}
+		auto &rec = next[0];
+		const std::string id(base_read_id(rec.name));
+		const char mate = rec.name.back();
+		if (id.size() == rec.name.size() || (mate != '1' && mate != '2')) {
+			throw std::runtime_error(source1_ + ": read ID '" + rec.name +
+			                         "' does not end in /1 or /2, which interleaved_shuffled needs to pair reads");
+		}
+		auto waiting = awaiting_mate_.find(id);
+		if (waiting == awaiting_mate_.end()) {
+			awaiting_mate_.emplace(id, std::move(rec));
+			continue;
+		}
+		auto &other = waiting->second;
+		if (other.name.back() == mate) {
+			throw std::runtime_error(source1_ + ": read ID '" + rec.name + "' appears more than once");
+		}
+		const size_t pair_bytes = record_bytes(rec) + record_bytes(other);
+		if (!pairs.empty() && cumulative_bytes + pair_bytes > max_bytes) {
+			buffered_read1_ = std::move(next);
+			first_read_ = true;
+			return pairs;
+		}
+		append_pe(pairs, mate == '1' ? rec : other, mate == '1' ? other : rec);
+		cumulative_bytes += pair_bytes;
+		awaiting_mate_.erase(waiting);
+	}
+	if (!pairs.empty()) {
+		return pairs;
+	}
+
+	// The file has ended: what still waits has no mate.
+	SequenceRecordBatch unpaired(false);
+	while (!awaiting_mate_.empty() && (int)unpaired.size() < n) {
+		auto waiting = awaiting_mate_.begin();
+		const size_t rec_bytes = record_bytes(waiting->second);
+		if (!unpaired.empty() && cumulative_bytes + rec_bytes > max_bytes) {
+			break;
+		}
+		mates.push_back(static_cast<uint8_t>(waiting->second.name.back() - '0'));
+		append_se(unpaired, waiting->second);
+		cumulative_bytes += rec_bytes;
+		awaiting_mate_.erase(waiting);
+	}
+	return unpaired;
+}
+
 SequenceRecordBatch SequenceReader::read(const int n, const size_t max_bytes) {
 	if (paired_) {
 		return read_pe(n, max_bytes);

@@ -6,6 +6,7 @@
 #include <vector>
 #include <string>
 #include <memory>
+#include <unordered_map>
 #include <kseq++/seqio.hpp>
 #include "SequenceRecord.hpp"
 
@@ -95,6 +96,14 @@ public:
 	// Defaults to SIZE_MAX, preserving the row-only behavior for existing callers.
 	SequenceRecordBatch read(const int n, const size_t max_bytes = SIZE_MAX);
 
+	// read() for a single file that holds both mates of its pairs, in any order: pairs records by
+	// read ID, using the /1 or /2 every ID must end in. Paired batches come first, then, once the
+	// file ends, unpaired batches of the records whose mate never came. Records waiting for their
+	// mate are held in memory, up to the whole file. Do not mix with read() on one reader.
+	// `mates` is set to the mate number, 1 or 2, of each record of an unpaired batch, and emptied
+	// for a paired one.
+	SequenceRecordBatch read_interleaved_shuffled(const int n, const size_t max_bytes, std::vector<uint8_t> &mates);
+
 	// Whether sequence1 (`segment` 0) or sequence2 (1) is FASTQ: its first header starts with '@'.
 	// A FASTQ record with no bases has an empty quality, as a FASTA record does, so a record's
 	// quality cannot tell the formats apart.
@@ -181,6 +190,9 @@ private:
 	// first record is accepted.
 	size_t observed_record_bytes_ = 0;
 	size_t max_poll_count_ = 0; // test seam; see MaxPollCount()
+
+	// read_interleaved_shuffled's records waiting for their mate, by read ID without /1 or /2.
+	std::unordered_map<std::string, klibpp::KSeq> awaiting_mate_;
 
 	SequenceRecordBatch read_se(const int n, const size_t max_bytes);
 	SequenceRecordBatch read_pe(const int n, const size_t max_bytes);
