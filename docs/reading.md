@@ -103,20 +103,20 @@ Reads are paired by position. Each pair must have matching read IDs after removi
 SELECT * FROM read_fastx('both_mates.fastq', interleaved_shuffled = true);
 ```
 
-Reads are paired by read ID within each file, wherever the two mates are. Every read ID must end in `/1` or `/2`. The `/1` read goes in `sequence1` and `qual1`, the `/2` read in `sequence2` and `qual2`, and `comment` is the `/1` read's. A read with no mate in the file, `/1` or `/2`, is a single-end row, in `sequence1` and `qual1`. The `mate` column, present only in this mode, says which mate it was.
+Reads are paired by read ID within each file, wherever the two mates are. Every read ID must end in `/1` or `/2`. The `/1` read goes in `sequence1` and `qual1`, the `/2` read in `sequence2` and `qual2`, and `comment` is the `/1` read's. A read with no mate in the file, `/1` or `/2`, is a single-end row, in `sequence1` and `qual1`. The `mate` column, present only in this mode, says which mate it was. One `COPY ... (FORMAT FASTQ)` or `(FORMAT FASTA)` cannot write pairs and single-end rows together, so write them separately, selecting pairs with `WHERE mate IS NULL`.
 
-Rows come out in no particular order, and `sequence_index` numbers them as they come. Reads wait in memory, outside DuckDB's `memory_limit`, until their mate is read. That is few reads when mates are near each other, and half the file when all the `/1` reads come first. A read ID that repeats while the first copy waits for its mate fails the query, but a repeat after the pair is complete is not detected and gives an extra row.
+Rows come out in no particular order, and `sequence_index` numbers them as they come. Reads wait in memory, outside DuckDB's `memory_limit`, until their mate is read, or to the end of the file if they have none. That is few reads when nearly all have a mate close by, and half the file when all the `/1` reads come first. A read ID that repeats while the first copy waits for its mate fails the query, but a repeat after the pair is complete is not detected and gives an extra row.
 
 #### Parameters
 
 | Parameter | Type | Default | Purpose |
 | --- | --- | --- | --- |
-| `filename` | `VARCHAR` or `VARCHAR[]` | Required | Path, glob, or list of paths for a single-end input or R1. |
+| `filename` | `VARCHAR` or `VARCHAR[]` | Required | Path, glob, or list of paths for a single-end input, R1, or a file with both mates. |
 | `sequence2` | `VARCHAR` or `VARCHAR[]` | Omitted | R2 path, glob, or list of paths. |
 | `include_filepath` | `BOOLEAN` | `false` | Include the source path. |
 | `qual_offset` | `INTEGER` | `33` | Decode quality scores using Phred+33 or Phred+64. |
 | `allow_empty` | `BOOLEAN` | `false` | Accept empty files as zero records. A pair with exactly one empty mate fails. |
-| `interleaved_shuffled` | `BOOLEAN` | `false` | Pair the `/1` and `/2` reads of each file by read ID, in any order. Cannot be used with `sequence2`. |
+| `interleaved_shuffled` | `BOOLEAN` | `false` | Pair the `/1` and `/2` reads of each file by read ID, in any order. Cannot be used with `sequence2`. `NULL` means `false`. |
 | `max_batch_bytes` | `VARCHAR` | `'64MiB'` | Set the soft limit on the bytes of the records produced at a time. See [Memory and parallel reads](#memory-and-parallel-reads). |
 
 #### Output columns
@@ -154,13 +154,15 @@ Detects FASTA (`>` headers) or FASTQ (`@` headers) from the file's first header,
 
 Reads gzip-compressed files. The reader detects gzip from content for local files and from the `.gz` suffix for remote files (`s3://`, `https://`) and for every file in WASM.
 
-Supports stdin input using `-` or `/dev/stdin` (single file only, no paired-end).
+Supports stdin input using `-` or `/dev/stdin` (single file only, no `sequence2`).
 
 Each FASTQ record takes four lines: header, sequence, `+`, and quality. The quality and sequence must have the same length. Blank or whitespace-only lines before the first record and between records are ignored. FASTA sequences may span multiple lines, and text before the first FASTA header is skipped. Wrapped FASTQ records fail.
 
 A malformed record, a file that ends inside a FASTQ record, a truncated or corrupt gzip file, or NUL bytes where a record should start (such as the zero-filled block a crash can leave) fail the query rather than returning the records before it. The error names the file, and either the malformed record or how many records were read before the read failed; for damaged gzip data that count can stop short of the damage, since the data is inflated in blocks. A remote `.gz` file whose bytes are not gzip at all, such as an HTML error page or an empty response, fails with `'<url>' is not gzip data` instead of as truncated gzip ([Read ENA Sequences](insdc_ena.md#read-ena-sequences)).
 
 #### Memory and parallel reads
+
+With `interleaved_shuffled = true`, the memory bounds and the record order within a file described here do not hold. See [Read one file that holds both mates](#read-one-file-that-holds-both-mates).
 
 The reader streams records from each file rather than loading it whole. Rows come out in groups of up to 2,048 records. `max_batch_bytes`, a positive formatted byte size such as `'256MiB'` or `'2GB'`, also closes a group early: a record that would take the group's bytes past it waits for the next group, so only a group of one record passes the limit. `NULL` takes the default, 64 MiB. Here a record counts the uncompressed bytes of its read IDs, comments, sequences and qualities. Other readers that take `max_batch_bytes` group their rows the same way, and their sections say what a record counts. This bounds memory for large records such as assembled genomes. With short reads, a group reaches 2,048 records long before the cap.
 

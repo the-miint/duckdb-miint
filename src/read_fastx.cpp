@@ -125,11 +125,7 @@ unique_ptr<FunctionData> ReadFastxTableFunction::Bind(ClientContext &context, Ta
 		allow_empty = empty_param->second.GetValue<bool>();
 	}
 
-	bool interleaved_shuffled = false;
-	auto interleaved_param = input.named_parameters.find("interleaved_shuffled");
-	if (interleaved_param != input.named_parameters.end() && !interleaved_param->second.IsNull()) {
-		interleaved_shuffled = interleaved_param->second.GetValue<bool>();
-	}
+	const bool interleaved_shuffled = GetBoolParam(input, "interleaved_shuffled", false);
 	if (interleaved_shuffled && sequence2_paths.has_value()) {
 		throw InvalidInputException("interleaved_shuffled cannot be used with sequence2");
 	}

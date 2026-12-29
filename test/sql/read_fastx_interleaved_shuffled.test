@@ -51,13 +51,20 @@ SELECT count(*) FROM read_fastx('data/fastq/interleaved_shuffled.fq', interleave
 ----
 6
 
-# Mates pair within a file, not across files: the same file twice gives each file's rows, numbered
-# from 1 in each.
-query III
-SELECT count(*), count(sequence2), max(sequence_index)
-FROM read_fastx(['data/fastq/interleaved_shuffled.fq', 'data/fastq/interleaved_shuffled.fq'], interleaved_shuffled := true);
+# Mates pair within a file, not across files, and each file's rows are its own, numbered from 1.
+statement ok
+COPY (SELECT E'>x/1\nA') TO '{TEST_DIR}/only1.fa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement ok
+COPY (SELECT E'>x/2\nC') TO '{TEST_DIR}/only2.fa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+query ITTTIT
+SELECT sequence_index, read_id, sequence1, sequence2, mate, parse_filename(filepath)
+FROM read_fastx(['{TEST_DIR}/only1.fa', '{TEST_DIR}/only2.fa'], interleaved_shuffled := true, include_filepath := true)
+ORDER BY filepath;
 ----
-8	4	4
+1	x	A	NULL	1	only1.fa
+1	x	C	NULL	2	only2.fa
 
 query I
 SELECT count(*) FROM read_fastx('data/fastq/empty.fq', interleaved_shuffled := true, allow_empty := true);
@@ -148,6 +155,15 @@ statement error
 SELECT * FROM read_fastx('{TEST_DIR}/mate3.fa', interleaved_shuffled := true);
 ----
 read ID 'x/3' does not end in /1 or /2
+
+# A header line with no ID at all.
+statement ok
+COPY (SELECT E'>x/1\nA\n>\nC') TO '{TEST_DIR}/no_id.fa' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '|');
+
+statement error
+SELECT * FROM read_fastx('{TEST_DIR}/no_id.fa', interleaved_shuffled := true);
+----
+read ID '' does not end in /1 or /2
 
 # The same mate twice is not a pair.
 statement ok

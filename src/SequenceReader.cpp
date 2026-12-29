@@ -890,8 +890,9 @@ SequenceRecordBatch SequenceReader::read_interleaved_shuffled(const int n, const
 		}
 		auto &rec = next[0];
 		const std::string id(base_read_id(rec.name));
-		const char mate = rec.name.back();
-		if (id.size() == rec.name.size() || (mate != '1' && mate != '2')) {
+		// 0 without a suffix, as when the name is empty: a header line can be a bare '>' or '@'.
+		const char mate = id.size() < rec.name.size() ? rec.name.back() : 0;
+		if (mate != '1' && mate != '2') {
 			throw std::runtime_error(source1_ + ": read ID '" + rec.name +
 			                         "' does not end in /1 or /2, which interleaved_shuffled needs to pair reads");
 		}
