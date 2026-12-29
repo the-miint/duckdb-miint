@@ -100,7 +100,7 @@ A malformed record, a file that ends inside a FASTQ record, a truncated or corru
 <!-- manual:notes -->
 #### Memory and parallel reads
 
-With `interleaved_shuffled = true`, the memory bounds and the record order within a file described here do not hold. See [Read one file that holds both mates](#read-one-file-that-holds-both-mates).
+With `interleaved_shuffled = true`, `max_batch_bytes` still limits each group of rows, but not the reads waiting for their mate, and rows do not keep the file's order. See [Read one file that holds both mates](#read-one-file-that-holds-both-mates).
 
 The reader streams records from each file rather than loading it whole. Rows come out in groups of up to 2,048 records. `max_batch_bytes`, a positive formatted byte size such as `'256MiB'` or `'2GB'`, also closes a group early: a record that would take the group's bytes past it waits for the next group, so only a group of one record passes the limit. `NULL` takes the default, 64 MiB. Here a record counts the uncompressed bytes of its read IDs, comments, sequences and qualities. Other readers that take `max_batch_bytes` group their rows the same way, and their sections say what a record counts. This bounds memory for large records such as assembled genomes. With short reads, a group reaches 2,048 records long before the cap.
 
