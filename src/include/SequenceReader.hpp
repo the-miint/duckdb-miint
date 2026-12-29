@@ -1,6 +1,8 @@
 #pragma once
 #include <climits>
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -101,8 +103,10 @@ public:
 	// file ends, unpaired batches of the records whose mate never came. Records waiting for their
 	// mate are held in memory, up to the whole file. Do not mix with read() on one reader.
 	// `mates` is set to the mate number, 1 or 2, of each record of an unpaired batch, and emptied
-	// for a paired one.
-	SequenceRecordBatch read_interleaved_shuffled(const int n, const size_t max_bytes, std::vector<uint8_t> &mates);
+	// for a paired one. One call can read the whole file before it has a batch, so every `n`
+	// records it calls `check_interrupt`, which stops the read by throwing.
+	SequenceRecordBatch read_interleaved_shuffled(const int n, const size_t max_bytes, std::vector<uint8_t> &mates,
+	                                              const std::function<void()> &check_interrupt);
 
 	// Whether sequence1 (`segment` 0) or sequence2 (1) is FASTQ: its first header starts with '@'.
 	// A FASTQ record with no bases has an empty quality, as a FASTA record does, so a record's

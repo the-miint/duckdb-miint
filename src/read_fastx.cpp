@@ -202,7 +202,8 @@ void ReadFastxTableFunction::Execute(ClientContext &context, TableFunctionInput 
 		// Read from claimed file (no lock needed)
 		auto &file_reader = *global_state.readers[local_state.current_file_idx];
 		batch = bind_data.interleaved_shuffled
-		            ? file_reader.read_interleaved_shuffled(STANDARD_VECTOR_SIZE, bind_data.max_batch_bytes, mates)
+		            ? file_reader.read_interleaved_shuffled(STANDARD_VECTOR_SIZE, bind_data.max_batch_bytes, mates,
+		                                                    [&context] { context.BlockingInterruptCheck(); })
 		            : file_reader.read(STANDARD_VECTOR_SIZE, bind_data.max_batch_bytes);
 		current_filepath = global_state.sequence1_filepaths[local_state.current_file_idx];
 

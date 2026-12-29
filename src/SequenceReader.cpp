@@ -869,8 +869,10 @@ SequenceRecordBatch SequenceReader::read_pe(const int n, const size_t max_bytes)
 }
 
 SequenceRecordBatch SequenceReader::read_interleaved_shuffled(const int n, const size_t max_bytes,
-                                                              std::vector<uint8_t> &mates) {
+                                                              std::vector<uint8_t> &mates,
+                                                              const std::function<void()> &check_interrupt) {
 	mates.clear();
+	int records_until_check = n;
 	SequenceRecordBatch pairs(true);
 	size_t cumulative_bytes = 0;
 
@@ -881,6 +883,10 @@ SequenceRecordBatch SequenceReader::read_interleaved_shuffled(const int n, const
 		buffered_read1_.clear();
 		if (next.empty()) {
 			break;
+		}
+		if (--records_until_check == 0) {
+			check_interrupt();
+			records_until_check = n;
 		}
 		auto &rec = next[0];
 		const std::string id(base_read_id(rec.name));
