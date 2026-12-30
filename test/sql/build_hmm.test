@@ -1490,6 +1490,16 @@ SELECT * FROM build_hmm('gaps_only', alphabet := 'amino', name := 'gaps', single
 ----
 build_hmm: model 'gaps', sequence 'a': has no residues
 
+# GSC weighting compares every two sequences, in a matrix whose size Easel holds in an int. One sequence more is an
+# error, not a crash.
+statement ok
+CREATE TABLE deep AS SELECT i AS read_id, 'ACDEFGHIKL' AS aligned_sequence FROM range(46341) r(i);
+
+statement error
+SELECT * FROM build_hmm('deep', alphabet := 'amino', name := 'deep', weighting := 'gsc');
+----
+build_hmm: model 'deep': has 46341 sequences; weighting gsc takes at most 46340
+
 # Each model's rows are contiguous in the order they are read: one that comes back fails, and says to group them.
 statement ok
 CREATE TABLE split_model AS

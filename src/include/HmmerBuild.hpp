@@ -140,9 +140,11 @@ private:
 // naming the sequence when one has a character the alphabet doesn't take, no
 // columns, or another number of columns than the first, or when the one
 // sequence of a model built from the matrix has no residues (hmmbuild aborts
-// there, on gaps, '~' and '*' alone); std::invalid_argument
-// for a name CheckModelName refuses, and for an alignment of no sequences, or
-// of more than HMMER takes (INT_MAX).
+// there, on gaps, '~' and '*' alone); BuildError too, naming none, for more
+// columns, or under weighting GSC more sequences, than Easel's matrices take
+// (hmmbuild writes outside them there); std::invalid_argument for a name
+// CheckModelName refuses, and for an alignment of no sequences, or of more than
+// HMMER takes (INT_MAX).
 // Either throws std::bad_alloc when HMMER runs out of memory. Initialize()
 // must have run.
 class ProfileBuilder {

@@ -83,6 +83,13 @@ DigitalMsa Digitize(const Alignment &alignment, const ESL_ALPHABET *abc) {
 	if (columns == 0) {
 		throw BuildError("has no columns", 0);
 	}
+	// esl_msaweight_PB_adv() counts residues in a (columns + 1) x Kp matrix, whose
+	// rows esl_mat_ICreate() finds by multiplying in an int.
+	const size_t max_columns = static_cast<size_t>(INT_MAX / abc->Kp) - 1;
+	if (columns > max_columns) {
+		throw BuildError("has " + std::to_string(columns) + " columns; HMMER takes at most " +
+		                 std::to_string(max_columns) + " of alphabet " + esl_abc_DecodeType(abc->type));
+	}
 
 	DigitalMsa msa(esl_msa_CreateDigital(abc, static_cast<int>(sequences.size()), static_cast<int64_t>(columns)));
 	if (!msa) {
@@ -351,8 +358,15 @@ ProfileBuilder &ProfileBuilder::operator=(ProfileBuilder &&other) noexcept = def
 ProfileHmm ProfileBuilder::Build(const Alignment &alignment) {
 	CheckModelName(alignment.name);
 	TakeExceptionMessage(); // anything an earlier call on this thread left is not this build's
-	const DigitalMsa msa = Digitize(alignment, state->abc.get());
 	P7_BUILDER *bld = state->bld.get();
+	// esl_msaweight_GSC() compares every two sequences, in a matrix whose size and
+	// rows esl_dmatrix_Create() finds by multiplying in an int: floor(sqrt(INT_MAX)).
+	constexpr size_t MAX_GSC_SEQUENCES = 46340;
+	if (bld->wgt_strategy == p7_WGT_GSC && alignment.sequences.size() > MAX_GSC_SEQUENCES) {
+		throw BuildError("has " + std::to_string(alignment.sequences.size()) +
+		                 " sequences; weighting gsc takes at most " + std::to_string(MAX_GSC_SEQUENCES));
+	}
+	const DigitalMsa msa = Digitize(alignment, state->abc.get());
 	bld->errbuf[0] = '\0'; // p7_Builder() leaves it as it was where it fails without a message
 
 	// As hmmbuild's serial_loop() builds each model (src/hmmbuild.c).

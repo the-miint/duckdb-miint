@@ -336,6 +336,28 @@ TEST_CASE("HMMER build - a sequence the alignment can't hold is refused, naming 
 	ExpectThrows<std::invalid_argument>([&] { BuildProfile(none, Amino()); }, "Alignment 'none' has no sequences");
 }
 
+// Easel finds a matrix's rows by multiplying in an int: the residue counts of
+// each column, and GSC weighting's distance between each two sequences. Past an
+// int's range hmmbuild writes outside the matrix, which here would take down the
+// process DuckDB runs in. Neither largest alignment taken is built here: the
+// matrices would need 8 and 34 GB.
+TEST_CASE("HMMER build - an alignment too large for Easel's matrices is refused, not crashed on", "[hmmer]") {
+	Initialize();
+	// 29 is the amino alphabet's size in Easel, degenerate residues and gaps included; DNA's is 18.
+	ExpectBuildError([] { BuildProfile(Aligned("wide", {std::string(74051160, '-')}), Amino()); },
+	                 "has 74051160 columns; HMMER takes at most 74051159 of alphabet amino", std::nullopt);
+	ExpectBuildError([] { BuildProfile(Aligned("wide", {std::string(119304647, '-')}), With("DNA")); },
+	                 "has 119304647 columns; HMMER takes at most 119304646 of alphabet DNA", std::nullopt);
+
+	Alignment deep;
+	deep.name = "deep";
+	deep.sequences.assign(46341, {"s", "A"});
+	ExpectBuildError([&] { BuildProfile(deep, Amino([](BuildOptions &o) { o.weighting = Weighting::GSC; })); },
+	                 "has 46341 sequences; weighting gsc takes at most 46340", std::nullopt);
+	// The other weightings make no such matrix.
+	CHECK_NOTHROW(BuildProfile(deep, Amino()));
+}
+
 TEST_CASE("HMMER build - a model's name is one word, as a HMMER file holds it", "[hmmer]") {
 	Initialize();
 	// HMMER can't read a file hmmbuild wrote with an empty name; it reads back the

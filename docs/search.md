@@ -422,6 +422,7 @@ An option out of its range, or given without the one it belongs to, fails at bin
 
 - **Characters.** The alphabet's residues and their synonyms, in either case (for `amino`, also `X`, `B`, `Z`, `J`, `U` and `O`), and `*`; the gaps `-`, `.` and `_`; and `~` for missing data, at a sequence's ends only. Case does not mark inserts. Every other character is refused, whitespace included.
 - **Length.** Every sequence of an alignment has the same number of columns.
+- **Size.** An alignment past the limits of HMMER's own matrices, where `hmmbuild` can crash, is refused: 74,051,159 columns for `amino` and 119,304,646 for DNA and RNA; and 46,340 sequences under `weighting := 'gsc'`, which compares every two sequences.
 - **Order.** An alignment's sequences are taken in the order the table is read. The order sets the model's `checksum`, and under `weighting := 'gsc'` the model itself, as it does in `hmmbuild`. A table's own order, and that of `read_fastx`, is reproducible under DuckDB's default `preserve_insertion_order`. For a view over a join, an aggregate or `align_mafft`, add an `ORDER BY`.
 - **Several models.** Each model's rows must come together. A name that comes back after another model's rows fails the query, so order by `hmm_name` and then by the order within each alignment.
 - **Names.** HMMER's files hold a name as one word. So a name that is empty, contains whitespace or a NUL byte, or starts with `#`, is refused.
