@@ -1537,6 +1537,18 @@ SELECT count(*) FROM partial;
 ----
 does not exist
 
+# Of two models that fail, the error is the first's in the order read, though the second's is found first: its row is
+# refused as it is read, ahead of the first's build.
+statement ok
+CREATE TABLE two_bad AS
+SELECT 'one' AS hmm_name, 'a' AS read_id, 'ACDEFGHIK1' AS aligned_sequence
+UNION ALL SELECT 'two', 'b', NULL;
+
+statement error
+SELECT * FROM build_hmm('two_bad', alphabet := 'amino');
+----
+build_hmm: model 'one', sequence 'a': has '1' at column 10, which alphabet amino does not take
+
 # One model fails while others are being built on other threads. The query fails with that model's error, not an
 # interrupt from a build it stopped, nor an internal error, which would leave the database unusable; the build
 # after shows that it is not. The bad copy is the 62nd of 80.
