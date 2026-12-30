@@ -372,13 +372,15 @@ public:
 		}
 		{
 			std::lock_guard<std::mutex> guard(state.lock);
-			state.running--;
 			if (model) {
 				state.models.push_back(std::move(*model));
 				state.builders.push_back(std::move(builder));
 			} else if (error.HasError()) {
 				state.Fail(entry.index, std::move(error));
 			}
+			// Last: if a line above throws, the scan waits for the executor to record it, and doesn't end without the
+			// model.
+			state.running--;
 		}
 		state.build_finished.notify_one();
 	}

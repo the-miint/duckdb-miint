@@ -44,3 +44,33 @@ SELECT (SELECT count(*) FROM (SELECT * EXCLUDE (hmm_name) FROM per_sample WHERE 
                               EXCEPT ALL SELECT * EXCLUDE (hmm_name) FROM alone));
 ----
 0	0
+
+# With different sequences in each sample, a model has its own sample's and no other's.
+statement ok
+CREATE TABLE unlike_samples AS
+SELECT 'all' AS sample, * FROM mafft_base UNION ALL SELECT 'pair' AS sample, * FROM mafft_base WHERE read_id <> 's2';
+
+statement ok
+CREATE VIEW unlike_alignments AS
+SELECT sample AS hmm_name, read_id, aligned_sequence FROM align_mafft('unlike_samples', sample_id := 'sample')
+ORDER BY sample, sequence_index;
+
+statement ok
+CREATE TABLE unlike AS SELECT * FROM build_hmm('unlike_alignments', alphabet := 'DNA');
+
+statement ok
+CREATE TABLE mafft_pair AS SELECT * FROM mafft_base WHERE read_id <> 's2';
+
+statement ok
+CREATE VIEW pair_alignment AS SELECT read_id, aligned_sequence FROM align_mafft('mafft_pair') ORDER BY sequence_index;
+
+statement ok
+CREATE TABLE pair_alone AS SELECT * FROM build_hmm('pair_alignment', alphabet := 'DNA', name := 'pair');
+
+query IIII
+SELECT (SELECT count(*) FROM unlike),
+       (SELECT count(*) FROM (SELECT * EXCLUDE (hmm_name) FROM unlike WHERE hmm_name = 'all' EXCEPT ALL SELECT * EXCLUDE (hmm_name) FROM alone)),
+       (SELECT count(*) FROM (SELECT * FROM unlike WHERE hmm_name = 'pair' EXCEPT ALL SELECT * FROM pair_alone)),
+       (SELECT count(DISTINCT checksum) FROM unlike);
+----
+2	0	0	2

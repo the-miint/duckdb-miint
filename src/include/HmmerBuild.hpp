@@ -18,7 +18,7 @@ namespace hmmer {
 // One sequence of an alignment.
 struct AlignedSequence {
 	std::string name;     // its name, which HMMER's messages use
-	std::string residues; // one character per column: residues, and the gaps '-', '.' and '_'
+	std::string residues; // one character per column: residues, '*', the gaps '-', '.' and '_', and '~'
 };
 
 // One model's alignment: its sequences in the order they were read. That order
@@ -80,6 +80,9 @@ struct BuildOptions {
 // - the six calibration lengths and counts, window_length and seed are > 0
 //   (hmmbuild ignores a window length of 0 or less, and takes seed 0 to mean an
 //   arbitrary seed); max_insert_length is >= 5;
+// - the calibration lengths and counts are at most 100,000,000, within what
+//   HMMER's matrices can index, and window_length at most 20,000,000, the
+//   longest HMMER reads back;
 // - weighting_identity needs weighting BLOSUM and cluster_identity effective
 //   weighting CLUSTER, as hmmbuild's --wid and --eid do; relative_entropy and
 //   entropy_sigma need effective weighting ENTROPY, and matrix needs
@@ -142,7 +145,8 @@ private:
 // sequence of a model built from the matrix has no residues (hmmbuild aborts
 // there, on gaps, '~' and '*' alone); BuildError too, naming none, for more
 // columns, or under weighting GSC more sequences, than Easel's matrices take
-// (hmmbuild writes outside them there); std::invalid_argument for a name
+// (hmmbuild writes outside them there), or where calibration gives a forward_tau
+// that is not finite (hmmbuild writes it); std::invalid_argument for a name
 // CheckModelName refuses, and for an alignment of no sequences, or of more than
 // HMMER takes (INT_MAX).
 // Either throws std::bad_alloc when HMMER runs out of memory. Initialize()
@@ -156,8 +160,9 @@ public:
 	ProfileBuilder(const ProfileBuilder &) = delete;
 	ProfileBuilder &operator=(const ProfileBuilder &) = delete;
 
-	// The model built from <alignment>, as read_hmm would read it from the file
-	// hmmbuild writes (HMMER3/f).
+	// The model built from <alignment>, in the fields read_hmm fills from the file
+	// hmmbuild writes (HMMER3/f), but with the values hmmbuild holds before it
+	// rounds them for the file.
 	ProfileHmm Build(const Alignment &alignment);
 
 private:

@@ -16,7 +16,7 @@ namespace miint {
 namespace hmmer {
 
 // How long a model takes to build under the default options, relative to others. Measured: the time follows the
-// alignment's columns (calibrating the model, about 0.12 ms each), and its residues and gaps add about 0.02 us each,
+// alignment's columns (calibrating the model, about 0.1 ms each), and its residues and gaps add about 0.02 us each,
 // which is as much per column at about 5,000 sequences.
 inline uint64_t BuildCost(const Alignment &alignment) {
 	const auto &sequences = alignment.sequences;

@@ -277,7 +277,7 @@ SELECT DISTINCT read_id FROM search_sequences_nhmmer('reads', 'rrna_5s') WHERE i
 
 Options that exclude each other fail the query when both are given, as they fail `nhmmer`. The three filter thresholds are refused outside (0, 1]: `nhmmer` takes any number and treats one above 1 as 1, and at or below 0 each filter does something else (in probes on `MADE1` and `dna_target`, `--F1 0` passed every window, as 1 does, `--F1 -0.1` and `--F3 0` passed none, and `--F2` at 0 or below changed nothing).
 
-`nhmmer`'s other options have no parameter: the window and block sizes (`--w_beta`, `--w_length`, `--block_length`), the bias filter's window lengths (`--B1` to `--B3`), the FM-index options (`--tformat fmindex`, `--seed_*`), and `--domZ`, `--domE`, `--domT`, `--incdomE` and `--incdomT`, which `nhmmer` doesn't use. `nhmmer` also takes a sequence or an alignment as its query and builds the model itself; here the models come from `read_hmm`.
+`nhmmer`'s other options have no parameter: the window and block sizes (`--w_beta`, `--w_length`, `--block_length`), the bias filter's window lengths (`--B1` to `--B3`), the FM-index options (`--tformat fmindex`, `--seed_*`), and `--domZ`, `--domE`, `--domT`, `--incdomE` and `--incdomT`, which `nhmmer` doesn't use. `nhmmer` also takes a sequence or an alignment as its query and builds the model itself; here the models come from `read_hmm`, or from [`build_hmm`](#building-profile-hmms), which builds them from alignments.
 
 #### The targets
 
@@ -399,13 +399,13 @@ CREATE TABLE models AS SELECT * FROM build_hmm('msa', alphabet := 'amino', name 
 | `matrix` | `VARCHAR` | `'BLOSUM62'`, or `'DNA1'` for DNA and RNA | `--mx` | That matrix. For `amino`: `PAM30`, `PAM70`, `PAM120`, `PAM240`, `BLOSUM45`, `BLOSUM50`, `BLOSUM62`, `BLOSUM80` or `BLOSUM90`, in upper case. Only with `single_matrix`. |
 | `gap_open` | `DOUBLE` | none | `--popen` | Sets every node's gap open probability, `mi` and `md` ([below](#one-sequence-and-set-gap-probabilities)). In [0, 0.5). |
 | `gap_extend` | `DOUBLE` | none | `--pextend` | Sets every node's gap extend probability, `ii` and `dd`. In [0, 1). |
-| `msv_length`, `msv_count` | `INTEGER` | `200`, `200` | `--EmL`, `--EmN` | The length and number of random sequences that calibrate the MSV statistics. Above 0. |
+| `msv_length`, `msv_count` | `INTEGER` | `200`, `200` | `--EmL`, `--EmN` | The length and number of random sequences that calibrate the MSV statistics. Above 0, and at most 100,000,000. |
 | `viterbi_length`, `viterbi_count` | `INTEGER` | `200`, `200` | `--EvL`, `--EvN` | The same for the Viterbi statistics. |
 | `forward_length`, `forward_count` | `INTEGER` | `100`, `200` | `--EfL`, `--EfN` | The same for the Forward statistics. |
-| `forward_tail_mass` | `DOUBLE` | `0.04` | `--Eft` | The tail mass the Forward statistics are fitted to. In (0, 1). |
+| `forward_tail_mass` | `DOUBLE` | `0.04` | `--Eft` | The tail mass the Forward statistics are fitted to. In (0, 1). One so small that `forward_tau` comes out infinite (about 1e-16) fails the query. |
 | `seed` | `INTEGER` | `42` | `--seed` | The seed of those random sequences. Above 0: `hmmbuild`'s 0, an arbitrary seed, would make results vary between runs. |
-| `window_beta` | `DOUBLE` | `1e-7` | `--w_beta` | The tail mass left out when `max_instance_length` is computed. DNA and RNA models only. In [0, 1]. |
-| `window_length` | `INTEGER` | none | `--w_length` | Sets `max_instance_length` itself. Above 0. |
+| `window_beta` | `DOUBLE` | `1e-7` | `--w_beta` | The tail mass left out when `max_instance_length` is computed. DNA and RNA models only: it has no effect for `amino`. In [0, 1]. |
+| `window_length` | `INTEGER` | none | `--w_length` | Sets `max_instance_length` itself. DNA and RNA models only: it has no effect for `amino`. Above 0, and at most 20,000,000. |
 | `max_insert_length` | `INTEGER` | none | `--maxinsertlen` | Caps the mean length of the inserts counted at each node. 5 or more. |
 
 An option out of its range, or given without the one it belongs to, fails at bind, naming the parameter.
@@ -420,9 +420,11 @@ An option out of its range, or given without the one it belongs to, fails at bin
 | `aligned_sequence` | `VARCHAR` | Required. One character per column of the alignment. |
 | `hmm_name` | `VARCHAR` | Optional. One model is built per name. Without it, the whole table is one alignment, and `name` names the model. |
 
-- **Characters.** The alphabet's residues and their synonyms, in either case (for `amino`, also `X`, `B`, `Z`, `J`, `U` and `O`), and `*`; the gaps `-`, `.` and `_`; and `~` for missing data, at a sequence's ends only. Case does not mark inserts. Every other character is refused, whitespace included.
+A NULL in any of them fails the query.
+
+- **Characters.** The alphabet's residues and their synonyms, in either case, and `*`; the gaps `-`, `.` and `_`; and `~` for missing data, at a sequence's ends only (anywhere in a sequence built from a matrix, where it is dropped). For `amino` the residues include `X`, `B`, `Z`, `J`, `U` and `O`; for DNA and RNA, the IUPAC degenerate codes, `X` as `N`, `I` as `A`, and `U` and `T` for each other. Case does not mark inserts. Every other character is refused, whitespace included.
 - **Length.** Every sequence of an alignment has the same number of columns.
-- **Size.** An alignment past the limits of HMMER's own matrices, where `hmmbuild` can crash, is refused: 74,051,159 columns for `amino` and 119,304,646 for DNA and RNA; and 46,340 sequences under `weighting := 'gsc'`, which compares every two sequences.
+- **Size.** An alignment past the limits of HMMER's own matrices, where `hmmbuild` can crash, is refused: 74,051,159 columns for `amino` and 119,304,646 for DNA and RNA; and 46,340 sequences under `weighting := 'gsc'`, which compares every two sequences. In DuckDB-Wasm the limits are half of that: 37,025,579 columns, 59,652,322 columns and 23,170 sequences. A model can have at most 1,000,000 match states.
 - **Order.** An alignment's sequences are taken in the order the table is read. The order sets the model's `checksum`, and under `weighting := 'gsc'` the model itself, as it does in `hmmbuild`. A table's own order, and that of `read_fastx`, is reproducible under DuckDB's default `preserve_insertion_order`. For a view over a join, an aggregate or `align_mafft`, add an `ORDER BY`.
 - **Several models.** Each model's rows must come together. A name that comes back after another model's rows fails the query, so order by `hmm_name` and then by the order within each alignment.
 - **Names.** HMMER's files hold a name as one word. So a name that is empty, contains whitespace or a NUL byte, or starts with `#`, is refused.
@@ -474,7 +476,7 @@ By default an alignment of one sequence is built like any other. With `single_ma
 Two of `hmmbuild`'s behaviours to know, which this function keeps:
 
 - **`single_matrix` changes models of several sequences too.** Such a model is built as usual, and then its transitions are overwritten with the gap probabilities above. For an amino acid alignment, `single_matrix := true` gives the same model as `gap_open := 0.02, gap_extend := 0.4`. So don't set it for a table that mixes single sequences and alignments, unless that is what you want.
-- **The statistics are from before the overwrite.** Whenever `gap_open` or `gap_extend` sets a model's transitions, its E-value statistics (`msv_mu` to `forward_lambda`) stay those of the transitions it was calibrated with.
+- **What is computed from the transitions is from before the overwrite.** When they are overwritten, the E-value statistics (`msv_mu` to `forward_lambda`), `composition` and `max_instance_length` stay those of the transitions the model was built with. A model of one sequence built from a matrix has the gap probabilities from the start, so its values are theirs.
 
 `matrix := 'BLOSUM62'` for DNA or RNA builds with `DNA1`, because `hmmbuild` takes `--mx` with its default's text as not given. Any other amino acid matrix is refused there.
 
@@ -493,7 +495,9 @@ The models are `hmmbuild`'s: the tests compare every column, for each parameter,
 | Aborts on one sequence without residues under `--singlemx` | An error that names the sequence |
 | `--eset` takes any number; at 0 it writes a model HMMER cannot read, and below 0 it can abort | `effective_sequence_count` must be above 0 |
 | `--seed 0` picks an arbitrary seed | `seed` must be above 0 |
-| Ignores `--w_length` at 0 or below | `window_length` must be above 0 |
+| Ignores `--w_length` at 0 or below, and takes one HMMER cannot read back | `window_length` must be above 0, and at most 20,000,000 |
+| Writes a model whose `--Eft` gave an infinite `forward_tau` | An error |
+| Can crash on an alignment too large for its matrices, or on a very large calibration | An error |
 | Ignores `--ere` and `--esigma` without entropy weighting, and `--mx` without `--singlemx` | Refuses them there |
 | `--mxfile` reads a score matrix from a file | Not offered: only the built-in matrices |
 
@@ -519,7 +523,7 @@ The table is read once, in its own order, and not sorted. Each alignment is buil
 
 Writing the models can take more memory than building them. DuckDB's Parquet writer keeps a row group, 122,880 rows by default, in memory until it is complete, and each model's row holds probabilities for every node. Models for all 53,275 families of Pfam 39.0, written by one `COPY`, made a single row group, and the process peaked at about 7 GiB. If that is too much for the machine, set a smaller `ROW_GROUP_SIZE` in the `COPY`, but no smaller than it needs to be: DuckDB reads Parquet best in row groups of 100,000 rows or more, and many small ones slow down later queries on the file.
 
-A cancelled query, or one past its `max_execution_time`, stops before the next model on each thread. A model being built is finished first.
+A cancelled query, or one past its `max_execution_time`, stops before the next model on each thread. A model being built is finished first, and so is the chunk of rows being read: a view that must finish its own work before its first row, such as one with an `ORDER BY` or over `align_mafft`, finishes it.
 <!-- END REFERENCE: build_hmm -->
 
 ## See also

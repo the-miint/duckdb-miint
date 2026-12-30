@@ -1,10 +1,10 @@
 // Which alignment build_hmm's threads build next (build_hmm_schedule.hpp), driven without HMMER, threads or a query.
 //
 // One thread, the scan's, reads the alignments and schedules their builds, a bounded number at a time, and builds one
-// itself when that many are waiting. Until it is back, nothing more is scheduled. If it took a large model, the other
-// threads would build all that was waiting and then stand idle, while the rows still came out right: with Pfam's seed
-// alignments, whose lengths range from about 20 columns to 3,500, build_hmm on 8 threads took 9% longer than hmmbuild
-// that way. So the scan takes the model that is quickest to build, and no result shows it when it doesn't.
+// itself when that many are waiting. Until it is back, nothing more is scheduled. If it takes a large model, the other
+// threads build all that is waiting and then stand idle, while the rows still come out right: on Pfam's seed
+// alignments, of up to 3,500 columns, that makes build_hmm 9% slower than hmmbuild on 8 threads. So the scan takes the
+// model that is quickest to build, and no result shows it when it doesn't.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>

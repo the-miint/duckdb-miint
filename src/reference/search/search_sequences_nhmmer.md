@@ -57,7 +57,7 @@ SELECT DISTINCT read_id FROM search_sequences_nhmmer('reads', 'rrna_5s') WHERE i
 
 Options that exclude each other fail the query when both are given, as they fail `nhmmer`. The three filter thresholds are refused outside (0, 1]: `nhmmer` takes any number and treats one above 1 as 1, and at or below 0 each filter does something else (in probes on `MADE1` and `dna_target`, `--F1 0` passed every window, as 1 does, `--F1 -0.1` and `--F3 0` passed none, and `--F2` at 0 or below changed nothing).
 
-`nhmmer`'s other options have no parameter: the window and block sizes (`--w_beta`, `--w_length`, `--block_length`), the bias filter's window lengths (`--B1` to `--B3`), the FM-index options (`--tformat fmindex`, `--seed_*`), and `--domZ`, `--domE`, `--domT`, `--incdomE` and `--incdomT`, which `nhmmer` doesn't use. `nhmmer` also takes a sequence or an alignment as its query and builds the model itself; here the models come from `read_hmm`.
+`nhmmer`'s other options have no parameter: the window and block sizes (`--w_beta`, `--w_length`, `--block_length`), the bias filter's window lengths (`--B1` to `--B3`), the FM-index options (`--tformat fmindex`, `--seed_*`), and `--domZ`, `--domE`, `--domT`, `--incdomE` and `--incdomT`, which `nhmmer` doesn't use. `nhmmer` also takes a sequence or an alignment as its query and builds the model itself; here the models come from `read_hmm`, or from [`build_hmm`](#building-profile-hmms), which builds them from alignments.
 
 #### The targets
 

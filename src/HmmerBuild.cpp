@@ -1,8 +1,9 @@
 #include "HmmerBuild.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <climits>
+#include <cmath>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -28,20 +29,15 @@ using DigitalMsa = std::unique_ptr<ESL_MSA, MsaDestroyer>;
 // <alphabet>'s Easel type (eslAMINO, eslDNA, eslRNA), in any case, or eslUNKNOWN when
 // HMMER's hmmbuild has no option for it.
 int AlphabetType(const std::string &alphabet) {
-	std::string lower;
-	for (char c : alphabet) {
-		lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-	}
-	if (lower == "amino") {
-		return eslAMINO;
-	}
-	if (lower == "dna") {
-		return eslDNA;
-	}
-	if (lower == "rna") {
-		return eslRNA;
-	}
-	return eslUNKNOWN;
+	const int type = esl_abc_EncodeTypeMem(const_cast<char *>(alphabet.data()), static_cast<int>(alphabet.size()));
+	return type == eslAMINO || type == eslDNA || type == eslRNA ? type : eslUNKNOWN;
+}
+
+// How many cells of <cell_bytes> bytes Easel's matrix constructors can handle:
+// they find rows by multiplying in an int, and the allocation's size in a size_t,
+// which wasm has at 32 bits.
+constexpr size_t MaxMatrixCells(size_t cell_bytes) {
+	return std::min(static_cast<size_t>(INT_MAX), SIZE_MAX / cell_bytes);
 }
 
 bool UnitInterval(double x) {
@@ -83,9 +79,9 @@ DigitalMsa Digitize(const Alignment &alignment, const ESL_ALPHABET *abc) {
 	if (columns == 0) {
 		throw BuildError("has no columns", 0);
 	}
-	// esl_msaweight_PB_adv() counts residues in a (columns + 1) x Kp matrix, whose
-	// rows esl_mat_ICreate() finds by multiplying in an int.
-	const size_t max_columns = static_cast<size_t>(INT_MAX / abc->Kp) - 1;
+	// esl_msaweight_PB_adv() counts residues in a (columns + 1) x Kp matrix
+	// (esl_mat_ICreate()).
+	const size_t max_columns = MaxMatrixCells(sizeof(int)) / static_cast<size_t>(abc->Kp) - 1;
 	if (columns > max_columns) {
 		throw BuildError("has " + std::to_string(columns) + " columns; HMMER takes at most " +
 		                 std::to_string(max_columns) + " of alphabet " + esl_abc_DecodeType(abc->type));
@@ -144,6 +140,19 @@ void ApplyFixedGapParams(P7_HMM *hmm, double popen, double pextend) {
 	hmm->t[hmm->M][p7H_MD] = 0.;
 	hmm->t[hmm->M][p7H_DM] = 1.0;
 	hmm->t[hmm->M][p7H_DD] = 0.;
+}
+
+// Refuses a model whose Forward tau is infinite or NaN, which a forward_tail_mass
+// below a double's precision gives. hmmbuild writes it, and nothing can read it.
+void CheckForwardTau(const P7_HMM *hmm) {
+	const float tau = hmm->evparam[p7_FTAU];
+	if (!std::isfinite(tau)) {
+		throw BuildError(std::string("calibration gave forward_tau ") +
+		                 (std::isnan(tau) ? "nan"
+		                  : tau > 0       ? "inf"
+		                                  : "-inf") +
+		                 ", not a finite number");
+	}
 }
 
 // Sets <bld>'s fields as p7_builder_Create() sets them from hmmbuild's options
@@ -278,6 +287,20 @@ void CheckBuildOptions(const BuildOptions &options) {
 	Require(options.forward_length, "forward_length", "> 0", Positive);
 	Require(options.forward_count, "forward_count", "> 0", Positive);
 	Require(options.window_length, "window_length", "> 0", Positive);
+	// HMMER indexes calibration's matrices by an int, and wasm counts their bytes
+	// in 32 bits: both hold well past this, and it is no useful calibration.
+	const auto calibration = [](const std::optional<int32_t> &value, const char *name) {
+		Require(value, name, "<= 100000000", [](int32_t x) { return x <= 100000000; });
+	};
+	calibration(options.msv_length, "msv_length");
+	calibration(options.msv_count, "msv_count");
+	calibration(options.viterbi_length, "viterbi_length");
+	calibration(options.viterbi_count, "viterbi_count");
+	calibration(options.forward_length, "forward_length");
+	calibration(options.forward_count, "forward_count");
+	// The longest MAXL HMMER reads back.
+	static_assert(p7_MAXL_LIMIT == 20000000, "the range below, and the page, name the limit");
+	Require(options.window_length, "window_length", "<= 20000000", [](int32_t x) { return x <= p7_MAXL_LIMIT; });
 	Require(options.max_insert_length, "max_insert_length", ">= 5", [](int32_t x) { return x >= 5; });
 	CheckSeed(options.seed);
 
@@ -359,12 +382,14 @@ ProfileHmm ProfileBuilder::Build(const Alignment &alignment) {
 	CheckModelName(alignment.name);
 	TakeExceptionMessage(); // anything an earlier call on this thread left is not this build's
 	P7_BUILDER *bld = state->bld.get();
-	// esl_msaweight_GSC() compares every two sequences, in a matrix whose size and
-	// rows esl_dmatrix_Create() finds by multiplying in an int: floor(sqrt(INT_MAX)).
-	constexpr size_t MAX_GSC_SEQUENCES = 46340;
-	if (bld->wgt_strategy == p7_WGT_GSC && alignment.sequences.size() > MAX_GSC_SEQUENCES) {
-		throw BuildError("has " + std::to_string(alignment.sequences.size()) +
-		                 " sequences; weighting gsc takes at most " + std::to_string(MAX_GSC_SEQUENCES));
+	if (bld->wgt_strategy == p7_WGT_GSC) {
+		// esl_msaweight_GSC() compares every two sequences, in an n x n matrix
+		// (esl_dmatrix_Create()).
+		const auto max_sequences = static_cast<size_t>(std::sqrt(static_cast<double>(MaxMatrixCells(sizeof(double)))));
+		if (alignment.sequences.size() > max_sequences) {
+			throw BuildError("has " + std::to_string(alignment.sequences.size()) +
+			                 " sequences; weighting gsc takes at most " + std::to_string(max_sequences));
+		}
 	}
 	const DigitalMsa msa = Digitize(alignment, state->abc.get());
 	bld->errbuf[0] = '\0'; // p7_Builder() leaves it as it was where it fails without a message
@@ -401,6 +426,7 @@ ProfileHmm ProfileBuilder::Build(const Alignment &alignment) {
 			ApplyFixedGapParams(hmm.get(), bld->popen, bld->pextend);
 		}
 	}
+	CheckForwardTau(hmm.get());
 	// hmmbuild writes the model with p7_hmmfile_WriteASCII(fp, -1, hmm): the newest format.
 	return ToProfileHmm(hmm.get(), p7_HMMFILE_3f);
 }

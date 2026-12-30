@@ -167,6 +167,22 @@ TEST_CASE("HMMER build - settings are checked as hmmbuild checks its options", "
 	ExpectOptionsError(Amino([](BuildOptions &o) { o.window_length = 0; }), "window_length must be > 0 (got 0)");
 	ExpectOptionsError(Amino([](BuildOptions &o) { o.max_insert_length = 4; }),
 	                   "max_insert_length must be >= 5 (got 4)");
+	// HMMER indexes a calibration's matrix by an int, and wasm's size_t counts its
+	// bytes; past 20,000,000 HMMER reads no MAXL back.
+	const std::vector<std::pair<const char *, std::optional<int32_t> BuildOptions::*>> calibration = {
+	    {"msv_length", &BuildOptions::msv_length},         {"msv_count", &BuildOptions::msv_count},
+	    {"viterbi_length", &BuildOptions::viterbi_length}, {"viterbi_count", &BuildOptions::viterbi_count},
+	    {"forward_length", &BuildOptions::forward_length}, {"forward_count", &BuildOptions::forward_count}};
+	for (const auto &[name, field] : calibration) {
+		BuildOptions options = Amino();
+		options.*field = 100000001;
+		ExpectOptionsError(options, std::string(name) + " must be <= 100000000 (got 100000001)");
+		options.*field = 100000000;
+		CHECK_NOTHROW(CheckBuildOptions(options));
+	}
+	ExpectOptionsError(With("DNA", [](BuildOptions &o) { o.window_length = 20000001; }),
+	                   "window_length must be <= 20000000 (got 20000001)");
+	CHECK_NOTHROW(CheckBuildOptions(With("DNA", [](BuildOptions &o) { o.window_length = 20000000; })));
 	for (int32_t seed : {0, -1}) {
 		ExpectOptionsError(Amino([seed](BuildOptions &o) { o.seed = seed; }),
 		                   "seed must be > 0 (got " + std::to_string(seed) +
@@ -339,23 +355,50 @@ TEST_CASE("HMMER build - a sequence the alignment can't hold is refused, naming 
 // Easel finds a matrix's rows by multiplying in an int: the residue counts of
 // each column, and GSC weighting's distance between each two sequences. Past an
 // int's range hmmbuild writes outside the matrix, which here would take down the
-// process DuckDB runs in. Neither largest alignment taken is built here: the
+// process DuckDB runs in. In wasm a matrix's bytes must fit 32 bits too, which is
+// the lower limit. Neither largest alignment taken is built here: natively the
 // matrices would need 8 and 34 GB.
 TEST_CASE("HMMER build - an alignment too large for Easel's matrices is refused, not crashed on", "[hmmer]") {
 	Initialize();
 	// 29 is the amino alphabet's size in Easel, degenerate residues and gaps included; DNA's is 18.
-	ExpectBuildError([] { BuildProfile(Aligned("wide", {std::string(74051160, '-')}), Amino()); },
-	                 "has 74051160 columns; HMMER takes at most 74051159 of alphabet amino", std::nullopt);
-	ExpectBuildError([] { BuildProfile(Aligned("wide", {std::string(119304647, '-')}), With("DNA")); },
-	                 "has 119304647 columns; HMMER takes at most 119304646 of alphabet DNA", std::nullopt);
+	const bool wasm = sizeof(size_t) == 4;
+	const size_t amino = wasm ? 37025579 : 74051159;
+	const size_t dna = wasm ? 59652322 : 119304646;
+	const size_t gsc = wasm ? 23170 : 46340;
+	const auto columns = [](size_t most, const std::string &alphabet) {
+		INFO(alphabet);
+		ExpectBuildError([&] { BuildProfile(Aligned("wide", {std::string(most + 1, '-')}), With(alphabet)); },
+		                 "has " + std::to_string(most + 1) + " columns; HMMER takes at most " + std::to_string(most) +
+		                     " of alphabet " + alphabet,
+		                 std::nullopt);
+	};
+	columns(amino, "amino");
+	columns(dna, "DNA");
 
 	Alignment deep;
 	deep.name = "deep";
-	deep.sequences.assign(46341, {"s", "A"});
-	ExpectBuildError([&] { BuildProfile(deep, Amino([](BuildOptions &o) { o.weighting = Weighting::GSC; })); },
-	                 "has 46341 sequences; weighting gsc takes at most 46340", std::nullopt);
+	deep.sequences.assign(gsc + 1, {"s", "A"});
+	const auto weighted = [](Weighting weighting) {
+		return Amino([weighting](BuildOptions &o) { o.weighting = weighting; });
+	};
+	ExpectBuildError([&] { BuildProfile(deep, weighted(Weighting::GSC)); },
+	                 "has " + std::to_string(gsc + 1) + " sequences; weighting gsc takes at most " +
+	                     std::to_string(gsc),
+	                 std::nullopt);
 	// The other weightings make no such matrix.
-	CHECK_NOTHROW(BuildProfile(deep, Amino()));
+	for (const Weighting weighting : {Weighting::POSITION_BASED, Weighting::BLOSUM, Weighting::NONE}) {
+		CHECK_NOTHROW(BuildProfile(deep, weighted(weighting)));
+	}
+}
+
+// 1 - 1e-17 is 1 in a double, so the tail starts at infinity. hmmbuild writes the
+// infinite tau; no search can use the model, or HMMER read it.
+TEST_CASE("HMMER build - a model whose calibration gives no finite forward_tau is refused", "[hmmer]") {
+	Initialize();
+	const Alignment alignment = Aligned("x", {"ACDEFGHIKLMNPQRSTVWY", "ACDEFGHIKLMNPQRSTVWF"});
+	ExpectBuildError([&] { BuildProfile(alignment, Amino([](BuildOptions &o) { o.forward_tail_mass = 1e-17; })); },
+	                 "calibration gave forward_tau inf, not a finite number", std::nullopt);
+	CHECK_NOTHROW(BuildProfile(alignment, Amino([](BuildOptions &o) { o.forward_tail_mass = 1e-10; })));
 }
 
 TEST_CASE("HMMER build - a model's name is one word, as a HMMER file holds it", "[hmmer]") {

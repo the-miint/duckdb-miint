@@ -21,9 +21,9 @@
 #   single_degenerate.afa the same with residues 10, 20, ..., 60 replaced by B, Z, J, X, U and O.
 #   single_dna.afa        one DNA sequence: MADE1's first, without its gaps.
 #   fragments.afa         globins4.afa and two fragments: FRAG_N, HBB_HUMAN with columns 1-110
-#                         gapped, and FRAG_C, MYG_PHYCA with columns 60-171 gapped. Each spans
-#                         fewer than half the columns (55 and 50 of 171), so hmmbuild marks it a
-#                         fragment; --fragthresh 0.3 marks FRAG_C alone, 0 neither.
+#                         gapped, and FRAG_C, MYG_PHYCA with columns 60-171 gapped. Each has
+#                         residues in fewer than half the columns (53 and 48 of 171), so hmmbuild
+#                         marks it a fragment; --fragthresh 0.3 marks FRAG_C alone, 0 neither.
 #   ends_missing.afa      globins4.afa with HBB_HUMAN's and HBA_HUMAN's leading and trailing gaps
 #                         written as '~', missing data, which Easel allows only at a sequence's ends.
 #   lowercase_gaps.afa    globins4.afa with HBA_HUMAN in lower case with '-' gaps, and MYG_PHYCA

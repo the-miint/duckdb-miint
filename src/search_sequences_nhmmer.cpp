@@ -28,7 +28,6 @@ namespace duckdb {
 
 namespace {
 
-using hmmer_table::Parameter;
 using miint::hmmer::LongTargetHit;
 using miint::hmmer::LongTargetOptions;
 using miint::hmmer::Strand;
@@ -102,26 +101,12 @@ struct GlobalState : public GlobalTableFunctionState {
 	idx_t emitted = 0; // the scan's own; it runs on one thread
 };
 
-Strand ParseStrand(const Value &value) {
-	const std::string strand = StringValue::Get(value);
-	if (strand == "both") {
-		return Strand::BOTH;
-	}
-	if (strand == "plus") {
-		return Strand::PLUS;
-	}
-	if (strand == "minus") {
-		return Strand::MINUS;
-	}
-	throw BinderException("%s: strand must be 'both', 'plus' or 'minus' (got '%s')", FN, strand);
-}
-
 LongTargetOptions ParseOptions(TableFunctionBindInput &input) {
 	LongTargetOptions options;
 	hmmer_table::SetFromParameter(FN, input, "z", options.z);
-	if (const Value *value = Parameter(FN, input, "strand")) {
-		options.strand = ParseStrand(*value);
-	}
+	hmmer_table::SetFromChoice<Strand>(FN, input, "strand",
+	                                   {{"both", Strand::BOTH}, {"plus", Strand::PLUS}, {"minus", Strand::MINUS}},
+	                                   options.strand);
 	hmmer_table::ParsePipelineOptions(FN, input, options);
 	hmmer_table::CheckOptions(FN, [&] { miint::hmmer::CheckLongTargetOptions(options); });
 	return options;

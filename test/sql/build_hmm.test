@@ -970,6 +970,32 @@ SELECT (SELECT count(*) FROM hmmsearch_domtblout('result')), (SELECT count(*) FR
 ----
 45	45
 
+# Cutoffs set on a built row are the ones a search with cutoff := 'gathering' uses: the sequence's decides the rows,
+# and the domain's which are reported. HBB_SPETO's sequence score is 200.07 and its domain's 199.93.
+statement ok
+CREATE TABLE curated AS SELECT * REPLACE (200.0::FLOAT AS gathering_threshold_sequence, 200.0::FLOAT AS gathering_threshold_domain)
+FROM built_globins4;
+
+query II
+SELECT count(*) - (SELECT count(*) FROM result WHERE sequence_bit_score >= 200),
+       count(*) FILTER (domain_reported) - (SELECT count(*) FROM result WHERE sequence_bit_score >= 200 AND domain_bit_score >= 200)
+FROM search_sequences_hmmsearch('globins45', 'curated', cutoff := 'gathering');
+----
+0	0
+
+query II
+SELECT count(*), count(*) FILTER (domain_reported) FROM search_sequences_hmmsearch('globins45', 'curated', cutoff := 'gathering');
+----
+10	9
+
+# Under single_matrix a model of several sequences is built as usual, with the gap probabilities it defaults to.
+query I
+SELECT count(*) FROM (SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'g', single_matrix := true)
+                      EXCEPT ALL
+                      SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'g', gap_open := 0.02, gap_extend := 0.4));
+----
+0
+
 # A search's rows as nhmmer's --tblout prints them: on the reverse strand an interval runs from its greater end
 # down, and every stop is inclusive. sq len is the target's length, from <targets_table>.
 statement ok
@@ -1098,8 +1124,28 @@ SELECT count(*) FROM build_hmm('deadline_msas', alphabet := 'amino');
 ----
 <REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
 
+# On eight threads the deadline stops builds on the others too, which the scan waits for.
+statement ok
+SET threads = 8;
+
+statement error
+SELECT count(*) FROM build_hmm('deadline_msas', alphabet := 'amino');
+----
+<REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
+
 statement ok
 RESET max_execution_time;
+
+# A query that needs no more rows ends while builds are running on other threads, and the next one runs.
+query I
+SELECT count(*) FROM (SELECT hmm_name FROM build_hmm('deadline_msas', alphabet := 'amino') LIMIT 1);
+----
+1
+
+query I
+SELECT count(*) FROM build_hmm('many_msas', alphabet := 'amino');
+----
+80
 
 statement ok
 RESET threads;
@@ -1557,10 +1603,17 @@ CREATE TABLE two_bad AS
 SELECT 'one' AS hmm_name, 'a' AS read_id, 'ACDEFGHIK1' AS aligned_sequence
 UNION ALL SELECT 'two', 'b', NULL;
 
+# On one thread the second row is always read before the first model's build.
+statement ok
+SET threads = 1;
+
 statement error
 SELECT * FROM build_hmm('two_bad', alphabet := 'amino');
 ----
 build_hmm: model 'one', sequence 'a': has '1' at column 10, which alphabet amino does not take
+
+statement ok
+RESET threads;
 
 # One model fails while others are being built on other threads. The query fails with that model's error, not an
 # interrupt from a build it stopped, nor an internal error, which would leave the database unusable; the build
@@ -1583,6 +1636,18 @@ query I
 SELECT count(*) FROM build_hmm('many_msas', alphabet := 'amino');
 ----
 80
+
+# So too when the models after it fail as well, on whichever thread.
+statement ok
+CREATE TABLE many_worse AS
+SELECT hmm_name, read_id,
+       CASE WHEN split_part(hmm_name, '_', 2)::INTEGER >= 31 THEN '1' || aligned_sequence[2:] ELSE aligned_sequence END AS aligned_sequence
+FROM many_bad;
+
+statement error
+SELECT * FROM build_hmm('many_worse', alphabet := 'amino');
+----
+build_hmm: model 'globins4_30', sequence 'MYG_PHYCA': has '1' at column 1, which alphabet amino does not take
 
 statement ok
 RESET threads;
