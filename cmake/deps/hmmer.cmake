@@ -281,7 +281,8 @@ list(
   test/cpp/test_HmmerModel.cpp
   test/cpp/test_HmmerSearch.cpp
   test/cpp/test_HmmerLongTarget.cpp
-  test/cpp/test_HmmerBuild.cpp)
+  test/cpp/test_HmmerBuild.cpp
+  test/cpp/test_BuildHmmSchedule.cpp)
 # Linked by archive path, not target name: miint_extension goes into DuckDB's
 # install(EXPORT) set, which rejects link dependencies on targets outside it.
 list(APPEND MIINT_LINK_LIBRARIES $<TARGET_FILE:hmmer>)
