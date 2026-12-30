@@ -1224,6 +1224,17 @@ EXPLAIN SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'a 
 ----
 build_hmm: name 'a b' contains whitespace, which a HMMER file can't hold (HMMER reads a name's first word)
 
+# HMMER reads a word that starts with '#' as a comment, and takes a NUL as a name's end.
+statement error
+EXPLAIN SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := '#x');
+----
+build_hmm: name '#x' starts with '#', which HMMER reads as a comment
+
+statement error
+EXPLAIN SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'a' || chr(0) || 'b');
+----
+build_hmm: name contains a NUL byte, which HMMER takes as its end
+
 # hmmbuild would guess the alphabet; build_hmm needs it.
 statement error
 SELECT * FROM build_hmm('msa_globins4', name := 'globins4');
@@ -1390,6 +1401,22 @@ statement error
 SELECT * FROM build_hmm('empty_name', alphabet := 'amino');
 ----
 build_hmm: sequence 'HBA_HUMAN': hmm_name is empty
+
+statement ok
+CREATE TABLE comment_name AS SELECT '#x' AS hmm_name, read_id, aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('comment_name', alphabet := 'amino');
+----
+build_hmm: sequence 'HBB_HUMAN': hmm_name '#x' starts with '#', which HMMER reads as a comment
+
+statement ok
+CREATE TABLE nul_name AS SELECT 'a' || chr(0) || 'b' AS hmm_name, read_id, aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('nul_name', alphabet := 'amino');
+----
+build_hmm: sequence 'HBB_HUMAN': hmm_name contains a NUL byte, which HMMER takes as its end
 
 statement ok
 CREATE TABLE two_word_name AS SELECT 'a b' AS hmm_name, read_id, aligned_sequence FROM msa_globins4;

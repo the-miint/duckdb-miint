@@ -355,9 +355,16 @@ TEST_CASE("HMMER build - a model's name is one word, as a HMMER file holds it", 
 		                  "' contains whitespace, which a HMMER file can't hold (HMMER reads a name's first word)");
 	}
 
-	// Any other character is taken, a space outside ASCII among them: HMMER splits
-	// a line at ASCII whitespace alone.
-	for (const std::string name : {"PF00001.23/x-y", "a|b;c",
+	// HMMER reads a word that starts with '#' as a comment, so it can't read a file
+	// hmmbuild wrote with such a name; and it takes a NUL as a name's end.
+	refused("#x", "name '#x' starts with '#', which HMMER reads as a comment");
+	refused("#", "name '#' starts with '#', which HMMER reads as a comment");
+	refused(std::string("a\0b", 3), "name contains a NUL byte, which HMMER takes as its end");
+	refused(std::string("\0", 1), "name contains a NUL byte, which HMMER takes as its end");
+
+	// Any other character is taken, '#' past the start and a space outside ASCII
+	// among them: HMMER splits a line at ASCII whitespace alone.
+	for (const std::string name : {"PF00001.23/x-y", "a|b;c", "x#y",
 	                               "a\xC2\xA0"
 	                               "b"}) {
 		INFO("name '" << name << "'");
