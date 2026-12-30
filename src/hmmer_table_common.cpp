@@ -230,21 +230,6 @@ private:
 	const RangeWork &work;
 };
 
-// The cutoff parameter's value.
-miint::hmmer::Cutoff ParseCutoff(const char *fn, const Value &value) {
-	const std::string cutoff = StringValue::Get(value);
-	if (cutoff == "gathering") {
-		return miint::hmmer::Cutoff::GATHERING;
-	}
-	if (cutoff == "trusted") {
-		return miint::hmmer::Cutoff::TRUSTED;
-	}
-	if (cutoff == "noise") {
-		return miint::hmmer::Cutoff::NOISE;
-	}
-	throw BinderException("%s: cutoff must be 'gathering', 'trusted' or 'noise' (got '%s')", fn, cutoff);
-}
-
 } // namespace
 
 std::string RelationName(const char *fn, TableFunctionBindInput &input, idx_t i, const char *what) {
@@ -265,6 +250,15 @@ const Value *Parameter(const char *fn, TableFunctionBindInput &input, const char
 		throw BinderException("%s: %s must not be NULL", fn, name);
 	}
 	return &it->second;
+}
+
+LogicalType RequiredColumnType(const char *fn, const TableOrViewColumns &columns, const char *kind,
+                               const std::string &relation, const char *column) {
+	LogicalType type;
+	if (!FindColumnType(columns, column, type)) {
+		throw BinderException("%s: %s '%s' has no column '%s'", fn, kind, relation, column);
+	}
+	return type;
 }
 
 void AddPipelineParameters(TableFunction &tf) {
@@ -290,9 +284,11 @@ void ParsePipelineOptions(const char *fn, TableFunctionBindInput &input, miint::
 	SetFromParameter(fn, input, "min_bit_score", options.min_bit_score);
 	SetFromParameter(fn, input, "include_max_evalue", options.include_max_evalue);
 	SetFromParameter(fn, input, "include_min_bit_score", options.include_min_bit_score);
-	if (const Value *value = Parameter(fn, input, "cutoff")) {
-		options.cutoff = ParseCutoff(fn, *value);
-	}
+	SetFromChoice<miint::hmmer::Cutoff>(fn, input, "cutoff",
+	                                    {{"gathering", miint::hmmer::Cutoff::GATHERING},
+	                                     {"trusted", miint::hmmer::Cutoff::TRUSTED},
+	                                     {"noise", miint::hmmer::Cutoff::NOISE}},
+	                                    options.cutoff);
 	SetFromParameter(fn, input, "max_sensitivity", options.max_sensitivity);
 	SetFromParameter(fn, input, "msv_threshold", options.msv_threshold);
 	SetFromParameter(fn, input, "viterbi_threshold", options.viterbi_threshold);
@@ -315,10 +311,7 @@ void CheckModelsTable(const char *fn, ClientContext &context, const std::string 
 	const auto columns = GetTableOrViewColumns(context, models, "Models table");
 	for (idx_t c = 0; c < ColumnCount(which); c++) {
 		const char *column = MODEL_COLUMNS[c];
-		LogicalType type;
-		if (!FindColumnType(columns, column, type)) {
-			throw BinderException("%s: models table '%s' has no column '%s'", fn, models, column);
-		}
+		const LogicalType type = RequiredColumnType(fn, columns, "models table", models, column);
 		const LogicalType expected = hmm_columns::Type(column);
 		if (type != expected) {
 			throw BinderException("%s: column '%s' of models table '%s' is %s; read_hmm's is %s", fn, column, models,

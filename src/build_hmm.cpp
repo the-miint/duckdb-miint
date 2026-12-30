@@ -8,7 +8,6 @@
 #include "hmmer_table_common.hpp"
 #include "id_column_utils.hpp"
 #include "miint_named_parameter.hpp"
-#include "miint_streaming_query.hpp"
 #include "tree_function_utils.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/parallel/task_executor.hpp"
@@ -51,26 +50,6 @@ struct BindData : public TableFunctionData {
 
 // --- Bind ---
 
-// Sets <out> from the named parameter when it is given: one of <choices>' texts, in this case.
-template <class T>
-void SetFromChoice(TableFunctionBindInput &input, const char *name,
-                   const std::vector<std::pair<const char *, T>> &choices, std::optional<T> &out) {
-	const Value *value = hmmer_table::Parameter(FN, input, name);
-	if (!value) {
-		return;
-	}
-	const std::string given = StringValue::Get(*value);
-	std::string expected;
-	for (size_t i = 0; i < choices.size(); i++) {
-		if (given == choices[i].first) {
-			out = choices[i].second;
-			return;
-		}
-		expected += (i == 0 ? "'" : i + 1 == choices.size() ? " or '" : ", '") + std::string(choices[i].first) + "'";
-	}
-	throw BinderException("%s: %s must be %s (got '%s')", FN, name, expected, given);
-}
-
 BuildOptions ParseOptions(TableFunctionBindInput &input) {
 	BuildOptions options;
 	const Value *alphabet = hmmer_table::Parameter(FN, input, "alphabet");
@@ -83,25 +62,25 @@ BuildOptions ParseOptions(TableFunctionBindInput &input) {
 	};
 	set("symbol_fraction", options.symbol_fraction);
 	set("fragment_threshold", options.fragment_threshold);
-	SetFromChoice<Weighting>(input, "weighting",
-	                         {{"pb", Weighting::POSITION_BASED},
-	                          {"gsc", Weighting::GSC},
-	                          {"blosum", Weighting::BLOSUM},
-	                          {"none", Weighting::NONE}},
-	                         options.weighting);
+	hmmer_table::SetFromChoice<Weighting>(FN, input, "weighting",
+	                                      {{"pb", Weighting::POSITION_BASED},
+	                                       {"gsc", Weighting::GSC},
+	                                       {"blosum", Weighting::BLOSUM},
+	                                       {"none", Weighting::NONE}},
+	                                      options.weighting);
 	set("weighting_identity", options.weighting_identity);
-	SetFromChoice<EffectiveWeighting>(input, "effective_weighting",
-	                                  {{"entropy", EffectiveWeighting::ENTROPY},
-	                                   {"cluster", EffectiveWeighting::CLUSTER},
-	                                   {"none", EffectiveWeighting::NONE}},
-	                                  options.effective_weighting);
+	hmmer_table::SetFromChoice<EffectiveWeighting>(FN, input, "effective_weighting",
+	                                               {{"entropy", EffectiveWeighting::ENTROPY},
+	                                                {"cluster", EffectiveWeighting::CLUSTER},
+	                                                {"none", EffectiveWeighting::NONE}},
+	                                               options.effective_weighting);
 	set("effective_sequence_count", options.effective_sequence_count);
 	set("relative_entropy", options.relative_entropy);
 	set("entropy_sigma", options.entropy_sigma);
 	set("cluster_identity", options.cluster_identity);
-	SetFromChoice<Prior>(input, "prior",
-	                     {{"default", Prior::DEFAULT}, {"none", Prior::NONE}, {"laplace", Prior::LAPLACE}},
-	                     options.prior);
+	hmmer_table::SetFromChoice<Prior>(FN, input, "prior",
+	                                  {{"default", Prior::DEFAULT}, {"none", Prior::NONE}, {"laplace", Prior::LAPLACE}},
+	                                  options.prior);
 	set("single_matrix", options.single_matrix);
 	set("matrix", options.matrix);
 	set("gap_open", options.gap_open);
@@ -131,11 +110,7 @@ BuildOptions ParseOptions(TableFunctionBindInput &input) {
 bool CheckColumns(ClientContext &context, BindData &data) {
 	const auto columns = GetTableOrViewColumns(context, data.msa_table, "MSA table");
 	const auto required = [&](const char *column) {
-		LogicalType type;
-		if (!FindColumnType(columns, column, type)) {
-			throw BinderException("%s: msa table '%s' has no column '%s'", FN, data.msa_table, column);
-		}
-		return type;
+		return hmmer_table::RequiredColumnType(FN, columns, "msa table", data.msa_table, column);
 	};
 	data.read_id_type = required("read_id");
 	if (!IsAllowedIdType(data.read_id_type)) {
@@ -163,20 +138,7 @@ bool CheckColumns(ClientContext &context, BindData &data) {
 class AlignmentReader {
 public:
 	AlignmentReader(ClientContext &context, const BindData &bind)
-	    : context(context), bind(bind), conn(MakeReadOnlyHelperConnection(context)) {
-		std::vector<std::pair<std::string, LogicalType>> columns {{"read_id", bind.read_id_type},
-		                                                          {"aligned_sequence", LogicalType::VARCHAR}};
-		std::string sql = "SELECT read_id, aligned_sequence";
-		if (!bind.name) {
-			columns.emplace_back("hmm_name", LogicalType::VARCHAR);
-			sql += ", hmm_name";
-		}
-		stream = SubmitStream(conn, sql + " FROM " + SQLIdentifier::ToString(bind.msa_table));
-		CheckRead();
-		const auto &types = stream->GetTypes();
-		for (size_t i = 0; i < columns.size(); i++) {
-			CheckBoundType(FN, "msa table '" + bind.msa_table + "'", columns[i].first, types[i], columns[i].second);
-		}
+	    : bind(bind), stream(context, FN, bind.msa_table, Columns(bind), "msa table") {
 	}
 
 	// The next model's alignment, or none when the rows have run out. Throws for a row no alignment can hold.
@@ -197,10 +159,13 @@ public:
 	}
 
 private:
-	void CheckRead() {
-		if (stream->HasError()) {
-			throw InvalidInputException("%s: failed to read '%s': %s", FN, bind.msa_table, stream->GetError());
+	static std::vector<std::pair<std::string, LogicalType>> Columns(const BindData &bind) {
+		std::vector<std::pair<std::string, LogicalType>> columns {{"read_id", bind.read_id_type},
+		                                                          {"aligned_sequence", LogicalType::VARCHAR}};
+		if (!bind.name) {
+			columns.emplace_back("hmm_name", LogicalType::VARCHAR);
 		}
+		return columns;
 	}
 
 	// Makes <row> a row of the chunk held, reading the next chunk when it is past this one. False when the rows have
@@ -209,17 +174,10 @@ private:
 		if (row < read_ids.size()) {
 			return true;
 		}
-		if (all_read) {
-			return false;
-		}
 		row = 0;
 		read_ids.clear();
-		context.InterruptCheck();
-		const auto chunk = stream->Fetch();
-		// A read that fails part-way ends the stream like a finished one; only the error tells.
-		CheckRead();
-		if (!chunk || chunk->size() == 0) {
-			all_read = true;
+		const auto chunk = stream.Next();
+		if (!chunk) {
 			return false;
 		}
 		ExtractIdColumnAsStrings(*chunk, 0, bind.read_id_type, read_ids, read_id_nulls);
@@ -281,16 +239,13 @@ private:
 		alignment.sequences.push_back({std::move(read_ids[row]), std::move(sequences[row])});
 	}
 
-	ClientContext &context;
 	const BindData &bind;
-	Connection conn;
-	unique_ptr<StreamingQuery> stream;
+	RelationStream stream;
 
 	// The chunk held, a value and whether it is NULL per row, and the next row to take.
 	std::vector<std::string> read_ids, sequences, names;
 	std::vector<bool> read_id_nulls, sequence_nulls, name_nulls;
 	size_t row = 0;
-	bool all_read = false;
 
 	std::unordered_set<std::string> started; // the models whose first row was read
 	std::string previous;                    // the last of them
