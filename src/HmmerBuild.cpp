@@ -303,6 +303,10 @@ void CheckBuildOptions(const BuildOptions &options) {
 	}
 }
 
+void CheckModelName(const std::string &) {
+	throw std::logic_error("CheckModelName: not built yet");
+}
+
 struct ProfileBuilder::State {
 	// Declared in the order they are made: each refers to those before it.
 	std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> abc;

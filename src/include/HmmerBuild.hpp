@@ -89,6 +89,13 @@ struct BuildOptions {
 // Throws std::invalid_argument naming the parameter.
 void CheckBuildOptions(const BuildOptions &options);
 
+// Checks a model's name: not empty, and with no whitespace (isspace() in the C
+// locale: space, tab, newline, vertical tab, form feed, carriage return). A
+// HMMER file holds a name as one word: hmmbuild writes an empty one as a file
+// HMMER can't read, HMMER reads back the first word of one with whitespace, and
+// p7_hmm_SetName() drops whitespace at the end. Throws std::invalid_argument.
+void CheckModelName(const std::string &name);
+
 // A model that can't be built from its alignment, or no model from a build's
 // settings. what() says why: HMMER's own message where HMMER refuses them, this
 // layer's where the alignment is not one. Sequence() is the index in
@@ -132,7 +139,8 @@ private:
 // columns, or another number of columns than the first, or when the one
 // sequence of a model built from the matrix has no residues (hmmbuild aborts
 // there, on gaps, '~' and '*' alone); std::invalid_argument
-// for an alignment of no sequences, or of more than HMMER takes (INT_MAX).
+// for a name CheckModelName refuses, and for an alignment of no sequences, or
+// of more than HMMER takes (INT_MAX).
 // Either throws std::bad_alloc when HMMER runs out of memory. Initialize()
 // must have run.
 class ProfileBuilder {

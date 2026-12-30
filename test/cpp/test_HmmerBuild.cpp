@@ -37,6 +37,7 @@ using miint::hmmer::BuildError;
 using miint::hmmer::BuildOptions;
 using miint::hmmer::BuildProfile;
 using miint::hmmer::CheckBuildOptions;
+using miint::hmmer::CheckModelName;
 using miint::hmmer::EffectiveWeighting;
 using miint::hmmer::Initialize;
 using miint::hmmer::NodeTransitions;
@@ -333,6 +334,37 @@ TEST_CASE("HMMER build - a sequence the alignment can't hold is refused, naming 
 	Alignment none;
 	none.name = "none";
 	ExpectThrows<std::invalid_argument>([&] { BuildProfile(none, Amino()); }, "Alignment 'none' has no sequences");
+}
+
+TEST_CASE("HMMER build - a model's name is one word, as a HMMER file holds it", "[hmmer]") {
+	Initialize();
+	// HMMER can't read a file hmmbuild wrote with an empty name; it reads back the
+	// first word of a name with whitespace, and p7_hmm_SetName() drops whitespace
+	// at the end. So such a name is refused before a model is built under another.
+	const auto single = Amino([](BuildOptions &o) { o.single_matrix = true; });
+	const auto refused = [&](const std::string &name, const std::string &message) {
+		INFO("name '" << name << "'");
+		ExpectThrows<std::invalid_argument>([&] { CheckModelName(name); }, message);
+		// By p7_Builder's path, and by p7_SingleBuilder's.
+		ExpectThrows<std::invalid_argument>([&] { BuildProfile(Aligned(name, {"ACDEF", "ACDEF"}), Amino()); }, message);
+		ExpectThrows<std::invalid_argument>([&] { BuildProfile(Aligned(name, {"ACDEF"}), single); }, message);
+	};
+	refused("", "name must not be empty");
+	for (const std::string name : {"a b", " lead", "trail ", " ", "a\tb", "a\nb", "a\vb", "a\fb", "a\rb"}) {
+		refused(name, "name '" + name +
+		                  "' contains whitespace, which a HMMER file can't hold (HMMER reads a name's first word)");
+	}
+
+	// Any other character is taken, a space outside ASCII among them: HMMER splits
+	// a line at ASCII whitespace alone.
+	for (const std::string name : {"PF00001.23/x-y", "a|b;c",
+	                               "a\xC2\xA0"
+	                               "b"}) {
+		INFO("name '" << name << "'");
+		CHECK_NOTHROW(CheckModelName(name));
+		CHECK(BuildProfile(Aligned(name, {"ACDEF", "ACDEF"}), Amino()).name == name);
+		CHECK(BuildProfile(Aligned(name, {"ACDEF"}), single).name == name);
+	}
 }
 
 TEST_CASE("HMMER build - one sequence under single_matrix needs a residue, or is refused naming it", "[hmmer]") {

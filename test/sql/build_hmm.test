@@ -1202,6 +1202,28 @@ SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := NULL);
 ----
 build_hmm: name must not be NULL
 
+# A HMMER file holds a name as one word: HMMER can't read a file with an empty one, and reads back the first word of
+# one with whitespace. Refused at bind: EXPLAIN, which only plans, fails too.
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := '');
+----
+build_hmm: name must not be empty
+
+statement error
+EXPLAIN SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := '');
+----
+build_hmm: name must not be empty
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'a b');
+----
+build_hmm: name 'a b' contains whitespace, which a HMMER file can't hold (HMMER reads a name's first word)
+
+statement error
+EXPLAIN SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'a b');
+----
+build_hmm: name 'a b' contains whitespace, which a HMMER file can't hold (HMMER reads a name's first word)
+
 # hmmbuild would guess the alphabet; build_hmm needs it.
 statement error
 SELECT * FROM build_hmm('msa_globins4', name := 'globins4');
@@ -1357,6 +1379,25 @@ statement error
 SELECT * FROM build_hmm('null_name', alphabet := 'amino');
 ----
 build_hmm: sequence 'HBA_HUMAN': hmm_name is NULL
+
+# An hmm_name is a model's name, so it is one word too. The first sequence with a bad one is named.
+statement ok
+CREATE TABLE empty_name AS
+SELECT CASE WHEN read_id = 'HBA_HUMAN' THEN '' ELSE 'globins4' END AS hmm_name, read_id, aligned_sequence
+FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('empty_name', alphabet := 'amino');
+----
+build_hmm: sequence 'HBA_HUMAN': hmm_name is empty
+
+statement ok
+CREATE TABLE two_word_name AS SELECT 'a b' AS hmm_name, read_id, aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('two_word_name', alphabet := 'amino');
+----
+build_hmm: sequence 'HBB_HUMAN': hmm_name 'a b' contains whitespace, which a HMMER file can't hold (HMMER reads a name's first word)
 
 # Column j of the alignment is column j of each sequence.
 statement ok
