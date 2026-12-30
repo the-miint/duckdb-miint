@@ -1,0 +1,1664 @@
+# name: test/sql/build_hmm.test
+# description: build_hmm builds profile HMMs from aligned sequences as HMMER's hmmbuild does, and refuses what hmmbuild can't build
+# group: [sql]
+
+require miint
+
+require-env HMMER_AVAILABLE
+
+# The alignments are data/hmmer/*.afa, read by read_fastx in their files' order (data/hmmer/README.md). The expected
+# rows are HMMER's own, for the same files:
+# - data/hmmer/hmmbuild_oracle.tsv.gz, the rows of the fork's parity oracle (ext/hmmer/miint/oracle_hmmbuild.c),
+#   which builds each alignment as hmmbuild's serial loop does and prints every column of the model at full
+#   precision: each file by default and each parameter's run, with the hmmbuild options it stands for;
+# - data/hmmer/hmmbuild_hmmsearch_domtblout.tsv.gz, hmmbuild_hmmsearch_tblout.tsv.gz and
+#   hmmbuild_nhmmer_tblout.tsv.gz, hmmsearch's and nhmmer's own tables for hmmbuild's own models of globins4 and
+#   MADE1, at the precision they print.
+# data/hmmer/make_hmmbuild_expected.sh writes them all.
+#
+# The expected rows are x86-64 values. A real must be within 4 units in the last place of a FLOAT, at a magnitude of
+# at least 1, on every platform: on arm64, where the compiler fuses multiply-adds, HMMER's own models are too, though
+# its searches' scores are not. HMMER's printed tables are compared as they print, each real within one unit of the
+# last digit printed. Everything else is compared exactly. docs/internals/embedded-tools.md (HMMER, "The expected values are x86-64 values") says why.
+#
+# A model is named by the name it is built under: name := or its hmm_name. hmmbuild names a model of one sequence
+# under --singlemx after that sequence instead, so for those runs the oracle's hmm_name is not compared.
+
+# One table per alignment, its rows in the file's order. sequence_index is the file's order; build_hmm ignores it.
+statement ok
+CREATE TABLE msa_globins4 AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/globins4.afa');
+
+statement ok
+CREATE TABLE msa_fn3 AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/fn3.afa');
+
+statement ok
+CREATE TABLE msa_Pkinase AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/Pkinase.afa');
+
+statement ok
+CREATE TABLE msa_MADE1 AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/MADE1.afa');
+
+statement ok
+CREATE TABLE msa_fn3_reversed AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/fn3_reversed.afa');
+
+statement ok
+CREATE TABLE msa_single AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/single.afa');
+
+statement ok
+CREATE TABLE msa_single_degenerate AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/single_degenerate.afa');
+
+statement ok
+CREATE TABLE msa_single_dna AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/single_dna.afa');
+
+statement ok
+CREATE TABLE msa_fragments AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/fragments.afa');
+
+statement ok
+CREATE TABLE msa_ends_missing AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/ends_missing.afa');
+
+statement ok
+CREATE TABLE msa_lowercase_gaps AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/lowercase_gaps.afa');
+
+statement ok
+CREATE TABLE msa_all_gap_column AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/all_gap_column.afa');
+
+statement ok
+CREATE TABLE msa_made1_8 AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/made1_8.afa');
+
+statement ok
+CREATE TABLE msa_made1_8_u AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/made1_8_u.afa');
+
+statement ok
+CREATE TABLE msa_made1_8_rna AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/made1_8_rna.afa');
+
+statement ok
+CREATE TABLE msa_globins4_stop AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/globins4_stop.afa');
+
+statement ok
+CREATE TABLE msa_made1_8_degenerate AS SELECT sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/made1_8_degenerate.afa');
+
+statement ok
+CREATE TABLE oracle AS SELECT * FROM read_csv('data/hmmer/hmmbuild_oracle.tsv.gz', delim = '\t', header = true, quote = '', escape = '', all_varchar = true);
+
+query I
+SELECT count(*) FROM oracle;
+----
+54
+
+# Two reals within 4 units in the last place of a FLOAT, at a magnitude of at least 1.
+statement ok
+CREATE MACRO near(actual, expected) AS
+    abs(actual::DOUBLE - expected::DOUBLE) <= 5e-7 * greatest(abs(expected::DOUBLE), 1);
+
+# A score, a count or a statistic, NULL only where the oracle's is.
+statement ok
+CREATE MACRO same_score(actual, expected) AS
+    (actual IS NULL AND expected IS NULL) OR coalesce(near(actual, expected), false);
+
+# Lists of probabilities, NULL only where the oracle's is. The lists are paired by list_zip: a lambda that indexed them
+# would copy both for each element, minutes over this file's lists of thousands.
+statement ok
+CREATE MACRO same_probabilities(actual, expected) AS (actual IS NULL AND expected IS NULL) OR coalesce(
+    len(actual) = len(expected)
+    AND list_bool_and(list_transform(list_zip(actual, expected), lambda pair: near(pair[1], pair[2]))),
+    false);
+
+# A node's transitions in HMMER's order, as the oracle prints them.
+statement ok
+CREATE MACRO node_transitions(t) AS [t.mm, t.mi, t.md, t.im, t.ii, t.dm, t.dd];
+
+# The first of the oracle's columns in which the built row <a> differs from the oracle's row <e>, or NULL when it
+# differs in none. Each column is compared but hmm_name, which the callers compare.
+statement ok
+CREATE MACRO first_difference(a, e) AS CASE
+    WHEN a.hmm_accession IS DISTINCT FROM e.hmm_accession THEN 'hmm_accession'
+    WHEN a.hmm_description IS DISTINCT FROM e.hmm_description THEN 'hmm_description'
+    WHEN a.hmm_length IS DISTINCT FROM e.hmm_length::BIGINT THEN 'hmm_length'
+    WHEN a.alphabet IS DISTINCT FROM e.alphabet THEN 'alphabet'
+    WHEN a.format IS DISTINCT FROM e.format THEN 'format'
+    WHEN a.max_instance_length IS DISTINCT FROM e.max_instance_length::BIGINT THEN 'max_instance_length'
+    WHEN a.sequence_count IS DISTINCT FROM e.sequence_count::BIGINT THEN 'sequence_count'
+    WHEN NOT same_score(a.effective_sequence_count, e.effective_sequence_count::FLOAT) THEN 'effective_sequence_count'
+    WHEN a.checksum IS DISTINCT FROM e.checksum::UINTEGER THEN 'checksum'
+    WHEN NOT same_score(a.gathering_threshold_sequence, e.gathering_threshold_sequence::FLOAT) THEN 'gathering_threshold_sequence'
+    WHEN NOT same_score(a.gathering_threshold_domain, e.gathering_threshold_domain::FLOAT) THEN 'gathering_threshold_domain'
+    WHEN NOT same_score(a.trusted_cutoff_sequence, e.trusted_cutoff_sequence::FLOAT) THEN 'trusted_cutoff_sequence'
+    WHEN NOT same_score(a.trusted_cutoff_domain, e.trusted_cutoff_domain::FLOAT) THEN 'trusted_cutoff_domain'
+    WHEN NOT same_score(a.noise_cutoff_sequence, e.noise_cutoff_sequence::FLOAT) THEN 'noise_cutoff_sequence'
+    WHEN NOT same_score(a.noise_cutoff_domain, e.noise_cutoff_domain::FLOAT) THEN 'noise_cutoff_domain'
+    WHEN a.consensus IS DISTINCT FROM e.consensus THEN 'consensus'
+    WHEN NOT same_score(a.msv_mu, e.msv_mu::FLOAT) THEN 'msv_mu'
+    WHEN NOT same_score(a.msv_lambda, e.msv_lambda::FLOAT) THEN 'msv_lambda'
+    WHEN NOT same_score(a.viterbi_mu, e.viterbi_mu::FLOAT) THEN 'viterbi_mu'
+    WHEN NOT same_score(a.viterbi_lambda, e.viterbi_lambda::FLOAT) THEN 'viterbi_lambda'
+    WHEN NOT same_score(a.forward_tau, e.forward_tau::FLOAT) THEN 'forward_tau'
+    WHEN NOT same_score(a.forward_lambda, e.forward_lambda::FLOAT) THEN 'forward_lambda'
+    WHEN NOT same_probabilities(flatten(a.match_emissions), flatten(e.match_emissions::FLOAT[][])) THEN 'match_emissions'
+    WHEN NOT same_probabilities(flatten(a.insert_emissions), flatten(e.insert_emissions::FLOAT[][])) THEN 'insert_emissions'
+    WHEN NOT same_probabilities(flatten(list_transform(a.transitions, lambda t: node_transitions(t))),
+                                flatten(e.transitions::FLOAT[][])) THEN 'transitions'
+    WHEN NOT same_probabilities(a.node0_insert_emissions, e.node0_insert_emissions::FLOAT[]) THEN 'node0_insert_emissions'
+    WHEN NOT same_probabilities(node_transitions(a.node0_transitions), e.node0_transitions::FLOAT[]) THEN 'node0_transitions'
+    WHEN NOT same_probabilities(a.composition, e.composition::FLOAT[]) THEN 'composition'
+    WHEN a.alignment_map IS DISTINCT FROM e.alignment_map::INTEGER[] THEN 'alignment_map'
+    WHEN a.reference_annotation IS DISTINCT FROM e.reference_annotation THEN 'reference_annotation'
+    WHEN a.model_mask IS DISTINCT FROM e.model_mask THEN 'model_mask'
+    WHEN a.consensus_structure IS DISTINCT FROM e.consensus_structure THEN 'consensus_structure'
+    END;
+
+# How model <model> of <result_table> differs from the oracle's run <oracle_run> of <oracle_file>: empty when the
+# table holds one row named <model> and it equals the oracle's.
+statement ok
+CREATE MACRO model_mismatches(result_table, model, oracle_file, oracle_run) AS TABLE
+WITH built AS (SELECT * FROM query_table(result_table) WHERE hmm_name = model),
+     expected AS (SELECT * FROM oracle WHERE file = oracle_file AND run = oracle_run),
+     counts AS (SELECT (SELECT count(*) FROM built) AS built_rows, (SELECT count(*) FROM expected) AS oracle_rows)
+SELECT model AS hmm_name, built_rows || ' rows' AS what FROM counts WHERE built_rows <> 1
+UNION ALL
+SELECT model, oracle_rows || ' oracle rows' FROM counts WHERE oracle_rows <> 1
+UNION ALL
+SELECT model, what FROM (SELECT first_difference(a, e) AS what FROM built a, expected e, counts
+                         WHERE built_rows = 1 AND oracle_rows = 1)
+WHERE what IS NOT NULL;
+
+# The same for a result of one model: any row of another name differs too.
+statement ok
+CREATE MACRO oracle_mismatches(result_table, model, oracle_file, oracle_run) AS TABLE
+SELECT * FROM model_mismatches(result_table, model, oracle_file, oracle_run)
+UNION ALL
+SELECT hmm_name, 'another model' FROM query_table(result_table) WHERE hmm_name IS DISTINCT FROM model
+ORDER BY ALL;
+
+# How each model of <result_table> differs from the oracle's default run of the file it is named for.
+statement ok
+CREATE MACRO default_mismatches(result_table) AS TABLE
+SELECT * FROM (
+    SELECT a.hmm_name, CASE WHEN e.file IS NULL THEN 'no default run' ELSE first_difference(a, e) END AS what
+    FROM query_table(result_table) a LEFT JOIN oracle e ON e.file = a.hmm_name AND e.run = 'default')
+WHERE what IS NOT NULL
+ORDER BY ALL;
+
+# --- The output's columns: read_hmm's ---
+
+query TT
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4'));
+----
+hmm_name	VARCHAR
+hmm_accession	VARCHAR
+hmm_description	VARCHAR
+hmm_length	BIGINT
+alphabet	VARCHAR
+format	VARCHAR
+max_instance_length	BIGINT
+sequence_count	BIGINT
+effective_sequence_count	FLOAT
+checksum	UINTEGER
+gathering_threshold_sequence	FLOAT
+gathering_threshold_domain	FLOAT
+trusted_cutoff_sequence	FLOAT
+trusted_cutoff_domain	FLOAT
+noise_cutoff_sequence	FLOAT
+noise_cutoff_domain	FLOAT
+consensus	VARCHAR
+msv_mu	FLOAT
+msv_lambda	FLOAT
+viterbi_mu	FLOAT
+viterbi_lambda	FLOAT
+forward_tau	FLOAT
+forward_lambda	FLOAT
+match_emissions	FLOAT[][]
+insert_emissions	FLOAT[][]
+transitions	STRUCT(mm FLOAT, mi FLOAT, md FLOAT, im FLOAT, ii FLOAT, dm FLOAT, dd FLOAT)[]
+node0_insert_emissions	FLOAT[]
+node0_transitions	STRUCT(mm FLOAT, mi FLOAT, md FLOAT, im FLOAT, ii FLOAT, dm FLOAT, dd FLOAT)
+composition	FLOAT[]
+alignment_map	INTEGER[]
+reference_annotation	VARCHAR
+model_mask	VARCHAR
+consensus_structure	VARCHAR
+
+# --- HMMER's models, by default and for each parameter ---
+
+# Each alignment with hmmbuild's defaults, and each parameter's run on an alignment whose model it changes
+# (make_hmmbuild_expected.sh).
+# globins4, default: hmmbuild --amino -n globins4
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'default');
+----
+
+# fn3, default: hmmbuild --amino -n fn3
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fn3', alphabet := 'amino', name := 'fn3');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3', 'fn3', 'default');
+----
+
+# Pkinase, default: hmmbuild --amino -n Pkinase
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_Pkinase', alphabet := 'amino', name := 'Pkinase');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'Pkinase', 'Pkinase', 'default');
+----
+
+# MADE1, default: hmmbuild --dna -n MADE1
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_MADE1', alphabet := 'DNA', name := 'MADE1');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'MADE1', 'MADE1', 'default');
+----
+
+# fn3_reversed, default: hmmbuild --amino -n fn3_reversed
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fn3_reversed', alphabet := 'amino', name := 'fn3_reversed');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3_reversed', 'fn3_reversed', 'default');
+----
+
+# fn3_reversed, weighting_gsc: hmmbuild --amino -n fn3_reversed --wgsc
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fn3_reversed', alphabet := 'amino', name := 'fn3_reversed', weighting := 'gsc');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3_reversed', 'fn3_reversed', 'weighting_gsc');
+----
+
+# fn3, weighting_gsc: hmmbuild --amino -n fn3 --wgsc
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fn3', alphabet := 'amino', name := 'fn3', weighting := 'gsc');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3', 'fn3', 'weighting_gsc');
+----
+
+# single, default: hmmbuild --amino -n single
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_single', alphabet := 'amino', name := 'single');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'single', 'single', 'default');
+----
+
+# single, single_matrix: hmmbuild --amino -n single --singlemx
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_single', alphabet := 'amino', name := 'single', single_matrix := true);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'single', 'single', 'single_matrix');
+----
+
+# single, single_matrix_mx: hmmbuild --amino -n single --singlemx --mx BLOSUM45
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_single', alphabet := 'amino', name := 'single', single_matrix := true, matrix := 'BLOSUM45');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'single', 'single', 'single_matrix_mx');
+----
+
+# single, single_matrix_gaps: hmmbuild --amino -n single --singlemx --popen 0.1 --pextend 0.5
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_single', alphabet := 'amino', name := 'single', single_matrix := true, gap_open := 0.1, gap_extend := 0.5);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'single', 'single', 'single_matrix_gaps');
+----
+
+# single_degenerate, default: hmmbuild --amino -n single_degenerate
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_single_degenerate', alphabet := 'amino', name := 'single_degenerate');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'single_degenerate', 'single_degenerate', 'default');
+----
+
+# single_degenerate, single_matrix: hmmbuild --amino -n single_degenerate --singlemx
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_single_degenerate', alphabet := 'amino', name := 'single_degenerate', single_matrix := true);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'single_degenerate', 'single_degenerate', 'single_matrix');
+----
+
+# single_dna, default: hmmbuild --dna -n single_dna
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_single_dna', alphabet := 'DNA', name := 'single_dna');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'single_dna', 'single_dna', 'default');
+----
+
+# single_dna, single_matrix: hmmbuild --dna -n single_dna --singlemx
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_single_dna', alphabet := 'DNA', name := 'single_dna', single_matrix := true);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'single_dna', 'single_dna', 'single_matrix');
+----
+
+# fragments, default: hmmbuild --amino -n fragments
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fragments', alphabet := 'amino', name := 'fragments');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fragments', 'fragments', 'default');
+----
+
+# fragments, fragment_threshold_low: hmmbuild --amino -n fragments --fragthresh 0.3
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fragments', alphabet := 'amino', name := 'fragments', fragment_threshold := 0.3);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fragments', 'fragments', 'fragment_threshold_low');
+----
+
+# fragments, fragment_threshold_none: hmmbuild --amino -n fragments --fragthresh 0
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fragments', alphabet := 'amino', name := 'fragments', fragment_threshold := 0);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fragments', 'fragments', 'fragment_threshold_none');
+----
+
+# ends_missing, default: hmmbuild --amino -n ends_missing
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_ends_missing', alphabet := 'amino', name := 'ends_missing');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'ends_missing', 'ends_missing', 'default');
+----
+
+# lowercase_gaps, default: hmmbuild --amino -n lowercase_gaps
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_lowercase_gaps', alphabet := 'amino', name := 'lowercase_gaps');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'lowercase_gaps', 'lowercase_gaps', 'default');
+----
+
+# all_gap_column, default: hmmbuild --amino -n all_gap_column
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_all_gap_column', alphabet := 'amino', name := 'all_gap_column');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'all_gap_column', 'all_gap_column', 'default');
+----
+
+# made1_8, default: hmmbuild --dna -n made1_8
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_made1_8', alphabet := 'DNA', name := 'made1_8');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'made1_8', 'made1_8', 'default');
+----
+
+# made1_8_u, default: hmmbuild --dna -n made1_8_u
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_made1_8_u', alphabet := 'DNA', name := 'made1_8_u');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'made1_8_u', 'made1_8_u', 'default');
+----
+
+# made1_8_rna, default: hmmbuild --rna -n made1_8_rna
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_made1_8_rna', alphabet := 'RNA', name := 'made1_8_rna');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'made1_8_rna', 'made1_8_rna', 'default');
+----
+
+# globins4_stop, default: hmmbuild --amino -n globins4_stop
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4_stop', alphabet := 'amino', name := 'globins4_stop');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4_stop', 'globins4_stop', 'default');
+----
+
+# made1_8_degenerate, default: hmmbuild --dna -n made1_8_degenerate
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_made1_8_degenerate', alphabet := 'DNA', name := 'made1_8_degenerate');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'made1_8_degenerate', 'made1_8_degenerate', 'default');
+----
+
+# globins4, symbol_fraction: hmmbuild --amino -n globins4 --symfrac 0.8
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', symbol_fraction := 0.8);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'symbol_fraction');
+----
+
+# globins4, prior_none: hmmbuild --amino -n globins4 --pnone
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', prior := 'none');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'prior_none');
+----
+
+# globins4, prior_laplace: hmmbuild --amino -n globins4 --plaplace
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', prior := 'laplace');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'prior_laplace');
+----
+
+# globins4, gap_open: hmmbuild --amino -n globins4 --popen 0.1
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', gap_open := 0.1);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'gap_open');
+----
+
+# globins4, gap_extend: hmmbuild --amino -n globins4 --pextend 0.5
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', gap_extend := 0.5);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'gap_extend');
+----
+
+# globins4, gap_open_extend: hmmbuild --amino -n globins4 --popen 0.1 --pextend 0.5
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', gap_open := 0.1, gap_extend := 0.5);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'gap_open_extend');
+----
+
+# globins4, single_matrix: hmmbuild --amino -n globins4 --singlemx
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', single_matrix := true);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'single_matrix');
+----
+
+# globins4, msv_length: hmmbuild --amino -n globins4 --EmL 100
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', msv_length := 100);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'msv_length');
+----
+
+# globins4, msv_count: hmmbuild --amino -n globins4 --EmN 150
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', msv_count := 150);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'msv_count');
+----
+
+# globins4, viterbi_length: hmmbuild --amino -n globins4 --EvL 100
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', viterbi_length := 100);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'viterbi_length');
+----
+
+# globins4, viterbi_count: hmmbuild --amino -n globins4 --EvN 150
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', viterbi_count := 150);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'viterbi_count');
+----
+
+# globins4, forward_length: hmmbuild --amino -n globins4 --EfL 50
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', forward_length := 50);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'forward_length');
+----
+
+# globins4, forward_count: hmmbuild --amino -n globins4 --EfN 150
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', forward_count := 150);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'forward_count');
+----
+
+# globins4, forward_tail_mass: hmmbuild --amino -n globins4 --Eft 0.02
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', forward_tail_mass := 0.02);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'forward_tail_mass');
+----
+
+# globins4, seed: hmmbuild --amino -n globins4 --seed 7
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', seed := 7);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'seed');
+----
+
+# fragments, weighting_blosum: hmmbuild --amino -n fragments --wblosum
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fragments', alphabet := 'amino', name := 'fragments', weighting := 'blosum');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fragments', 'fragments', 'weighting_blosum');
+----
+
+# fn3, weighting_blosum_identity: hmmbuild --amino -n fn3 --wblosum --wid 0.5
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fn3', alphabet := 'amino', name := 'fn3', weighting := 'blosum', weighting_identity := 0.5);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3', 'fn3', 'weighting_blosum_identity');
+----
+
+# fn3, weighting_none: hmmbuild --amino -n fn3 --wnone
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fn3', alphabet := 'amino', name := 'fn3', weighting := 'none');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3', 'fn3', 'weighting_none');
+----
+
+# MADE1, effective_cluster: hmmbuild --dna -n MADE1 --eclust
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_MADE1', alphabet := 'DNA', name := 'MADE1', effective_weighting := 'cluster');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'MADE1', 'MADE1', 'effective_cluster');
+----
+
+# MADE1, effective_cluster_identity: hmmbuild --dna -n MADE1 --eclust --eid 0.9
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_MADE1', alphabet := 'DNA', name := 'MADE1', effective_weighting := 'cluster', cluster_identity := 0.9);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'MADE1', 'MADE1', 'effective_cluster_identity');
+----
+
+# fn3, effective_none: hmmbuild --amino -n fn3 --enone
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fn3', alphabet := 'amino', name := 'fn3', effective_weighting := 'none');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3', 'fn3', 'effective_none');
+----
+
+# fn3, effective_set: hmmbuild --amino -n fn3 --eset 2.5
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fn3', alphabet := 'amino', name := 'fn3', effective_sequence_count := 2.5);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3', 'fn3', 'effective_set');
+----
+
+# fn3, relative_entropy: hmmbuild --amino -n fn3 --ere 0.7
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fn3', alphabet := 'amino', name := 'fn3', relative_entropy := 0.7);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3', 'fn3', 'relative_entropy');
+----
+
+# fn3, entropy_sigma: hmmbuild --amino -n fn3 --esigma 30
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_fn3', alphabet := 'amino', name := 'fn3', entropy_sigma := 30);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3', 'fn3', 'entropy_sigma');
+----
+
+# MADE1, max_insert_length: hmmbuild --dna -n MADE1 --maxinsertlen 5
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_MADE1', alphabet := 'DNA', name := 'MADE1', max_insert_length := 5);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'MADE1', 'MADE1', 'max_insert_length');
+----
+
+# MADE1, window_beta: hmmbuild --dna -n MADE1 --w_beta 1e-5
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_MADE1', alphabet := 'DNA', name := 'MADE1', window_beta := 1e-5);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'MADE1', 'MADE1', 'window_beta');
+----
+
+# MADE1, window_beta_zero: hmmbuild --dna -n MADE1 --w_beta 0
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_MADE1', alphabet := 'DNA', name := 'MADE1', window_beta := 0);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'MADE1', 'MADE1', 'window_beta_zero');
+----
+
+# MADE1, window_length: hmmbuild --dna -n MADE1 --w_length 500
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_MADE1', alphabet := 'DNA', name := 'MADE1', window_length := 500);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'MADE1', 'MADE1', 'window_length');
+----
+
+# A parameter given its default builds the default's model: each enumerated parameter's default value, the
+# alphabet in another case, and BLOSUM62 under DNA, which hmmbuild reads as DNA1 (it takes --mx given its default's
+# text as not given).
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'AMINO', name := 'globins4', weighting := 'pb', effective_weighting := 'entropy', prior := 'default', single_matrix := false);
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'default');
+----
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('msa_single_dna', alphabet := 'dna', name := 'single_dna', single_matrix := true, matrix := 'BLOSUM62');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'single_dna', 'single_dna', 'single_matrix');
+----
+
+# --- Several models in one call, named by hmm_name ---
+
+# One model per hmm_name, its rows contiguous in the order they are read: each model is the one its alignment
+# builds alone. The amino alignments, then the DNA ones, each table filled in that order.
+statement ok
+CREATE TABLE amino_msas (hmm_name VARCHAR, read_id VARCHAR, aligned_sequence VARCHAR);
+
+statement ok
+INSERT INTO amino_msas SELECT 'globins4', read_id, aligned_sequence FROM msa_globins4;
+
+statement ok
+INSERT INTO amino_msas SELECT 'fn3', read_id, aligned_sequence FROM msa_fn3;
+
+statement ok
+INSERT INTO amino_msas SELECT 'Pkinase', read_id, aligned_sequence FROM msa_Pkinase;
+
+statement ok
+INSERT INTO amino_msas SELECT 'fn3_reversed', read_id, aligned_sequence FROM msa_fn3_reversed;
+
+statement ok
+INSERT INTO amino_msas SELECT 'single', read_id, aligned_sequence FROM msa_single;
+
+statement ok
+INSERT INTO amino_msas SELECT 'single_degenerate', read_id, aligned_sequence FROM msa_single_degenerate;
+
+statement ok
+INSERT INTO amino_msas SELECT 'fragments', read_id, aligned_sequence FROM msa_fragments;
+
+statement ok
+INSERT INTO amino_msas SELECT 'ends_missing', read_id, aligned_sequence FROM msa_ends_missing;
+
+statement ok
+INSERT INTO amino_msas SELECT 'lowercase_gaps', read_id, aligned_sequence FROM msa_lowercase_gaps;
+
+statement ok
+INSERT INTO amino_msas SELECT 'all_gap_column', read_id, aligned_sequence FROM msa_all_gap_column;
+
+statement ok
+INSERT INTO amino_msas SELECT 'globins4_stop', read_id, aligned_sequence FROM msa_globins4_stop;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('amino_msas', alphabet := 'amino');
+
+query TT
+SELECT * FROM default_mismatches('result');
+----
+
+query II
+SELECT count(*), count(DISTINCT hmm_name) FROM result;
+----
+11	11
+
+statement ok
+CREATE TABLE dna_msas (hmm_name VARCHAR, read_id VARCHAR, aligned_sequence VARCHAR);
+
+statement ok
+INSERT INTO dna_msas SELECT 'made1_8', read_id, aligned_sequence FROM msa_made1_8;
+
+statement ok
+INSERT INTO dna_msas SELECT 'MADE1', read_id, aligned_sequence FROM msa_MADE1;
+
+statement ok
+INSERT INTO dna_msas SELECT 'made1_8_u', read_id, aligned_sequence FROM msa_made1_8_u;
+
+statement ok
+INSERT INTO dna_msas SELECT 'single_dna', read_id, aligned_sequence FROM msa_single_dna;
+
+statement ok
+INSERT INTO dna_msas SELECT 'made1_8_degenerate', read_id, aligned_sequence FROM msa_made1_8_degenerate;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('dna_msas', alphabet := 'DNA');
+
+query TT
+SELECT * FROM default_mismatches('result');
+----
+
+query II
+SELECT count(*), count(DISTINCT hmm_name) FROM result;
+----
+5	5
+
+# Under single_matrix, a group of one row is built from the matrix, and named by its group as every model is; a
+# group of several is built as usual, its transitions then set from the default gap probabilities.
+statement ok
+CREATE TABLE matrix_msas AS
+SELECT * FROM amino_msas WHERE hmm_name IN ('globins4', 'single', 'single_degenerate');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('matrix_msas', alphabet := 'amino', single_matrix := true);
+
+query TT
+SELECT * FROM model_mismatches('result', 'globins4', 'globins4', 'single_matrix')
+UNION ALL SELECT * FROM model_mismatches('result', 'single', 'single', 'single_matrix')
+UNION ALL SELECT * FROM model_mismatches('result', 'single_degenerate', 'single_degenerate', 'single_matrix');
+----
+
+query I
+SELECT count(*) FROM result;
+----
+3
+
+# --- A model's sequences are taken in the order they are read ---
+
+# Under GSC weights the order changes the model. fn3 read backwards, through a view, is the model of
+# fn3_reversed.afa, whose records are fn3's in reverse.
+statement ok
+CREATE VIEW fn3_backwards AS SELECT read_id, aligned_sequence FROM msa_fn3 ORDER BY sequence_index DESC;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('fn3_backwards', alphabet := 'amino', name := 'fn3_reversed', weighting := 'gsc');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3_reversed', 'fn3_reversed', 'weighting_gsc');
+----
+
+# --- Other inputs ---
+
+# An aligned FASTA file, through a view over read_fastx.
+statement ok
+CREATE VIEW fastx_fn3 AS SELECT read_id, sequence1 AS aligned_sequence FROM read_fastx('data/hmmer/fn3.afa');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('fastx_fn3', alphabet := 'amino', name := 'fn3');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'fn3', 'fn3', 'default');
+----
+
+# read_id may be VARCHAR, BIGINT or UUID. It names a sequence in errors, and nothing else.
+statement ok
+CREATE TABLE bigint_globins4 AS SELECT sequence_index AS read_id, aligned_sequence FROM msa_globins4;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('bigint_globins4', alphabet := 'amino', name := 'globins4');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'default');
+----
+
+statement ok
+CREATE TABLE uuid_globins4 AS
+SELECT ('00000000-0000-0000-0000-' || lpad(sequence_index::VARCHAR, 12, '0'))::UUID AS read_id, aligned_sequence
+FROM msa_globins4;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('uuid_globins4', alphabet := 'amino', name := 'globins4');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'default');
+----
+
+# --- Threads ---
+
+# One thread or eight, the rows are the same: 80 models, 40 copies each of globins4 and fn3, renamed and
+# interleaved. Each copy's row is its source's, as that alignment built alone gives it: a model built from
+# another's rows, or named for another, would show here.
+statement ok
+CREATE TABLE many_msas AS
+SELECT s.file || '_' || copy AS hmm_name, s.read_id, s.aligned_sequence
+FROM (SELECT 'globins4' AS file, * FROM msa_globins4 UNION ALL SELECT 'fn3', * FROM msa_fn3) s, range(40) r(copy)
+ORDER BY copy, s.file, s.sequence_index;
+
+statement ok
+SET threads = 1;
+
+statement ok
+CREATE TABLE one_thread AS SELECT * FROM build_hmm('many_msas', alphabet := 'amino');
+
+statement ok
+SET threads = 8;
+
+statement ok
+CREATE TABLE eight_threads AS SELECT * FROM build_hmm('many_msas', alphabet := 'amino');
+
+statement ok
+RESET threads;
+
+query III
+SELECT (SELECT count(*) FROM one_thread),
+       (SELECT count(*) FROM (SELECT * FROM one_thread EXCEPT ALL SELECT * FROM eight_threads)),
+       (SELECT count(*) FROM (SELECT * FROM eight_threads EXCEPT ALL SELECT * FROM one_thread));
+----
+80	0	0
+
+statement ok
+CREATE TABLE source_rows AS
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4')
+UNION ALL SELECT * FROM build_hmm('msa_fn3', alphabet := 'amino', name := 'fn3');
+
+query II
+SELECT (SELECT count(*) FROM (SELECT split_part(hmm_name, '_', 1) AS hmm_name, * EXCLUDE (hmm_name) FROM eight_threads
+                              EXCEPT ALL SELECT s.* FROM source_rows s, range(40))),
+       (SELECT count(*) FROM (SELECT s.* FROM source_rows s, range(40)
+                              EXCEPT ALL SELECT split_part(hmm_name, '_', 1) AS hmm_name, * EXCLUDE (hmm_name) FROM eight_threads));
+----
+0	0
+
+# --- The rows search ---
+
+# Both searches take the rows as they are. hmmsearch's hits for the built globins4 are those hmmsearch finds with
+# hmmbuild's own model, and nhmmer's for the built MADE1 those nhmmer --cpu 0 finds with hmmbuild's.
+statement ok
+CREATE TABLE globins45 AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/globins45.fa');
+
+statement ok
+CREATE TABLE made1_seeds AS SELECT read_id, sequence1 FROM read_fastx('data/hmmer/MADE1_seeds.fa');
+
+# A table's lines for one pair, split at whitespace: the last field, the description, is free text and isn't
+# compared.
+statement ok
+CREATE MACRO cli_fields(path, run_pair) AS TABLE
+SELECT regexp_split_to_array(trim(line), '\s+') AS f
+FROM read_csv(path, columns = {'pair': 'VARCHAR', 'line': 'VARCHAR'}, delim = chr(9), header = true, quote = '',
+              escape = '', auto_detect = false)
+WHERE pair = run_pair;
+
+# Two fields of a table as HMMER prints them, the same: a real printed with <format> ('%.1f', '%.2f' or '%.2g')
+# within one unit of the last digit HMMER printed (<theirs>), any other field the same text. A NULL is the same only
+# as a NULL.
+statement ok
+CREATE MACRO printed_near(ours, theirs, format) AS ours IS NOT DISTINCT FROM theirs OR coalesce(CASE format
+    WHEN '%.1f' THEN abs(TRY_CAST(ours AS DOUBLE) - TRY_CAST(theirs AS DOUBLE)) <= 0.1 + 1e-9
+    WHEN '%.2f' THEN abs(TRY_CAST(ours AS DOUBLE) - TRY_CAST(theirs AS DOUBLE)) <= 0.01 + 1e-9
+    WHEN '%.2g' THEN abs(TRY_CAST(ours AS DOUBLE) - TRY_CAST(theirs AS DOUBLE))
+        <= 10 ** (floor(log10(abs(TRY_CAST(theirs AS DOUBLE)))) - 1) * (1 + 1e-9)
+    END, false);
+
+# A search's rows as hmmsearch's --domtblout prints them: only the domains it reports, numbered among themselves
+# ("#" of "of"), with inclusive stops.
+statement ok
+CREATE MACRO hmmsearch_domtblout(result_table) AS TABLE
+WITH reported AS (
+         SELECT *, row_number() OVER (PARTITION BY hmm_name, read_id ORDER BY domain_index) AS reported_index,
+                count(*) OVER (PARTITION BY hmm_name, read_id) AS reported_count
+         FROM query_table(result_table) WHERE domain_reported)
+SELECT [read_id::VARCHAR, hmm_name, printf('%.2g', sequence_evalue), printf('%.1f', sequence_bit_score),
+        printf('%.1f', sequence_bias), reported_index::VARCHAR, reported_count::VARCHAR, printf('%.2g', domain_c_evalue),
+        printf('%.2g', domain_i_evalue), printf('%.1f', domain_bit_score), printf('%.1f', domain_bias),
+        hmm_start::VARCHAR, (hmm_stop - 1)::VARCHAR, position::VARCHAR, (stop_position - 1)::VARCHAR,
+        envelope_position::VARCHAR, (envelope_stop_position - 1)::VARCHAR,
+        printf('%.2f', domain_mean_posterior)] AS f
+FROM reported;
+
+# A search's rows as hmmsearch's --tblout prints them: one row per sequence; its best domain (the highest score);
+# its domains (dom); and those HMMER reports (rep) and includes (inc).
+statement ok
+CREATE MACRO hmmsearch_tblout(result_table) AS TABLE
+SELECT [read_id::VARCHAR, hmm_name, printf('%.2g', any_value(sequence_evalue)),
+        printf('%.1f', any_value(sequence_bit_score)), printf('%.1f', any_value(sequence_bias)),
+        printf('%.2g', arg_max(domain_i_evalue, domain_bit_score)), printf('%.1f', max(domain_bit_score)),
+        printf('%.1f', arg_max(domain_bias, domain_bit_score)), any_value(domain_count)::VARCHAR,
+        (count(*) FILTER (WHERE domain_reported))::VARCHAR,
+        (count(*) FILTER (WHERE domain_included))::VARCHAR] AS f
+FROM query_table(result_table)
+GROUP BY read_id, hmm_name;
+
+# The fields compared, as search_sequences_hmmsearch.test compares them: --domtblout's names, the sequence's
+# E-value, score and bias, #, of, the domain's c-Evalue, i-Evalue, score and bias, the three intervals, and acc;
+# --tblout's names, the sequence's E-value, score and bias, the best domain's, and dom, rep and inc. A row here is a
+# row only one side has or, for a pair whose fields aren't the same, each side's row.
+statement ok
+CREATE MACRO hmmsearch_mismatches(result_table, run_pair) AS TABLE
+WITH domtbl AS (SELECT [f[1], f[4], f[7], f[8], f[9], f[10], f[11], f[12], f[13], f[14], f[15], f[16], f[17], f[18],
+                        f[19], f[20], f[21], f[22]] AS f
+                FROM cli_fields('data/hmmer/hmmbuild_hmmsearch_domtblout.tsv.gz', run_pair)),
+     tbl AS (SELECT [f[1], f[3], f[5], f[6], f[7], f[8], f[9], f[10], f[16], f[17], f[18]] AS f
+             FROM cli_fields('data/hmmer/hmmbuild_hmmsearch_tblout.tsv.gz', run_pair)),
+     paired AS (
+         SELECT 'domtblout' AS t, o.f AS ours, h.f AS theirs,
+                [NULL, NULL, '%.2g', '%.1f', '%.1f', NULL, NULL, '%.2g', '%.2g', '%.1f', '%.1f', NULL, NULL, NULL, NULL,
+                 NULL, NULL, '%.2f'] AS formats
+         FROM hmmsearch_domtblout(result_table) o FULL OUTER JOIN domtbl h
+           ON o.f[1] = h.f[1] AND o.f[2] = h.f[2] AND o.f[6] = h.f[6]
+         UNION ALL
+         SELECT 'tblout', o.f, h.f, [NULL, NULL, '%.2g', '%.1f', '%.1f', '%.2g', '%.1f', '%.1f', NULL, NULL, NULL]
+         FROM hmmsearch_tblout(result_table) o FULL OUTER JOIN tbl h ON o.f[1] = h.f[1] AND o.f[2] = h.f[2]),
+     differing AS (
+         SELECT * FROM paired
+         WHERE ours IS NULL OR theirs IS NULL OR NOT list_bool_and(list_transform(
+               range(1, greatest(len(ours), len(theirs)) + 1), lambda i: printed_near(ours[i], theirs[i], formats[i]))))
+(SELECT t || ': only in the search' AS side, ours AS f FROM differing WHERE ours IS NOT NULL)
+UNION ALL
+(SELECT t || ': only in hmmsearch', theirs FROM differing WHERE theirs IS NOT NULL)
+ORDER BY ALL;
+
+statement ok
+CREATE TABLE built_globins4 AS SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_hmmsearch('globins45', 'built_globins4');
+
+query TT
+SELECT * FROM hmmsearch_mismatches('result', 'globins4-globins45');
+----
+
+query II
+SELECT (SELECT count(*) FROM hmmsearch_domtblout('result')), (SELECT count(*) FROM hmmsearch_tblout('result'));
+----
+45	45
+
+# Cutoffs set on a built row are the ones a search with cutoff := 'gathering' uses: the sequence's decides the rows,
+# and the domain's which are reported. HBB_SPETO's sequence score is 200.1 and its
+# domain's 199.9 (hmmbuild_hmmsearch_tblout.tsv.gz).
+statement ok
+CREATE TABLE curated AS SELECT * REPLACE (200.0::FLOAT AS gathering_threshold_sequence, 200.0::FLOAT AS gathering_threshold_domain)
+FROM built_globins4;
+
+query II
+SELECT count(*) - (SELECT count(*) FROM result WHERE sequence_bit_score >= 200),
+       count(*) FILTER (domain_reported) - (SELECT count(*) FROM result WHERE sequence_bit_score >= 200 AND domain_bit_score >= 200)
+FROM search_sequences_hmmsearch('globins45', 'curated', cutoff := 'gathering');
+----
+0	0
+
+query II
+SELECT count(*), count(*) FILTER (domain_reported) FROM search_sequences_hmmsearch('globins45', 'curated', cutoff := 'gathering');
+----
+10	9
+
+# Under single_matrix a model of several sequences is built as usual, with the gap probabilities it defaults to.
+query I
+SELECT count(*) FROM (SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'g', single_matrix := true)
+                      EXCEPT ALL
+                      SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'g', gap_open := 0.02, gap_extend := 0.4));
+----
+0
+
+# A search's rows as nhmmer's --tblout prints them: on the reverse strand an interval runs from its greater end
+# down, and every stop is inclusive. sq len is the target's length, from <targets_table>.
+statement ok
+CREATE MACRO nhmmer_tblout(result_table, targets_table) AS TABLE
+SELECT [r.read_id::VARCHAR, '-', r.hmm_name, coalesce(r.hmm_accession, '-'), r.hmm_start::VARCHAR,
+        (r.hmm_stop - 1)::VARCHAR,
+        (CASE WHEN r.strand = '+' THEN r.position ELSE r.stop_position - 1 END)::VARCHAR,
+        (CASE WHEN r.strand = '+' THEN r.stop_position - 1 ELSE r.position END)::VARCHAR,
+        (CASE WHEN r.strand = '+' THEN r.envelope_position ELSE r.envelope_stop_position - 1 END)::VARCHAR,
+        (CASE WHEN r.strand = '+' THEN r.envelope_stop_position - 1 ELSE r.envelope_position END)::VARCHAR,
+        length(t.sequence1)::VARCHAR, r.strand, printf('%.2g', r.evalue), printf('%.1f', r.bit_score),
+        printf('%.1f', r.bias)] AS f
+FROM query_table(result_table) r JOIN query_table(targets_table) t ON r.read_id = t.read_id;
+
+# Every --tblout field but the description, as search_sequences_nhmmer.test compares them. A hit is matched by its
+# target, its model and its alignment's ends as nhmmer prints them.
+statement ok
+CREATE MACRO nhmmer_mismatches(result_table, targets_table, run_pair) AS TABLE
+WITH tbl AS (SELECT f[1:15] AS f FROM cli_fields('data/hmmer/hmmbuild_nhmmer_tblout.tsv.gz', run_pair)),
+     paired AS (
+         SELECT o.f AS ours, h.f AS theirs,
+                [NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '%.2g', '%.1f', '%.1f'] AS formats
+         FROM nhmmer_tblout(result_table, targets_table) o FULL OUTER JOIN tbl h
+           ON o.f[1] = h.f[1] AND o.f[3] = h.f[3] AND o.f[7] = h.f[7] AND o.f[8] = h.f[8]),
+     differing AS (
+         SELECT * FROM paired
+         WHERE ours IS NULL OR theirs IS NULL OR NOT list_bool_and(list_transform(
+               range(1, greatest(len(ours), len(theirs)) + 1), lambda i: printed_near(ours[i], theirs[i], formats[i]))))
+(SELECT 'only in the search' AS side, ours AS f FROM differing WHERE ours IS NOT NULL)
+UNION ALL
+(SELECT 'only in nhmmer', theirs FROM differing WHERE theirs IS NOT NULL)
+ORDER BY ALL;
+
+statement ok
+CREATE TABLE built_made1 AS SELECT * FROM build_hmm('msa_MADE1', alphabet := 'DNA', name := 'MADE1');
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM search_sequences_nhmmer('made1_seeds', 'built_made1');
+
+query TT
+SELECT * FROM nhmmer_mismatches('result', 'made1_seeds', 'MADE1-MADE1_seeds');
+----
+
+query I
+SELECT count(*) FROM nhmmer_tblout('result', 'made1_seeds');
+----
+412
+
+# --- What is read, and when ---
+
+# The alignment is read once, at execution. The volatility sits in a column the read must evaluate, and it is inert.
+statement ok
+CREATE SEQUENCE msa_seq START 1;
+
+statement ok
+CREATE VIEW volatile_msa AS
+SELECT read_id || repeat('x', 0 * nextval('msa_seq')) AS read_id, aligned_sequence FROM msa_globins4;
+
+statement ok
+CREATE OR REPLACE TABLE result AS SELECT * FROM build_hmm('volatile_msa', alphabet := 'amino', name := 'globins4');
+
+query TT
+SELECT * FROM oracle_mismatches('result', 'globins4', 'globins4', 'default');
+----
+
+query I
+SELECT currval('msa_seq');
+----
+4
+
+# Planning reads nothing: this view fails if any of its rows is read.
+statement ok
+CREATE VIEW unreadable_msa AS
+SELECT read_id, CASE WHEN length(aligned_sequence) > 0 THEN error('the alignment was read') ELSE aligned_sequence END AS aligned_sequence
+FROM msa_globins4;
+
+statement ok
+EXPLAIN SELECT * FROM build_hmm('unreadable_msa', alphabet := 'amino', name := 'globins4');
+
+statement error
+SELECT * FROM build_hmm('unreadable_msa', alphabet := 'amino', name := 'globins4');
+----
+the alignment was read
+
+# The columns' types are checked again when they are read: a prepared statement is not bound again when the file
+# under a view changes. Here aligned_sequence comes from a CSV file, read as VARCHAR and then as BIGINT.
+statement ok
+COPY (SELECT read_id, aligned_sequence FROM msa_globins4) TO '{TEST_DIR}/prep_msa.csv';
+
+statement ok
+CREATE VIEW prep_msa AS SELECT * FROM read_csv('{TEST_DIR}/prep_msa.csv');
+
+statement ok
+PREPARE build_prep AS SELECT hmm_length FROM build_hmm('prep_msa', alphabet := 'amino', name := 'globins4');
+
+query I
+EXECUTE build_prep;
+----
+149
+
+statement ok
+COPY (SELECT 'one' AS read_id, 12345 AS aligned_sequence) TO '{TEST_DIR}/prep_msa.csv';
+
+statement error
+EXECUTE build_prep;
+----
+<REGEX>:.*build_hmm: column 'aligned_sequence' of msa table 'prep_msa' is BIGINT now but was VARCHAR when the statement was bound.*
+
+# --- Interrupts ---
+
+# Past a query's deadline the error is the deadline's own. 4000 copies of fn3 take minutes on one thread; the build
+# checks the deadline before each model.
+statement ok
+CREATE TABLE deadline_msas AS
+SELECT 'fn3_' || copy AS hmm_name, read_id, aligned_sequence FROM msa_fn3, range(4000) r(copy)
+ORDER BY copy, sequence_index;
+
+statement ok
+SET threads = 1;
+
+statement ok
+SET max_execution_time = 1000;
+
+statement error
+SELECT count(*) FROM build_hmm('deadline_msas', alphabet := 'amino');
+----
+<REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
+
+# On eight threads the query ends once the builds on the others have.
+statement ok
+SET threads = 8;
+
+statement error
+SELECT count(*) FROM build_hmm('deadline_msas', alphabet := 'amino');
+----
+<REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
+
+# A query that needs no more rows ends while builds are running on other threads, long before all 4000, and the next
+# one runs.
+statement ok
+SET max_execution_time = 5000;
+
+query I
+SELECT count(*) FROM (SELECT hmm_name FROM build_hmm('deadline_msas', alphabet := 'amino') LIMIT 1);
+----
+1
+
+statement ok
+RESET max_execution_time;
+
+query I
+SELECT count(*) FROM build_hmm('many_msas', alphabet := 'amino');
+----
+80
+
+statement ok
+RESET threads;
+
+# --- Nothing to build ---
+
+statement ok
+CREATE TABLE no_msa AS SELECT * FROM msa_globins4 LIMIT 0;
+
+query I
+SELECT count(*) FROM build_hmm('no_msa', alphabet := 'amino', name := 'globins4');
+----
+0
+
+statement ok
+CREATE TABLE no_msas AS SELECT * FROM amino_msas LIMIT 0;
+
+query I
+SELECT count(*) FROM build_hmm('no_msas', alphabet := 'amino');
+----
+0
+
+# --- Errors: the table ---
+
+statement error
+SELECT * FROM build_hmm(NULL, alphabet := 'amino', name := 'globins4');
+----
+build_hmm: the msa table name must not be NULL
+
+statement error
+SELECT * FROM build_hmm('no_such_table', alphabet := 'amino', name := 'globins4');
+----
+MSA table or view 'no_such_table' does not exist
+
+statement error
+WITH c AS (SELECT * FROM msa_globins4) SELECT * FROM build_hmm('c', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: 'c' is a common table expression
+
+statement ok
+CREATE TABLE no_aligned_sequence AS SELECT read_id FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('no_aligned_sequence', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: msa table 'no_aligned_sequence' has no column 'aligned_sequence'
+
+statement ok
+CREATE TABLE no_read_id AS SELECT aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('no_read_id', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: msa table 'no_read_id' has no column 'read_id'
+
+statement ok
+CREATE TABLE blob_sequences AS SELECT read_id, aligned_sequence::BLOB AS aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('blob_sequences', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: column 'aligned_sequence' of msa table 'blob_sequences' is BLOB; it must be VARCHAR
+
+statement ok
+CREATE TABLE double_ids AS SELECT 1.5::DOUBLE AS read_id, aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('double_ids', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: column 'read_id' of msa table 'double_ids' is DOUBLE; it must be VARCHAR, BIGINT, or UUID
+
+statement ok
+CREATE TABLE integer_names AS SELECT 1 AS hmm_name, read_id, aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('integer_names', alphabet := 'amino');
+----
+build_hmm: column 'hmm_name' of msa table 'integer_names' is INTEGER; it must be VARCHAR
+
+# --- Errors: the parameters ---
+
+# A model's name is hmm_name's, or name's when there is no such column: one or the other.
+statement error
+SELECT * FROM build_hmm('amino_msas', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: name and an hmm_name column exclude each other: the column names each model
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino');
+----
+build_hmm: name is required without an hmm_name column: HMMER names every model
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := NULL);
+----
+build_hmm: name must not be NULL
+
+# A HMMER file holds a name as one word: HMMER can't read a file with an empty one, and reads back the first word of
+# one with whitespace. Refused at bind: EXPLAIN, which only plans, fails too.
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := '');
+----
+build_hmm: name must not be empty
+
+statement error
+EXPLAIN SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := '');
+----
+build_hmm: name must not be empty
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'a b');
+----
+build_hmm: name 'a b' contains whitespace, which a HMMER file can't hold (HMMER reads a name's first word)
+
+statement error
+EXPLAIN SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'a b');
+----
+build_hmm: name 'a b' contains whitespace, which a HMMER file can't hold (HMMER reads a name's first word)
+
+# HMMER reads a word that starts with '#' as a comment, and takes a NUL as a name's end.
+statement error
+EXPLAIN SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := '#x');
+----
+build_hmm: name '#x' starts with '#', which HMMER reads as a comment
+
+statement error
+EXPLAIN SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'a' || chr(0) || 'b');
+----
+build_hmm: name contains a NUL byte, which HMMER takes as its end
+
+# hmmbuild would guess the alphabet; build_hmm needs it.
+statement error
+SELECT * FROM build_hmm('msa_globins4', name := 'globins4');
+----
+build_hmm: alphabet is required (amino, DNA or RNA): build_hmm never guesses it
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'protein', name := 'globins4');
+----
+build_hmm: alphabet must be amino, DNA or RNA (got 'protein')
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := NULL, name := 'globins4');
+----
+build_hmm: alphabet must not be NULL
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', weighting := 'henikoff');
+----
+build_hmm: weighting must be 'pb', 'gsc', 'blosum' or 'none' (got 'henikoff')
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', weighting := 'GSC');
+----
+build_hmm: weighting must be 'pb', 'gsc', 'blosum' or 'none' (got 'GSC')
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', effective_weighting := 'set');
+----
+build_hmm: effective_weighting must be 'entropy', 'cluster' or 'none' (got 'set')
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', prior := 'dirichlet');
+----
+build_hmm: prior must be 'default', 'none' or 'laplace' (got 'dirichlet')
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', symbol_fraction := NULL);
+----
+build_hmm: symbol_fraction must not be NULL
+
+# Ranges and the options each belongs to, as the engine words them (test_HmmerBuild.cpp checks every one).
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', symbol_fraction := 1.5);
+----
+build_hmm: symbol_fraction must be in [0, 1] (got 1.5)
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', effective_sequence_count := 0);
+----
+build_hmm: effective_sequence_count must be > 0 (got 0)
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', gap_open := 0.5);
+----
+build_hmm: gap_open must be in [0, 0.5) (got 0.5)
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', forward_tail_mass := 1);
+----
+build_hmm: forward_tail_mass must be in (0, 1) (got 1)
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', msv_length := 0);
+----
+build_hmm: msv_length must be > 0 (got 0)
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', window_beta := 2);
+----
+build_hmm: window_beta must be in [0, 1] (got 2)
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', window_length := 0);
+----
+build_hmm: window_length must be > 0 (got 0)
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', max_insert_length := 4);
+----
+build_hmm: max_insert_length must be >= 5 (got 4)
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', seed := 0);
+----
+build_hmm: seed must be > 0 (got 0): HMMER takes 0 to mean an arbitrary seed, so results would vary between runs
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', weighting_identity := 0.5);
+----
+build_hmm: weighting_identity is only for weighting blosum, as hmmbuild's --wid needs --wblosum
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', effective_weighting := 'cluster', relative_entropy := 0.7);
+----
+build_hmm: relative_entropy is only for effective_weighting entropy: hmmbuild ignores --ere otherwise
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', effective_weighting := 'none', effective_sequence_count := 2.5);
+----
+build_hmm: effective_sequence_count and effective_weighting exclude each other, as hmmbuild's --eset and its other effective weightings do
+
+statement error
+SELECT * FROM build_hmm('msa_globins4', alphabet := 'amino', name := 'globins4', matrix := 'BLOSUM45');
+----
+build_hmm: matrix is only for single_matrix: hmmbuild ignores --mx otherwise
+
+# A matrix Easel lacks for the alphabet, in HMMER's words. hmmbuild loads the matrix before it reads an
+# alignment, so the call fails with nothing to build too.
+statement error
+SELECT * FROM build_hmm('msa_single', alphabet := 'amino', name := 'single', single_matrix := true, matrix := 'blosum62');
+----
+build_hmm: no matrix named blosum62 is available as a built-in
+
+statement error
+SELECT * FROM build_hmm('msa_single_dna', alphabet := 'DNA', name := 'single_dna', single_matrix := true, matrix := 'BLOSUM45');
+----
+build_hmm: no matrix named BLOSUM45 is available as a built-in
+
+statement error
+SELECT * FROM build_hmm('no_msa', alphabet := 'amino', name := 'globins4', single_matrix := true, matrix := 'blosum62');
+----
+build_hmm: no matrix named blosum62 is available as a built-in
+
+# --- Errors: the rows ---
+
+# Each names the model and, where one is at fault, the sequence by its read_id.
+statement ok
+CREATE TABLE null_sequence AS
+SELECT read_id, CASE WHEN read_id = 'HBA_HUMAN' THEN NULL ELSE aligned_sequence END AS aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('null_sequence', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: model 'globins4', sequence 'HBA_HUMAN': aligned_sequence is NULL
+
+# A NULL read_id can't name its sequence: its place in the model does.
+statement ok
+CREATE TABLE null_read_id AS
+SELECT CASE WHEN read_id = 'HBA_HUMAN' THEN NULL ELSE read_id END AS read_id, aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('null_read_id', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: model 'globins4': read_id is NULL (the model's sequence 2)
+
+statement ok
+CREATE TABLE null_name AS
+SELECT CASE WHEN read_id = 'HBA_HUMAN' THEN NULL ELSE 'globins4' END AS hmm_name, read_id, aligned_sequence
+FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('null_name', alphabet := 'amino');
+----
+build_hmm: sequence 'HBA_HUMAN': hmm_name is NULL
+
+# With no read_id either, the row has nothing to be named by.
+statement ok
+CREATE TABLE null_name_and_id AS SELECT NULL::VARCHAR AS hmm_name, NULL::VARCHAR AS read_id, 'ACDEFGHIKL' AS aligned_sequence;
+
+statement error
+SELECT * FROM build_hmm('null_name_and_id', alphabet := 'amino');
+----
+build_hmm: a sequence whose read_id is NULL: hmm_name is NULL
+
+# An hmm_name is a model's name, so it is one word too. The first sequence with a bad one is named.
+statement ok
+CREATE TABLE empty_name AS
+SELECT CASE WHEN read_id = 'HBA_HUMAN' THEN '' ELSE 'globins4' END AS hmm_name, read_id, aligned_sequence
+FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('empty_name', alphabet := 'amino');
+----
+build_hmm: sequence 'HBA_HUMAN': hmm_name is empty
+
+statement ok
+CREATE TABLE comment_name AS SELECT '#x' AS hmm_name, read_id, aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('comment_name', alphabet := 'amino');
+----
+build_hmm: sequence 'HBB_HUMAN': hmm_name '#x' starts with '#', which HMMER reads as a comment
+
+statement ok
+CREATE TABLE nul_name AS SELECT 'a' || chr(0) || 'b' AS hmm_name, read_id, aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('nul_name', alphabet := 'amino');
+----
+build_hmm: sequence 'HBB_HUMAN': hmm_name contains a NUL byte, which HMMER takes as its end
+
+statement ok
+CREATE TABLE two_word_name AS SELECT 'a b' AS hmm_name, read_id, aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('two_word_name', alphabet := 'amino');
+----
+build_hmm: sequence 'HBB_HUMAN': hmm_name 'a b' contains whitespace, which a HMMER file can't hold (HMMER reads a name's first word)
+
+# Column j of the alignment is column j of each sequence.
+statement ok
+CREATE TABLE short_sequence AS
+SELECT read_id, CASE WHEN read_id = 'MYG_PHYCA' THEN aligned_sequence[2:] ELSE aligned_sequence END AS aligned_sequence
+FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('short_sequence', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: model 'globins4', sequence 'MYG_PHYCA': has 170 columns; the model's first sequence has 171
+
+statement ok
+CREATE TABLE empty_first AS
+SELECT read_id, CASE WHEN read_id = 'HBB_HUMAN' THEN '' ELSE aligned_sequence END AS aligned_sequence FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('empty_first', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: model 'globins4', sequence 'HBB_HUMAN': has no columns
+
+statement ok
+CREATE TABLE digit AS
+SELECT read_id, CASE WHEN read_id = 'MYG_PHYCA' THEN '1' || aligned_sequence[2:] ELSE aligned_sequence END AS aligned_sequence
+FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('digit', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: model 'globins4', sequence 'MYG_PHYCA': has '1' at column 1, which alphabet amino does not take
+
+# A BIGINT read_id is named as its number, a UUID as its text.
+statement ok
+CREATE TABLE bigint_digit AS
+SELECT sequence_index AS read_id, CASE WHEN sequence_index = 3 THEN '1' || aligned_sequence[2:] ELSE aligned_sequence END AS aligned_sequence
+FROM msa_globins4;
+
+statement error
+SELECT * FROM build_hmm('bigint_digit', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: model 'globins4', sequence '3': has '1' at column 1, which alphabet amino does not take
+
+statement ok
+CREATE TABLE uuid_digit AS
+SELECT read_id, CASE WHEN read_id = '00000000-0000-0000-0000-000000000003'::UUID THEN '1' || aligned_sequence[2:] ELSE aligned_sequence END AS aligned_sequence
+FROM uuid_globins4;
+
+statement error
+SELECT * FROM build_hmm('uuid_digit', alphabet := 'amino', name := 'globins4');
+----
+build_hmm: model 'globins4', sequence '00000000-0000-0000-0000-000000000003': has '1' at column 1, which alphabet amino does not take
+
+# Under single_matrix, one sequence is built from its residues (gaps and '~' dropped; '*' is no residue).
+statement ok
+CREATE TABLE gaps_only AS SELECT 'a' AS read_id, '-~*-' AS aligned_sequence;
+
+statement error
+SELECT * FROM build_hmm('gaps_only', alphabet := 'amino', name := 'gaps', single_matrix := true);
+----
+build_hmm: model 'gaps', sequence 'a': has no residues
+
+# GSC weighting compares every two sequences, in a matrix whose size Easel holds in an int. One sequence more is an
+# error, not a crash.
+statement ok
+CREATE TABLE deep AS SELECT i AS read_id, 'ACDEFGHIKL' AS aligned_sequence FROM range(46341) r(i);
+
+statement error
+SELECT * FROM build_hmm('deep', alphabet := 'amino', name := 'deep', weighting := 'gsc');
+----
+build_hmm: model 'deep': has 46341 sequences; weighting gsc takes at most 46340
+
+# Each model's rows are contiguous in the order they are read: one that comes back fails, and says to group them.
+statement ok
+CREATE TABLE split_model AS
+SELECT * FROM amino_msas WHERE hmm_name = 'globins4' AND read_id IN ('HBB_HUMAN', 'HBA_HUMAN');
+
+statement ok
+INSERT INTO split_model SELECT * FROM amino_msas WHERE hmm_name = 'fn3';
+
+statement ok
+INSERT INTO split_model SELECT * FROM amino_msas WHERE hmm_name = 'globins4' AND read_id IN ('MYG_PHYCA', 'GLB5_PETMA');
+
+statement error
+SELECT * FROM build_hmm('split_model', alphabet := 'amino');
+----
+build_hmm: model 'globins4' resumes after model 'fn3': group each model's rows together, in its alignment's order
+
+# Where HMMER refuses an alignment, in its words, naming the model.
+statement ok
+CREATE TABLE nocons AS SELECT * FROM (VALUES ('a', 'A--D--G'), ('b', '-C--E--'), ('c', '--C--F-')) t(read_id, aligned_sequence);
+
+statement error
+SELECT * FROM build_hmm('nocons', alphabet := 'amino', name := 'nocons', fragment_threshold := 0);
+----
+build_hmm: model 'nocons': Alignment nocons has no consensus columns w/ > 50% residues - can't build a model.
+
+statement ok
+CREATE TABLE tinside AS SELECT * FROM (VALUES ('a', 'ACDEFGHIK'), ('b', 'AC~EFGHIK')) t(read_id, aligned_sequence);
+
+statement error
+SELECT * FROM build_hmm('tinside', alphabet := 'amino', name := 'tinside');
+----
+build_hmm: model 'tinside': msa tinside; sequence b
+
+# A failed build returns nothing: the table is not made.
+statement ok
+CREATE TABLE one_bad AS SELECT * FROM amino_msas WHERE hmm_name IN ('globins4', 'fn3');
+
+statement ok
+INSERT INTO one_bad SELECT 'bad', read_id, aligned_sequence FROM digit;
+
+statement error
+CREATE TABLE partial AS SELECT * FROM build_hmm('one_bad', alphabet := 'amino');
+----
+build_hmm: model 'bad', sequence 'MYG_PHYCA': has '1' at column 1, which alphabet amino does not take
+
+statement error
+SELECT count(*) FROM partial;
+----
+does not exist
+
+# Of two models that fail, the error is the first's in the order read, though the second's is found first: its row is
+# refused as it is read, ahead of the first's build.
+statement ok
+CREATE TABLE two_bad AS
+SELECT 'one' AS hmm_name, 'a' AS read_id, 'ACDEFGHIK1' AS aligned_sequence
+UNION ALL SELECT 'two', 'b', NULL;
+
+# On one thread the second row is always read before the first model's build.
+statement ok
+SET threads = 1;
+
+statement error
+SELECT * FROM build_hmm('two_bad', alphabet := 'amino');
+----
+build_hmm: model 'one', sequence 'a': has '1' at column 10, which alphabet amino does not take
+
+statement ok
+RESET threads;
+
+# One model fails while others are being built on other threads. The query fails with that model's error, not an
+# interrupt from a build it stopped, nor an internal error, which would leave the database unusable; the build
+# after shows that it is not. The bad copy is the 62nd of 80.
+statement ok
+CREATE TABLE many_bad AS
+SELECT hmm_name, read_id,
+       CASE WHEN hmm_name = 'globins4_30' AND read_id = 'MYG_PHYCA' THEN '1' || aligned_sequence[2:] ELSE aligned_sequence END AS aligned_sequence
+FROM many_msas;
+
+statement ok
+SET threads = 8;
+
+statement error
+SELECT * FROM build_hmm('many_bad', alphabet := 'amino');
+----
+build_hmm: model 'globins4_30', sequence 'MYG_PHYCA': has '1' at column 1, which alphabet amino does not take
+
+query I
+SELECT count(*) FROM build_hmm('many_msas', alphabet := 'amino');
+----
+80
+
+# So too when every model fails, and late, in its calibration, so that several fail at once on different threads.
+statement error
+SELECT * FROM build_hmm('many_msas', alphabet := 'amino', effective_sequence_count := 1e300);
+----
+build_hmm: model 'fn3_0': failed to determine fwd tau
+
+# And when the models after it fail as soon as they start.
+statement ok
+CREATE TABLE many_worse AS
+SELECT hmm_name, read_id,
+       CASE WHEN split_part(hmm_name, '_', 2)::INTEGER >= 31 THEN '1' || aligned_sequence[2:] ELSE aligned_sequence END AS aligned_sequence
+FROM many_bad;
+
+statement error
+SELECT * FROM build_hmm('many_worse', alphabet := 'amino');
+----
+build_hmm: model 'globins4_30', sequence 'MYG_PHYCA': has '1' at column 1, which alphabet amino does not take
+
+statement ok
+RESET threads;

@@ -1,13 +1,11 @@
 #include "tree_function_utils.hpp"
 
 #include "id_column_utils.hpp"
-#include "miint_streaming_query.hpp"
 #include "tree_table_reader.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/main/connection.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 
@@ -52,35 +50,51 @@ void RejectTreeAs(const char *fn, const std::string &tree_table, const std::stri
 	RejectRelationAs(fn, "tree", tree_table, relation, remedy);
 }
 
-void ReadRelation(ClientContext &context, const char *fn, const std::string &relation,
-                  const std::vector<std::pair<std::string, LogicalType>> &columns,
-                  const std::function<void(DataChunk &)> &consume, const char *kind) {
+RelationStream::RelationStream(ClientContext &context, const char *fn, const std::string &relation,
+                               const std::vector<std::pair<std::string, LogicalType>> &columns, const char *kind)
+    : context(context), fn(fn), relation(relation), conn(MakeReadOnlyHelperConnection(context)) {
 	std::string sql = "SELECT ";
 	for (size_t i = 0; i < columns.size(); ++i) {
 		sql += (i ? ", " : "") + columns[i].first;
 	}
 	sql += " FROM " + SQLIdentifier::ToString(relation);
 
-	auto conn = MakeReadOnlyHelperConnection(context);
-	auto stream = SubmitStream(conn, sql);
-	if (stream->HasError()) {
-		throw InvalidInputException("%s: failed to read '%s': %s", fn, relation, stream->GetError());
-	}
+	stream = SubmitStream(conn, sql);
+	CheckRead();
 	auto &types = stream->GetTypes();
 	const std::string named = (kind ? std::string(kind) + " '" : "'") + relation + "'";
 	for (size_t i = 0; i < columns.size(); ++i) {
 		CheckBoundType(fn, named, columns[i].first, types[i], columns[i].second);
 	}
-	while (auto chunk = stream->Fetch()) {
-		if (chunk->size() == 0) {
-			break;
-		}
-		context.InterruptCheck();
-		consume(*chunk);
-	}
-	// A read that fails part-way ends the stream like a finished one; only the error tells.
+}
+
+void RelationStream::CheckRead() {
 	if (stream->HasError()) {
 		throw InvalidInputException("%s: failed to read '%s': %s", fn, relation, stream->GetError());
+	}
+}
+
+unique_ptr<DataChunk> RelationStream::Next() {
+	if (!stream) {
+		return nullptr;
+	}
+	auto chunk = stream->Fetch();
+	if (!chunk || chunk->size() == 0) {
+		// A read that fails part-way ends the stream like a finished one; only the error tells.
+		CheckRead();
+		stream.reset();
+		return nullptr;
+	}
+	context.InterruptCheck();
+	return chunk;
+}
+
+void ReadRelation(ClientContext &context, const char *fn, const std::string &relation,
+                  const std::vector<std::pair<std::string, LogicalType>> &columns,
+                  const std::function<void(DataChunk &)> &consume, const char *kind) {
+	RelationStream stream(context, fn, relation, columns, kind);
+	while (auto chunk = stream.Next()) {
+		consume(*chunk);
 	}
 }
 

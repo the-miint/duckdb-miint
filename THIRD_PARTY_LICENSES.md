@@ -593,8 +593,8 @@ it is recorded here.
 
 ## HMMER and Easel
 
-Profile hidden Markov models. Used by `read_hmm`, `search_sequences_hmmsearch` and
-`search_sequences_nhmmer`. Embedded as a statically
+Profile hidden Markov models. Used by `read_hmm`, `build_hmm`,
+`search_sequences_hmmsearch` and `search_sequences_nhmmer`. Embedded as a statically
 linked C library built from the HMMER and Easel sources listed in
 `cmake/deps/hmmer.cmake`, taken from the-miint's forks: HMMER 3.4 on branch
 `v3.4-miint`, pinned as the `ext/hmmer` submodule, and Easel 0.49 on branch
@@ -618,7 +618,10 @@ are listed in `ext/hmmer/miint/README.md` and `ext/hmmer/easel/miint/README.md`.
   `esl_sqio_ReadWindow()` (`easel/esl_sqio.c`) does, flags hits by a model's
   cutoffs as `p7_Pipeline_LongTarget()` (`src/p7_pipeline.c`) does, and settles
   a profile as the domain definition's `reparameterize_model()`
-  (`src/p7_domaindef.c`) reverts it; `src/HmmerModel.cpp` checks a model as
+  (`src/p7_domaindef.c`) reverts it; `src/HmmerBuild.cpp` sets up a model
+  builder as `p7_builder_Create()` (`src/p7_builder.c`) and `hmmbuild`'s
+  `usual_master()` (`src/hmmbuild.c`) do, builds a model as its `serial_loop()`
+  does, and holds a port of its `apply_fixed_gap_params()`; `src/HmmerModel.cpp` checks a model as
   `p7_hmm_Validate()` (`src/p7_hmm.c`) does.
 - Test fixtures: the model files and the tutorial's target sequences in
   `data/hmmer/`, and the models written out in `test/cpp/test_HmmerProfile.cpp`
@@ -630,9 +633,9 @@ are listed in `ext/hmmer/miint/README.md` and `ext/hmmer/easel/miint/README.md`.
   `ecoli_5S_regions.fa`, cut from NCBI RefSeq's NC_000913.3, whose data NCBI
   places no restrictions on. That README and the test file's header give each
   one's source; `steps.json` writes out three of the models, M1, ecori and
-  XYPPX. The rest of `data/hmmer/` is written by `make_hmmsearch_expected.sh`
-  and `make_nhmmer_expected.sh` from those files, or is HMMER's output for the
-  searches; the README gives each one's source.
+  XYPPX. The rest of `data/hmmer/` is written by `make_hmmsearch_expected.sh`,
+  `make_nhmmer_expected.sh` and `make_hmmbuild_expected.sh` from those files and
+  the tutorial's alignments, or is HMMER's output for the searches and builds; the README gives each one's source.
 
 ### HMMER license (`ext/hmmer/LICENSE`)
 

@@ -3,8 +3,10 @@
 #include "HmmerModel.hpp"
 #include "HmmerSearch.hpp"
 #include "SequenceRecord.hpp"
+#include "catalog_utils.hpp"
 #include "sequence_table_reader.hpp"
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/exception.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parallel/async_result.hpp"
 
@@ -18,9 +20,10 @@
 #include <utility>
 #include <vector>
 
-// What the HMMER search table functions share, so that they take their inputs
-// and parameters, set up, search and fail alike. <fn>, where a function takes
-// it, is the table function's name, which starts each error message.
+// What the HMMER table functions share: the searches, so that they take their
+// inputs and parameters, set up, search and fail alike, and build_hmm, which
+// takes its table and parameters as they do. <fn>, where a function takes it, is
+// the table function's name, which starts each error message.
 
 namespace duckdb {
 namespace hmmer_table {
@@ -39,6 +42,31 @@ void SetFromParameter(const char *fn, TableFunctionBindInput &input, const char 
 		out = value->GetValue<T>();
 	}
 }
+
+// Sets <out> from the named parameter when it is given (Parameter): one of <choices>' texts, in this case.
+template <class T, class Out>
+void SetFromChoice(const char *fn, TableFunctionBindInput &input, const char *name,
+                   const std::vector<std::pair<const char *, T>> &choices, Out &out) {
+	const Value *value = Parameter(fn, input, name);
+	if (!value) {
+		return;
+	}
+	const std::string given = StringValue::Get(*value);
+	std::string expected;
+	for (size_t i = 0; i < choices.size(); i++) {
+		if (given == choices[i].first) {
+			out = choices[i].second;
+			return;
+		}
+		expected += (i == 0 ? "'" : i + 1 == choices.size() ? " or '" : ", '") + std::string(choices[i].first) + "'";
+	}
+	throw BinderException("%s: %s must be %s (got '%s')", fn, name, expected, given);
+}
+
+// The type of a column the function needs of a relation, whose <columns> these are, at bind; <kind> names the
+// relation in the error ("models table").
+LogicalType RequiredColumnType(const char *fn, const TableOrViewColumns &columns, const char *kind,
+                               const std::string &relation, const char *column);
 
 // Registers the named parameters of the options both searches take
 // (miint::hmmer::PipelineOptions), after the function's own.

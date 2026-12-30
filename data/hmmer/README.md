@@ -14,6 +14,8 @@ The fork's `miint/README.md` says how to build them ("Building the parity oracle
 under "Testing").
 `make_hmmsearch_expected.sh` and `make_nhmmer_expected.sh` write the searches' expected-value files below
 from the oracles and the fork's `hmmsearch` and `nhmmer`; their headers say how to run them.
+`ext/hmmer/miint/oracle_hmmbuild.c` runs `hmmbuild`'s serial build and prints each model's columns at full
+precision. `make_hmmbuild_expected.sh` writes `build_hmm`'s alignments and expected values from it.
 
 ## Licence and attribution
 
@@ -67,8 +69,17 @@ source byte for byte.
 | `MADE1_dense.fa.gz` | written by `make_nhmmer_expected.sh` from `dna_target.fa.gz` and `MADE1_seeds.fa` | Two targets: `pre`, the first 100000 residues of `dna_target.fa`, and `dense`, 600 MADE1 copies in 647 kb (three passes over `MADE1_seeds.fa`, each seed after the next 1000 residues of `dna_target.fa`). `dense`'s hits are close enough that `nhmmer`'s blocks cut through them, so their values depend on the block length |
 | `nhmmer_oracle.tsv.gz` | written by `make_nhmmer_expected.sh` | `oracle_nhmmer`'s rows: MADE1 against `dna_target.fa` by default and once per `nhmmer` option a search parameter stands for, but `--seed` and the cutoffs (MADE1 has none); MADE1 against `dense` at the default block length, 50211 and 61001, and against both targets at the default and 50211, and against `dense` with another seed and without null2; `RF00001` against the regions by default and on each strand, and against the reads by default and on the top strand; `RF00001_cutoffs` against the reads with each cutoff. Each row is a reported hit, after the run's pair, name and options |
 | `nhmmer_tblout.tsv.gz` | written by `make_nhmmer_expected.sh` | The fork's `nhmmer --cpu 0 --tblout` for each pair's default run, without its comment lines. Each line is as `nhmmer` writes it, after its pair (`MADE1-dna_target`, as in `nhmmer_oracle.tsv.gz`) |
+| `globins4.afa`, `fn3.afa`, `Pkinase.afa`, `MADE1.afa` | written by `make_hmmbuild_expected.sh` from `tutorial/*.sto` | The tutorial's four alignments as aligned FASTA (`esl-reformat afa`), one sequence per line: their annotation dropped, every gap written as `.`, residues in upper case |
+| `fn3_reversed.afa` | written by `make_hmmbuild_expected.sh` from `fn3.afa` | `fn3.afa`'s records in reverse order, whose model differs from `fn3.afa`'s under Gerstein/Sonnhammer/Chothia weights |
+| `single.afa`, `single_degenerate.afa`, `single_dna.afa` | written by `make_hmmbuild_expected.sh` from `globins4.afa` and `MADE1.afa` | One-sequence alignments: `HBB_HUMAN` without its gaps; the same with residues 10, 20, ..., 60 replaced by `B Z J X U O`; MADE1's first sequence without its gaps |
+| `fragments.afa` | written by `make_hmmbuild_expected.sh` from `globins4.afa` | `globins4.afa` and two fragments, `FRAG_N` (`HBB_HUMAN` with columns 1-110 gapped, 53 residues) and `FRAG_C` (`MYG_PHYCA` with columns 60-171 gapped, 48 residues), of 171 columns |
+| `ends_missing.afa`, `lowercase_gaps.afa`, `all_gap_column.afa` | written by `make_hmmbuild_expected.sh` from `globins4.afa` | `globins4.afa` with `HBB_HUMAN`'s and `HBA_HUMAN`'s flanking gaps written as `~` (missing data); with `HBA_HUMAN` and `MYG_PHYCA` in lower case and their gaps written as `-` and `_` (the same alignment to Easel, so the same model); with a column of gaps after column 60 |
+| `made1_8.afa`, `made1_8_u.afa`, `made1_8_rna.afa` | written by `make_hmmbuild_expected.sh` from `MADE1.afa` | `MADE1.afa`'s first 8 records; the same with `T` written as `U` in every other record (DNA's `U` is `T`, so the same model); the same with every `T` written as `U`, for RNA |
+| `globins4_stop.afa`, `made1_8_degenerate.afa` | written by `make_hmmbuild_expected.sh` from `globins4.afa` and `made1_8.afa` | `globins4.afa` with a `*` after each sequence and `HBA_HUMAN`'s 30th residue written as `*` (Easel's nonresidue: read as a gap or a residue, or refused, it gives another model); `made1_8.afa` with its first record in lower case, its third record's residues 5, 10, ..., 55 written as `R Y M K S W H B V D N`, and its fifth record's residues 10, 20, 30 and 40 written as `X`, `I` (Easel reads them as `N` and `A`), `n` and `r` |
+| `hmmbuild_oracle.tsv.gz` | written by `make_hmmbuild_expected.sh` | `oracle_hmmbuild`'s row for each alignment above, built by default, and once per `hmmbuild` option a `build_hmm` parameter stands for, on an alignment whose model the option changes. Each row is a model, in `read_hmm`'s columns without `filepath`, after the run's alignment file, name and `hmmbuild` options |
+| `hmmbuild_hmmsearch_domtblout.tsv.gz`, `hmmbuild_hmmsearch_tblout.tsv.gz`, `hmmbuild_nhmmer_tblout.tsv.gz` | written by `make_hmmbuild_expected.sh` | The fork's own `hmmbuild` models of `globins4.afa` and `MADE1.afa`, searched: `hmmsearch --domtblout` and `--tblout` against `globins45.fa`, and `nhmmer --cpu 0 --tblout` against `MADE1_seeds.fa`, without their comment lines. Each line is as HMMER writes it, after its pair (`globins4-globins45`, `MADE1-MADE1_seeds`) |
 
-Write the search's expected values on x86-64, with HMMER built without fused multiply-adds (the default there):
+Write the searches' and the builder's expected values on x86-64, with HMMER built without fused multiply-adds (the default there):
 `docs/internals/embedded-tools.md`, HMMER, "The expected values are x86-64 values", says why.
 
 `ecori.hmm2` was extracted with

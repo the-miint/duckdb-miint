@@ -474,6 +474,65 @@
     "expect_error": "search_sequences_nhmmer: sequence 'gap' has '-' at position 4, not a residue of alphabet DNA"
   },
   {
+    "name": "setup_build_hmm_msas",
+    "sql": "CREATE TABLE build_hmm_msas AS SELECT * FROM (SELECT 'fn3' AS hmm_name, sequence_index, read_id, sequence1 AS aligned_sequence FROM read_fastx('{DATA}/hmmer/fn3.afa') UNION ALL SELECT 'globins4', sequence_index, read_id, sequence1 FROM read_fastx('{DATA}/hmmer/globins4.afa')) ORDER BY hmm_name, sequence_index"
+  },
+  {
+    "name": "setup_build_hmm_made1",
+    "sql": "CREATE TABLE build_hmm_made1 AS SELECT read_id, sequence1 AS aligned_sequence FROM read_fastx('{DATA}/hmmer/MADE1.afa')"
+  },
+  {
+    "name": "setup_build_hmm_single",
+    "sql": "CREATE TABLE build_hmm_single AS SELECT read_id, sequence1 AS aligned_sequence FROM read_fastx('{DATA}/hmmer/single.afa')"
+  },
+  {
+    "name": "setup_build_hmm_models",
+    "sql": "CREATE TABLE build_hmm_models AS SELECT * FROM build_hmm('build_hmm_msas', alphabet := 'amino')"
+  },
+  {
+    "name": "build_hmm_models",
+    "sql": "SELECT string_agg(concat_ws(' ', hmm_name, hmm_length, sequence_count, effective_sequence_count, checksum, msv_mu, viterbi_mu, forward_tau), '; ' ORDER BY hmm_name) FROM build_hmm_models",
+    "expect": "fn3 85 98 12.199158 3415176928 -9.276063 -9.64751 -3.908694; globins4 149 4 0.96484375 2027839109 -9.866394 -10.722289 -4.164115"
+  },
+  {
+    "name": "build_hmm_rows_md5",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(h::VARCHAR, ';' ORDER BY h.hmm_name)) FROM build_hmm_models h",
+    "expect": "2 rows, md5=02b6966c2431a2d31f79a02fcf9d091b"
+  },
+  {
+    "name": "build_hmm_dna_md5",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(h::VARCHAR, ';' ORDER BY h.hmm_name)) FROM build_hmm('build_hmm_made1', alphabet := 'DNA', name := 'MADE1') h",
+    "expect": "1 rows, md5=eebd0478f7938f1b628dd949edfd4582"
+  },
+  {
+    "name": "build_hmm_options_md5",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(h::VARCHAR, ';' ORDER BY h.hmm_name)) FROM build_hmm('build_hmm_msas', alphabet := 'amino', weighting := 'gsc', effective_weighting := 'cluster', prior := 'laplace', gap_open := 0.1, seed := 7) h",
+    "expect": "2 rows, md5=568108c015f5148886b5e0452ded8722"
+  },
+  {
+    "name": "build_hmm_single_matrix_md5",
+    "sql": "SELECT count(*) || ' rows, md5=' || md5(string_agg(h::VARCHAR, ';' ORDER BY h.hmm_name)) FROM build_hmm('build_hmm_single', alphabet := 'amino', name := 'single', single_matrix := true, matrix := 'BLOSUM45') h",
+    "expect": "1 rows, md5=d585a27ee19b48638e4e88929568bc20"
+  },
+  {
+    "name": "setup_build_hmm_proteins",
+    "sql": "CREATE TABLE build_hmm_proteins AS SELECT read_id, replace(aligned_sequence, '.', '') AS sequence1 FROM build_hmm_msas WHERE hmm_name = 'globins4'"
+  },
+  {
+    "name": "build_hmm_searched",
+    "sql": "SELECT string_agg(hmm_name || ' ' || read_id || '/' || domain_index || '=' || domain_bit_score, ' ' ORDER BY read_id, domain_index) FROM search_sequences_hmmsearch('build_hmm_proteins', 'build_hmm_models')",
+    "expect": "globins4 GLB5_PETMA/1=199.2869873046875 globins4 HBA_HUMAN/1=208.5323944091797 globins4 HBB_HUMAN/1=222.6160430908203 globins4 MYG_PHYCA/1=220.35247802734375"
+  },
+  {
+    "name": "setup_build_hmm_bad",
+    "sql": "CREATE TABLE build_hmm_bad AS SELECT * FROM (VALUES ('a', 'ACDEF'), ('b', 'ACDE1')) t(read_id, aligned_sequence)"
+  },
+  {
+    "name": "build_hmm_error",
+    "sql": "SELECT * FROM build_hmm('build_hmm_bad', alphabet := 'amino', name := 'bad')",
+    "expect_error": "build_hmm: model 'bad', sequence 'b': has '1' at column 5, which alphabet amino does not take"
+  },
+  {
     "name": "setup_vsearch_ltp_refs",
     "sql": "CREATE TABLE ltp_refs AS SELECT read_id, sequence1 FROM read_fastx('{DATA}/uchime/ltp_subset_500.fasta')"
   },

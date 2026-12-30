@@ -7,7 +7,11 @@
 #include <cstdio>
 #include <memory>
 #include <new>
+#include <optional>
+#include <stdexcept>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "HmmerProfile.hpp"
@@ -80,6 +84,45 @@ inline std::string Number(double value) {
 	std::snprintf(text, sizeof(text), "%g", value);
 	return text;
 }
+
+// Throws std::invalid_argument "<name> must be <range> (got <value>)" when
+// <value> is given and <in> refuses it; <range> says what <in> takes. A NaN
+// fails every comparison, so every range refuses it.
+template <typename T, typename In>
+void Require(const std::optional<T> &value, const char *name, const char *range, In in) {
+	if (value && !in(*value)) {
+		std::string got;
+		if constexpr (std::is_floating_point_v<T>) {
+			got = Number(*value);
+		} else {
+			got = std::to_string(*value);
+		}
+		throw std::invalid_argument(std::string(name) + " must be " + range + " (got " + got + ")");
+	}
+}
+inline constexpr auto Positive = [](auto x) {
+	return x > 0;
+};
+
+// Throws std::invalid_argument for a <seed> of 0 or less: HMMER takes 0 to mean
+// an arbitrary seed. Defined in HmmerInternal.cpp.
+void CheckSeed(const std::optional<int64_t> &seed);
+
+// <message>, one of HMMER's, without the newline some of them end with, which
+// the error's reader does not need. Defined in HmmerProfile.cpp.
+std::string WithoutTrailingWhitespace(std::string_view message);
+
+// A character of a sequence, as a message shows it: printable ASCII (' ' to
+// '~', whatever the locale, which std::isprint follows) in quotes ('x'), any
+// other byte by its value (byte 0x0A). Defined in HmmerInternal.cpp.
+std::string Character(unsigned char c);
+
+// <hmm> as one row of read_hmm (ProfileHmm), which names <format>, a
+// p7_HMMFILE_* code of a text format. <hmm> must have a consensus (p7H_CONS):
+// HMMER's reader sets one only for formats older than HMMER3/e, so ParseProfile
+// sets it first. Throws std::logic_error when it has none, or for another
+// format code. Defined in HmmerProfile.cpp.
+ProfileHmm ToProfileHmm(const P7_HMM *hmm, int format);
 
 // CheckSearchOptions (HmmerSearch.hpp), defined with it in HmmerSearch.cpp,
 // giving <max_sensitivity_reason> as why max_sensitivity excludes a filter

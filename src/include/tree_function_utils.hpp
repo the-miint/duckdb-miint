@@ -2,11 +2,13 @@
 
 #include "TreeIndex.hpp"
 #include "catalog_utils.hpp"
+#include "miint_streaming_query.hpp"
 #include "quote_names.hpp"
 
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/connection.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -40,9 +42,9 @@ void RejectRelationAs(const char *fn, const char *role, const std::string &role_
 // RejectRelationAs for the tree: "<fn>: '<relation>' is the tree table; <remedy>".
 void RejectTreeAs(const char *fn, const std::string &tree_table, const std::string &relation, const char *remedy);
 
-// Read `columns` (each an expression and the type it was bound with) from a relation, once,
-// at execution, streamed over a helper connection (docs/internals/reading-tables-views.md),
-// and hand each non-empty chunk to `consume`. `fn` names the function in errors. The
+// One read of `columns` (each an expression and the type it was bound with) from a relation, at
+// execution, streamed over a helper connection (docs/internals/reading-tables-views.md), for a
+// caller that takes the chunks as it needs them. `fn` names the function in errors. The
 // expressions are spliced into the SQL as they are, and an error names a column by its
 // expression, so pass constants of your own (a column name, or a cast of one), never
 // anything a user supplied; the relation's name is quoted.
@@ -50,6 +52,26 @@ void RejectTreeAs(const char *fn, const std::string &tree_table, const std::stri
 // Bind fixed the output types, so a column read with another type is refused rather than
 // emitted under the old one (CheckBoundType, which says why). That error names the relation
 // "<kind> '<relation>'" ("tree table 'tree'"), or "'<relation>'" without a kind.
+class RelationStream {
+public:
+	RelationStream(ClientContext &context, const char *fn, const std::string &relation,
+	               const std::vector<std::pair<std::string, LogicalType>> &columns, const char *kind = nullptr);
+
+	// The next non-empty chunk, or null once the rows have run out, on every later call too. Checks for an
+	// interrupt.
+	unique_ptr<DataChunk> Next();
+
+private:
+	void CheckRead();
+
+	ClientContext &context;
+	const char *fn;
+	const std::string relation;
+	Connection conn;
+	unique_ptr<StreamingQuery> stream; // null once the rows have run out
+};
+
+// Reads a relation as RelationStream does, whose arguments these are, and hands each chunk to `consume`.
 void ReadRelation(ClientContext &context, const char *fn, const std::string &relation,
                   const std::vector<std::pair<std::string, LogicalType>> &columns,
                   const std::function<void(DataChunk &)> &consume, const char *kind = nullptr);

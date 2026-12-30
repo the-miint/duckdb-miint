@@ -6,11 +6,6 @@
 namespace miint {
 namespace hmmer {
 
-namespace {
-
-// A character of a sequence, as a message shows it: printable ASCII (' ' to
-// '~', whatever the locale, which std::isprint follows) in quotes ('x'), any
-// other byte by its value (byte 0x0A).
 std::string Character(unsigned char c) {
 	if (c >= ' ' && c <= '~') {
 		return std::string("'") + static_cast<char>(c) + "'";
@@ -20,7 +15,12 @@ std::string Character(unsigned char c) {
 	return text;
 }
 
-} // namespace
+void CheckSeed(const std::optional<int64_t> &seed) {
+	if (seed && *seed <= 0) {
+		throw std::invalid_argument("seed must be > 0 (got " + std::to_string(*seed) +
+		                            "): HMMER takes 0 to mean an arbitrary seed, so results would vary between runs");
+	}
+}
 
 std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> NewAlphabet(int type) {
 	std::unique_ptr<ESL_ALPHABET, AlphabetDestroyer> abc(esl_alphabet_Create(type));
