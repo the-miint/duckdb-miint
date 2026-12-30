@@ -399,10 +399,10 @@ CREATE TABLE models AS SELECT * FROM build_hmm('msa', alphabet := 'amino', name 
 | `matrix` | `VARCHAR` | `'BLOSUM62'`, or `'DNA1'` for DNA and RNA | `--mx` | That matrix. For `amino`: `PAM30`, `PAM70`, `PAM120`, `PAM240`, `BLOSUM45`, `BLOSUM50`, `BLOSUM62`, `BLOSUM80` or `BLOSUM90`, in upper case. Only with `single_matrix`. |
 | `gap_open` | `DOUBLE` | none | `--popen` | Sets every node's gap open probability, `mi` and `md` ([below](#one-sequence-and-set-gap-probabilities)). In [0, 0.5). |
 | `gap_extend` | `DOUBLE` | none | `--pextend` | Sets every node's gap extend probability, `ii` and `dd`. In [0, 1). |
-| `msv_length`, `msv_count` | `INTEGER` | `200`, `200` | `--EmL`, `--EmN` | The length and number of random sequences that calibrate the MSV statistics. Above 0, and at most 100,000,000. |
+| `msv_length`, `msv_count` | `INTEGER` | `200`, `200` | `--EmL`, `--EmN` | The length and number of random sequences that calibrate the MSV statistics. Above 0; a length of at most 16,777,215, and a count of at most 100,000,000. |
 | `viterbi_length`, `viterbi_count` | `INTEGER` | `200`, `200` | `--EvL`, `--EvN` | The same for the Viterbi statistics. |
 | `forward_length`, `forward_count` | `INTEGER` | `100`, `200` | `--EfL`, `--EfN` | The same for the Forward statistics. |
-| `forward_tail_mass` | `DOUBLE` | `0.04` | `--Eft` | The tail mass the Forward statistics are fitted to. In (0, 1). One so small that `forward_tau` comes out infinite (about 1e-16) fails the query. |
+| `forward_tail_mass` | `DOUBLE` | `0.04` | `--Eft` | The tail mass the Forward statistics are fitted to. In (0, 1), and not so small that 1 minus it is 1 (about 5.5e-17). |
 | `seed` | `INTEGER` | `42` | `--seed` | The seed of those random sequences. Above 0: `hmmbuild`'s 0, an arbitrary seed, would make results vary between runs. |
 | `window_beta` | `DOUBLE` | `1e-7` | `--w_beta` | The tail mass left out when `max_instance_length` is computed. DNA and RNA models only: it has no effect for `amino`. In [0, 1]. |
 | `window_length` | `INTEGER` | none | `--w_length` | Sets `max_instance_length` itself. DNA and RNA models only: it has no effect for `amino`. Above 0, and at most 20,000,000. |
@@ -495,8 +495,9 @@ The models are `hmmbuild`'s: the tests compare every column, for each parameter,
 | Aborts on one sequence without residues under `--singlemx` | An error that names the sequence |
 | `--eset` takes any number; at 0 it writes a model HMMER cannot read, and below 0 it can abort | `effective_sequence_count` must be above 0 |
 | `--seed 0` picks an arbitrary seed | `seed` must be above 0 |
-| Ignores `--w_length` at 0 or below, and takes one HMMER cannot read back | `window_length` must be above 0, and at most 20,000,000 |
-| Writes a model whose `--Eft` gave an infinite `forward_tau` | An error |
+| Ignores `--w_length` at 0 or below, and takes one `read_hmm` and the searches refuse | `window_length` must be above 0, and at most 20,000,000 |
+| Writes a model whose calibration gave an infinite statistic, as a very low `--eset` under `--plaplace` can | An error, except for a sequence built from a matrix |
+| Builds a model of any length | At most 1,000,000 match states |
 | Can crash on an alignment too large for its matrices, or on a very large calibration | An error |
 | Ignores `--ere` and `--esigma` without entropy weighting, and `--mx` without `--singlemx` | Refuses them there |
 | `--mxfile` reads a score matrix from a file | Not offered: only the built-in matrices |

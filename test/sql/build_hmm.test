@@ -971,7 +971,8 @@ SELECT (SELECT count(*) FROM hmmsearch_domtblout('result')), (SELECT count(*) FR
 45	45
 
 # Cutoffs set on a built row are the ones a search with cutoff := 'gathering' uses: the sequence's decides the rows,
-# and the domain's which are reported. HBB_SPETO's sequence score is 200.07 and its domain's 199.93.
+# and the domain's which are reported. HBB_SPETO's sequence score is 200.1 and its
+# domain's 199.9 (hmmbuild_hmmsearch_tblout.tsv.gz).
 statement ok
 CREATE TABLE curated AS SELECT * REPLACE (200.0::FLOAT AS gathering_threshold_sequence, 200.0::FLOAT AS gathering_threshold_domain)
 FROM built_globins4;
@@ -1124,7 +1125,7 @@ SELECT count(*) FROM build_hmm('deadline_msas', alphabet := 'amino');
 ----
 <REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
 
-# On eight threads the deadline stops builds on the others too, which the scan waits for.
+# On eight threads the query ends once the builds on the others have.
 statement ok
 SET threads = 8;
 
@@ -1133,14 +1134,18 @@ SELECT count(*) FROM build_hmm('deadline_msas', alphabet := 'amino');
 ----
 <REGEX>:INTERRUPT Error: Query exceeded maximum execution time.*
 
+# A query that needs no more rows ends while builds are running on other threads, long before all 4000, and the next
+# one runs.
 statement ok
-RESET max_execution_time;
+SET max_execution_time = 5000;
 
-# A query that needs no more rows ends while builds are running on other threads, and the next one runs.
 query I
 SELECT count(*) FROM (SELECT hmm_name FROM build_hmm('deadline_msas', alphabet := 'amino') LIMIT 1);
 ----
 1
+
+statement ok
+RESET max_execution_time;
 
 query I
 SELECT count(*) FROM build_hmm('many_msas', alphabet := 'amino');
@@ -1637,7 +1642,13 @@ SELECT count(*) FROM build_hmm('many_msas', alphabet := 'amino');
 ----
 80
 
-# So too when the models after it fail as well, on whichever thread.
+# So too when every model fails, and late, in its calibration, so that several fail at once on different threads.
+statement error
+SELECT * FROM build_hmm('many_msas', alphabet := 'amino', effective_sequence_count := 1e300);
+----
+build_hmm: model 'fn3_0': failed to determine fwd tau
+
+# And when the models after it fail as soon as they start.
 statement ok
 CREATE TABLE many_worse AS
 SELECT hmm_name, read_id,

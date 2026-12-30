@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "HmmerInternal.hpp"
 
@@ -116,7 +117,7 @@ DigitalMsa Digitize(const Alignment &alignment, const ESL_ALPHABET *abc) {
 	return msa;
 }
 
-// apply_fixed_gap_params() of HMMER's src/hmmbuild.c (static there), as hmmbuild
+// apply_fixed_gap_params() of HMMER's src/hmmbuild.c (a program's source, not in the library), as hmmbuild
 // applies it after p7_Builder(): <popen> and <pextend>, either -1 for unset, set
 // every node's transitions, after calibration.
 void ApplyFixedGapParams(P7_HMM *hmm, double popen, double pextend) {
@@ -142,16 +143,18 @@ void ApplyFixedGapParams(P7_HMM *hmm, double popen, double pextend) {
 	hmm->t[hmm->M][p7H_DD] = 0.;
 }
 
-// Refuses a model whose Forward tau is infinite or NaN, which a forward_tail_mass
-// below a double's precision gives. hmmbuild writes it, and nothing can read it.
-void CheckForwardTau(const P7_HMM *hmm) {
-	const float tau = hmm->evparam[p7_FTAU];
-	if (!std::isfinite(tau)) {
-		throw BuildError(std::string("calibration gave forward_tau ") +
-		                 (std::isnan(tau) ? "nan"
-		                  : tau > 0       ? "inf"
-		                                  : "-inf") +
-		                 ", not a finite number");
+// Refuses a model calibrated to an infinite or NaN statistic, which some settings
+// give (a very low effective_sequence_count under prior LAPLACE). hmmbuild writes
+// it; read_hmm and the searches refuse it.
+void CheckStatistics(const P7_HMM *hmm) {
+	const std::pair<const char *, int> statistics[] = {{"msv_mu", p7_MMU},       {"msv_lambda", p7_MLAMBDA},
+	                                                   {"viterbi_mu", p7_VMU},   {"viterbi_lambda", p7_VLAMBDA},
+	                                                   {"forward_tau", p7_FTAU}, {"forward_lambda", p7_FLAMBDA}};
+	for (const auto &[name, index] : statistics) {
+		if (!std::isfinite(hmm->evparam[index])) {
+			throw BuildError(std::string("calibration gave ") + name + " " + Number(hmm->evparam[index]) +
+			                 ", not a finite number");
+		}
 	}
 }
 
@@ -287,18 +290,25 @@ void CheckBuildOptions(const BuildOptions &options) {
 	Require(options.forward_length, "forward_length", "> 0", Positive);
 	Require(options.forward_count, "forward_count", "> 0", Positive);
 	Require(options.window_length, "window_length", "> 0", Positive);
-	// HMMER indexes calibration's matrices by an int, and wasm counts their bytes
-	// in 32 bits: both hold well past this, and it is no useful calibration.
-	const auto calibration = [](const std::optional<int32_t> &value, const char *name) {
+	// From 2^24 on, HMMER's background model of a random sequence of length L has
+	// L / (L + 1) = 1 in a float, and every score is infinite.
+	const auto length = [](const std::optional<int32_t> &value, const char *name) {
+		Require(value, name, "<= 16777215", [](int32_t x) { return x <= 16777215; });
+	};
+	length(options.msv_length, "msv_length");
+	length(options.viterbi_length, "viterbi_length");
+	length(options.forward_length, "forward_length");
+	// HMMER allocates 8 bytes a sequence, which wasm counts in 32 bits.
+	const auto count = [](const std::optional<int32_t> &value, const char *name) {
 		Require(value, name, "<= 100000000", [](int32_t x) { return x <= 100000000; });
 	};
-	calibration(options.msv_length, "msv_length");
-	calibration(options.msv_count, "msv_count");
-	calibration(options.viterbi_length, "viterbi_length");
-	calibration(options.viterbi_count, "viterbi_count");
-	calibration(options.forward_length, "forward_length");
-	calibration(options.forward_count, "forward_count");
-	// The longest MAXL HMMER reads back.
+	count(options.msv_count, "msv_count");
+	count(options.viterbi_count, "viterbi_count");
+	count(options.forward_count, "forward_count");
+	// p7_Tau() takes the score with 1 - forward_tail_mass below it.
+	Require(options.forward_tail_mass, "forward_tail_mass",
+	        "large enough that 1 - forward_tail_mass is below 1 in a double", [](double x) { return 1.0 - x < 1.0; });
+	// The longest MAXL read_hmm and the searches take.
 	static_assert(p7_MAXL_LIMIT == 20000000, "the range below, and the page, name the limit");
 	Require(options.window_length, "window_length", "<= 20000000", [](int32_t x) { return x <= p7_MAXL_LIMIT; });
 	Require(options.max_insert_length, "max_insert_length", ">= 5", [](int32_t x) { return x >= 5; });
@@ -425,8 +435,8 @@ ProfileHmm ProfileBuilder::Build(const Alignment &alignment) {
 		if (bld->popen != -1 || bld->pextend != -1) {
 			ApplyFixedGapParams(hmm.get(), bld->popen, bld->pextend);
 		}
+		CheckStatistics(hmm.get());
 	}
-	CheckForwardTau(hmm.get());
 	// hmmbuild writes the model with p7_hmmfile_WriteASCII(fp, -1, hmm): the newest format.
 	return ToProfileHmm(hmm.get(), p7_HMMFILE_3f);
 }

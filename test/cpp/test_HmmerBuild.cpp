@@ -120,6 +120,10 @@ TEST_CASE("HMMER build - settings are checked as hmmbuild checks its options", "
 	// hmmbuild would guess an alphabet; build_hmm needs one.
 	ExpectOptionsError(With("protein"), "alphabet must be amino, DNA or RNA (got 'protein')");
 	ExpectOptionsError(With(""), "alphabet must be amino, DNA or RNA (got '')");
+	// Easel's other alphabets, which hmmbuild has no option for.
+	for (const std::string alphabet : {"coins", "dice", "custom"}) {
+		ExpectOptionsError(With(alphabet), "alphabet must be amino, DNA or RNA (got '" + alphabet + "')");
+	}
 
 	// Each range, as hmmbuild's options table gives it, and more strictly
 	// where HMMER takes a value that breaks a model (HmmerBuild.hpp).
@@ -167,19 +171,28 @@ TEST_CASE("HMMER build - settings are checked as hmmbuild checks its options", "
 	ExpectOptionsError(Amino([](BuildOptions &o) { o.window_length = 0; }), "window_length must be > 0 (got 0)");
 	ExpectOptionsError(Amino([](BuildOptions &o) { o.max_insert_length = 4; }),
 	                   "max_insert_length must be >= 5 (got 4)");
-	// HMMER indexes a calibration's matrix by an int, and wasm's size_t counts its
-	// bytes; past 20,000,000 HMMER reads no MAXL back.
-	const std::vector<std::pair<const char *, std::optional<int32_t> BuildOptions::*>> calibration = {
-	    {"msv_length", &BuildOptions::msv_length},         {"msv_count", &BuildOptions::msv_count},
-	    {"viterbi_length", &BuildOptions::viterbi_length}, {"viterbi_count", &BuildOptions::viterbi_count},
-	    {"forward_length", &BuildOptions::forward_length}, {"forward_count", &BuildOptions::forward_count}};
-	for (const auto &[name, field] : calibration) {
+	// At a length of 2^24 HMMER's scores are infinite, as L / (L + 1) is 1 in a
+	// float; a count of 2^29 overflows an array's size in wasm. read_hmm and the
+	// searches take no MAXL above 20,000,000.
+	const auto at_most = [](const std::string &name, std::optional<int32_t> BuildOptions::*field, int32_t most) {
 		BuildOptions options = Amino();
-		options.*field = 100000001;
-		ExpectOptionsError(options, std::string(name) + " must be <= 100000000 (got 100000001)");
-		options.*field = 100000000;
+		options.*field = most + 1;
+		ExpectOptionsError(options,
+		                   name + " must be <= " + std::to_string(most) + " (got " + std::to_string(most + 1) + ")");
+		options.*field = most;
 		CHECK_NOTHROW(CheckBuildOptions(options));
-	}
+	};
+	at_most("msv_length", &BuildOptions::msv_length, 16777215);
+	at_most("viterbi_length", &BuildOptions::viterbi_length, 16777215);
+	at_most("forward_length", &BuildOptions::forward_length, 16777215);
+	at_most("msv_count", &BuildOptions::msv_count, 100000000);
+	at_most("viterbi_count", &BuildOptions::viterbi_count, 100000000);
+	at_most("forward_count", &BuildOptions::forward_count, 100000000);
+	// 1 - 1e-17 is 1 in a double, and forward_tau would be infinite.
+	ExpectOptionsError(Amino([](BuildOptions &o) { o.forward_tail_mass = 1e-17; }),
+	                   "forward_tail_mass must be large enough that 1 - forward_tail_mass is below 1 in a double (got "
+	                   "1e-17)");
+	CHECK_NOTHROW(CheckBuildOptions(Amino([](BuildOptions &o) { o.forward_tail_mass = 1e-16; })));
 	ExpectOptionsError(With("DNA", [](BuildOptions &o) { o.window_length = 20000001; }),
 	                   "window_length must be <= 20000000 (got 20000001)");
 	CHECK_NOTHROW(CheckBuildOptions(With("DNA", [](BuildOptions &o) { o.window_length = 20000000; })));
@@ -391,14 +404,25 @@ TEST_CASE("HMMER build - an alignment too large for Easel's matrices is refused,
 #endif
 }
 
-// 1 - 1e-17 is 1 in a double, so the tail starts at infinity. hmmbuild writes the
-// infinite tau; no search can use the model, or HMMER read it.
-TEST_CASE("HMMER build - a model whose calibration gives no finite forward_tau is refused", "[hmmer]") {
+// With few effective sequences, a Laplace prior's counts leave a model near its
+// background: lambda is large, and mu can come out as -infinity. hmmbuild writes
+// it; no search takes the model.
+TEST_CASE("HMMER build - a model calibrated to an infinite statistic is refused", "[hmmer]") {
 	Initialize();
-	const Alignment alignment = Aligned("x", {"ACDEFGHIKLMNPQRSTVWY", "ACDEFGHIKLMNPQRSTVWF"});
-	ExpectBuildError([&] { BuildProfile(alignment, Amino([](BuildOptions &o) { o.forward_tail_mass = 1e-17; })); },
-	                 "calibration gave forward_tau inf, not a finite number", std::nullopt);
-	CHECK_NOTHROW(BuildProfile(alignment, Amino([](BuildOptions &o) { o.forward_tail_mass = 1e-10; })));
+	Alignment alignment;
+	alignment.name = "x";
+	// MADE1's length, which it takes: shorter models' statistics stay finite.
+	const std::string row = "ttaggttggtgcaaaagtaattgcggtttttgccattactttcaatggcaaaaaccgcaattacttttgcaccaacctaa";
+	alignment.sequences.assign(4, {"s", row});
+	const auto options = [](double count) {
+		return With("DNA", [count](BuildOptions &o) {
+			o.prior = Prior::LAPLACE;
+			o.effective_sequence_count = count;
+		});
+	};
+	ExpectBuildError([&] { BuildProfile(alignment, options(0.01)); },
+	                 "calibration gave msv_mu -inf, not a finite number", std::nullopt);
+	CHECK_NOTHROW(BuildProfile(alignment, options(1)));
 }
 
 TEST_CASE("HMMER build - a model's name is one word, as a HMMER file holds it", "[hmmer]") {
