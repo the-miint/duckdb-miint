@@ -2,6 +2,7 @@
 
 #include "HmmerBuild.hpp"
 #include "HmmerProfile.hpp"
+#include "build_hmm_schedule.hpp"
 #include "catalog_utils.hpp"
 #include "function_reference.hpp"
 #include "hmm_columns.hpp"
@@ -21,6 +22,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -30,6 +32,7 @@ namespace duckdb {
 namespace {
 
 using miint::hmmer::Alignment;
+using miint::hmmer::AlignmentQueue;
 using miint::hmmer::BuildError;
 using miint::hmmer::BuildOptions;
 using miint::hmmer::EffectiveWeighting;
@@ -255,7 +258,9 @@ private:
 
 // What the scan and the builds it schedules share. The scan runs on one thread. It reads an alignment at a time and
 // schedules each one's build, so many at a time, and outputs the models as they finish; while it has neither to do, it
-// runs a build itself.
+// runs a build itself, the quickest waiting: nothing is scheduled until it is back, and the other threads must not run
+// out of builds before that. The other threads take the first read, so none waits for long. With no other thread the
+// scan does too.
 //
 // The query fails with the error of the first model in the order read that has one, whichever is found first: the
 // models before a failed one were scheduled before it, and they are built before the scan throws. An interrupt or the
@@ -264,8 +269,8 @@ struct GlobalState : public GlobalTableFunctionState {
 	GlobalState(ClientContext &context, const BindData &bind)
 	    : context(context), options(bind.options),
 	      // hmmbuild loads the matrix before it reads an alignment, so a builder is made whether or not there is one.
-	      builders(1), max_running(2 * NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads())),
-	      executor(context) {
+	      builders(1), threads(NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads())),
+	      max_running(2 * threads), executor(context) {
 		builders[0] = MakeBuilder();
 		reader = make_uniq<AlignmentReader>(context, bind);
 	}
@@ -303,11 +308,15 @@ struct GlobalState : public GlobalTableFunctionState {
 
 	std::mutex lock; // for the members down to failed_index
 	std::condition_variable build_finished;
+	AlignmentQueue waiting;                                // scheduled and not started: one per task not started
+	std::thread::id scan_thread;                           // the scan's, while it runs a build
 	std::vector<std::unique_ptr<ProfileBuilder>> builders; // the ones no build is using
 	idx_t running = 0;                                     // models scheduled and not finished
 	std::vector<ProfileHmm> models;                        // finished and not yet output
 	ErrorData failure;
 	idx_t failed_index = 0;
+
+	const idx_t threads;
 
 	// The scan's own.
 	const idx_t max_running;
@@ -333,21 +342,30 @@ ProfileHmm BuildModel(ProfileBuilder &builder, const Alignment &alignment) {
 	}
 }
 
+// Builds one of the alignments waiting: which one is decided when it starts, by the thread it starts on.
 class BuildTask : public BaseExecutorTask {
 public:
-	BuildTask(TaskExecutor &executor, GlobalState &state, idx_t index, Alignment alignment)
-	    : BaseExecutorTask(executor), state(state), index(index), alignment(std::move(alignment)) {
+	BuildTask(TaskExecutor &executor, GlobalState &state) : BaseExecutorTask(executor), state(state) {
 	}
 
 	void ExecuteTask() override {
 		state.context.BlockingInterruptCheck();
+		AlignmentQueue::Entry entry;
+		bool needed;
+		{
+			std::lock_guard<std::mutex> guard(state.lock);
+			const bool on_scan = state.threads > 1 && std::this_thread::get_id() == state.scan_thread;
+			entry = (on_scan ? state.waiting.TakeCheapest() : state.waiting.TakeOldest()).value();
+			// Not once a model read before this one has failed: the query fails with that one's error.
+			needed = !state.failure.HasError() || entry.index < state.failed_index;
+		}
 		std::optional<ProfileHmm> model;
 		std::unique_ptr<ProfileBuilder> builder;
 		ErrorData error;
-		if (IsNeeded()) {
+		if (needed) {
 			try {
 				builder = state.TakeBuilder();
-				model = BuildModel(*builder, alignment);
+				model = BuildModel(*builder, entry.alignment);
 			} catch (const std::exception &e) {
 				error = ErrorData(e);
 			}
@@ -359,7 +377,7 @@ public:
 				state.models.push_back(std::move(*model));
 				state.builders.push_back(std::move(builder));
 			} else if (error.HasError()) {
-				state.Fail(index, std::move(error));
+				state.Fail(entry.index, std::move(error));
 			}
 		}
 		state.build_finished.notify_one();
@@ -370,15 +388,7 @@ public:
 	}
 
 private:
-	// Not once a model read before this one has failed: the query fails with that one's error.
-	bool IsNeeded() {
-		std::lock_guard<std::mutex> guard(state.lock);
-		return !state.failure.HasError() || index < state.failed_index;
-	}
-
 	GlobalState &state;
-	const idx_t index;
-	const Alignment alignment;
 };
 
 // Reads the next alignment and schedules its build. A row no alignment can hold is the failure of the model it would
@@ -398,20 +408,26 @@ void ReadAndSchedule(GlobalState &state) {
 		state.all_read = true;
 		return;
 	}
-	auto task = make_uniq<BuildTask>(state.executor, state, state.scheduled, std::move(*alignment));
-	state.scheduled++;
 	{
 		std::lock_guard<std::mutex> guard(state.lock);
+		state.waiting.Push(state.scheduled, std::move(*alignment));
 		state.running++;
 	}
-	state.executor.ScheduleTask(std::move(task));
+	state.scheduled++;
+	state.executor.ScheduleTask(make_uniq<BuildTask>(state.executor, state));
 }
 
 // Runs a scheduled build no thread has taken, or waits for one to finish.
 void BuildOrWait(GlobalState &state, idx_t running) {
 	shared_ptr<Task> task;
 	if (state.executor.GetTask(task)) {
+		{
+			std::lock_guard<std::mutex> guard(state.lock);
+			state.scan_thread = std::this_thread::get_id();
+		}
 		task->Execute(TaskExecutionMode::PROCESS_ALL);
+		std::lock_guard<std::mutex> guard(state.lock);
+		state.scan_thread = {};
 		return;
 	}
 	// Not for longer: an interrupted build doesn't count itself finished, and the scan checks for an interrupt too.
