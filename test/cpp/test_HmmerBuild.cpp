@@ -9,11 +9,13 @@
 // (data/hmmer/make_hmmbuild_expected.sh), and writes each model's fields as
 // read_hmm outputs them. A build here takes the same alignment, its sequences in
 // the file's order, named as the run's -n names it. The expected values are
-// x86-64 values: a real must be within 4 units in the last place of a FLOAT
-// there, and within wider bounds on arm64 (docs/internals/embedded-tools.md,
-// HMMER, "The expected values are x86-64 values").
+// x86-64 values: a real must be within 4 units in the last place of a FLOAT, at
+// a magnitude of at least 1, on every platform. docs/internals/embedded-tools.md
+// (HMMER, "The expected values are x86-64 values") says why arm64 needs no wider
+// bound here, where the searches' tests do.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -47,8 +49,6 @@ using miint::hmmer::ProfileHmm;
 using miint::hmmer::Weighting;
 using miint_test::ExpectThrows;
 #ifndef __EMSCRIPTEN__
-using miint_test::Near;
-using miint_test::NearPosterior;
 using miint_test::OracleRow;
 using miint_test::ReadFasta;
 using miint_test::ReadOracle;
@@ -713,10 +713,9 @@ Numbers NumbersOf(const std::vector<NodeTransitions> &nodes) {
 	return all;
 }
 
-// How a field's numbers are compared: integers exactly; scores, counts and
-// statistics as the searches' tests compare a score (Near); probabilities as
-// they compare a posterior probability (NearPosterior).
-enum class Kind { EXACT, SCORE, PROBABILITY };
+// How a field's numbers are compared: integers exactly, reals within 4 units in
+// the last place of a FLOAT, at a magnitude of at least 1.
+enum class Kind { EXACT, REAL };
 
 // The name hmmbuild gives <run>'s model: its -n, but for a model of one
 // sequence under --singlemx, which p7_SingleBuilder names after that sequence
@@ -765,7 +764,7 @@ std::string Difference(const ProfileHmm &h, const OracleRow &row, const std::opt
 		for (size_t i = 0; i < expected.size(); i++) {
 			const double a = (*built)[i];
 			const double e = expected[i];
-			const bool near = kind == Kind::EXACT ? a == e : kind == Kind::SCORE ? Near(a, e) : NearPosterior(a, e);
+			const bool near = kind == Kind::EXACT ? a == e : std::fabs(a - e) <= 5e-7 * std::max(std::fabs(e), 1.0);
 			if (!near) {
 				found << column << " value " << i << ": built " << a << ", oracle " << e;
 				return;
@@ -783,27 +782,27 @@ std::string Difference(const ProfileHmm &h, const OracleRow &row, const std::opt
 	text("format", h.format);
 	numbers("max_instance_length", NumbersOf(h.max_instance_length), Kind::EXACT);
 	numbers("sequence_count", NumbersOf(h.sequence_count), Kind::EXACT);
-	numbers("effective_sequence_count", NumbersOf(h.effective_sequence_count), Kind::SCORE);
+	numbers("effective_sequence_count", NumbersOf(h.effective_sequence_count), Kind::REAL);
 	numbers("checksum", NumbersOf(h.checksum), Kind::EXACT);
-	numbers("gathering_threshold_sequence", NumbersOf(h.gathering_threshold_sequence), Kind::SCORE);
-	numbers("gathering_threshold_domain", NumbersOf(h.gathering_threshold_domain), Kind::SCORE);
-	numbers("trusted_cutoff_sequence", NumbersOf(h.trusted_cutoff_sequence), Kind::SCORE);
-	numbers("trusted_cutoff_domain", NumbersOf(h.trusted_cutoff_domain), Kind::SCORE);
-	numbers("noise_cutoff_sequence", NumbersOf(h.noise_cutoff_sequence), Kind::SCORE);
-	numbers("noise_cutoff_domain", NumbersOf(h.noise_cutoff_domain), Kind::SCORE);
+	numbers("gathering_threshold_sequence", NumbersOf(h.gathering_threshold_sequence), Kind::REAL);
+	numbers("gathering_threshold_domain", NumbersOf(h.gathering_threshold_domain), Kind::REAL);
+	numbers("trusted_cutoff_sequence", NumbersOf(h.trusted_cutoff_sequence), Kind::REAL);
+	numbers("trusted_cutoff_domain", NumbersOf(h.trusted_cutoff_domain), Kind::REAL);
+	numbers("noise_cutoff_sequence", NumbersOf(h.noise_cutoff_sequence), Kind::REAL);
+	numbers("noise_cutoff_domain", NumbersOf(h.noise_cutoff_domain), Kind::REAL);
 	text("consensus", h.consensus);
-	numbers("msv_mu", NumbersOf(h.msv_mu), Kind::SCORE);
-	numbers("msv_lambda", NumbersOf(h.msv_lambda), Kind::SCORE);
-	numbers("viterbi_mu", NumbersOf(h.viterbi_mu), Kind::SCORE);
-	numbers("viterbi_lambda", NumbersOf(h.viterbi_lambda), Kind::SCORE);
-	numbers("forward_tau", NumbersOf(h.forward_tau), Kind::SCORE);
-	numbers("forward_lambda", NumbersOf(h.forward_lambda), Kind::SCORE);
-	numbers("match_emissions", NumbersOf(h.match_emissions), Kind::PROBABILITY);
-	numbers("insert_emissions", NumbersOf(h.insert_emissions), Kind::PROBABILITY);
-	numbers("transitions", NumbersOf(h.transitions), Kind::PROBABILITY);
-	numbers("node0_insert_emissions", NumbersOf(h.node0_insert_emissions), Kind::PROBABILITY);
-	numbers("node0_transitions", NumbersOf(h.node0_transitions), Kind::PROBABILITY);
-	numbers("composition", NumbersOf(h.composition), Kind::PROBABILITY);
+	numbers("msv_mu", NumbersOf(h.msv_mu), Kind::REAL);
+	numbers("msv_lambda", NumbersOf(h.msv_lambda), Kind::REAL);
+	numbers("viterbi_mu", NumbersOf(h.viterbi_mu), Kind::REAL);
+	numbers("viterbi_lambda", NumbersOf(h.viterbi_lambda), Kind::REAL);
+	numbers("forward_tau", NumbersOf(h.forward_tau), Kind::REAL);
+	numbers("forward_lambda", NumbersOf(h.forward_lambda), Kind::REAL);
+	numbers("match_emissions", NumbersOf(h.match_emissions), Kind::REAL);
+	numbers("insert_emissions", NumbersOf(h.insert_emissions), Kind::REAL);
+	numbers("transitions", NumbersOf(h.transitions), Kind::REAL);
+	numbers("node0_insert_emissions", NumbersOf(h.node0_insert_emissions), Kind::REAL);
+	numbers("node0_transitions", NumbersOf(h.node0_transitions), Kind::REAL);
+	numbers("composition", NumbersOf(h.composition), Kind::REAL);
 	numbers("alignment_map", NumbersOf(h.alignment_map), Kind::EXACT);
 	text("reference_annotation", h.reference_annotation);
 	text("model_mask", h.model_mask);

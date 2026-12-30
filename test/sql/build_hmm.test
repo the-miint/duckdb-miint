@@ -16,11 +16,10 @@ require-env HMMER_AVAILABLE
 #   MADE1, at the precision they print.
 # data/hmmer/make_hmmbuild_expected.sh writes them all.
 #
-# The expected rows are x86-64 values. There a real must be within 4 units in the last place of a FLOAT, at a
-# magnitude of at least 1. On arm64, where the compiler fuses multiply-adds and HMMER's own results differ from
-# x86-64's, a score, a count or a statistic must be within 0.05, and a probability within 1e-5. HMMER's printed
-# tables are compared as they print, each real within one unit of the last digit printed. Everything else is
-# compared exactly. docs/internals/embedded-tools.md (HMMER, "The expected values are x86-64 values") says why.
+# The expected rows are x86-64 values. A real must be within 4 units in the last place of a FLOAT, at a magnitude of
+# at least 1, on every platform: on arm64, where the compiler fuses multiply-adds, HMMER's own models are too, though
+# its searches' scores are not. HMMER's printed tables are compared as they print, each real within one unit of the
+# last digit printed. Everything else is compared exactly. docs/internals/embedded-tools.md (HMMER, "The expected values are x86-64 values") says why.
 #
 # A model is named by the name it is built under: name := or its hmm_name. hmmbuild names a model of one sequence
 # under --singlemx after that sequence instead, so for those runs the oracle's hmm_name is not compared.
@@ -85,27 +84,22 @@ SELECT count(*) FROM oracle;
 ----
 54
 
-# Whether this is arm64, where the compiler fuses multiply-adds in HMMER's code.
+# Two reals within 4 units in the last place of a FLOAT, at a magnitude of at least 1.
 statement ok
-SET VARIABLE arm64 = (SELECT platform LIKE '%arm64%' FROM pragma_platform());
-
-# Two reals within 4 units in the last place of a FLOAT, at a magnitude of at least 1; on arm64, within
-# <arm64_tolerance>.
-statement ok
-CREATE MACRO near_within(actual, expected, arm64_tolerance) AS abs(actual::DOUBLE - expected::DOUBLE) <=
-    CASE WHEN getvariable('arm64') THEN arm64_tolerance ELSE 5e-7 * greatest(abs(expected::DOUBLE), 1) END;
+CREATE MACRO near(actual, expected) AS
+    abs(actual::DOUBLE - expected::DOUBLE) <= 5e-7 * greatest(abs(expected::DOUBLE), 1);
 
 # A score, a count or a statistic, NULL only where the oracle's is.
 statement ok
 CREATE MACRO same_score(actual, expected) AS
-    (actual IS NULL AND expected IS NULL) OR coalesce(near_within(actual, expected, 0.05), false);
+    (actual IS NULL AND expected IS NULL) OR coalesce(near(actual, expected), false);
 
 # Lists of probabilities, NULL only where the oracle's is. The lists are paired by list_zip: a lambda that indexed them
 # would copy both for each element, minutes over this file's lists of thousands.
 statement ok
 CREATE MACRO same_probabilities(actual, expected) AS (actual IS NULL AND expected IS NULL) OR coalesce(
     len(actual) = len(expected)
-    AND list_bool_and(list_transform(list_zip(actual, expected), lambda pair: near_within(pair[1], pair[2], 1e-5))),
+    AND list_bool_and(list_transform(list_zip(actual, expected), lambda pair: near(pair[1], pair[2]))),
     false);
 
 # A node's transitions in HMMER's order, as the oracle prints them.
