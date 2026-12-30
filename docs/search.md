@@ -516,6 +516,8 @@ Models are built in parallel on DuckDB's threads (`SET threads`), whatever the q
 
 The table is read once, in its own order, and not sorted. Each alignment is built once its last row has been read, and its row goes out when it is done. At most two models per thread are in memory, as alignments or as finished rows, so memory follows the size of the alignments and not their number: with alignments of 98 sequences and 117 columns, the process's peak resident memory on 8 threads was 162 MiB for 400 models and 185 MiB for 4,000. One alignment is held whole. With 117 columns, the peak was 158 MiB for 18,620 sequences and 285 MiB for 55,860, about 30 bytes per position. DuckDB's `memory_limit` does not cover this memory.
 
+Writing the models can take more memory than building them. DuckDB's Parquet writer keeps a row group, 122,880 rows by default, in memory until it is complete, and each model's row holds probabilities for every node. Models for all 53,275 families of Pfam 39.0, written by one `COPY`, made a single row group, and the process peaked at about 7 GiB. If that is too much for the machine, set a smaller `ROW_GROUP_SIZE` in the `COPY`, but no smaller than it needs to be: DuckDB reads Parquet best in row groups of 100,000 rows or more, and many small ones slow down later queries on the file.
+
 A cancelled query, or one past its `max_execution_time`, stops before the next model on each thread. A model being built is finished first.
 <!-- END REFERENCE: build_hmm -->
 
