@@ -100,11 +100,12 @@ statement ok
 CREATE MACRO same_score(actual, expected) AS
     (actual IS NULL AND expected IS NULL) OR coalesce(near_within(actual, expected, 0.05), false);
 
-# Lists of probabilities, NULL only where the oracle's is.
+# Lists of probabilities, NULL only where the oracle's is. The lists are paired by list_zip: a lambda that indexed them
+# would copy both for each element, minutes over this file's lists of thousands.
 statement ok
 CREATE MACRO same_probabilities(actual, expected) AS (actual IS NULL AND expected IS NULL) OR coalesce(
     len(actual) = len(expected)
-    AND list_bool_and(list_transform(range(1, len(expected) + 1), lambda i: near_within(actual[i], expected[i], 1e-5))),
+    AND list_bool_and(list_transform(list_zip(actual, expected), lambda pair: near_within(pair[1], pair[2], 1e-5))),
     false);
 
 # A node's transitions in HMMER's order, as the oracle prints them.
