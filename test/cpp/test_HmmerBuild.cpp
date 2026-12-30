@@ -360,21 +360,7 @@ TEST_CASE("HMMER build - a sequence the alignment can't hold is refused, naming 
 // matrices would need 8 and 34 GB.
 TEST_CASE("HMMER build - an alignment too large for Easel's matrices is refused, not crashed on", "[hmmer]") {
 	Initialize();
-	// 29 is the amino alphabet's size in Easel, degenerate residues and gaps included; DNA's is 18.
-	const bool wasm = sizeof(size_t) == 4;
-	const size_t amino = wasm ? 37025579 : 74051159;
-	const size_t dna = wasm ? 59652322 : 119304646;
-	const size_t gsc = wasm ? 23170 : 46340;
-	const auto columns = [](size_t most, const std::string &alphabet) {
-		INFO(alphabet);
-		ExpectBuildError([&] { BuildProfile(Aligned("wide", {std::string(most + 1, '-')}), With(alphabet)); },
-		                 "has " + std::to_string(most + 1) + " columns; HMMER takes at most " + std::to_string(most) +
-		                     " of alphabet " + alphabet,
-		                 std::nullopt);
-	};
-	columns(amino, "amino");
-	columns(dna, "DNA");
-
+	const size_t gsc = sizeof(size_t) == 4 ? 23170 : 46340;
 	Alignment deep;
 	deep.name = "deep";
 	deep.sequences.assign(gsc + 1, {"s", "A"});
@@ -385,10 +371,24 @@ TEST_CASE("HMMER build - an alignment too large for Easel's matrices is refused,
 	                 "has " + std::to_string(gsc + 1) + " sequences; weighting gsc takes at most " +
 	                     std::to_string(gsc),
 	                 std::nullopt);
+
+#ifndef __EMSCRIPTEN__ // node's test build has too small a heap for the rest
 	// The other weightings make no such matrix.
 	for (const Weighting weighting : {Weighting::POSITION_BASED, Weighting::BLOSUM, Weighting::NONE}) {
 		CHECK_NOTHROW(BuildProfile(deep, weighted(weighting)));
 	}
+
+	// Easel's amino alphabet has 29 symbols, degenerate residues and gaps included, and DNA's 18.
+	const auto columns = [](size_t most, const std::string &alphabet) {
+		INFO(alphabet);
+		ExpectBuildError([&] { BuildProfile(Aligned("wide", {std::string(most + 1, '-')}), With(alphabet)); },
+		                 "has " + std::to_string(most + 1) + " columns; HMMER takes at most " + std::to_string(most) +
+		                     " of alphabet " + alphabet,
+		                 std::nullopt);
+	};
+	columns(74051159, "amino");
+	columns(119304646, "DNA");
+#endif
 }
 
 // 1 - 1e-17 is 1 in a double, so the tail starts at infinity. hmmbuild writes the
