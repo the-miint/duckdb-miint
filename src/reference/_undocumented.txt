@@ -44,7 +44,6 @@ bin_of
 bin_start
 blast
 bowtie2_available
-build_hmm
 cigar_pooled_identity
 cigar_query_coverage
 cigar_query_intervals

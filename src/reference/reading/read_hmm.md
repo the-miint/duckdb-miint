@@ -6,7 +6,7 @@ Read the profile HMMs in a HMMER model file, as `hmmbuild` writes it and as Pfam
 
 Call the `read_hmm` table function, or name a `.hmm` or `.hmm.gz` file in `FROM` ([Reading a file by its name](#reading-a-file-by-its-name)). Each row is one whole model: its header, its E-value statistics, its emission and transition probabilities, and its per-node annotation lines.
 
-A table or view of these rows is what [`search_sequences_hmmsearch`](search.md#profile-hmm-search) searches sequences against, as HMMER's `hmmsearch` does, and, for DNA and RNA models, [`search_sequences_nhmmer`](search.md#nucleotide-profile-hmm-search), as `nhmmer` does: select the models you want, and search only those.
+A table or view of these rows is what [`search_sequences_hmmsearch`](search.md#profile-hmm-search) searches sequences against, as HMMER's `hmmsearch` does, and, for DNA and RNA models, [`search_sequences_nhmmer`](search.md#nucleotide-profile-hmm-search), as `nhmmer` does: select the models you want, and search only those. [`build_hmm`](search.md#building-profile-hmms) builds such rows from your own alignments, as `hmmbuild` does.
 
 **Basic example:**
 

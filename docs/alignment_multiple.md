@@ -186,3 +186,7 @@ SELECT * FROM consensus_abpoa('cohort', sample_id := 'sample', max_num_cons := 2
 -- Majority voting instead of heaviest bundling
 SELECT * FROM consensus_abpoa('amplicons', algorithm := 'majority_voting');
 ```
+
+## See also
+
+- [Building profile HMMs](search.md#building-profile-hmms) — build HMMER profile HMMs from these alignments (`build_hmm`), to search sequences with.

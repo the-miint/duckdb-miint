@@ -20,9 +20,10 @@
 #include <utility>
 #include <vector>
 
-// What the HMMER search table functions share, so that they take their inputs
-// and parameters, set up, search and fail alike. <fn>, where a function takes
-// it, is the table function's name, which starts each error message.
+// What the HMMER table functions share: the searches, so that they take their
+// inputs and parameters, set up, search and fail alike, and build_hmm, which
+// takes its table and parameters as they do. <fn>, where a function takes it, is
+// the table function's name, which starts each error message.
 
 namespace duckdb {
 namespace hmmer_table {
