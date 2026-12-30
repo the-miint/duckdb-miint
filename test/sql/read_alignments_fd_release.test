@@ -1,0 +1,35 @@
+# name: test/sql/read_alignments_fd_release.test
+# description: read_alignments releases each reader when its file is exhausted
+# group: [sql]
+
+require miint
+
+# Held back from the main pass: run_tests.sh runs this file under a low RLIMIT_NOFILE, where a
+# scan that keeps one descriptor per path fails.
+require-env MIINT_LOW_FD_TEST
+
+# MaxThreads() is the file count, so this setting bounds how many files are open at once.
+statement ok
+SET threads = 4;
+
+# foo_has_header.bam holds 4 records. A reader kept past its file's end holds that file's
+# descriptor, so the scan would reach RLIMIT_NOFILE before the 500th path.
+query I
+SELECT count(*) FROM read_alignments(repeat(['data/sam/foo_has_header.bam'], 500));
+----
+2000
+
+# Text SAM: each of the file's records comes back once per path.
+query III
+SELECT read_id, position, count(*)
+FROM read_alignments(repeat(['data/sam/foo_has_header.sam'], 500))
+GROUP BY read_id, position
+ORDER BY read_id, position;
+----
+foo-1	2	500
+foo-2	2	500
+foo-3	76020	500
+foo-3	76146	500
+
+statement ok
+RESET threads;
