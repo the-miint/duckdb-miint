@@ -89,11 +89,13 @@ struct BuildOptions {
 // Throws std::invalid_argument naming the parameter.
 void CheckBuildOptions(const BuildOptions &options);
 
-// Checks a model's name: not empty, and with no whitespace (isspace() in the C
-// locale: space, tab, newline, vertical tab, form feed, carriage return). A
-// HMMER file holds a name as one word: hmmbuild writes an empty one as a file
-// HMMER can't read, HMMER reads back the first word of one with whitespace, and
-// p7_hmm_SetName() drops whitespace at the end. Throws std::invalid_argument.
+// Checks a model's name: not empty, with no NUL and no whitespace (isspace() in
+// the C locale: space, tab, newline, vertical tab, form feed, carriage return),
+// and not starting with '#'. A HMMER file holds a name as one word: hmmbuild
+// writes an empty one, or one HMMER reads as a comment, as a file HMMER can't
+// read; HMMER reads back the first word of one with whitespace, and
+// p7_hmm_SetName() drops whitespace at the end. Throws std::invalid_argument
+// with a message that starts with "name".
 void CheckModelName(const std::string &name);
 
 // A model that can't be built from its alignment, or no model from a build's

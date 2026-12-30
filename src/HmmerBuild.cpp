@@ -303,8 +303,21 @@ void CheckBuildOptions(const BuildOptions &options) {
 	}
 }
 
-void CheckModelName(const std::string &) {
-	throw std::logic_error("CheckModelName: not built yet");
+void CheckModelName(const std::string &name) {
+	if (name.empty()) {
+		throw std::invalid_argument("name must not be empty");
+	}
+	if (name.find('\0') != std::string::npos) {
+		throw std::invalid_argument("name contains a NUL byte, which HMMER takes as its end");
+	}
+	if (name.find_first_of(" \t\n\v\f\r") != std::string::npos) {
+		throw std::invalid_argument("name '" + name +
+		                            "' contains whitespace, which a HMMER file can't hold (HMMER reads a name's "
+		                            "first word)");
+	}
+	if (name.front() == '#') {
+		throw std::invalid_argument("name '" + name + "' starts with '#', which HMMER reads as a comment");
+	}
 }
 
 struct ProfileBuilder::State {
@@ -336,6 +349,7 @@ ProfileBuilder::ProfileBuilder(ProfileBuilder &&other) noexcept = default;
 ProfileBuilder &ProfileBuilder::operator=(ProfileBuilder &&other) noexcept = default;
 
 ProfileHmm ProfileBuilder::Build(const Alignment &alignment) {
+	CheckModelName(alignment.name);
 	TakeExceptionMessage(); // anything an earlier call on this thread left is not this build's
 	const DigitalMsa msa = Digitize(alignment, state->abc.get());
 	P7_BUILDER *bld = state->bld.get();
