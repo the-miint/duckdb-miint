@@ -139,7 +139,7 @@ bool CheckColumns(ClientContext &context, BindData &data) {
 	};
 	data.read_id_type = required("read_id");
 	if (!IsAllowedIdType(data.read_id_type)) {
-		ThrowColumnType(data, "read_id", data.read_id_type, "VARCHAR, BIGINT or UUID");
+		ThrowColumnType(data, "read_id", data.read_id_type, AllowedIdTypeList());
 	}
 	const LogicalType sequence_type = required("aligned_sequence");
 	if (sequence_type != LogicalType::VARCHAR) {

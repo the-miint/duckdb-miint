@@ -1175,7 +1175,7 @@ CREATE TABLE double_ids AS SELECT 1.5::DOUBLE AS read_id, aligned_sequence FROM 
 statement error
 SELECT * FROM build_hmm('double_ids', alphabet := 'amino', name := 'globins4');
 ----
-build_hmm: column 'read_id' of msa table 'double_ids' is DOUBLE; it must be VARCHAR, BIGINT or UUID
+build_hmm: column 'read_id' of msa table 'double_ids' is DOUBLE; it must be VARCHAR, BIGINT, or UUID
 
 statement ok
 CREATE TABLE integer_names AS SELECT 1 AS hmm_name, read_id, aligned_sequence FROM msa_globins4;
@@ -1391,6 +1391,15 @@ statement error
 SELECT * FROM build_hmm('null_name', alphabet := 'amino');
 ----
 build_hmm: sequence 'HBA_HUMAN': hmm_name is NULL
+
+# With no read_id either, the row has nothing to be named by.
+statement ok
+CREATE TABLE null_name_and_id AS SELECT NULL::VARCHAR AS hmm_name, NULL::VARCHAR AS read_id, 'ACDEFGHIKL' AS aligned_sequence;
+
+statement error
+SELECT * FROM build_hmm('null_name_and_id', alphabet := 'amino');
+----
+build_hmm: a sequence whose read_id is NULL: hmm_name is NULL
 
 # An hmm_name is a model's name, so it is one word too. The first sequence with a bad one is named.
 statement ok
