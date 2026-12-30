@@ -144,8 +144,9 @@ void ApplyFixedGapParams(P7_HMM *hmm, double popen, double pextend) {
 }
 
 // Refuses a model calibrated to an infinite or NaN statistic, which some settings
-// give (a very low effective_sequence_count under prior LAPLACE). hmmbuild writes
-// it; read_hmm and the searches refuse it.
+// give (a very low effective_sequence_count under prior LAPLACE), and many a
+// sequence of unknown residues alone under single_matrix. hmmbuild writes it; read_hmm and
+// the searches refuse it.
 void CheckStatistics(const P7_HMM *hmm) {
 	const std::pair<const char *, int> statistics[] = {{"msv_mu", p7_MMU},       {"msv_lambda", p7_MLAMBDA},
 	                                                   {"viterbi_mu", p7_VMU},   {"viterbi_lambda", p7_VLAMBDA},
@@ -298,8 +299,10 @@ void CheckBuildOptions(const BuildOptions &options) {
 	length(options.msv_length, "msv_length");
 	length(options.viterbi_length, "viterbi_length");
 	length(options.forward_length, "forward_length");
-	// HMMER allocates 8 bytes a sequence, which wasm counts in 32 bits.
+	// HMMER fits a distribution to the scores, which takes two, and allocates 8
+	// bytes a sequence, which wasm counts in 32 bits.
 	const auto count = [](const std::optional<int32_t> &value, const char *name) {
+		Require(value, name, ">= 2", [](int32_t x) { return x >= 2; });
 		Require(value, name, "<= 100000000", [](int32_t x) { return x <= 100000000; });
 	};
 	count(options.msv_count, "msv_count");
@@ -435,8 +438,8 @@ ProfileHmm ProfileBuilder::Build(const Alignment &alignment) {
 		if (bld->popen != -1 || bld->pextend != -1) {
 			ApplyFixedGapParams(hmm.get(), bld->popen, bld->pextend);
 		}
-		CheckStatistics(hmm.get());
 	}
+	CheckStatistics(hmm.get());
 	// hmmbuild writes the model with p7_hmmfile_WriteASCII(fp, -1, hmm): the newest format.
 	return ToProfileHmm(hmm.get(), p7_HMMFILE_3f);
 }

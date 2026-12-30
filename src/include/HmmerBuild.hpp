@@ -81,7 +81,8 @@ struct BuildOptions {
 //   (hmmbuild ignores a window length of 0 or less, and takes seed 0 to mean an
 //   arbitrary seed); max_insert_length is >= 5;
 // - the calibration lengths are at most 16,777,215 (above it HMMER's scores are
-//   infinite) and the counts at most 100,000,000 (HMMER's arrays, in wasm);
+//   infinite), and the counts at least 2 (HMMER can't fit a distribution to one
+//   score) and at most 100,000,000 (HMMER's arrays, in wasm);
 //   1 - forward_tail_mass is below 1 in a double; and window_length is at most
 //   20,000,000, the longest read_hmm and the searches take;
 // - weighting_identity needs weighting BLOSUM and cluster_identity effective
@@ -146,8 +147,8 @@ private:
 // sequence of a model built from the matrix has no residues (hmmbuild aborts
 // there, on gaps, '~' and '*' alone); BuildError too, naming none, for more
 // columns, or under weighting GSC more sequences, than Easel's matrices take
-// (hmmbuild writes outside them there), or where calibration of a model p7_Builder
-// built gives a statistic that is not finite (hmmbuild writes it); std::invalid_argument for a name
+// (hmmbuild writes outside them there), or where calibration gives a statistic
+// that is not finite (hmmbuild writes it); std::invalid_argument for a name
 // CheckModelName refuses, and for an alignment of no sequences, or of more than
 // HMMER takes (INT_MAX).
 // Either throws std::bad_alloc when HMMER runs out of memory. Initialize()

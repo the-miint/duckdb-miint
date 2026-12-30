@@ -188,6 +188,15 @@ TEST_CASE("HMMER build - settings are checked as hmmbuild checks its options", "
 	at_most("msv_count", &BuildOptions::msv_count, 100000000);
 	at_most("viterbi_count", &BuildOptions::viterbi_count, 100000000);
 	at_most("forward_count", &BuildOptions::forward_count, 100000000);
+	// HMMER can't fit a distribution to one score: every model would fail.
+	ExpectOptionsError(Amino([](BuildOptions &o) { o.msv_count = 1; }), "msv_count must be >= 2 (got 1)");
+	ExpectOptionsError(Amino([](BuildOptions &o) { o.viterbi_count = 1; }), "viterbi_count must be >= 2 (got 1)");
+	ExpectOptionsError(Amino([](BuildOptions &o) { o.forward_count = 1; }), "forward_count must be >= 2 (got 1)");
+	CHECK_NOTHROW(BuildProfile(Aligned("two", {"ACDEFGHIKL", "ACDEFGHIKV"}), Amino([](BuildOptions &o) {
+		                           o.msv_count = 2;
+		                           o.viterbi_count = 2;
+		                           o.forward_count = 2;
+	                           })));
 	// 1 - 1e-17 is 1 in a double, and forward_tau would be infinite.
 	ExpectOptionsError(Amino([](BuildOptions &o) { o.forward_tail_mass = 1e-17; }),
 	                   "forward_tail_mass must be large enough that 1 - forward_tail_mass is below 1 in a double (got "
@@ -220,11 +229,11 @@ TEST_CASE("HMMER build - settings are checked as hmmbuild checks its options", "
 		o.gap_extend = 0;
 		o.forward_tail_mass = 1e-9;
 		o.msv_length = 1;
-		o.msv_count = 1;
+		o.msv_count = 2;
 		o.viterbi_length = 1;
-		o.viterbi_count = 1;
+		o.viterbi_count = 2;
 		o.forward_length = 1;
-		o.forward_count = 1;
+		o.forward_count = 2;
 		o.window_length = 1;
 		o.max_insert_length = 5;
 		o.seed = 1;
@@ -479,8 +488,13 @@ TEST_CASE("HMMER build - one sequence under single_matrix needs a residue, or is
 
 	// One residue is enough, degenerate or beside '*', as hmmbuild builds them.
 	CHECK_NOTHROW(BuildProfile(Aligned("stop_around", {"*A*"}), single("amino")));
-	CHECK_NOTHROW(BuildProfile(Aligned("unknown", {"X"}), single("amino")));
-	CHECK_NOTHROW(BuildProfile(Aligned("dna_unknown", {"-N*"}), single("DNA")));
+	CHECK_NOTHROW(BuildProfile(Aligned("degenerate", {"B"}), single("amino")));
+	CHECK_NOTHROW(BuildProfile(Aligned("dna_degenerate", {"-R*"}), single("DNA")));
+	// But an unknown one alone calibrates to an infinite mu, which hmmbuild writes
+	// and no search takes.
+	const std::string infinite = "calibration gave msv_mu -inf, not a finite number";
+	ExpectBuildError([&] { BuildProfile(Aligned("unknown", {"X"}), single("amino")); }, infinite, std::nullopt);
+	ExpectBuildError([&] { BuildProfile(Aligned("dna_unknown", {"-N*"}), single("DNA")); }, infinite, std::nullopt);
 
 	// Only p7_SingleBuilder needs one. Without single_matrix, or with more
 	// sequences, p7_Builder refuses such an alignment in HMMER's words.

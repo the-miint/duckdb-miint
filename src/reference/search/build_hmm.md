@@ -36,7 +36,7 @@ CREATE TABLE models AS SELECT * FROM build_hmm('msa', alphabet := 'amino', name 
 | `matrix` | `VARCHAR` | `'BLOSUM62'`, or `'DNA1'` for DNA and RNA | `--mx` | That matrix. For `amino`: `PAM30`, `PAM70`, `PAM120`, `PAM240`, `BLOSUM45`, `BLOSUM50`, `BLOSUM62`, `BLOSUM80` or `BLOSUM90`, in upper case. Only with `single_matrix`. |
 | `gap_open` | `DOUBLE` | none | `--popen` | Sets every node's gap open probability, `mi` and `md` ([below](#one-sequence-and-set-gap-probabilities)). In [0, 0.5). |
 | `gap_extend` | `DOUBLE` | none | `--pextend` | Sets every node's gap extend probability, `ii` and `dd`. In [0, 1). |
-| `msv_length`, `msv_count` | `INTEGER` | `200`, `200` | `--EmL`, `--EmN` | The length and number of random sequences that calibrate the MSV statistics. Above 0; a length of at most 16,777,215, and a count of at most 100,000,000. |
+| `msv_length`, `msv_count` | `INTEGER` | `200`, `200` | `--EmL`, `--EmN` | The length and number of random sequences that calibrate the MSV statistics. A length from 1 to 16,777,215, and a count from 2 to 100,000,000. |
 | `viterbi_length`, `viterbi_count` | `INTEGER` | `200`, `200` | `--EvL`, `--EvN` | The same for the Viterbi statistics. |
 | `forward_length`, `forward_count` | `INTEGER` | `100`, `200` | `--EfL`, `--EfN` | The same for the Forward statistics. |
 | `forward_tail_mass` | `DOUBLE` | `0.04` | `--Eft` | The tail mass the Forward statistics are fitted to. In (0, 1), and not so small that 1 minus it is 1 (about 5.5e-17). |
@@ -113,7 +113,7 @@ SELECT hmm_name, hmm_length FROM build_hmm('each_protein', alphabet := 'amino', 
 <!-- manual:notes -->
 #### One sequence, and set gap probabilities
 
-By default an alignment of one sequence is built like any other. With `single_matrix := true`, `hmmbuild` and this function build it from a score matrix instead, with one node per residue: its gaps and `~` are dropped, and a `*` gets a node of its own. A sequence with no residues, only gaps, `~` and `*`, is refused. `gap_open` and `gap_extend` then default to 0.02 and 0.4 for `amino`, and 0.03125 and 0.75 for DNA and RNA.
+By default an alignment of one sequence is built like any other. With `single_matrix := true`, `hmmbuild` and this function build it from a score matrix instead, with one node per residue: its gaps and `~` are dropped, and a `*` gets a node of its own. A sequence with no residues, only gaps, `~` and `*`, is refused. One whose only residues are unknown (`X`, or `N` for DNA and RNA) can calibrate to infinite statistics, as a single `X` does, and is refused then. `gap_open` and `gap_extend` then default to 0.02 and 0.4 for `amino`, and 0.03125 and 0.75 for DNA and RNA.
 
 Two of `hmmbuild`'s behaviours to know, which this function keeps:
 
@@ -139,7 +139,8 @@ The models are `hmmbuild`'s: the tests compare every column, for each parameter,
 | `--eset` takes any number; at 0 it writes a model HMMER cannot read, and below 0 it can abort | `effective_sequence_count` must be above 0 |
 | `--seed 0` picks an arbitrary seed | `seed` must be above 0 |
 | Ignores `--w_length` at 0 or below, and takes one `read_hmm` and the searches refuse | `window_length` must be above 0, and at most 20,000,000 |
-| Writes a model whose calibration gave an infinite statistic, as a very low `--eset` under `--plaplace` can | An error, except for a sequence built from a matrix |
+| Writes a model whose calibration gave an infinite statistic, as a very low `--eset` under `--plaplace` can, or a sequence of `X` or `N` alone under `--singlemx` | An error |
+| Takes a calibration count of 1 (`--EmN`, `--EvN`, `--EfN`), and then fails on every alignment | At least 2 |
 | Builds a model of any length | At most 1,000,000 match states |
 | Can crash on an alignment too large for its matrices, or on a very large calibration | An error |
 | Ignores `--ere` and `--esigma` without entropy weighting, and `--mx` without `--singlemx` | Refuses them there |
