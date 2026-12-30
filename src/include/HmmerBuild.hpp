@@ -77,7 +77,7 @@ struct BuildOptions {
 //   (hmmbuild takes any effective_sequence_count, and writes a model its own
 //   reader refuses at 0);
 // - gap_open is in [0, 0.5), gap_extend in [0, 1), forward_tail_mass in (0, 1);
-// - the six calibration lengths and counts, window_length and seed are > 0
+// - the three calibration lengths, window_length and seed are > 0
 //   (hmmbuild ignores a window length of 0 or less, and takes seed 0 to mean an
 //   arbitrary seed); max_insert_length is >= 5;
 // - the calibration lengths are at most 16,777,215 (above it HMMER's scores are

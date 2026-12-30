@@ -420,7 +420,7 @@ TEST_CASE("HMMER build - a model calibrated to an infinite statistic is refused"
 	Initialize();
 	Alignment alignment;
 	alignment.name = "x";
-	// MADE1's length, which it takes: shorter models' statistics stay finite.
+	// A row of MADE1's length.
 	const std::string row = "ttaggttggtgcaaaagtaattgcggtttttgccattactttcaatggcaaaaaccgcaattacttttgcaccaacctaa";
 	alignment.sequences.assign(4, {"s", row});
 	const auto options = [](double count) {

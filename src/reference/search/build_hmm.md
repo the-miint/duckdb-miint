@@ -113,7 +113,7 @@ SELECT hmm_name, hmm_length FROM build_hmm('each_protein', alphabet := 'amino', 
 <!-- manual:notes -->
 #### One sequence, and set gap probabilities
 
-By default an alignment of one sequence is built like any other. With `single_matrix := true`, `hmmbuild` and this function build it from a score matrix instead, with one node per residue: its gaps and `~` are dropped, and a `*` gets a node of its own. A sequence with no residues, only gaps, `~` and `*`, is refused. One whose only residues are unknown (`X`, or `N` for DNA and RNA) can calibrate to infinite statistics, as a single `X` does, and is refused then. `gap_open` and `gap_extend` then default to 0.02 and 0.4 for `amino`, and 0.03125 and 0.75 for DNA and RNA.
+By default an alignment of one sequence is built like any other. With `single_matrix := true`, `hmmbuild` and this function build it from a score matrix instead, with one node per residue: its gaps and `~` are dropped, and a `*` gets a node of its own. A sequence with no residues, only gaps, `~` and `*`, is refused. One whose only residues are unknown (`X`, or `N` for DNA and RNA) can calibrate to infinite statistics, as a single `X` does, and is refused then. Under `single_matrix`, `gap_open` and `gap_extend` default to 0.02 and 0.4 for `amino`, and 0.03125 and 0.75 for DNA and RNA.
 
 Two of `hmmbuild`'s behaviours to know, which this function keeps:
 

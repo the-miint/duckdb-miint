@@ -143,10 +143,10 @@ void ApplyFixedGapParams(P7_HMM *hmm, double popen, double pextend) {
 	hmm->t[hmm->M][p7H_DD] = 0.;
 }
 
-// Refuses a model calibrated to an infinite or NaN statistic, which some settings
-// give (a very low effective_sequence_count under prior LAPLACE), and many a
-// sequence of unknown residues alone under single_matrix. hmmbuild writes it; read_hmm and
-// the searches refuse it.
+// Refuses a model calibrated to an infinite or NaN statistic. A very low
+// effective_sequence_count under prior LAPLACE can give one, and so can a
+// sequence of unknown residues alone under single_matrix. hmmbuild writes it;
+// read_hmm and the searches refuse it.
 void CheckStatistics(const P7_HMM *hmm) {
 	const std::pair<const char *, int> statistics[] = {{"msv_mu", p7_MMU},       {"msv_lambda", p7_MLAMBDA},
 	                                                   {"viterbi_mu", p7_VMU},   {"viterbi_lambda", p7_VLAMBDA},
