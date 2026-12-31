@@ -348,13 +348,13 @@ SELECT COUNT(*) FROM (
 statement error
 SELECT * FROM align_sortmerna('smr_q');
 ----
-align_sortmerna requires exactly one of ref_paths or subject_table
+align_sortmerna requires exactly one of ref_paths, subject_table or index
 
 statement error
 SELECT * FROM align_sortmerna_rrna('smr_q', ref_paths := ['ext/sortmerna/test_data/test_ref.fasta'],
                                    subject_table := 'smr_refs');
 ----
-align_sortmerna_rrna requires exactly one of ref_paths or subject_table
+align_sortmerna_rrna requires exactly one of ref_paths, subject_table or index
 
 # --- Invalid subject tables ---
 statement error

@@ -1,6 +1,7 @@
 #include "deblur_table_function.hpp"
 #include "catalog_utils.hpp"
 #include "deblur.hpp"
+#include "id_column_utils.hpp"
 #include "per_sample_table_function.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -27,6 +28,8 @@ struct DeblurData : public TableFunctionData {
 	std::string id_col = "read_id";
 	std::string sequence_col = "sequence1";
 	std::string count_col = "abundance";
+	// Storage type of the id column, mirrored on the output read_id column.
+	LogicalType id_type = LogicalType::VARCHAR;
 
 	bool has_sample_id = false;
 	PerSampleBindInfo sample_info;
@@ -48,11 +51,12 @@ struct DeblurLocalState : public LocalTableFunctionState {
 	Value sample_value;
 };
 
-// Validate that the table/view has the resolved id (VARCHAR), sequence (VARCHAR),
-// and count (any integer type) columns. Names are resolved from named parameters
-// at bind time.
-static void ValidateDeblurTableSchema(ClientContext &context, const std::string &table_name, const std::string &id_col,
-                                      const std::string &sequence_col, const std::string &count_col) {
+// Validate that the table/view has the resolved id (VARCHAR/BIGINT/UUID), sequence
+// (VARCHAR), and count (any integer type) columns. Names are resolved from named
+// parameters at bind time. Returns the id column's storage type.
+static LogicalType ValidateDeblurTableSchema(ClientContext &context, const std::string &table_name,
+                                             const std::string &id_col, const std::string &sequence_col,
+                                             const std::string &count_col) {
 	auto cols = GetTableOrViewColumns(context, table_name, "Deblur input");
 
 	std::unordered_map<string, idx_t> name_to_idx;
@@ -62,10 +66,12 @@ static void ValidateDeblurTableSchema(ClientContext &context, const std::string 
 
 	auto it = name_to_idx.find(StringUtil::Lower(id_col));
 	if (it == name_to_idx.end()) {
-		throw BinderException("deblur: table '%s' missing required column '%s' (VARCHAR)", table_name, id_col);
+		throw BinderException("deblur: table '%s' missing required column '%s' (%s)", table_name, id_col,
+		                      AllowedIdTypeList());
 	}
-	if (cols.types[it->second].id() != LogicalTypeId::VARCHAR) {
-		throw BinderException("deblur: column '%s' in table '%s' must be VARCHAR", id_col, table_name);
+	auto id_type = cols.types[it->second];
+	if (!IsAllowedIdType(id_type)) {
+		throw BinderException("deblur: column '%s' in table '%s' must be %s", id_col, table_name, AllowedIdTypeList());
 	}
 
 	it = name_to_idx.find(StringUtil::Lower(sequence_col));
@@ -88,6 +94,8 @@ static void ValidateDeblurTableSchema(ClientContext &context, const std::string 
 		throw BinderException("deblur: column '%s' in table '%s' must be an integer type (got %s)", count_col,
 		                      table_name, cols.types[it->second].ToString());
 	}
+
+	return id_type;
 }
 
 static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunctionBindInput &input,
@@ -110,7 +118,8 @@ static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunction
 	get_col_override("sequence_col", data->sequence_col);
 	get_col_override("count_col", data->count_col);
 
-	ValidateDeblurTableSchema(context, data->input_table, data->id_col, data->sequence_col, data->count_col);
+	data->id_type =
+	    ValidateDeblurTableSchema(context, data->input_table, data->id_col, data->sequence_col, data->count_col);
 
 	// Extract named parameters
 	{
@@ -144,14 +153,31 @@ static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunction
 		}
 	}
 
+	{
+		auto it = input.named_parameters.find("alignment");
+		if (it != input.named_parameters.end()) {
+			if (it->second.IsNull()) {
+				throw InvalidInputException("deblur: alignment must be 'msa' or 'pairwise', not NULL");
+			}
+			auto alignment = StringUtil::Lower(it->second.GetValue<std::string>());
+			if (alignment == "pairwise") {
+				data->params.pairwise = true;
+			} else if (alignment != "msa") {
+				throw InvalidInputException("deblur: alignment must be 'msa' or 'pairwise' (got '%s')", alignment);
+			}
+		}
+	}
+
 	// error_profile as LIST(DOUBLE)
 	{
 		auto it = input.named_parameters.find("error_profile");
 		if (it != input.named_parameters.end()) {
 			auto &list_val = it->second;
 			auto children = ListValue::GetChildren(list_val);
-			if (children.empty()) {
-				throw InvalidInputException("deblur: error_profile must be a non-empty list");
+			if (children.size() < 2) {
+				// Element 1, the one-error fraction, gates every subtraction.
+				throw InvalidInputException("deblur: error_profile must have at least 2 elements (got %d)",
+				                            static_cast<int>(children.size()));
 			}
 			data->params.error_dist.reserve(children.size());
 			for (idx_t i = 0; i < children.size(); i++) {
@@ -162,6 +188,11 @@ static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunction
 					    static_cast<int>(i));
 				}
 				data->params.error_dist.push_back(v);
+			}
+			if (data->params.pairwise && children.size() > miint::kPairwiseMaxErrorDistSize) {
+				throw InvalidInputException(
+				    "deblur: error_profile has %d elements; alignment := 'pairwise' takes at most %d",
+				    static_cast<int64_t>(children.size()), static_cast<int64_t>(miint::kPairwiseMaxErrorDistSize));
 			}
 		}
 	}
@@ -185,11 +216,63 @@ static unique_ptr<FunctionData> DeblurBind(ClientContext &context, TableFunction
 	names.emplace_back("read_id");
 	names.emplace_back("sequence");
 	names.emplace_back("abundance");
-	return_types.emplace_back(LogicalType::VARCHAR);
+	return_types.push_back(data->id_type);
 	return_types.emplace_back(LogicalType::VARCHAR);
 	return_types.emplace_back(LogicalType::BIGINT);
 
 	return data;
+}
+
+// One sample, or the whole table, is deblurred within a single InitGlobal or
+// Execute call, so the run checks the query itself between rows of distances.
+static miint::DeblurInterruptCheck QueryInterruptCheck(ClientContext &context) {
+	return [&context]() {
+		context.BlockingInterruptCheck();
+	};
+}
+
+// Read (id, sequence, count) rows of the whole table, or of the rows where_sql
+// selects, dropping rows with a NULL or empty value.
+static std::vector<miint::DeblurSequence> LoadDeblurSequences(Connection &conn, const DeblurData &data,
+                                                              const std::string &where_sql) {
+	auto q_id = SQLIdentifier::ToString(data.id_col);
+	auto q_seq = SQLIdentifier::ToString(data.sequence_col);
+	auto q_count = SQLIdentifier::ToString(data.count_col);
+	auto sql = "SELECT " + q_id + ", " + q_seq + ", CAST(" + q_count + " AS BIGINT) FROM " +
+	           SQLIdentifier::ToString(data.input_table);
+	if (!where_sql.empty()) {
+		sql += " WHERE " + where_sql;
+	}
+	// Ties by sequence, then id: deblur subtracts in this order.
+	sql += " ORDER BY " + q_count + " DESC, " + q_seq + ", " + q_id;
+	auto result = conn.Query(sql);
+	if (result->HasError()) {
+		throw InvalidInputException("deblur: failed to read table '%s': %s", data.input_table, result->GetError());
+	}
+
+	std::vector<miint::DeblurSequence> sequences;
+	std::vector<std::string> ids;
+	std::vector<bool> id_nulls;
+	auto &materialized = *result;
+	while (auto chunk = materialized.Fetch()) {
+		ExtractIdColumnAsStrings(*chunk, 0, data.id_type, ids, id_nulls);
+		UnifiedVectorFormat seq_fmt;
+		UnifiedVectorFormat count_fmt;
+		chunk->data[1].ToUnifiedFormat(seq_fmt);
+		chunk->data[2].ToUnifiedFormat(count_fmt);
+		auto seqs = UnifiedVectorFormat::GetData<string_t>(seq_fmt);
+		auto counts = UnifiedVectorFormat::GetData<int64_t>(count_fmt);
+		for (idx_t i = 0; i < chunk->size(); i++) {
+			const auto si = seq_fmt.sel->get_index(i);
+			const auto ci = count_fmt.sel->get_index(i);
+			if (id_nulls[i] || !seq_fmt.validity.RowIsValid(si) || !count_fmt.validity.RowIsValid(ci) ||
+			    seqs[si].GetSize() == 0) {
+				continue;
+			}
+			sequences.push_back({std::move(ids[i]), seqs[si].GetString(), static_cast<double>(counts[ci])});
+		}
+	}
+	return sequences;
 }
 
 static unique_ptr<GlobalTableFunctionState> DeblurInitGlobal(ClientContext &context, TableFunctionInitInput &input) {
@@ -207,37 +290,11 @@ static unique_ptr<GlobalTableFunctionState> DeblurInitGlobal(ClientContext &cont
 
 	// Non-sample path: load whole table once, deblur, hold for single-threaded drain.
 	auto conn = MakeReadOnlyHelperConnection(context);
-	auto q_id = SQLIdentifier::ToString(data.id_col);
-	auto q_seq = SQLIdentifier::ToString(data.sequence_col);
-	auto q_count = SQLIdentifier::ToString(data.count_col);
-	auto result = conn.Query("SELECT " + q_id + ", " + q_seq + ", CAST(" + q_count + " AS BIGINT) FROM " +
-	                         SQLIdentifier::ToString(data.input_table) + " ORDER BY " + q_count + " DESC");
-	if (result->HasError()) {
-		throw InvalidInputException("deblur: failed to read table '%s': %s", data.input_table, result->GetError());
-	}
-
-	std::vector<miint::DeblurSequence> sequences;
-	auto &materialized = *result;
-	while (auto chunk = materialized.Fetch()) {
-		for (idx_t i = 0; i < chunk->size(); i++) {
-			auto read_id_val = chunk->GetValue(0, i);
-			auto seq_val = chunk->GetValue(1, i);
-			auto abundance_val = chunk->GetValue(2, i);
-			if (read_id_val.IsNull() || seq_val.IsNull() || abundance_val.IsNull()) {
-				continue;
-			}
-			auto seq_str = seq_val.GetValue<std::string>();
-			if (seq_str.empty()) {
-				continue;
-			}
-			sequences.push_back({read_id_val.GetValue<std::string>(), std::move(seq_str),
-			                     static_cast<double>(abundance_val.GetValue<int64_t>())});
-		}
-	}
+	auto sequences = LoadDeblurSequences(conn, data, "");
 
 	if (!sequences.empty()) {
 		try {
-			gstate->shared_results = miint::deblur(std::move(sequences), data.params);
+			gstate->shared_results = miint::deblur(std::move(sequences), data.params, QueryInterruptCheck(context));
 		} catch (const std::invalid_argument &e) {
 			throw InvalidInputException("deblur: %s", e.what());
 		}
@@ -264,47 +321,23 @@ static unique_ptr<LocalTableFunctionState> DeblurInitLocal(ExecutionContext &con
 // preserves trailing zeros (e.g. `3.500`) while `ToSQLString()` strips them (`3.5`), so
 // equality can silently miss rows. If DECIMAL sample IDs become a requirement we should
 // switch this (and the other per-sample call sites) to type-aware literals.
-static std::vector<miint::DeblurResult> RunDeblurForSample(Connection &conn, const DeblurData &data,
-                                                           const Value &sample_value) {
-	auto q_src = SQLIdentifier::ToString(data.input_table);
+static std::vector<miint::DeblurResult> RunDeblurForSample(ClientContext &context, Connection &conn,
+                                                           const DeblurData &data, const Value &sample_value) {
 	auto q_col = SQLIdentifier::ToString(data.sample_info.sample_id_col);
-	auto q_id = SQLIdentifier::ToString(data.id_col);
-	auto q_seq = SQLIdentifier::ToString(data.sequence_col);
-	auto q_count = SQLIdentifier::ToString(data.count_col);
 	auto sample_literal = sample_value.ToSQLString();
-
-	auto sql = "SELECT " + q_id + ", " + q_seq + ", CAST(" + q_count + " AS BIGINT) FROM " + q_src + " WHERE CAST(" +
-	           q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR) ORDER BY " + q_count + " DESC";
-	auto result = conn.Query(sql);
-	if (result->HasError()) {
-		throw InvalidInputException("deblur: failed to read table '%s' for sample %s: %s", data.input_table,
-		                            sample_literal, result->GetError());
-	}
-
 	std::vector<miint::DeblurSequence> sequences;
-	auto &materialized = *result;
-	while (auto chunk = materialized.Fetch()) {
-		for (idx_t i = 0; i < chunk->size(); i++) {
-			auto read_id_val = chunk->GetValue(0, i);
-			auto seq_val = chunk->GetValue(1, i);
-			auto abundance_val = chunk->GetValue(2, i);
-			if (read_id_val.IsNull() || seq_val.IsNull() || abundance_val.IsNull()) {
-				continue;
-			}
-			auto seq_str = seq_val.GetValue<std::string>();
-			if (seq_str.empty()) {
-				continue;
-			}
-			sequences.push_back({read_id_val.GetValue<std::string>(), std::move(seq_str),
-			                     static_cast<double>(abundance_val.GetValue<int64_t>())});
-		}
+	try {
+		sequences =
+		    LoadDeblurSequences(conn, data, "CAST(" + q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR)");
+	} catch (const InvalidInputException &e) {
+		throw InvalidInputException("%s for sample %s", ErrorData(e).RawMessage(), sample_literal);
 	}
 
 	if (sequences.empty()) {
 		return {};
 	}
 	try {
-		return miint::deblur(std::move(sequences), data.params);
+		return miint::deblur(std::move(sequences), data.params, QueryInterruptCheck(context));
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("deblur: %s for sample %s", e.what(), sample_literal);
 	}
@@ -324,12 +357,11 @@ static void EmitRows(const DeblurData &data, DeblurLocalState &lstate, const std
 	auto &read_id_vec = output.data[col++];
 	auto &seq_vec = output.data[col++];
 	auto &abundance_vec = output.data[col++];
-	auto read_id_data = FlatVector::GetDataMutable<string_t>(read_id_vec);
 	auto seq_data = FlatVector::GetDataMutable<string_t>(seq_vec);
 	auto abundance_data = FlatVector::GetDataMutable<int64_t>(abundance_vec);
 	for (idx_t i = 0; i < count; i++) {
 		auto &r = source[lstate.current_row + i];
-		read_id_data[i] = StringVector::AddString(read_id_vec, r.label);
+		EmitIdCell(read_id_vec, i, r.label, data.id_type);
 		seq_data[i] = StringVector::AddString(seq_vec, r.sequence);
 		abundance_data[i] = r.abundance;
 	}
@@ -337,7 +369,7 @@ static void EmitRows(const DeblurData &data, DeblurLocalState &lstate, const std
 	output.SetChildCardinality(count);
 }
 
-static void DeblurExecute(ClientContext & /*context*/, TableFunctionInput &data_p, DataChunk &output) {
+static void DeblurExecute(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &data = data_p.bind_data->Cast<DeblurData>();
 	auto &gstate = data_p.global_state->Cast<DeblurGlobalState>();
 	auto &lstate = data_p.local_state->Cast<DeblurLocalState>();
@@ -365,7 +397,7 @@ static void DeblurExecute(ClientContext & /*context*/, TableFunctionInput &data_
 			return;
 		}
 		lstate.sample_value = gstate.sample_values[sample_idx];
-		lstate.sample_results = RunDeblurForSample(*lstate.conn, data, lstate.sample_value);
+		lstate.sample_results = RunDeblurForSample(context, *lstate.conn, data, lstate.sample_value);
 		lstate.current_row = 0;
 	}
 }
@@ -377,6 +409,7 @@ TableFunction DeblurTableFunction::GetFunction() {
 	AddNamedParameter(tf, "error_profile", LogicalType::LIST(LogicalType::DOUBLE));
 	AddNamedParameter(tf, "indel_prob", LogicalType::DOUBLE);
 	AddNamedParameter(tf, "indel_max", LogicalType::INTEGER);
+	AddNamedParameter(tf, "alignment", LogicalType::VARCHAR);
 	AddNamedParameter(tf, "sample_id", LogicalType::VARCHAR);
 	AddNamedParameter(tf, "id_col", LogicalType::VARCHAR);
 	AddNamedParameter(tf, "sequence_col", LogicalType::VARCHAR);

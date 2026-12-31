@@ -117,7 +117,8 @@ static unique_ptr<GlobalTableFunctionState> ConsensusAbpoaInitGlobal(ClientConte
 
 	gstate->max_threads = 1;
 
-	auto loaded = LoadSingleEndSequences(context, data.table_name, "consensus_abpoa", /*strict=*/true);
+	auto loaded =
+	    LoadSingleEndSequences(context, data.table_name, "consensus_abpoa", /*strict=*/true, /*order_by_read_id=*/true);
 	ValidateAndGetConsensus(/*sample_literal=*/"", loaded, gstate->entries, data.params);
 
 	return gstate;
@@ -193,7 +194,8 @@ static void ConsensusAbpoaExecute(ClientContext & /*context*/, TableFunctionInpu
 		auto q_col = SQLIdentifier::ToString(data.sample_info.sample_id_col);
 		auto where_sql = "CAST(" + q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR)";
 		auto loaded =
-		    LoadSingleEndSequences(*lstate.conn, data.table_name, "consensus_abpoa", /*strict=*/true, where_sql);
+		    LoadSingleEndSequences(*lstate.conn, data.table_name, "consensus_abpoa", /*strict=*/true, where_sql,
+		                           /*order_by_read_id=*/true);
 		ValidateAndGetConsensus(sample_literal, loaded, lstate.entries, data.params);
 		lstate.current_row = 0;
 	}

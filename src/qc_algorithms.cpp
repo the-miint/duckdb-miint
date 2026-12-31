@@ -4,6 +4,8 @@
 
 #include "qc_algorithms.hpp"
 
+#include "acgt_code.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -130,25 +132,6 @@ namespace {
 // used by both the polyG/polyX scanners and the adapter matcher's phase loops.
 constexpr std::uint32_t MISMATCH_PER_8_BASES = 8;
 
-inline int base_to_acgt_index(std::uint8_t c) {
-	switch (c) {
-	case 'A':
-	case 'a':
-		return 0;
-	case 'C':
-	case 'c':
-		return 1;
-	case 'G':
-	case 'g':
-		return 2;
-	case 'T':
-	case 't':
-		return 3;
-	default:
-		return -1;
-	}
-}
-
 // Compute mean Phred over [start, len). Caller guarantees len > start.
 inline std::uint8_t mean_phred(const std::uint8_t *qual, std::size_t start, std::size_t len) {
 	std::uint64_t sum = 0;
@@ -204,7 +187,7 @@ TrimResult PolyXScanner::scan_polyx(const std::uint8_t *seq, std::size_t len, st
 	std::size_t scanned = 0;
 	for (std::size_t i = 0; i < len; i++) {
 		const std::uint8_t c = seq[len - 1 - i];
-		const int idx = base_to_acgt_index(c);
+		const int idx = AcgtCode(static_cast<char>(c));
 		if (idx >= 0) {
 			counts[idx]++;
 		}

@@ -80,6 +80,12 @@ SELECT * FROM deblur('ep_test', error_profile := [-0.1, 0.5]);
 ----
 non-negative
 
+# error_profile shorter than two elements (element 1 gates every subtraction)
+statement error
+SELECT * FROM deblur('ep_test', error_profile := [1.0]);
+----
+at least 2 elements
+
 # ---------------------------------------------------------------------------
 # End-to-end positive tests (Cycle 5)
 # ---------------------------------------------------------------------------

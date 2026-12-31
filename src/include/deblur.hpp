@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -11,7 +13,14 @@ struct DeblurParams {
 	std::vector<double> error_dist; // empty = use default
 	double indel_prob = 0.01;
 	int indel_max = 3;
+	// false: sequences are rows of one MSA (gapped, equal aligned length).
+	// true: sequences are ungapped and of equal length; each pair is aligned on
+	// demand (PairwiseDistance, deblur_pairwise.hpp) instead of read off an MSA.
+	bool pairwise = false;
 };
+
+// The longest error_dist pairwise mode takes; see PairwiseDistance in deblur.cpp.
+constexpr size_t kPairwiseMaxErrorDistSize = 32768;
 
 struct DeblurSequence {
 	std::string label;
@@ -50,6 +59,11 @@ HammingResult compute_distance_hamming(const char *seq_a, const char *seq_b, int
 
 std::vector<double> get_default_error_profile();
 
-std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const DeblurParams &params = DeblurParams {});
+// Called before each sequence's errors are subtracted from the others (a row of
+// n distances); throws to stop the run.
+using DeblurInterruptCheck = std::function<void()>;
+
+std::vector<DeblurResult> deblur(std::vector<DeblurSequence> sequences, const DeblurParams &params = DeblurParams {},
+                                 const DeblurInterruptCheck &interrupt = nullptr);
 
 } // namespace miint

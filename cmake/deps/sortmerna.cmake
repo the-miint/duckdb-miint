@@ -163,7 +163,8 @@ list(APPEND MIINT_DEFINITIONS MIINT_HAS_SORTMERNA)
 miint_git_version(SORTMERNA ext/sortmerna)
 miint_git_version(PARASAIL ext/sortmerna/3rdparty/parasail)
 list(APPEND MIINT_EXTENSION_SOURCES src/SortMeRNAAligner.cpp
-     src/align_sortmerna.cpp src/align_sortmerna_rrna.cpp)
+     src/align_sortmerna.cpp src/align_sortmerna_rrna.cpp
+     src/save_sortmerna_index.cpp)
 list(APPEND MIINT_TEST_SOURCES src/SortMeRNAAligner.cpp
      test/cpp/test_sortmerna_build.cpp test/cpp/test_SortMeRNAAligner.cpp)
 list(

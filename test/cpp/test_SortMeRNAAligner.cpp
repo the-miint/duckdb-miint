@@ -8,10 +8,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <unistd.h>
 
 // Test-local constants and helpers. All golden values below come from the
 // native sortmerna CLI via tools/sortmerna_oracle.sh, not from the code under
@@ -486,4 +491,307 @@ TEST_CASE("SortMeRNAAligner evalue reports hits above it as unaligned", "[sortme
 		                       kept.coverages[i], kept.edit_distances[i], kept.segment_indices[i]);
 	};
 	REQUIRE(row(2) == row(3)); // len32 reads as polyA, which has no hit
+}
+
+// --- A prebuilt index, loaded read-only (SortMeRNAConfig::index_dir) ---
+
+namespace {
+
+namespace fs = std::filesystem;
+
+const std::string kGgRef = "ext/sortmerna/test_data/gg_13_8_ref_set.fasta";
+const std::string kGgReads = "ext/sortmerna/test_data/set2_environmental_study_550_amplicon.fasta";
+
+// A fresh empty directory, removed with its contents on destruction. Its
+// permissions are restored first, so a test may make it read-only.
+struct ScratchDir {
+	fs::path path;
+	explicit ScratchDir(const std::string &tag) {
+		path = fs::temp_directory_path() / ("miint-smr-" + tag + "-" + std::to_string(::getpid()));
+		fs::remove_all(path);
+		fs::create_directories(path);
+	}
+	~ScratchDir() {
+		std::error_code ec;
+		fs::permissions(path, fs::perms::owner_all, fs::perm_options::add, ec);
+		for (auto &e : fs::recursive_directory_iterator(path, ec)) {
+			fs::permissions(e.path(), fs::perms::owner_all, fs::perm_options::add, ec);
+		}
+		fs::remove_all(path, ec);
+	}
+};
+
+// Every entry under dir with its size and modification time.
+std::vector<std::tuple<std::string, uintmax_t, fs::file_time_type>> Snapshot(const fs::path &dir) {
+	std::vector<std::tuple<std::string, uintmax_t, fs::file_time_type>> out;
+	for (auto &e : fs::recursive_directory_iterator(dir)) {
+		out.emplace_back(e.path().string(), e.is_regular_file() ? e.file_size() : 0, e.last_write_time());
+	}
+	std::sort(out.begin(), out.end());
+	return out;
+}
+
+// The one file in an index directory whose name ends with suffix.
+fs::path IndexFile(const fs::path &dir, const std::string &suffix) {
+	std::vector<fs::path> found;
+	for (auto &e : fs::directory_iterator(dir)) {
+		const auto name = e.path().filename().string();
+		if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+			found.push_back(e.path());
+		}
+	}
+	REQUIRE(found.size() == 1);
+	return found[0];
+}
+
+miint::SortMeRNAQueryBatch ReadQueries(const std::string &path, size_t n) {
+	miint::SequenceReader reader(path);
+	auto batch = reader.read(n);
+	miint::SortMeRNAQueryBatch q;
+	for (size_t i = 0; i < batch.size(); ++i) {
+		q.read_ids.push_back(batch.read_ids[i]);
+		q.sequences.push_back(batch.sequences1[i]);
+	}
+	return q;
+}
+
+void RequireSameResults(const miint::SortMeRNAResultBatch &a, const miint::SortMeRNAResultBatch &b) {
+	REQUIRE(a.size() == b.size());
+	REQUIRE(a.read_ids == b.read_ids);
+	REQUIRE(a.aligned == b.aligned);
+	REQUIRE(a.strands == b.strands);
+	REQUIRE(a.ref_names == b.ref_names);
+	REQUIRE(a.ref_starts == b.ref_starts);
+	REQUIRE(a.ref_ends == b.ref_ends);
+	REQUIRE(a.cigars == b.cigars);
+	REQUIRE(a.scores == b.scores);
+	REQUIRE(a.e_values == b.e_values);
+	REQUIRE(a.identities == b.identities);
+	REQUIRE(a.coverages == b.coverages);
+	REQUIRE(a.edit_distances == b.edit_distances);
+	REQUIRE(a.segment_indices == b.segment_indices);
+}
+
+// Sets an environment variable for the scope, restoring it after.
+struct ScopedEnv {
+	std::string name;
+	std::string old;
+	bool had;
+	ScopedEnv(const char *n, const std::string &value) : name(n) {
+		const char *v = std::getenv(n);
+		had = v != nullptr;
+		old = had ? v : "";
+		::setenv(n, value.c_str(), 1);
+	}
+	~ScopedEnv() {
+		if (had) {
+			::setenv(name.c_str(), old.c_str(), 1);
+		} else {
+			::unsetenv(name.c_str());
+		}
+	}
+};
+
+} // namespace
+
+// An index built once and shared, possibly on a read-only filesystem, by many
+// concurrent calls: a call must align exactly as one that builds its own
+// index, and write nothing at all — not in the index directory, not in TMPDIR,
+// not in the working directory.
+TEST_CASE("SortMeRNAAligner with a prebuilt index aligns identically and writes nothing",
+          "[sortmerna][wrapper][index]") {
+	const auto ref = fs::absolute(kGgRef).string();
+	auto queries = ReadQueries(kGgReads, 3000);
+	REQUIRE(queries.size() == 3000);
+
+	miint::SortMeRNAConfig cfg;
+	cfg.num_threads = 4;
+	miint::SortMeRNAResultBatch built_per_call;
+	{
+		miint::SortMeRNAAligner aligner(cfg, {ref});
+		aligner.align(queries, built_per_call);
+	}
+
+	ScratchDir index("index");
+	miint::SortMeRNAAligner::build_index(cfg, ref, index.path.string());
+	for (const char *sfx : {".kmer_0.dat", ".bursttrie_0.dat", ".pos_0.dat", ".stats", ".idx_stats.yaml"}) {
+		REQUIRE(fs::is_regular_file(IndexFile(index.path, sfx)));
+	}
+	// The directory holds its own copy of the reference.
+	const auto copy = index.path / miint::SortMeRNAAligner::kIndexReferenceName;
+	REQUIRE(miint::SortMeRNAAligner::index_reference(index.path.string()) == copy.generic_string());
+	REQUIRE(fs::file_size(copy) == fs::file_size(ref));
+	const auto before = Snapshot(index.path);
+	REQUIRE(before.size() == 6);
+
+	ScratchDir tmp("tmp");
+	ScratchDir cwd("cwd");
+	const auto old_cwd = fs::current_path();
+	fs::permissions(index.path, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+
+	miint::SortMeRNAResultBatch from_index;
+	{
+		ScopedEnv tmpdir("TMPDIR", tmp.path.string());
+		fs::current_path(cwd.path);
+		cfg.index_dir = index.path.string();
+		try {
+			miint::SortMeRNAAligner aligner(cfg);
+			// Two batches: results of one must not carry over to the next.
+			aligner.align(queries, from_index);
+			miint::SortMeRNAResultBatch again;
+			aligner.align(queries, again);
+			RequireSameResults(from_index, again);
+		} catch (...) {
+			fs::current_path(old_cwd);
+			throw;
+		}
+		fs::current_path(old_cwd);
+	}
+
+	RequireSameResults(built_per_call, from_index);
+	REQUIRE(std::count(from_index.aligned.begin(), from_index.aligned.end(), 1) > 0);
+	REQUIRE(Snapshot(index.path) == before);
+	REQUIRE(fs::is_empty(tmp.path));
+	REQUIRE(fs::is_empty(cwd.path));
+}
+
+TEST_CASE("SortMeRNAAligner index directory can be copied, and a rebuild writes the same bytes",
+          "[sortmerna][wrapper][index]") {
+	auto queries = ReadQueries(kGgReads, 500);
+	miint::SortMeRNAConfig cfg;
+	cfg.num_threads = 1;
+	ScratchDir root("copy");
+	const auto built = root.path / "built";
+	miint::SortMeRNAAligner::build_index(cfg, fs::absolute(kGgRef).string(), built.string());
+
+	auto contents = [](const fs::path &dir) {
+		std::map<std::string, std::string> out;
+		for (const auto &e : fs::directory_iterator(dir)) {
+			std::ifstream in(e.path(), std::ios::binary);
+			out[e.path().filename().string()] = std::string(std::istreambuf_iterator<char>(in), {});
+		}
+		return out;
+	};
+	const auto first = contents(built);
+
+	const auto copied = root.path / "elsewhere" / "copied";
+	fs::create_directories(copied.parent_path());
+	fs::copy(built, copied, fs::copy_options::recursive);
+	miint::SortMeRNAResultBatch from_built;
+	miint::SortMeRNAResultBatch from_copy;
+	cfg.index_dir = built.string();
+	miint::SortMeRNAAligner(cfg).align(queries, from_built);
+	cfg.index_dir = copied.string();
+	miint::SortMeRNAAligner(cfg).align(queries, from_copy);
+	RequireSameResults(from_built, from_copy);
+	REQUIRE(std::count(from_copy.aligned.begin(), from_copy.aligned.end(), 1) > 0);
+
+	cfg.index_dir.clear();
+	fs::remove_all(built);
+	miint::SortMeRNAAligner::build_index(cfg, fs::absolute(kGgRef).string(), built.string());
+	REQUIRE(contents(built) == first);
+
+	// The copy has a fixed name, so the source file's name does not reach the index.
+	const auto renamed = root.path / "renamed.fa";
+	fs::copy_file(kGgRef, renamed);
+	fs::remove_all(built);
+	miint::SortMeRNAAligner::build_index(cfg, renamed.string(), built.string());
+	REQUIRE(contents(built) == first);
+}
+
+TEST_CASE("SortMeRNAAligner refuses a missing, incomplete or mismatched prebuilt index",
+          "[sortmerna][wrapper][index]") {
+	ScratchDir index("bad-index");
+	miint::SortMeRNAConfig cfg;
+	cfg.num_threads = 1;
+
+	SECTION("an empty directory") {
+		cfg.index_dir = index.path.string();
+		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg),
+		                    Catch::Matchers::ContainsSubstring("holds no reference.fasta"));
+		REQUIRE(fs::is_empty(index.path));
+	}
+
+	SECTION("not a directory") {
+		cfg.index_dir = (index.path / "nope").string();
+		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg), Catch::Matchers::ContainsSubstring("is not a directory"));
+	}
+
+	SECTION("the reference missing") {
+		miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
+		fs::rename(index.path / miint::SortMeRNAAligner::kIndexReferenceName, index.path / "test_ref.fasta");
+		cfg.index_dir = index.path.string();
+		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg),
+		                    Catch::Matchers::ContainsSubstring("holds no reference.fasta"));
+	}
+
+	SECTION("an index file missing") {
+		miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
+		fs::remove(IndexFile(index.path, ".pos_0.dat"));
+		cfg.index_dir = index.path.string();
+		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg), Catch::Matchers::ContainsSubstring("is missing or empty"));
+	}
+
+	// The .stats check guards against a reference changed in place.
+	SECTION("a reference of another size") {
+		miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
+		std::ofstream(index.path / miint::SortMeRNAAligner::kIndexReferenceName, std::ios::app) << "acgt\n";
+		cfg.index_dir = index.path.string();
+		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg),
+		                    Catch::Matchers::ContainsSubstring("was built from a 1585-byte reference"));
+	}
+
+	SECTION("another seed_win_len") {
+		cfg.seed_win_len = 16;
+		miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
+		cfg.seed_win_len = 18;
+		cfg.index_dir = index.path.string();
+		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg),
+		                    Catch::Matchers::ContainsSubstring("seed_win_len 16, not 18"));
+	}
+
+	SECTION("a directory that is not empty is not built into") {
+		miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
+		const auto before = Snapshot(index.path);
+		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string()),
+		                    Catch::Matchers::ContainsSubstring("is not empty"));
+		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner::build_index(cfg, kGgRef, index.path.string()),
+		                    Catch::Matchers::ContainsSubstring("is not empty"));
+		REQUIRE(Snapshot(index.path) == before);
+	}
+
+	// Only reference.fasta is the reference: a second FASTA, a hidden file or a
+	// subdirectory beside it is ignored, so the directory loads as built.
+	SECTION("other files in the directory are ignored") {
+		miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
+		fs::copy_file(kGgRef, index.path / "other.fasta");
+		std::ofstream(index.path / ".DS_Store") << "x";
+		fs::create_directory(index.path / "lost+found");
+		REQUIRE(miint::SortMeRNAAligner::index_reference(index.path.string()) ==
+		        (index.path / miint::SortMeRNAAligner::kIndexReferenceName).generic_string());
+		cfg.index_dir = index.path.string();
+		miint::SortMeRNAAligner aligner(cfg);
+	}
+
+	SECTION("a failed build removes the directory it created") {
+		const auto empty_ref = index.path / "empty.fasta";
+		std::ofstream(empty_ref).close();
+		const auto target = index.path / "new";
+		REQUIRE_THROWS(miint::SortMeRNAAligner::build_index(cfg, empty_ref.string(), target.string()));
+		REQUIRE_FALSE(fs::exists(target));
+	}
+
+	SECTION("ref_paths and an index are exclusive") {
+		miint::SortMeRNAAligner::build_index(cfg, kTestRef, index.path.string());
+		cfg.index_dir = index.path.string();
+		REQUIRE_THROWS_WITH(miint::SortMeRNAAligner(cfg, std::vector<std::string> {kTestRef}),
+		                    Catch::Matchers::ContainsSubstring("holds its own reference"));
+	}
+
+	SECTION("in-memory references cannot use an index") {
+		cfg.index_dir = index.path.string();
+		REQUIRE_THROWS_WITH(
+		    miint::SortMeRNAAligner(cfg, std::vector<miint::AlignmentSubject> {ReadSingleFasta(kTestRef)}),
+		    Catch::Matchers::ContainsSubstring("does not take index_dir"));
+	}
 }

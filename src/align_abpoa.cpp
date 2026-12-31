@@ -134,7 +134,8 @@ static unique_ptr<GlobalTableFunctionState> AlignAbpoaInitGlobal(ClientContext &
 
 	gstate->max_threads = 1;
 
-	auto loaded = LoadSingleEndSequences(context, data.table_name, "align_abpoa", /*strict=*/true);
+	auto loaded =
+	    LoadSingleEndSequences(context, data.table_name, "align_abpoa", /*strict=*/true, /*order_by_read_id=*/true);
 	ValidateAndAlignInto(/*sample_literal=*/"", loaded, gstate->names, gstate->sequences, gstate->original_lengths,
 	                     gstate->aligned_length, data.params);
 
@@ -214,7 +215,8 @@ static void AlignAbpoaExecute(ClientContext & /*context*/, TableFunctionInput &d
 		auto sample_literal = lstate.sample_value.ToSQLString();
 		auto q_col = SQLIdentifier::ToString(data.sample_info.sample_id_col);
 		auto where_sql = "CAST(" + q_col + " AS VARCHAR) = CAST(" + sample_literal + " AS VARCHAR)";
-		auto loaded = LoadSingleEndSequences(*lstate.conn, data.table_name, "align_abpoa", /*strict=*/true, where_sql);
+		auto loaded = LoadSingleEndSequences(*lstate.conn, data.table_name, "align_abpoa", /*strict=*/true, where_sql,
+		                                     /*order_by_read_id=*/true);
 		ValidateAndAlignInto(sample_literal, loaded, lstate.names, lstate.sequences, lstate.original_lengths,
 		                     lstate.aligned_length, data.params);
 		lstate.current_row = 0;

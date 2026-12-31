@@ -734,10 +734,13 @@ idx_t QuerySequenceStream::RowsDelivered() const {
 
 LoadedSingleEndSequences LoadSingleEndSequences(Connection &conn, const std::string &table_name,
                                                 const std::string &function_name, bool strict,
-                                                const std::string &where_sql) {
+                                                const std::string &where_sql, bool order_by_read_id) {
 	auto sql = "SELECT read_id, sequence1 FROM " + SQLIdentifier::ToString(table_name);
 	if (!where_sql.empty()) {
 		sql += " WHERE " + where_sql;
+	}
+	if (order_by_read_id) {
+		sql += " ORDER BY read_id";
 	}
 	auto result = conn.Query(sql);
 	if (result->HasError()) {
@@ -793,9 +796,9 @@ LoadedSingleEndSequences LoadSingleEndSequences(Connection &conn, const std::str
 }
 
 LoadedSingleEndSequences LoadSingleEndSequences(ClientContext &context, const std::string &table_name,
-                                                const std::string &function_name, bool strict) {
+                                                const std::string &function_name, bool strict, bool order_by_read_id) {
 	auto conn = MakeReadOnlyHelperConnection(context);
-	return LoadSingleEndSequences(conn, table_name, function_name, strict, /*where_sql=*/"");
+	return LoadSingleEndSequences(conn, table_name, function_name, strict, /*where_sql=*/"", order_by_read_id);
 }
 
 } // namespace duckdb

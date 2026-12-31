@@ -157,8 +157,10 @@ struct LoadedSingleEndSequences {
 // If strict=false: silently skips those rows.
 // Always throws if the result set is empty after filtering.
 // function_name is used in error messages (e.g. "cluster_sequences").
+// Rows come in scan order unless order_by_read_id is set.
 LoadedSingleEndSequences LoadSingleEndSequences(ClientContext &context, const std::string &table_name,
-                                                const std::string &function_name, bool strict = false);
+                                                const std::string &function_name, bool strict = false,
+                                                bool order_by_read_id = false);
 
 // Overload that runs against a caller-owned connection with an optional WHERE clause.
 // Useful for per-sample callers: they already hold a per-thread Connection in LocalState
@@ -166,7 +168,7 @@ LoadedSingleEndSequences LoadSingleEndSequences(ClientContext &context, const st
 // An empty `where_sql` is equivalent to the context-based overload.
 LoadedSingleEndSequences LoadSingleEndSequences(Connection &conn, const std::string &table_name,
                                                 const std::string &function_name, bool strict,
-                                                const std::string &where_sql);
+                                                const std::string &where_sql, bool order_by_read_id = false);
 
 // Streaming query sequence reader for lazy sub-batching.
 // Produces sub-batches on demand from a streaming query result.

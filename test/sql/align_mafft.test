@@ -100,6 +100,19 @@ FROM align_mafft('tiny') ORDER BY sequence_index;
 1	s2	ACGAACGT	8	8
 2	s3	ACGTACGA	8	8
 
+# --- input order: sequence_index follows read_id, not the table's scan order ---
+
+statement ok
+CREATE TABLE tiny_reversed AS SELECT * FROM (VALUES ('s3', 'ACGTACGA'), ('s1', 'ACGTACGT'), ('s2', 'ACGAACGT'))
+    t(read_id, sequence1);
+
+query IT
+SELECT sequence_index, read_id FROM align_mafft('tiny_reversed') ORDER BY sequence_index;
+----
+0	s1
+1	s2
+2	s3
+
 # --- test_fa: exact expected output ---
 # Input: seq1=ATGCATGCATGC, seq2=GGCCGGCCGGCC (2 DNA, 12bp each)
 # Expected: no gaps (same length), case preserved

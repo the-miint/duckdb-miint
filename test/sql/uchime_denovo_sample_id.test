@@ -158,7 +158,53 @@ seq4	Y
 seq5	Y
 seq6	N
 
-# ----- Cycle 8: Parallelism — claim correctness under threads=4 (max_threads_hint=1 clamps actual parallelism to 1) -----
+# ----- Parallelism: samples run concurrently and give the rows they give one at a time -----
+
+# Eight samples, each with its own 40 parents and 20 two-parent chimeras of them,
+# so a sample answered with another's rows, or a vsearch call that leaks state
+# into a concurrent one, changes the result.
+statement ok
+CREATE TABLE par_parent AS
+SELECT s, i, string_agg(substr('ACGT', 1 + CAST(hash(s, i, p) % 4 AS INTEGER), 1), '' ORDER BY p) AS seq
+FROM range(8) t1(s), range(40) t2(i), range(240) t3(p)
+GROUP BY s, i;
+
+statement ok
+CREATE TABLE par_input AS
+SELECT 'S' || s AS sid, 'p' || i AS read_id, seq AS sequence1, 1000 - i AS size FROM par_parent
+UNION ALL
+SELECT 'S' || a.s, 'c' || a.i, a.seq[:120] || b.seq[121:], 5
+FROM par_parent a JOIN par_parent b ON a.s = b.s AND b.i = (a.i + 7) % 40
+WHERE a.i < 20;
+
+statement ok
+PRAGMA threads=1;
+
+statement ok
+CREATE TABLE par_serial AS SELECT * FROM detect_chimera_uchime_denovo('par_input', sample_id := 'sid');
+
+statement ok
+PRAGMA threads=8;
+
+loop rep 0 5
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM detect_chimera_uchime_denovo('par_input', sample_id := 'sid') EXCEPT ALL SELECT * FROM par_serial)
+    UNION ALL
+    (SELECT * FROM par_serial EXCEPT ALL SELECT * FROM detect_chimera_uchime_denovo('par_input', sample_id := 'sid')));
+----
+0
+
+endloop
+
+query II
+SELECT count(*), count(*) FILTER (WHERE flag = 'Y' AND read_id LIKE 'c%') > 100 FROM par_serial;
+----
+480	true
+
+statement ok
+PRAGMA threads=4;
 
 statement ok
 CREATE VIEW four_dn_samples AS

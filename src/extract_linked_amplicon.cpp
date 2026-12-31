@@ -106,6 +106,9 @@ struct LinkedAmpliconLocalState : public FunctionLocalState {
 
 	LinkedAmpliconLocalState(int64_t mn, int64_t mx, double er, int64_t mo)
 	    : aligner(), min_len(mn), max_len(mx), error_rate(er), min_overlap(mo) {
+		// Matching is tuned on the adaptive heuristic. Exact alignment also finds
+		// min_overlap-length partial anchors at the edges of reads with no primer.
+		aligner.use_adaptive_heuristic();
 		anchor_buf.reserve(64);
 		window_buf.reserve(1024);
 		suffix_buf.reserve(1024);

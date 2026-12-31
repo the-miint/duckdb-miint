@@ -1,0 +1,129 @@
+# name: test/sql/deblur_uuid.test
+# description: deblur accepts a UUID or BIGINT id_col; the output read_id mirrors it.
+# group: [sql]
+
+require miint
+
+statement ok
+CREATE TABLE dbu_txt AS
+SELECT
+    regexp_extract(read_id, '^([^;]+)', 1) AS read_id,
+    upper(sequence1) AS sequence1,
+    CAST(regexp_extract(read_id, 'size=(\d+)', 1) AS BIGINT) AS abundance
+FROM read_fastx('data/deblur/test_seqs_2.fa');
+
+# Same reads keyed by a UUID derived from the text id.
+statement ok
+CREATE TABLE dbu_uuid AS
+SELECT md5(read_id)::UUID AS read_id, sequence1, abundance FROM dbu_txt;
+
+statement ok
+CREATE TABLE dbu_name AS SELECT md5(read_id)::UUID AS id, read_id AS name FROM dbu_txt;
+
+# An id column of another type is rejected at bind.
+statement ok
+CREATE TABLE dbu_bad(read_id INTEGER, sequence1 VARCHAR, abundance BIGINT);
+
+statement error
+SELECT * FROM deblur('dbu_bad');
+----
+must be VARCHAR, BIGINT, or UUID
+
+# read_id mirrors the input's UUID type, on both alignment paths.
+query TT
+SELECT typeof(read_id), typeof(sequence) FROM deblur('dbu_uuid') LIMIT 1;
+----
+UUID	VARCHAR
+
+query T
+SELECT typeof(read_id) FROM deblur('dbu_uuid', alignment := 'pairwise') LIMIT 1;
+----
+UUID
+
+query TI
+SELECT name, abundance FROM deblur('dbu_uuid') JOIN dbu_name ON read_id = id;
+----
+E.Coli-999	720
+
+# Same result as the VARCHAR input, row for row, on both paths.
+query I
+SELECT count(*) FROM (
+    (SELECT md5(read_id)::UUID, sequence, abundance FROM deblur('dbu_txt')
+     EXCEPT SELECT * FROM deblur('dbu_uuid'))
+    UNION ALL
+    (SELECT * FROM deblur('dbu_uuid')
+     EXCEPT SELECT md5(read_id)::UUID, sequence, abundance FROM deblur('dbu_txt')));
+----
+0
+
+query I
+SELECT count(*) FROM (
+    (SELECT md5(read_id)::UUID, sequence, abundance FROM deblur('dbu_txt', alignment := 'pairwise')
+     EXCEPT SELECT * FROM deblur('dbu_uuid', alignment := 'pairwise'))
+    UNION ALL
+    (SELECT * FROM deblur('dbu_uuid', alignment := 'pairwise')
+     EXCEPT SELECT md5(read_id)::UUID, sequence, abundance FROM deblur('dbu_txt', alignment := 'pairwise')));
+----
+0
+
+# Pairwise with an indel neighbor (see deblur_pairwise.test): corrected away, and
+# the survivor keeps its UUID.
+statement ok
+CREATE TABLE dbu_indel AS
+SELECT * FROM dbu_uuid WHERE read_id = md5('E.Coli-999')::UUID
+UNION ALL
+SELECT md5('indel')::UUID, sequence1[:10] || 'A' || sequence1[11:148], 8
+FROM dbu_uuid WHERE read_id = md5('E.Coli-999')::UUID;
+
+query TI
+SELECT name, abundance FROM deblur('dbu_indel', indel_prob := 1.0, alignment := 'pairwise') JOIN dbu_name ON read_id = id;
+----
+E.Coli-999	720
+
+# Per-sample path mirrors the type as well.
+statement ok
+CREATE TABLE dbu_sample AS SELECT 's1' AS sample, * FROM dbu_uuid;
+
+query TTI
+SELECT sample, typeof(read_id), abundance FROM deblur('dbu_sample', sample_id := 'sample');
+----
+s1	UUID	720
+
+# BIGINT ids: the output keeps the type and the values.
+statement ok
+CREATE TABLE dbu_bigint AS
+SELECT CAST(row_number() OVER (ORDER BY read_id) AS BIGINT) + 5000000000 AS read_id, sequence1, abundance,
+       read_id AS name
+FROM dbu_txt;
+
+query T
+SELECT typeof(read_id) FROM deblur('dbu_bigint', alignment := 'pairwise') LIMIT 1;
+----
+BIGINT
+
+query TI
+SELECT d.name, o.abundance FROM deblur('dbu_bigint') o JOIN dbu_bigint d USING (read_id);
+----
+E.Coli-999	720
+
+# --- Cleanup ---
+statement ok
+DROP TABLE dbu_bigint;
+
+statement ok
+DROP TABLE dbu_txt;
+
+statement ok
+DROP TABLE dbu_uuid;
+
+statement ok
+DROP TABLE dbu_name;
+
+statement ok
+DROP TABLE dbu_bad;
+
+statement ok
+DROP TABLE dbu_indel;
+
+statement ok
+DROP TABLE dbu_sample;

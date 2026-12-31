@@ -29,6 +29,10 @@ struct SortMeRNAConfig {
 	bool forward_only = false;
 	bool reverse_only = false;
 	bool full_search = false;
+	// A directory built by build_index, holding a reference FASTA and its
+	// index, or empty to build the index per call. The directory is only read
+	// and the call writes nothing anywhere (smr_config_t.index_dir).
+	std::string index_dir;
 };
 
 // Minimal SoA query container. Phase 3 adapters map SequenceRecordBatch → this.
@@ -81,8 +85,10 @@ struct SortMeRNAResultBatch {
 class SortMeRNAAligner {
 public:
 	// Index one FASTA file. The library refuses more than one: a handle holds a
-	// single index.
+	// single index. cfg.index_dir must be empty.
 	SortMeRNAAligner(const SortMeRNAConfig &cfg, const std::vector<std::string> &ref_paths);
+	// Load the index in cfg.index_dir, against the reference it holds.
+	explicit SortMeRNAAligner(const SortMeRNAConfig &cfg);
 	// Index reference sequences held in memory; each read_id is reported as the
 	// ref_name of its hits. The library copies them during the call.
 	SortMeRNAAligner(const SortMeRNAConfig &cfg, const std::vector<AlignmentSubject> &refs);
@@ -98,6 +104,18 @@ public:
 
 	static std::string version();
 
+	// Copy ref_path into index_dir (created if missing; it must be empty) and
+	// build its index there, with cfg.seed_win_len, for
+	// SortMeRNAConfig::index_dir. Writes only there, and on failure removes
+	// what it wrote, index_dir included if it created it.
+	static void build_index(const SortMeRNAConfig &cfg, const std::string &ref_path, const std::string &index_dir);
+
+	// File name of the reference copy in an index directory.
+	static constexpr const char *kIndexReferenceName = "reference.fasta";
+
+	// Path of the reference copy in index_dir. Throws if it is missing.
+	static std::string index_reference(const std::string &index_dir);
+
 private:
 	// Create ctx_ from cfg; throws if the library returns no context.
 	void create_context(const SortMeRNAConfig &cfg);
@@ -111,6 +129,8 @@ private:
 	struct IndexDeleter {
 		void operator()(smr_index *idx) const noexcept;
 	};
+	// The context points into this; declared first so it outlives ctx_.
+	std::string index_dir_;
 	// Owned from the moment they are set, so a constructor that throws still
 	// frees them. idx_ is declared after ctx_ so it is freed first: the
 	// context must outlive the index (smr_api.h).

@@ -117,3 +117,31 @@ SELECT (SELECT COUNT(*) FROM align_abpoa('tiny'))
      + (SELECT COUNT(*) FROM align_abpoa('tiny'));
 ----
 6
+
+# --- Input is read in read_id order, whatever the table's order ---
+
+statement ok
+CREATE TABLE tiny_reversed AS SELECT read_id, sequence1 FROM tiny ORDER BY read_id DESC;
+
+query I
+SELECT read_id = (SELECT min(read_id) FROM tiny) FROM align_abpoa('tiny_reversed') WHERE sequence_index = 0;
+----
+true
+
+query I
+SELECT count(*) FROM (
+  (SELECT * FROM align_abpoa('tiny') EXCEPT ALL SELECT * FROM align_abpoa('tiny_reversed'))
+  UNION ALL
+  (SELECT * FROM align_abpoa('tiny_reversed') EXCEPT ALL SELECT * FROM align_abpoa('tiny'))
+);
+----
+0
+
+statement ok
+CREATE TABLE tiny_reversed_sample AS SELECT 's' AS sample, read_id, sequence1 FROM tiny ORDER BY read_id DESC;
+
+query I
+SELECT read_id = (SELECT min(read_id) FROM tiny)
+FROM align_abpoa('tiny_reversed_sample', sample_id := 'sample') WHERE sequence_index = 0;
+----
+true

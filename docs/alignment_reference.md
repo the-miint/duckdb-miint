@@ -13,6 +13,7 @@ MIINT exposes a variety of methods for high throughput alignment. In general, MI
     - [Single index alignment](#single-index-alignment-with-minimap2) - Aligning to a single index.
     - [Sharded alignment](#sharded-alignment-with-minimap2) - Aligning to many indices.
 - [SortMeRNA](#sortmerna) - Read alignment with SortMeRNA.
+    - [Index creation](#index-creation-with-sortmerna) - Creating an index for use later.
     - [Alignment with SAM output] - Alignment with SAM output like minimap2 and bowtie2.
     - [Alignment with rRNA output] - Aligning with the native rRNA output.
 
@@ -859,9 +860,48 @@ SELECT * FROM align_minimap2_sharded('nanopore_reads',
 
 ### SortMeRNA
 
+#### Index creation with SortMeRNA
+
+Copy a reference FASTA file into a directory and build its SortMeRNA index there, for the `index` parameter of [`align_sortmerna`](#alignment-with-sam-output) and [`align_sortmerna_rrna`](#alignment-with-rrna-output). The directory is self-contained, like a minimap2 `.mmi` or a Bowtie2 index: it holds the reference the index was built from, and an alignment takes the reference from it, so an index cannot be paired with another reference.
+
+**Use case:** Build the index once, for instance onto a shared filesystem, and align any number of query sets against it without rebuilding it per query. Loading a prebuilt index writes nothing, so the directory may be read-only and shared by several processes; within one process, SortMeRNA alignments run one at a time.
+
+**Parameters:**
+
+- `ref_path` (VARCHAR): Path of the reference FASTA file. It is copied into `index_dir` as `reference.fasta`. NULL is an error.
+- `index_dir` (VARCHAR): Directory to build the index in. It is created if it does not exist, and must be empty if it does: it holds one reference and its index. Nothing is written outside it. NULL is an error.
+- `seed_win_len` (UINTEGER, default 18): Seed window length. An alignment that loads the index must use the same value. NULL means the default.
+
+**Output schema:**
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `success` | BOOLEAN | Always true if the function completes |
+| `index_path` | VARCHAR | `index_dir`, the value to pass as `index` |
+| `files` | VARCHAR[] | The files in `index_dir`: `<hash>.bursttrie_0.dat`, `.idx_stats.yaml`, `.kmer_0.dat`, `.pos_0.dat` and `.stats` (more parts when an index file would exceed SortMeRNA's 3072 MB part size, which the aligners refuse), then the copy of the reference, `reference.fasta` |
+
+**Behavior:**
+
+- A directory that is not empty is an error: an index is never overwritten. Remove the directory to rebuild it. A build that fails removes what it wrote, and the directory too if the build created it.
+- The build runs on one thread.
+- The index is the one `align_sortmerna` builds per query without `index`, so alignments with and without it are identical.
+- The index files are named by a hash of the copy's file name, `reference.fasta`, so their names are the same in every index directory. `.stats` records the reference's size, which a load checks along with `seed_win_len` and the part count, so a `reference.fasta` changed in place is refused unless its size is unchanged. Neither the reference's nor the index files' contents are checked. The hash is the C++ standard library's `std::hash`, so an index built on one platform may not load on another (macOS's libc++ and Linux's libstdc++ differ); build it where it is used.
+- The directory can be moved or copied: the absolute path of the reference that `.stats` and `.idx_stats.yaml` record is not read back. Building the same reference into the same path writes the same bytes, whatever the source file is named.
+
+**Example:**
+
+```sql
+SELECT index_path FROM save_sortmerna_index('gg_13_8_otus.fasta', '/shared/sortmerna/gg_13_8');
+
+SELECT ref_name, count(*) AS hits
+FROM align_sortmerna_rrna('reads', index := '/shared/sortmerna/gg_13_8')
+WHERE aligned = 1
+GROUP BY ref_name;
+```
+
 #### Alignment with SAM output
 
-rRNA filtering / alignment against an rRNA reference database, given as one FASTA file or a table, using [SortMeRNA](https://github.com/sortmerna/sortmerna) (Kopylova et al. 2012, Bioinformatics 28:3211-3217). Embedded as a statically linked library (SortMeRNA 8.0.1; LGPL-3.0-or-later).
+rRNA filtering / alignment against an rRNA reference database, given as one FASTA file, a table, or an index directory built by `save_sortmerna_index`, using [SortMeRNA](https://github.com/sortmerna/sortmerna) (Kopylova et al. 2012, Bioinformatics 28:3211-3217). Embedded as a statically linked library (SortMeRNA 8.0.1; LGPL-3.0-or-later).
 
 Emits the standard 21-column SAM schema shared with `align_minimap2` / `align_bowtie2`. For a schema preserving SortMeRNA's native identity / coverage / e-value / edit-distance fields, use [`align_sortmerna_rrna`](#alignment-with-rrna-output) below.
 
@@ -870,7 +910,8 @@ Emits the standard 21-column SAM schema shared with `align_minimap2` / `align_bo
 - `query_table` (VARCHAR, positional): Name of a table or view with columns `read_id` (VARCHAR, BIGINT, or UUID — see *Identifier-column types* below), `sequence1` (VARCHAR), and optionally `sequence2` (VARCHAR) when `paired := true`.
 - `ref_paths` (VARCHAR[]): A one-element list holding the path of the reference FASTA file. More than one path is an error: SortMeRNA builds one index from one file, so concatenate the files, or load them into a table and pass `subject_table`.
 - `subject_table` (VARCHAR): Name of a table or view holding the references, with columns `read_id` (VARCHAR, BIGINT, or UUID) and `sequence1` (VARCHAR). A VARCHAR id containing whitespace is an error when the query runs. Rows with a NULL `read_id` or `sequence1` are skipped; a non-NULL `sequence2` is an error.
-- **Exactly one of `ref_paths` or `subject_table` must be given.** Either way the index is built once per query — re-using references across queries rebuilds the index each time.
+- **Exactly one of `ref_paths`, `subject_table` or `index` must be given.** With `ref_paths` or `subject_table` the index is built once per query, in a temporary directory under `TMPDIR`.
+- `index` (VARCHAR, default: none): Directory built by [`save_sortmerna_index`](#index-creation-with-sortmerna), holding a reference and its index. The index is loaded from it instead of built, against the reference in it, and the query writes nothing anywhere: the directory is only read, so it may be read-only and shared, and the per-query scratch is kept in memory. NULL is the same as leaving `index` out. The results are identical to those with `ref_paths` naming the same reference. The reference is the directory's `reference.fasta`; other files in it are ignored. It is an error, and nothing is built, when the directory holds no `reference.fasta` or misses an index file, or the index was built with another `seed_win_len`, or its `.stats` records another size for the reference.
 - `num_threads` (INTEGER, default = DuckDB's thread count): Number of threads SortMeRNA's internal pool uses. The DuckDB function runs on a single DuckDB thread; parallelism is inside SortMeRNA.
 - `match`, `mismatch`, `gap_open`, `gap_ext`, `score_N` (INTEGER): SW scoring. Defaults `2 / -3 / 5 / 2 / -3`.
 - `evalue` (DOUBLE, default: none): Keep a hit only when its e-value is at most this; a read whose hit is above it is reported unaligned. By default every hit is kept. The e-values are per query and differ from the CLI's (see *Caveats*), so this does not reproduce the CLI's `-e`.
