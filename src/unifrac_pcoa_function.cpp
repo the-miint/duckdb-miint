@@ -481,17 +481,19 @@ void RunUnifracPcoa(ClientContext &context, const UnifracPcoaData &data, std::ve
 // The metric-agnostic ordination: read the condensed relation into a dense matrix
 // and ordinate it. Runs per execution — see UnifracPcoaData.
 void RunPcoaFromDistances(ClientContext &context, const UnifracPcoaData &data, std::vector<PcoaRow> &out_rows) {
-	auto dist = ReadDistanceTable(context, data.table_name, "pcoa");
-	if (static_cast<uint32_t>(data.n_dims) > dist.n_samples - 1) {
+	auto dist = ReadDistanceTable(context, data.table_name, "pcoa", data.n_threads);
+	const auto n_dims = static_cast<uint32_t>(data.n_dims);
+	if (n_dims > dist.n_samples - 1) {
 		throw InvalidInputException(
 		    "pcoa: n_dims (%d) must be <= n_samples - 1 (%u). PCoA loses one dimension to centering.", data.n_dims,
 		    dist.n_samples - 1);
 	}
-	out_rows.reserve(static_cast<size_t>(dist.n_samples) * static_cast<size_t>(data.n_dims));
-	const auto neg = RunPcoaOnMatrix(dist.matrix.data(), dist.n_samples, dist.sample_ids,
-	                                 static_cast<uint32_t>(data.n_dims), data.seed, data.n_threads,
-	                                 /*iteration_index*/ 0, "pcoa", out_rows);
-	WarnIfNegativeAxis(context, "pcoa", neg, static_cast<uint32_t>(data.n_dims), /*only_first=*/false);
+	out_rows.reserve(static_cast<size_t>(dist.n_samples) * n_dims);
+	// the read checks for an interrupt as it goes; the ordination cannot
+	context.BlockingInterruptCheck();
+	const auto neg = RunPcoaOnMatrix(dist.matrix.data(), dist.n_samples, dist.sample_ids, n_dims, data.seed,
+	                                 data.n_threads, /*iteration_index*/ 0, "pcoa", out_rows);
+	WarnIfNegativeAxis(context, "pcoa", neg, n_dims, /*only_first=*/false);
 }
 
 // The ordination happens HERE, once per execution, rather than in Bind.
@@ -598,8 +600,7 @@ void UnifracPcoaExecute(ClientContext &, TableFunctionInput &input, DataChunk &o
 // table is a fixed matrix).
 unique_ptr<FunctionData> PcoaFromDistancesBind(ClientContext &context, TableFunctionBindInput &input,
                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
-	const std::string table_name = input.inputs[0].GetValue<string>();
-	RejectCTERelationName(input, table_name);
+	const std::string table_name = RelationNameArgument(input, 0, "pcoa", "distances");
 	if (table_name.empty()) {
 		throw BinderException("pcoa: distance-table name must not be empty");
 	}
@@ -609,6 +610,7 @@ unique_ptr<FunctionData> PcoaFromDistancesBind(ClientContext &context, TableFunc
 	int32_t threads = 0; // 0 = follow DuckDB's TaskScheduler::NumberOfThreads()
 	for (const auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
+		RejectNullParam("pcoa", key, kv.second);
 		if (key == "n_dims") {
 			n_dims = kv.second.GetValue<int32_t>();
 		} else if (key == "seed") {
@@ -2601,9 +2603,9 @@ unique_ptr<miint::progressive::ProgressivePcoaRun> MakeProgressiveRun(ClientCont
 
 	// How many batches to serve per relation scan (see ChooseWaveWidth for what a
 	// wave costs). The budget is a quarter of what memory_limit currently leaves —
-	// a quarter because the blocks are extension heap the buffer manager can neither
-	// see nor evict, the same reason pcoa()'s dense matrix is guarded rather than
-	// tracked. The scan rows ARE buffer-managed (see RunWaveQuery), so overshooting
+	// a quarter because a wave's blocks are extension heap that the buffer manager
+	// neither counts nor can evict, so nothing but this margin keeps them under
+	// memory_limit. The scan rows ARE buffer-managed (see RunWaveQuery), so overshooting
 	// the estimate spills rather than dies; they are still charged, because spilling
 	// a wave's scan result costs far more than running a narrower wave.
 	auto &buffer_manager = BufferManager::GetBufferManager(context);

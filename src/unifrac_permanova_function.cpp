@@ -349,10 +349,8 @@ void UnifracPermanovaExecute(ClientContext &, TableFunctionInput &input, DataChu
 // parity), and there is no subsampling (a distance table is a fixed matrix).
 unique_ptr<FunctionData> PermanovaFromDistancesBind(ClientContext &context, TableFunctionBindInput &input,
                                                     vector<LogicalType> &return_types, vector<Identifier> &names) {
-	const std::string table_name = input.inputs[0].GetValue<string>();
-	const std::string metadata_name = input.inputs[1].GetValue<string>();
-	RejectCTERelationName(input, table_name);
-	RejectCTERelationName(input, metadata_name);
+	const std::string table_name = RelationNameArgument(input, 0, "permanova", "distances");
+	const std::string metadata_name = RelationNameArgument(input, 1, "permanova", "metadata");
 	if (table_name.empty() || metadata_name.empty()) {
 		throw BinderException("permanova: both positional arguments (distances, metadata) must be non-empty");
 	}
@@ -363,14 +361,11 @@ unique_ptr<FunctionData> PermanovaFromDistancesBind(ClientContext &context, Tabl
 	int32_t threads = 0; // 0 = follow DuckDB's TaskScheduler::NumberOfThreads()
 	for (const auto &kv : input.named_parameters) {
 		const auto key = StringUtil::Lower(kv.first.GetIdentifierName());
+		RejectNullParam("permanova", key, kv.second);
 		if (key == "n_permutations") {
 			n_permutations = kv.second.GetValue<int32_t>();
 		} else if (key == "variables") {
-			auto &list_children = ListValue::GetChildren(kv.second);
-			requested_variables.reserve(list_children.size());
-			for (const auto &child : list_children) {
-				requested_variables.push_back(child.GetValue<string>());
-			}
+			requested_variables = GetStringListParam("permanova", key, kv.second);
 		} else if (key == "seed") {
 			seed = kv.second.GetValue<int32_t>();
 		} else if (key == "threads") {
@@ -382,7 +377,7 @@ unique_ptr<FunctionData> PermanovaFromDistancesBind(ClientContext &context, Tabl
 		throw BinderException("permanova: n_permutations must be >= 1 (got %d)", n_permutations);
 	}
 
-	auto dist = ReadDistanceTable(context, table_name, "permanova");
+	auto dist = ReadDistanceTable(context, table_name, "permanova", n_threads);
 	auto metadata = ReadWideMetadata(context, metadata_name, requested_variables, "permanova");
 	if (metadata.column_names.empty()) {
 		throw BinderException("permanova: metadata '%s' has no variable columns (only 'sample_id' present)",

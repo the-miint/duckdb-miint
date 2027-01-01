@@ -176,8 +176,8 @@ double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint
 		return std::numeric_limits<double>::quiet_NaN(); // mirrors q2's disable path
 	}
 
-	// Reproducible PRNG (q2 uses an unseeded default_rng, so parity is statistical
-	// only — see the header note). Each trial applies a further Fisher-Yates
+	// Reproducible PRNG (q2 uses an unseeded default_rng, so its draws cannot be
+	// matched — see the header note). Each trial applies a further Fisher-Yates
 	// shuffle to the running row order, matching q2's cumulative in-place shuffle
 	// of `other`, then rescores the full-overlap disparity.
 	std::mt19937_64 rng(seed);
@@ -187,7 +187,16 @@ double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint
 	}
 	std::vector<double> shuffled(static_cast<std::size_t>(n) * d);
 
-	uint32_t below = 0;
+	// Ties count (see the header). A permutation that amounts to a symmetry of either cloud,
+	// or swaps duplicate reference rows, ties exactly, but its sums run in another order and
+	// can round to either side of the observed M^2, so a bare <= would miss some. The
+	// tolerance is absolute because even at a perfect fit rounding can reach the order of
+	// epsilon, when the points nearly lie in fewer than d dimensions. It grows as
+	// sqrt(n * d), as rounding in a sum typically does; 64 also covers the sums' first-order
+	// worst case, about (d + 4 sqrt(d)) * n * epsilon, up to about 100 rows for d <= 3.
+	const double tie_tol = 64.0 * std::sqrt(static_cast<double>(n) * d) * std::numeric_limits<double>::epsilon();
+
+	uint32_t at_or_below = 0;
 	for (uint32_t trial = 0; trial < permutations; ++trial) {
 		for (uint32_t i = n; i > 1; --i) {
 			std::uniform_int_distribution<uint32_t> dist(0, i - 1);
@@ -200,11 +209,11 @@ double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint
 				dst[k] = src[k];
 			}
 		}
-		if (FullDisparity(ref, shuffled.data(), n, d) < true_m2) {
-			++below;
+		if (FullDisparity(ref, shuffled.data(), n, d) <= true_m2 + tie_tol) {
+			++at_or_below;
 		}
 	}
-	return static_cast<double>(below + 1) / static_cast<double>(permutations + 1);
+	return static_cast<double>(at_or_below + 1) / static_cast<double>(permutations + 1);
 }
 
 } // namespace miint::procrustes

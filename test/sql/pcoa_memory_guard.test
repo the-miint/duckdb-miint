@@ -1,13 +1,13 @@
 # name: test/sql/pcoa_memory_guard.test
-# description: pcoa()/permanova() over a distance table fail loud (a clear error, not an OOM SIGKILL) when the full dense N×N analysis would not fit in what is left of DuckDB's memory_limit.
+# description: pcoa()/permanova() over a distance table fail loud (a clear error, not an OOM SIGKILL) when the full dense N×N analysis would not fit in DuckDB's memory_limit, even after spilling its tables.
 # group: [sql]
 
 require miint
 
 require-env UNIFRAC_AVAILABLE
 
-# 1000 samples → the dense analysis needs ~4.7 MiB (5·N² bytes: the fp32 matrix
-# plus the fill bitmap). The 4 MB limit set below is smaller than that on its own,
+# 1000 samples → the dense analysis needs ~4.3 MiB (4·N² bytes of fp32 matrix plus
+# a fill flag a pair, 4,499,500 bytes). The 4 MB limit set below is smaller than that on its own,
 # so the guard fires regardless of how much of the fixture is resident.
 statement ok
 CREATE TABLE dcoo_guard AS
@@ -30,8 +30,8 @@ statement ok
 SET memory_limit='4MB';
 
 # refused before a single N² byte is allocated — the size guard, not an OOM kill.
-# The matrix is extension heap and untracked by the buffer manager, so without
-# this check memory_limit could not stop it.
+# The matrix is extension heap, which memory_limit cannot stop by itself; it is
+# reserved with the buffer manager first, and the reservation fails.
 statement error
 SELECT * FROM pcoa('dcoo_guard', n_dims := 3);
 ----
@@ -56,7 +56,18 @@ CREATE TABLE meta_guard AS SELECT i AS sample_id, (i % 2)::VARCHAR AS grp FROM r
 statement error
 SELECT * FROM permanova('dcoo_guard', 'meta_guard', variables := ['grp'], n_permutations := 9);
 ----
-a full dense analysis needs
+<REGEX>:.*a full dense analysis needs.*raise memory_limit\. DuckDB, asked to make room, reported: .*
+
+# room for the matrix and its fill flags (4,499,500 bytes) but not for the scan of
+# the table beside them: the scan runs out, and the error still says what needs the
+# memory. The scan runs out at every limit tried from 5.0 to 5.6 MB.
+statement ok
+SET memory_limit='5.2MB';
+
+statement error
+SELECT * FROM pcoa('dcoo_guard', n_dims := 3);
+----
+<REGEX>:.*Out of Memory Error.*full dense analysis of its 1000 distinct samples.*progressive_pcoa_from_distances.*
 
 # raising the limit lets the same table through: the guard is a budget check, not
 # a hard sample-count ceiling. This is also the negative control — it must not

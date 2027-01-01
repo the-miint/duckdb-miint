@@ -86,9 +86,13 @@ AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *other
 // randomization test of Jackson (1995), Écoscience 2(3), 297-303; see also
 // Peres-Neto & Jackson (2001), Oecologia 129(2), 169-178. Permutes `other`'s rows
 // `permutations` times, recomputes the full-overlap disparity each trial, counts
-// trials whose disparity is strictly below `true_m2`, and returns
-// (count + 1)/(permutations + 1) — the +1 avoids a zero p-value (scikit-bio
-// convention). `ref`/`other` are the (n x d) row-major clouds the true fit used.
+// trials whose disparity is smaller than or equal to `true_m2`, and returns
+// (count + 1)/(permutations + 1), where the 1 in the numerator and the denominator
+// is the observed value itself (Jackson 1995, p. 299; Peres-Neto & Jackson 2001,
+// p. 171). Disparities up to 64 * sqrt(n * d) * epsilon above `true_m2` count as
+// equal to it, to allow for rounding: real differences that small count too, which
+// can only raise the p-value, and at large n rounding could still exceed it and miss
+// a tie. `ref`/`other` are the (n x d) row-major clouds the true fit used.
 // Reproducible given `seed` within one C++ standard library; the exact draw
 // sequence is NOT portable across libstdc++/libc++/MSVC because
 // std::uniform_int_distribution's algorithm is implementation-defined.
@@ -97,8 +101,7 @@ AnchorSpan AnchorLeverage(const double *anchors, uint32_t a, const double *other
 // NOTE: this is an independent implementation of the published test, not a port.
 // Bit-for-bit agreement with q2-diversity's `procrustes_analysis` is impossible
 // and is not attempted — that implementation leaves its RNG unseeded, and NumPy's
-// PRNG differs from this std::mt19937_64 regardless. Agreement is statistical,
-// within Monte Carlo error.
+// PRNG differs from this std::mt19937_64 regardless.
 double MonteCarloPValue(const double *ref, const double *other, uint32_t n, uint32_t d, double true_m2,
                         uint32_t permutations, uint64_t seed);
 

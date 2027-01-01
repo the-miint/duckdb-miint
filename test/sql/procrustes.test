@@ -4,10 +4,10 @@
 
 require miint
 
-# ── fixtures: 4 asymmetric, non-collinear points in 2-D. Asymmetric (no square
-#    symmetry) so the identity pairing is the unique minimum-disparity match —
-#    this keeps the perfect-fit p-value floor deterministic (a symmetric square
-#    would let a symmetry permutation tie the identity's M^2). ──
+# ── fixtures: 4 asymmetric, non-collinear points in 2-D. The p-value tests with a
+#    fixed expected value use their own fixtures (ref_par, ref_tri): with 4 points 1
+#    permutation in 24 repeats the observed order and ties its M^2, so the p-value
+#    here depends on the draws. ──
 statement ok
 CREATE TABLE ref_sq AS SELECT * FROM (VALUES
   ('S0', 0, 0.0), ('S0', 1, 0.0),
@@ -65,13 +65,44 @@ SELECT DISTINCT m2 < 1e-9 FROM procrustes('ref_sq', 'oth_scaled', permutations :
 ----
 true
 
-# ── p-value: full case emits a non-NULL p-value; a perfect fit cannot be beaten
-#    by any permutation, so it sits at the floor (0 + 1)/(perms + 1) = 1/100
-#    (seed-independent here; seed reproducibility is covered by the C++ test) ──
+# ── p-value: defined at MonteCarloPValue in src/include/procrustes_core.hpp. Seed
+#    reproducibility is covered by the C++ test ──
+
+# no ties: nothing is below a perfect fit, so it sits at the floor (0 + 1)/(99 + 1).
+# The 12 points (i, i^2) have no symmetry, so only a repeat of the observed order
+# ties, and 99 draws contain one with probability 99/12! = 2e-7
+statement ok
+CREATE TABLE ref_par AS
+  SELECT 'P' || i::VARCHAR AS sample_id, a AS axis, CASE WHEN a = 0 THEN i ELSE i * i END AS coordinate
+  FROM range(12) t(i), range(2) u(a);
+
+statement ok
+CREATE TABLE oth_par AS SELECT * FROM ref_par;
+
 query T
-SELECT DISTINCT round(pvalue, 6) = round(1.0 / 100.0, 6) FROM procrustes('ref_sq', 'oth_copy', permutations := 99, seed := 42);
+SELECT DISTINCT round(pvalue, 6) = round(1.0 / 100.0, 6) FROM procrustes('ref_par', 'oth_par', permutations := 99, seed := 42);
 ----
 true
+
+# all ties: relabelling an equilateral triangle's corners rotates or reflects it, which
+# the fit removes, so every permutation has the observed M^2 (not 0 here) and
+# p = (99 + 1)/(99 + 1) = 1 for any seed
+statement ok
+CREATE TABLE ref_tri AS SELECT * FROM (VALUES
+  ('T0', 0, 1.0), ('T0', 1, 0.0),
+  ('T1', 0, 0.0), ('T1', 1, 1.0),
+  ('T2', 0, (1.0 - sqrt(3.0)) / 2.0), ('T2', 1, (1.0 - sqrt(3.0)) / 2.0)) t(sample_id, axis, coordinate);
+
+statement ok
+CREATE TABLE oth_tri AS SELECT * FROM (VALUES
+  ('T0', 0, 0.2), ('T0', 1, 1.7),
+  ('T1', 0, 2.0), ('T1', 1, 0.1),
+  ('T2', 0, -1.0), ('T2', 1, 0.5)) t(sample_id, axis, coordinate);
+
+query TT
+SELECT DISTINCT m2 > 0.01, pvalue = 1.0 FROM procrustes('ref_tri', 'oth_tri', permutations := 99, seed := 42);
+----
+true	true
 
 query T
 SELECT DISTINCT pvalue IS NOT NULL FROM procrustes('ref_sq', 'oth_copy', permutations := 99, seed := 42);

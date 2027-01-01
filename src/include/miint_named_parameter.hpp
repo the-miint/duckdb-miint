@@ -1,5 +1,9 @@
 #pragma once
 
+#include <string>
+#include <vector>
+
+#include "duckdb/common/exception.hpp"
 #include "duckdb/function/table_function.hpp"
 
 namespace duckdb {
@@ -27,6 +31,28 @@ inline bool GetBoolParam(TableFunctionBindInput &input, const std::string &key, 
 		return default_value;
 	}
 	return BooleanValue::Get(it->second);
+}
+
+//! Refuses a NULL named option, as "<fn>: <name> must not be NULL", for a function
+//! that gives NULL no meaning.
+inline void RejectNullParam(const std::string &fn, const std::string &name, const Value &value) {
+	if (value.IsNull()) {
+		throw BinderException("%s: %s must not be NULL", fn, name);
+	}
+}
+
+//! A VARCHAR[] named option's elements. A NULL list is refused as RejectNullParam
+//! refuses it, and a NULL element as "<fn>: <name> must not contain NULL".
+inline std::vector<std::string> GetStringListParam(const std::string &fn, const std::string &name, const Value &value) {
+	RejectNullParam(fn, name, value);
+	std::vector<std::string> out;
+	for (const auto &child : ListValue::GetChildren(value)) {
+		if (child.IsNull()) {
+			throw BinderException("%s: %s must not contain NULL", fn, name);
+		}
+		out.push_back(child.GetValue<std::string>());
+	}
+	return out;
 }
 
 } // namespace duckdb

@@ -764,7 +764,8 @@ if(BUILD_UNITTESTS)
     test/cpp/test_LocalOutput.cpp
     test/cpp/test_function_reference_coverage.cpp
     test/cpp/test_FunctionInventory.cpp
-    test/cpp/test_ScanBatchIndexPartitionData.cpp)
+    test/cpp/test_ScanBatchIndexPartitionData.cpp
+    test/cpp/test_DistanceTableReservation.cpp)
   # They include SequenceReader.hpp, hfile_duckdb.hpp, remote_file_helper.hpp or
   # duckdb_seq_stream.hpp (through line_file_scan.hpp), whose declarations
   # depend on MIINT_STATIC_BUILD: compiled as the miint they link was, or the

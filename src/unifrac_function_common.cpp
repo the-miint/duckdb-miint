@@ -5,10 +5,13 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <string_view>
 #include <unordered_map>
 
 #include "catalog_utils.hpp"
+#include "miint_parallel.hpp"
 #include "unifrac_dense_distance.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -255,6 +258,22 @@ LogicalType ProbeDistanceTableIdType(ClientContext &context, const std::string &
 	return ResolveSampleIdOutputType(sample_a_type);
 }
 
+// An integer id type every value of which fits a BIGINT.
+static bool IsBigintSafeIdType(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+		return true;
+	default:
+		return false;
+	}
+}
+
 DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::string &table_name,
                                          const std::string &caller_name) {
 	DistanceRelationIds out;
@@ -270,19 +289,21 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 	// to produce bit-identical ordinations of the same samples, which they cannot do
 	// if one cuts batches in text order and the other numerically.
 	//
-	// `raw` rides along only to sort by. VARCHAR ids keep the original query, where
-	// the two orders are the same one.
+	// Native ids are made distinct before they are cast to text, so only the N
+	// distinct values are cast, not every row's two. UNION alone makes them distinct:
+	// a DISTINCT in each branch too gives every thread three hash tables, not one.
+	// VARCHAR ids are cast first: their own order is text order already.
 	const bool native_ids = out.sample_id_predicate_type.id() != LogicalTypeId::VARCHAR;
+	const bool integer_ids = IsBigintSafeIdType(out.sample_id_predicate_type);
 	const std::string id_query =
-	    native_ids
-	        ? "SELECT id FROM (SELECT sample_a::VARCHAR AS id, sample_a AS raw FROM " + qname +
-	              " UNION SELECT sample_b::VARCHAR, sample_b FROM " + qname + ") WHERE id IS NOT NULL ORDER BY raw"
-	        : "SELECT id FROM (SELECT sample_a::VARCHAR AS id FROM " + qname + " UNION SELECT sample_b::VARCHAR FROM " +
-	              qname + ") WHERE id IS NOT NULL ORDER BY id";
+	    native_ids ? std::string("SELECT raw::VARCHAR") + (integer_ids ? ", raw::BIGINT" : "") +
+	                     " FROM (SELECT sample_a AS raw FROM " + qname + " UNION SELECT sample_b FROM " + qname +
+	                     ") WHERE raw IS NOT NULL ORDER BY raw"
+	               : "SELECT id FROM (SELECT sample_a::VARCHAR AS id FROM " + qname +
+	                     " UNION SELECT sample_b::VARCHAR FROM " + qname + ") WHERE id IS NOT NULL ORDER BY id";
 	auto res = conn.Query(id_query);
 	if (res->HasError()) {
-		throw InvalidInputException("%s: failed to enumerate ids of distance-table '%s': %s", caller_name, table_name,
-		                            res->GetError());
+		res->GetErrorObject().Throw(caller_name + ": failed to enumerate ids of distance-table '" + table_name + "': ");
 	}
 	auto &mat = *res;
 	while (auto chunk = mat.Fetch()) {
@@ -299,12 +320,28 @@ DistanceRelationIds EnumerateDistanceIds(ClientContext &context, const std::stri
 				out.sorted_ids.emplace_back(id_data[ii].GetString());
 			}
 		}
+		if (integer_ids) {
+			UnifiedVectorFormat int_u;
+			chunk->data[1].ToUnifiedFormat(int_u);
+			auto int_data = UnifiedVectorFormat::GetData<int64_t>(int_u);
+			for (idx_t i = 0; i < rn; ++i) {
+				out.integer_ids.push_back(int_data[int_u.sel->get_index(i)]);
+			}
+		}
+	}
+	// An invariant, asserted: integer_ids[k] is sorted_ids[k]'s value only while
+	// every row kept a text id, which the query's `raw IS NOT NULL` ensures.
+	// ReadDistanceTable maps integer_ids[k] to the sample named sorted_ids[k].
+	if (integer_ids && out.integer_ids.size() != out.sorted_ids.size()) {
+		throw InternalException("%s: distance-table '%s' enumerated %llu text ids but %llu integer ids", caller_name,
+		                        table_name, static_cast<uint64_t>(out.sorted_ids.size()),
+		                        static_cast<uint64_t>(out.integer_ids.size()));
 	}
 	return out;
 }
 
 DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string &table_name,
-                                      const std::string &caller_name) {
+                                      const std::string &caller_name, int threads) {
 	// ── Pass 1: the id dictionary (schema probe + id-type check + sorted ids) ──
 	// Learning N before reading any distance is what keeps this bounded. The
 	// previous single-pass design had to park every row somewhere first (N was
@@ -324,39 +361,65 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	}
 
 	// ── Fail-loud size guard, before a single N² byte is allocated ──
-	// A full dense analysis needs an N×N fp32 matrix plus a fill bitmap (~5·N²
-	// bytes); with the in-place fsvd that is also the process peak. Refuse rather
-	// than let a large N drive the process into an OOM SIGKILL. The budget is what
-	// DuckDB's own memory_limit leaves unused: the matrix and skbb's workspace are
-	// plain extension heap and therefore NOT buffer-manager tracked, so
-	// memory_limit cannot stop them by itself — this check is what brings them
-	// under the user's declared limit. Placing it after pass 1 (which holds only
-	// the dictionary) means the estimate is compared against a budget that the
-	// reader has not already eaten into.
-	{
-		const auto est_bytes = static_cast<idx_t>(5.0 * static_cast<double>(n) * static_cast<double>(n));
-		auto &buffer_manager = BufferManager::GetBufferManager(context);
-		const auto max_memory = buffer_manager.GetMaxMemory();
-		const auto used_memory = buffer_manager.GetUsedMemory();
-		const idx_t budget_bytes = max_memory > used_memory ? max_memory - used_memory : 0;
-		if (est_bytes > budget_bytes) {
-			throw InvalidInputException(
-			    "%s: distance-table '%s' has %u distinct samples; a full dense analysis needs ~%s, exceeding the %s "
-			    "left of the %s memory_limit. Raise memory_limit, or use progressive_pcoa_from_distances (or "
-			    "progressive_pcoa_from_unifrac) for large sample counts.",
-			    caller_name, table_name, n, StringUtil::BytesToHumanReadableString(est_bytes),
-			    StringUtil::BytesToHumanReadableString(budget_bytes),
-			    StringUtil::BytesToHumanReadableString(max_memory));
+	// A full dense analysis needs an N×N fp32 matrix plus a fill flag per pair while
+	// the distances are read (~4.5·N² bytes), and the matrix alone
+	// after; with the in-place fsvd that is also the process peak. The matrix
+	// and skbb's workspace are plain extension heap, which memory_limit
+	// cannot stop by itself, so the estimate is reserved with the buffer manager
+	// first: it evicts what it can to make room (tables in an in-memory database
+	// go to temp_directory) and counts the reservation against memory_limit until
+	// the matrix is destroyed, or refuses rather than let a large N drive the
+	// process into an OOM SIGKILL. Reserving, rather than comparing the estimate
+	// with what memory_limit leaves unused, lets resident tables that fit under
+	// the limit (such as the distance table itself) be spilled for the matrix.
+	// Placing it after pass 1 (which holds only the dictionary) means the reader
+	// has not already eaten into the budget.
+	MemoryReservation reservation;
+	const idx_t matrix_bytes = static_cast<idx_t>(n) * static_cast<idx_t>(n) * sizeof(float);
+	const idx_t est_bytes = matrix_bytes + miint::unifrac::DenseDistanceMatrixBuilder::FillBytes(n);
+	const std::string ways_out = caller_name == "pcoa"
+	                                 ? "raise memory_limit, or use progressive_pcoa_from_distances (or "
+	                                   "progressive_pcoa_from_unifrac) for large sample counts"
+	                                 : "raise memory_limit";
+	try {
+		reservation = MemoryReservation(context, est_bytes);
+	} catch (std::exception &ex) {
+		// by type, not catch (OutOfMemoryException &): an exception thrown by
+		// DuckDB's buffer manager does not always match the extension's copy of
+		// the type (as loaded into the Python client it did not)
+		const ErrorData error(ex);
+		if (error.Type() != ExceptionType::OUT_OF_MEMORY) {
+			throw;
 		}
+		// without DuckDB's generic advice, such as fewer threads, which cannot shrink
+		// the matrix
+		auto reason = error.RawMessage();
+		reason = reason.substr(0, reason.find("\n\nPossible solutions"));
+		const auto max_memory = BufferManager::GetBufferManager(context).GetMaxMemory();
+		throw InvalidInputException(
+		    "%s: distance-table '%s' has %u distinct samples; a full dense analysis needs ~%s, more than the %s "
+		    "memory_limit can make room for; %s. DuckDB, asked to make room, reported: %s",
+		    caller_name, table_name, n, StringUtil::BytesToHumanReadableString(est_bytes),
+		    StringUtil::BytesToHumanReadableString(max_memory), ways_out, reason);
 	}
 
-	// id → sorted index. The dictionary is already in the sorted order that is the
-	// contract shared with build_dictionary / FromCoo, so cells can be written at
-	// their final positions during the scan — no insertion-order remap step.
-	std::unordered_map<std::string, uint32_t> index;
-	index.reserve(n * 2);
-	for (uint32_t k = 0; k < n; ++k) {
-		index.emplace(sample_ids[k], k);
+	// id → sorted index. The dictionary is already sorted, so cells can be written at
+	// their final positions during the scan — no insertion-order remap step. Integer
+	// ids are matched on their value; others on their text, through views of
+	// sample_ids (no string built per row).
+	const bool integer_ids = !ids.integer_ids.empty();
+	std::unordered_map<int64_t, uint32_t> integer_index;
+	std::unordered_map<std::string_view, uint32_t> text_index;
+	if (integer_ids) {
+		integer_index.reserve(n * 2);
+		for (uint32_t k = 0; k < n; ++k) {
+			integer_index.emplace(ids.integer_ids[k], k);
+		}
+	} else {
+		text_index.reserve(n * 2);
+		for (uint32_t k = 0; k < n; ++k) {
+			text_index.emplace(sample_ids[k], k);
+		}
 	}
 
 	// ── Pass 2: stream the distances straight into the matrix ──
@@ -373,31 +436,96 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 	// then fails on the very next query.
 	auto conn = MakeReadOnlyHelperConnection(context);
 	const auto qname = SQLIdentifier::ToString(table_name);
-	auto result = SubmitStream(conn, "SELECT sample_a::VARCHAR, sample_b::VARCHAR, distance::DOUBLE FROM " + qname);
-	if (result->HasError()) {
-		throw InvalidInputException("%s: failed to read distance-table '%s': %s", caller_name, table_name,
-		                            result->GetError());
-	}
+	const std::string id_cast = integer_ids ? "::BIGINT" : "::VARCHAR";
+	auto result =
+	    SubmitStream(conn, "SELECT sample_a" + id_cast + ", sample_b" + id_cast + ", distance::DOUBLE FROM " + qname);
+	// A scan that fails (a cast, out of memory) ends the fetches as the last row
+	// does: Fetch returns null and the result records the error. It is raised, with
+	// its own type, once the fetches stop, before Finish would report the rows the
+	// scan never delivered as an incomplete matrix.
+	// The reservation leaves the scan only the rest of memory_limit, so running out
+	// names what holds the memory and the ways out, as the size guard does.
+	const auto check_scan = [&]() {
+		if (!result->HasError()) {
+			return;
+		}
+		auto &error = result->GetErrorObject();
+		std::string advice;
+		if (error.Type() == ExceptionType::OUT_OF_MEMORY) {
+			advice = StringUtil::Format(" beside the ~%s that a full dense analysis of its %u distinct samples needs "
+			                            "(%s)",
+			                            StringUtil::BytesToHumanReadableString(est_bytes), n, ways_out);
+		}
+		error.Throw(caller_name + ": failed to read distance-table '" + table_name + "'" + advice + ": ");
+	};
+	check_scan();
 
-	DenseDistanceMatrix out;
-	try {
-		miint::unifrac::DenseDistanceMatrixBuilder builder(n, sample_ids);
-		while (auto chunk = result->Fetch()) {
-			const idx_t rn = chunk->size();
-			if (rn == 0) {
-				break;
-			}
-			UnifiedVectorFormat a_u, b_u, d_u;
-			chunk->data[0].ToUnifiedFormat(a_u);
-			chunk->data[1].ToUnifiedFormat(b_u);
-			chunk->data[2].ToUnifiedFormat(d_u);
-			auto a_data = UnifiedVectorFormat::GetData<string_t>(a_u);
-			auto b_data = UnifiedVectorFormat::GetData<string_t>(b_u);
-			auto d_data = UnifiedVectorFormat::GetData<double>(d_u);
-			for (idx_t i = 0; i < rn; ++i) {
-				const auto ai = a_u.sel->get_index(i);
-				const auto bi = b_u.sel->get_index(i);
-				const auto di = d_u.sel->get_index(i);
+	// Both ids came from this same relation in pass 1, so a miss means the relation
+	// did not return the same rows twice — a volatile or concurrently-changing source
+	// (e.g. a view over random()/nextval, or a file rewritten between passes). Fail
+	// loud: silently dropping the row would report an incomplete matrix and blame the
+	// data.
+	const auto unstable = [&](const std::string &id) {
+		return InvalidInputException(
+		    "%s: distance-table '%s' returned different rows on a second scan (sample id '%s' was not in "
+		    "the enumerated id set); it must be stable across scans — materialize it into a table first",
+		    caller_name, table_name, id);
+	};
+	const auto find_integer = [&](int64_t id) {
+		const auto it = integer_index.find(id);
+		if (it == integer_index.end()) {
+			throw unstable(std::to_string(id));
+		}
+		return it->second;
+	};
+	const auto find_text = [&](const string_t &id) {
+		const auto it = text_index.find(std::string_view(id.GetData(), id.GetSize()));
+		if (it == text_index.end()) {
+			throw unstable(id.GetString());
+		}
+		return it->second;
+	};
+
+	// Integer ids that run without a gap (such as positions, 0 to n - 1) index the
+	// matrix by subtraction, hashing nothing.
+	const bool contiguous =
+	    integer_ids && static_cast<uint64_t>(ids.integer_ids.back()) - static_cast<uint64_t>(ids.integer_ids.front()) ==
+	                       static_cast<uint64_t>(n) - 1;
+	const auto first_integer = contiguous ? static_cast<uint64_t>(ids.integer_ids.front()) : 0;
+	const auto offset = [&](int64_t id) {
+		const uint64_t k = static_cast<uint64_t>(id) - first_integer; // wraps below the first id
+		if (k >= n) {
+			throw unstable(std::to_string(id));
+		}
+		return static_cast<uint32_t>(k);
+	};
+
+	// Fill one chunk's rows through `add(ia, ib, distance)`.
+	const auto fill_chunk = [&](DataChunk &chunk, auto &&add) {
+		UnifiedVectorFormat a_u, b_u, d_u;
+		chunk.data[0].ToUnifiedFormat(a_u);
+		chunk.data[1].ToUnifiedFormat(b_u);
+		chunk.data[2].ToUnifiedFormat(d_u);
+		// Each column's data once a chunk, not once a row (GetData checks the type).
+		const auto d_data = UnifiedVectorFormat::GetData<double>(d_u);
+		const auto a_integer = integer_ids ? UnifiedVectorFormat::GetData<int64_t>(a_u) : nullptr;
+		const auto b_integer = integer_ids ? UnifiedVectorFormat::GetData<int64_t>(b_u) : nullptr;
+		const auto a_text = integer_ids ? nullptr : UnifiedVectorFormat::GetData<string_t>(a_u);
+		const auto b_text = integer_ids ? nullptr : UnifiedVectorFormat::GetData<string_t>(b_u);
+		const bool all_valid = a_u.validity.AllValid() && b_u.validity.AllValid() && d_u.validity.AllValid();
+		// Condensed tables usually come grouped by sample_a, with sample_b running up
+		// the sorted ids: reuse sample_a's last lookup, and try the id after the last
+		// sample_b before hashing.
+		bool have_last = false;
+		int64_t last_integer = 0;
+		std::string_view last_text;
+		uint32_t last_index = 0;
+		uint32_t next_b = 0;
+		for (idx_t i = 0; i < chunk.size(); ++i) {
+			const auto ai = a_u.sel->get_index(i);
+			const auto bi = b_u.sel->get_index(i);
+			const auto di = d_u.sel->get_index(i);
+			if (!all_valid) {
 				// A NULL sample id has no identity — skip the row entirely.
 				if (!a_u.validity.RowIsValid(ai) || !b_u.validity.RowIsValid(bi)) {
 					continue;
@@ -405,38 +533,126 @@ DenseDistanceMatrix ReadDistanceTable(ClientContext &context, const std::string 
 				if (!d_u.validity.RowIsValid(di)) {
 					continue; // NULL distance → "not provided"
 				}
-				const double dv = d_data[di];
-				if (std::isnan(dv)) {
-					continue; // NaN distance → "not provided"
-				}
-				// Both ids came from this same relation in pass 1, so a miss means
-				// the relation did not return the same rows twice — a volatile or
-				// concurrently-changing source (e.g. a view over random()/nextval,
-				// or a file rewritten between passes). Fail loud: silently dropping
-				// the row would report an incomplete matrix and blame the data.
-				const auto ia = index.find(a_data[ai].GetString());
-				const auto ib = index.find(b_data[bi].GetString());
-				if (ia == index.end() || ib == index.end()) {
-					throw InvalidInputException(
-					    "%s: distance-table '%s' returned different rows on a second scan (sample id '%s' was not in "
-					    "the enumerated id set); it must be stable across scans — materialize it into a table first",
-					    caller_name, table_name, ia == index.end() ? a_data[ai].GetString() : b_data[bi].GetString());
-				}
-				builder.Add(ia->second, ib->second, dv);
 			}
+			const double dv = d_data[di];
+			if (std::isnan(dv)) {
+				continue; // NaN distance → "not provided"
+			}
+			uint32_t ia, ib;
+			if (contiguous) {
+				ia = offset(a_integer[ai]);
+				ib = offset(b_integer[bi]);
+			} else if (integer_ids) {
+				const auto a = a_integer[ai];
+				if (!have_last || a != last_integer) {
+					last_index = find_integer(a);
+					last_integer = a;
+					have_last = true;
+				}
+				ia = last_index;
+				const auto b = b_integer[bi];
+				ib = next_b < n && ids.integer_ids[next_b] == b ? next_b : find_integer(b);
+			} else {
+				// the chunk outlives the row loop, so a view of its string is enough
+				const std::string_view a_view(a_text[ai].GetData(), a_text[ai].GetSize());
+				if (!have_last || a_view != last_text) {
+					last_index = find_text(a_text[ai]);
+					last_text = a_view;
+					have_last = true;
+				}
+				ia = last_index;
+				const auto &b = b_text[bi];
+				ib = next_b < n && std::string_view(b.GetData(), b.GetSize()) == sample_ids[next_b] ? next_b
+				                                                                                    : find_text(b);
+			}
+			next_b = ib + 1;
+			add(ia, ib, dv);
 		}
-		out.matrix = builder.Finish();
+	};
+
+	// The rows are spread over the caller's `threads` (one, in the browser): chunks
+	// are fetched in batches, each chunk of a batch is one task, and each task fills
+	// its rows through its own shard of the builder. A row that is wrong on its own
+	// (a negative, non-finite or nonzero self-distance) throws as it is added: a
+	// task stops at its first, and the pool rethrows its lowest-numbered failing
+	// task, so of several the error names the first in the order the scan delivers
+	// rows, as a serial read does, which stops there. A parallel read has by then
+	// added the rest of that batch's chunks, which changes no error. Conflicting
+	// duplicates are only recorded, by Add or by the merge of a batch's shards, and
+	// the lowest in index order is reported once the scan ends, so a per-entry
+	// error comes before any conflict, and the conflict reported is the same
+	// however the rows were split.
+	// Below a thousand samples the read takes a few milliseconds and threads cost
+	// more than they save. The pool starts winning between 1,000 and 2,000
+	// samples (integer ids, condensed table, per read over 100 reads on an M3
+	// Pro, pool of 1 against 8: 5.0 against 5.6 ms at 1,000, 18 against 16 ms at
+	// 2,000, 68 against 55 ms at 4,000). The threshold stays at 1,000, where the
+	// two differ by under a millisecond, so the parallel-read tests stay small.
+	constexpr uint32_t kParallelMinSamples = 1000;
+	miint::WorkerPool pool(n < kParallelMinSamples ? 1 : std::max(1, threads));
+	DenseDistanceMatrix out;
+	using Builder = miint::unifrac::DenseDistanceMatrixBuilder;
+	const auto fill = [&](Builder &builder) {
+		if (pool.Threads() == 1) {
+			const auto add = [&](uint32_t ia, uint32_t ib, double dv) {
+				builder.Add(ia, ib, dv);
+			};
+			while (auto chunk = result->Fetch()) {
+				if (chunk->size() == 0) {
+					break;
+				}
+				fill_chunk(*chunk, add);
+				// a cancel or the caller's max_execution_time, checked after every chunk
+				// (InterruptCheck reads the deadline only every 256th call)
+				context.BlockingInterruptCheck();
+			}
+			return;
+		}
+		const size_t batch_size = 8 * static_cast<size_t>(pool.Threads());
+		std::vector<unique_ptr<DataChunk>> batch;
+		std::vector<Builder::Shard> shards(batch_size);
+		bool more = true;
+		while (more) {
+			batch.clear();
+			while (batch.size() < batch_size) {
+				auto chunk = result->Fetch();
+				if (!chunk || chunk->size() == 0) {
+					more = false;
+					break;
+				}
+				batch.push_back(std::move(chunk));
+			}
+			if (batch.empty()) {
+				break;
+			}
+			pool.Dispatch(static_cast<int>(batch.size()), [&](int c) {
+				// filled on this thread's stack: neighbouring shards share cache lines
+				Builder::Shard shard;
+				fill_chunk(*batch[static_cast<size_t>(c)],
+				           [&](uint32_t ia, uint32_t ib, double dv) { builder.AddShared(ia, ib, dv, shard); });
+				shards[static_cast<size_t>(c)] = std::move(shard);
+			});
+			builder.Merge(shards);
+			context.BlockingInterruptCheck();
+		}
+	};
+	try {
+		Builder builder(n, sample_ids);
+		fill(builder);
+		// On either path, once every row the scan delivered is in: a conflict, then a
+		// scan that failed
+		builder.CheckConflicts();
+		check_scan();
+		out.matrix = builder.Finish(&pool);
 	} catch (const std::invalid_argument &e) {
 		throw InvalidInputException("%s: %s", caller_name, e.what());
 	}
-	// A streaming result surfaces execution errors during Fetch, not at SubmitStream.
-	if (result->HasError()) {
-		throw InvalidInputException("%s: failed to read distance-table '%s': %s", caller_name, table_name,
-		                            result->GetError());
-	}
+	// Finish freed the fill flags: the matrix is what is left to account for
+	reservation.ShrinkTo(matrix_bytes);
 	out.sample_ids = std::move(sample_ids);
 	out.n_samples = n;
 	out.sample_id_type = ids.sample_id_type;
+	out.reservation = std::move(reservation);
 	return out;
 }
 

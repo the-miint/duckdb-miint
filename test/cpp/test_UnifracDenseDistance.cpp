@@ -1,9 +1,13 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
+#include "miint_parallel.hpp"
 #include "unifrac_dense_distance.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -188,7 +192,7 @@ TEST_CASE("DenseDistanceMatrixBuilder tolerates duplicates and mirrors, ignores 
 	REQUIRE(m[0 * 3 + 0] == 0.0f);
 }
 
-TEST_CASE("DenseDistanceMatrixBuilder rejects bad values at Add, not at Finish", "[unifrac][dense_distance]") {
+TEST_CASE("DenseDistanceMatrixBuilder rejects an entry wrong on its own at Add", "[unifrac][dense_distance]") {
 	// A streaming reader must fail on the offending ROW, while the row is still
 	// the thing being processed — deferring to Finish would lose which input was
 	// at fault. Each of these is the per-entry validation the batch form applies.
@@ -214,11 +218,19 @@ TEST_CASE("DenseDistanceMatrixBuilder rejects bad values at Add, not at Finish",
 		DenseDistanceMatrixBuilder b(3, kIds3);
 		REQUIRE_THROWS_AS(b.Add(0, 0, 3.7), std::invalid_argument); // nonzero self-distance
 	}
-	{
-		DenseDistanceMatrixBuilder b(3, kIds3);
-		b.Add(0, 1, 0.5);
-		REQUIRE_THROWS_AS(b.Add(1, 0, 0.9), std::invalid_argument); // conflicting mirror
-	}
+}
+
+TEST_CASE("DenseDistanceMatrixBuilder records a conflict at Add and reports it once the entries are in",
+          "[unifrac][dense_distance]") {
+	// A conflict is reported as the lowest conflicting pair, which only the whole
+	// stream settles; so an entry wrong on its own, later in the stream, is still
+	// reported at its row, before the conflict.
+	DenseDistanceMatrixBuilder b(3, kIds3);
+	b.Add(0, 1, 0.5);
+	b.Add(1, 0, 0.9); // recorded, not thrown
+	REQUIRE_THROWS_WITH(b.Add(1, 2, -0.5), "negative distance -0.500000 between 'B' and 'C'");
+	REQUIRE_THROWS_WITH(b.CheckConflicts(), "conflicting distances for pair ('A', 'B')");
+	REQUIRE_THROWS_WITH(b.Finish(), "conflicting distances for pair ('A', 'B')");
 }
 
 TEST_CASE("DenseDistanceMatrixBuilder reports an incomplete matrix at Finish", "[unifrac][dense_distance]") {
@@ -244,4 +256,218 @@ TEST_CASE("DenseDistanceMatrixBuilder validates its contract at construction", "
 	// construction means the N^2 allocation never happens on a bad contract.
 	REQUIRE_THROWS_AS(DenseDistanceMatrixBuilder(1, {"A"}), std::invalid_argument);
 	REQUIRE_THROWS_AS(DenseDistanceMatrixBuilder(3, {"A", "B"}), std::invalid_argument);
+}
+
+// ── Shared fill: AddShared from several threads, then Merge each shard ──
+
+namespace {
+
+std::vector<std::string> Ids(uint32_t n) {
+	std::vector<std::string> ids;
+	for (uint32_t i = 0; i < n; ++i) {
+		ids.push_back("s" + std::to_string(i));
+	}
+	return ids;
+}
+
+// Every unordered pair once, shuffled, half of them as (b,a), plus some repeats.
+std::vector<miint::unifrac::DistanceEntry> Shuffled(uint32_t n, uint32_t seed) {
+	std::mt19937 rng(seed);
+	std::vector<miint::unifrac::DistanceEntry> entries;
+	for (uint32_t i = 0; i < n; ++i) {
+		for (uint32_t j = i + 1; j < n; ++j) {
+			const double d = static_cast<double>(rng() % 100000) / 99999.0;
+			entries.push_back(rng() % 2 ? miint::unifrac::DistanceEntry {i, j, d}
+			                            : miint::unifrac::DistanceEntry {j, i, d});
+		}
+	}
+	const size_t unique = entries.size();
+	for (size_t k = 0; k < unique / 7; ++k) {
+		auto e = entries[rng() % unique];
+		std::swap(e.i, e.j);
+		entries.push_back(e);
+	}
+	std::shuffle(entries.begin(), entries.end(), rng);
+	return entries;
+}
+
+// Fill `builder` from `entries` cut into `pieces` shards, one dispatch item each.
+void FillShared(DenseDistanceMatrixBuilder &builder, const std::vector<miint::unifrac::DistanceEntry> &entries,
+                int pieces, miint::WorkerPool &pool) {
+	std::vector<DenseDistanceMatrixBuilder::Shard> shards(static_cast<size_t>(pieces));
+	pool.Dispatch(pieces, [&](int c) {
+		const size_t lo = entries.size() * static_cast<size_t>(c) / static_cast<size_t>(pieces);
+		const size_t hi = entries.size() * static_cast<size_t>(c + 1) / static_cast<size_t>(pieces);
+		for (size_t k = lo; k < hi; ++k) {
+			builder.AddShared(entries[k].i, entries[k].j, entries[k].distance, shards[static_cast<size_t>(c)]);
+		}
+	});
+	builder.Merge(shards);
+}
+
+void CheckSharedAgainstSerial(uint32_t n, uint32_t seed) {
+	const auto ids = Ids(n);
+	const auto entries = Shuffled(n, seed);
+	DenseDistanceMatrixBuilder serial(n, ids);
+	for (const auto &e : entries) {
+		serial.Add(e.i, e.j, e.distance);
+	}
+	const auto want = serial.Finish();
+	for (int threads : {1, 2, 4, 8}) {
+		miint::WorkerPool pool(threads);
+		DenseDistanceMatrixBuilder shared(n, ids);
+		FillShared(shared, entries, 37, pool);
+		REQUIRE(shared.Finish(&pool) == want);
+		// A build without threads, or a pids limit, gives the pool fewer than were asked
+		// for; with more than one, the work reached them.
+		if (threads > 1 && pool.Threads() == 1) {
+			WARN("no worker threads: the shared fill ran on one");
+		}
+		REQUIRE(pool.Threads() <= threads);
+		REQUIRE((pool.Threads() == 1) == (pool.Dispatches() == 0));
+	}
+	// the serial matrix is the symmetric one the entries give
+	for (const auto &e : entries) {
+		REQUIRE(want[static_cast<size_t>(e.i) * n + e.j] == want[static_cast<size_t>(e.j) * n + e.i]);
+		REQUIRE(static_cast<float>(want[static_cast<size_t>(e.i) * n + e.j]) == static_cast<float>(e.distance));
+	}
+	for (uint32_t i = 0; i < n; ++i) {
+		REQUIRE(want[static_cast<size_t>(i) * n + i] == 0);
+	}
+}
+
+} // namespace
+
+TEST_CASE("AddShared from several threads builds the serial matrix", "[unifrac][dense_distance]") {
+	// sizes around the 64-sample tiles the matrix is mirrored in
+	for (uint32_t n : {2u, 3u, 17u, 63u, 64u, 65u, 130u, 301u}) {
+		CheckSharedAgainstSerial(n, n);
+	}
+}
+
+TEST_CASE("A conflict that AddShared deferred is reported, whichever thread came first", "[unifrac][dense_distance]") {
+	const auto ids = Ids(4);
+	auto entries = Shuffled(4, 9);
+	// The same pair again, its other orientation, with a different value; spread over
+	// every shard position so the first claim lands on either side.
+	for (size_t at = 0; at <= entries.size(); at += 2) {
+		auto with_conflict = entries;
+		const auto e = entries[0];
+		with_conflict.insert(with_conflict.begin() + static_cast<std::ptrdiff_t>(at),
+		                     miint::unifrac::DistanceEntry {e.j, e.i, e.distance + 0.25});
+		miint::WorkerPool pool(4);
+		miint::unifrac::DenseDistanceMatrixBuilder builder(4, ids);
+		bool threw = false;
+		try {
+			FillShared(builder, with_conflict, 5, pool);
+			builder.Finish();
+		} catch (const std::invalid_argument &err) {
+			threw = true;
+			const std::string pair = "('" + ids[std::min(e.i, e.j)] + "', '" + ids[std::max(e.i, e.j)] + "')";
+			REQUIRE(std::string(err.what()) == "conflicting distances for pair " + pair);
+		}
+		REQUIRE(threw);
+	}
+}
+
+TEST_CASE("AddShared validates each entry as Add does", "[unifrac][dense_distance]") {
+	const auto ids = Ids(3);
+	miint::unifrac::DenseDistanceMatrixBuilder builder(3, ids);
+	miint::unifrac::DenseDistanceMatrixBuilder::Shard shard;
+	REQUIRE_THROWS_WITH(builder.AddShared(0, 1, -0.5, shard), "negative distance -0.500000 between 's0' and 's1'");
+	REQUIRE_THROWS_AS(builder.AddShared(0, 3, 0.5, shard), std::invalid_argument);
+	REQUIRE_THROWS_AS(builder.AddShared(1, 1, 0.5, shard), std::invalid_argument);
+	builder.AddShared(1, 1, 0.0, shard); // a zero self-distance is ignored
+	builder.AddShared(0, 1, 0.5, shard);
+	builder.AddShared(0, 2, 0.5, shard);
+	std::vector<miint::unifrac::DenseDistanceMatrixBuilder::Shard> shards {std::move(shard)};
+	builder.Merge(shards);
+	REQUIRE_THROWS_WITH(builder.Finish(), "incomplete distance matrix: no distance provided for pair ('s1', 's2')");
+}
+
+TEST_CASE("A duplicate is compared as a float, in any order and on any thread", "[unifrac][dense_distance]") {
+	// Two distances a float rounds together are one distance in the matrix, which
+	// cannot hold them apart, so they do not conflict, and which came first does
+	// not matter.
+	const auto ids = Ids(3);
+	const double low = 0.1;
+	const double high = std::nextafter(0.1, 1.0);
+	REQUIRE(static_cast<float>(low) == static_cast<float>(high));
+	const std::vector<miint::unifrac::DistanceEntry> rest = {{0, 2, 0.5}, {1, 2, 0.25}};
+	for (int order = 0; order < 2; ++order) {
+		std::vector<miint::unifrac::DistanceEntry> entries = rest;
+		entries.push_back({0, 1, order ? low : high});
+		entries.push_back({1, 0, order ? high : low});
+
+		miint::unifrac::DenseDistanceMatrixBuilder serial(3, ids);
+		for (const auto &e : entries) {
+			serial.Add(e.i, e.j, e.distance);
+		}
+		const auto m = serial.Finish();
+		REQUIRE(m[1] == static_cast<float>(low));
+		REQUIRE(m[3] == static_cast<float>(low));
+
+		for (int threads : {2, 4}) {
+			miint::WorkerPool pool(threads);
+			miint::unifrac::DenseDistanceMatrixBuilder shared(3, ids);
+			FillShared(shared, entries, 4, pool);
+			REQUIRE(shared.Finish() == m);
+		}
+	}
+}
+
+TEST_CASE("A conflict is reported as the first conflicting pair in index order, serially and on any thread",
+          "[unifrac][dense_distance]") {
+	const auto ids = Ids(40);
+	const auto entries = Shuffled(40, 21);
+	// two pairs given twice with different values, in either orientation
+	auto with_conflicts = entries;
+	with_conflicts.push_back({30, 5, 0.75});
+	with_conflicts.insert(with_conflicts.begin() + 100, {12, 3, 0.75});
+	with_conflicts.insert(with_conflicts.begin() + 400, {9, 31, 0.75});
+	for (int threads : {1, 2, 4, 8}) {
+		for (int pieces : {1, 3, 16, 64}) {
+			miint::WorkerPool pool(threads);
+			miint::unifrac::DenseDistanceMatrixBuilder builder(40, ids);
+			// Merge records the conflicts, as Add does; CheckConflicts reports them
+			FillShared(builder, with_conflicts, pieces, pool);
+			REQUIRE_THROWS_WITH(builder.CheckConflicts(), "conflicting distances for pair ('s3', 's12')");
+		}
+	}
+	// A serial fill names the same pair when the conflicts come highest first, each
+	// found as its repeat is added: Add records them, and the lowest is reported
+	// once the entries are in.
+	auto highest_first = entries;
+	highest_first.push_back({30, 5, 0.75});
+	highest_first.push_back({9, 31, 0.75});
+	highest_first.push_back({12, 3, 0.75});
+	miint::unifrac::DenseDistanceMatrixBuilder serial(40, ids);
+	for (const auto &e : highest_first) {
+		serial.Add(e.i, e.j, e.distance);
+	}
+	REQUIRE_THROWS_WITH(serial.Finish(), "conflicting distances for pair ('s3', 's12')");
+}
+
+TEST_CASE("Each pair has a fill flag of its own: any one pair left out is the one reported missing",
+          "[unifrac][dense_distance]") {
+	// The flags are packed one a pair, not one a cell. Two pairs sharing a flag
+	// would show here: the second written would be taken for a repeat of the first
+	// (a conflict, as the values differ), and leaving either out would go unseen.
+	const uint32_t n = 7;
+	const auto ids = Ids(n);
+	for (uint32_t skip_i = 0; skip_i < n; ++skip_i) {
+		for (uint32_t skip_j = skip_i + 1; skip_j < n; ++skip_j) {
+			miint::unifrac::DenseDistanceMatrixBuilder builder(n, ids);
+			for (uint32_t i = 0; i < n; ++i) {
+				for (uint32_t j = i + 1; j < n; ++j) {
+					if (i != skip_i || j != skip_j) {
+						builder.Add(j, i, 1.0 + i * n + j);
+					}
+				}
+			}
+			builder.CheckConflicts();
+			REQUIRE_THROWS_WITH(builder.Finish(), "incomplete distance matrix: no distance provided for pair ('" +
+			                                          ids[skip_i] + "', '" + ids[skip_j] + "')");
+		}
+	}
 }

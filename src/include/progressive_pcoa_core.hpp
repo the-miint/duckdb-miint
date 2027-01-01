@@ -85,7 +85,8 @@ using InterruptCheck = std::function<void()>;
 // spend on it. Lives beside the wave_batches parameter it feeds, because the
 // sizing rule is a property of what a wave costs:
 //
-//   cached blocks   W · 5·(anchors + batch_size)²   fp32 matrix + fill bitmap
+//   cached blocks   W · 5·(anchors + batch_size)²   fp32 matrix + fill flags (4.5,
+//                                                   rounded up)
 //   worker blocks   2 · n_workers · (same)          the block each worker holds
 //                                                   plus its ordination workspace
 //   scan rows       W · 20·(anchors·batch + batch²/2)  a materialized block-fill
