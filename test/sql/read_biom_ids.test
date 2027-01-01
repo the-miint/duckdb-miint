@@ -1,0 +1,167 @@
+# name: test/sql/read_biom_ids.test
+# description: read_biom's include_index and projection pushdown, and read_biom_ids
+# group: [sql]
+
+require miint
+
+require-env HDF5_AVAILABLE
+
+# ── include_index and read_biom_ids: positions in the file's id lists, which keep the file's order and the
+#    ids of empty samples and features (empties.biom: samples S9 S1 Sempty S5, features zeta alpha mid) ──
+query TIT
+SELECT * FROM read_biom_ids('data/biom/empties.biom');
+----
+sample	0	S9
+sample	1	S1
+sample	2	Sempty
+sample	3	S5
+observation	0	zeta
+observation	1	alpha
+observation	2	mid
+
+query TTRII
+SELECT sample_id, feature_id, value, sample_index, feature_index FROM read_biom('data/biom/empties.biom', include_index := true) ORDER BY sample_index, feature_index;
+----
+S9	mid	5.0	0	2
+S1	zeta	3.0	1	0
+S1	mid	2.0	1	2
+S5	zeta	1.0	3	0
+
+query T
+SELECT string_agg(column_name, ',') FROM (DESCRIBE SELECT * FROM read_biom('data/biom/test.biom', include_index := true, include_filepath := true));
+----
+sample_id,feature_id,value,sample_index,feature_index,filepath
+
+statement error
+SELECT * FROM read_biom_ids('data/biom/missing.biom');
+----
+File not found: data/biom/missing.biom
+
+# stdin is refused when the query is bound (DESCRIBE binds without reading), as read_biom refuses it: HDF5 reads
+# a file at random offsets
+statement error
+DESCRIBE SELECT * FROM read_biom_ids('-');
+----
+read_biom_ids: stdin is not supported
+
+statement error
+DESCRIBE SELECT * FROM read_biom_ids(NULL);
+----
+read_biom_ids: first argument cannot be NULL
+
+# the path is expanded as read_biom expands one: a file: URI names the local file, and a glob that matches one
+# file reads it
+query I
+SELECT count(*) FROM read_biom_ids('file://{WORKING_DIRECTORY}/data/biom/empties.biom');
+----
+7
+
+query I
+SELECT count(*) FROM read_biom_ids('data/biom/empt*s.biom');
+----
+7
+
+statement error
+SELECT * FROM read_biom_ids('data/biom/notbiom.h5');
+----
+File is not a BIOM file: data/biom/notbiom.h5
+
+# a glob matching several tables is refused rather than read for its first match
+statement error
+SELECT * FROM read_biom_ids('data/biom/file*.biom');
+----
+read_biom_ids: 'data/biom/file*.biom' matches 2 files; it lists the ids of one table
+
+statement error
+SELECT * FROM read_biom_ids('data/biom/nothing*.biom');
+----
+No files matched pattern: data/biom/nothing*.biom
+
+statement error
+SELECT * FROM read_biom('data/biom/test.biom', include_index := NULL);
+----
+read_biom: include_index cannot be NULL
+
+# ── only the columns a query reads are built: any subset, in any order, gives the same rows ──
+query I
+SELECT count(*) FROM ((SELECT value, feature_index, filepath, sample_index
+    FROM read_biom('data/biom/empties.biom', include_index := true, include_filepath := true)
+    EXCEPT ALL SELECT value, feature_index, filepath, sample_index
+    FROM read_biom('data/biom/empties.biom', include_index := true, include_filepath := true) WHERE sample_id IS NOT NULL)
+    UNION ALL (SELECT value, feature_index, filepath, sample_index
+    FROM read_biom('data/biom/empties.biom', include_index := true, include_filepath := true) WHERE feature_id IS NOT NULL
+    EXCEPT ALL SELECT value, feature_index, filepath, sample_index
+    FROM read_biom('data/biom/empties.biom', include_index := true, include_filepath := true)));
+----
+0
+
+query I
+SELECT count(*) = (SELECT count(*) FROM read_biom('data/biom/empties.biom', include_index := true))
+FROM read_biom('data/biom/empties.biom');
+----
+true
+
+query RT
+SELECT value, filepath FROM read_biom('data/biom/empties.biom', include_filepath := true) ORDER BY value LIMIT 1;
+----
+1.0	data/biom/empties.biom
+
+# several files, the id column alone (alpha holds no count, so no row)
+query T
+SELECT DISTINCT feature_id FROM read_biom(['data/biom/empties.biom', 'data/biom/empties.biom']) ORDER BY 1;
+----
+mid
+zeta
+
+# ── files of different content read together: each file's rows are its own, so a reader that opened one file
+#    for every path would fail here (test.biom 15 cells, empties.biom 4, many_ids.biom 5,040) ──
+statement ok
+CREATE TABLE mixed AS SELECT * FROM read_biom(['data/biom/test.biom', 'data/biom/empties.biom', 'data/biom/many_ids.biom'], include_index := true, include_filepath := true);
+
+query TI
+SELECT filepath, count(*) FROM mixed GROUP BY 1 ORDER BY 1;
+----
+data/biom/empties.biom	4
+data/biom/many_ids.biom	5040
+data/biom/test.biom	15
+
+foreach file data/biom/test.biom data/biom/empties.biom data/biom/many_ids.biom
+
+query I
+SELECT count(*) FROM ((SELECT sample_id, feature_id, value, sample_index, feature_index FROM mixed WHERE filepath = '${file}'
+    EXCEPT ALL SELECT * FROM read_biom('${file}', include_index := true))
+    UNION ALL (SELECT * FROM read_biom('${file}', include_index := true)
+    EXCEPT ALL SELECT sample_id, feature_id, value, sample_index, feature_index FROM mixed WHERE filepath = '${file}'));
+----
+0
+
+endloop
+
+# ── a table past one 2,048-row chunk on every output. many_ids.biom (data/biom/README.md) holds observations
+#    OTU0000..OTU2099 and samples S0..S2, observation i's count in sample j being (7i + 13j) mod 5, the zeros
+#    not stored: 5,040 cells ──
+query II
+SELECT count(*), count(*) FILTER (WHERE sample_id <> 'S' || sample_index OR feature_id <> printf('OTU%04d', feature_index)
+    OR value <> (feature_index * 7 + sample_index * 13) % 5)
+FROM read_biom('data/biom/many_ids.biom', include_index := true);
+----
+5040	0
+
+# only the columns a query reads are built, past the first chunk too
+query I
+SELECT count(*) FROM ((SELECT value, feature_index, sample_index FROM read_biom('data/biom/many_ids.biom', include_index := true)
+    EXCEPT ALL SELECT value, feature_index, sample_index FROM read_biom('data/biom/many_ids.biom', include_index := true)
+    WHERE sample_id IS NOT NULL AND feature_id IS NOT NULL)
+    UNION ALL (SELECT value, feature_index, sample_index FROM read_biom('data/biom/many_ids.biom', include_index := true)
+    WHERE sample_id IS NOT NULL AND feature_id IS NOT NULL
+    EXCEPT ALL SELECT value, feature_index, sample_index FROM read_biom('data/biom/many_ids.biom', include_index := true)));
+----
+0
+
+query TIII
+SELECT axis, count(*), count(DISTINCT position),
+    count(*) FILTER (WHERE id <> CASE axis WHEN 'sample' THEN 'S' || position ELSE printf('OTU%04d', position) END)
+FROM read_biom_ids('data/biom/many_ids.biom') GROUP BY axis ORDER BY axis;
+----
+observation	2100	2100	0
+sample	3	3	0

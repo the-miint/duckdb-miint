@@ -15,6 +15,23 @@ SELECT * FROM read_biom('missing.biom');
 ----
 IO Error: File not found: missing.biom
 
+# HDF5 reads a file at random offsets, which stdin cannot give, so stdin is refused when the query is bound
+# (DESCRIBE binds without reading), in a list as well as alone
+statement error
+DESCRIBE SELECT * FROM read_biom('-');
+----
+read_biom: stdin is not supported
+
+statement error
+DESCRIBE SELECT * FROM read_biom('/dev/stdin');
+----
+read_biom: stdin is not supported
+
+statement error
+DESCRIBE SELECT * FROM read_biom(['data/biom/test.biom', '-']);
+----
+read_biom: stdin is not supported
+
 # Error: not a BIOM file
 statement error
 SELECT * FROM read_biom('data/biom/notbiom.h5');
@@ -169,8 +186,7 @@ SELECT * FROM read_biom([]);
 ----
 Invalid Input Error: read_biom: at least one file path must be provided
 
-# Test NULL handling in values (if applicable to test data)
-# This test assumes test.biom may have explicit zeros stored
+# test.biom stores no explicit zeros (read_biom would return them as stored; see stored_entries.biom below)
 query I
 SELECT COUNT(*) FROM read_biom('data/biom/test.biom') WHERE value = 0.0;
 ----
@@ -249,3 +265,15 @@ query I
 SELECT count(*) FROM read_biom(['file://{WORKING_DIRECTORY}/data/biom/file1.biom']);
 ----
 5
+
+# A file's entries are returned as it stores them: stored_entries.biom (data/biom/README.md) holds an explicit
+# zero, (o1, s1), and one cell stored twice, (o2, s1) as 2 and as 5. Dropping the zero or summing the pair would
+# change what a caller sees of the file, so neither is done: functions that need a canonical table, such as
+# rarefy_feature_table, drop zeros and sum duplicates themselves.
+query TTRII
+SELECT * FROM read_biom('data/biom/stored_entries.biom', include_index := true) ORDER BY ALL;
+----
+s1	o1	0.0	0	0
+s1	o2	2.0	0	1
+s1	o2	5.0	0	1
+s2	o1	3.0	1	0

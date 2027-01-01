@@ -58,6 +58,8 @@ public:
 	// Convert COO to CSC (Compressed Sparse Column) format
 	// Used for sample/matrix in BIOM (features = rows, samples = columns)
 	SparseMatrix ToCSC() const;
+	//! A 1-D HDF5 string dataset's values
+	static std::vector<std::string> load_dataset_1D_str(hid_t ds_id);
 
 private:
 	std::vector<size_t> coo_feature_indices;
@@ -78,8 +80,6 @@ private:
 	// Helper for ToCSR/ToCSC: convert COO to compressed format
 	// by_row=true: CSR, by_row=false: CSC
 	SparseMatrix ConvertCOOToCompressed(bool by_row) const;
-
-	std::vector<std::string> load_dataset_1D_str(hid_t ds_id);
 
 	template <typename T>
 	std::vector<T> load_dataset_1D(hid_t ds_id, hid_t exp_dtype);

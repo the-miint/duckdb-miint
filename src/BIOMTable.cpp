@@ -114,8 +114,8 @@ void BIOMTable::InitCOOFromCSC(const std::vector<int32_t> &indptr, const std::ve
 		}
 	}
 
-	// Skip compress_coo() since BIOM files are already in canonical form
-	// (sorted by row then column, no duplicates, no zeros)
+	// No compress_coo(): read_biom returns a file's entries as it stores them, explicit zeros and repeated cells
+	// included (data/biom/stored_entries.biom)
 }
 
 std::vector<std::string> BIOMTable::indices_to_ids(const std::vector<size_t> &indices,

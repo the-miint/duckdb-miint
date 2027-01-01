@@ -175,6 +175,10 @@ BIOMTable BIOMReader::read() const {
 	return BIOMTable(ds_indices, ds_indptr, ds_data, ds_obs_ids, ds_samp_ids);
 }
 
+std::pair<std::vector<std::string>, std::vector<std::string>> BIOMReader::ReadIds() const {
+	return {BIOMTable::load_dataset_1D_str(ds_samp_ids), BIOMTable::load_dataset_1D_str(ds_obs_ids)};
+}
+
 bool BIOMReader::IsBIOM(const std::string &path) {
 	const char *target = "format-version";
 

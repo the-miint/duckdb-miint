@@ -16,18 +16,25 @@ public:
 	struct Data : public TableFunctionData {
 		std::vector<std::string> biom_paths;
 		bool include_filepath;
+		bool include_index;
 
 		std::vector<std::string> names;
 		std::vector<LogicalType> types;
 		std::vector<miint::BIOMTableField> fields;
 
-		explicit Data(const std::vector<std::string> &paths, bool include_fp)
-		    : biom_paths(paths), include_filepath(include_fp), names({"sample_id", "feature_id", "value"}),
-		      types({LogicalType::VARCHAR,  // sample_id
-		             LogicalType::VARCHAR,  // feature_id
-		             LogicalType::DOUBLE}), // value
+		Data(const std::vector<std::string> &paths, bool include_fp, bool include_idx)
+		    : biom_paths(paths), include_filepath(include_fp), include_index(include_idx),
+		      names({"sample_id", "feature_id", "value"}), types({LogicalType::VARCHAR,  // sample_id
+		                                                          LogicalType::VARCHAR,  // feature_id
+		                                                          LogicalType::DOUBLE}), // value
 		      fields(
 		          {miint::BIOMTableField::SAMPLE_ID, miint::BIOMTableField::FEATURE_ID, miint::BIOMTableField::VALUE}) {
+			if (include_index) {
+				names.emplace_back("sample_index");
+				types.emplace_back(LogicalType::INTEGER);
+				names.emplace_back("feature_index");
+				types.emplace_back(LogicalType::INTEGER);
+			}
 			if (include_filepath) {
 				names.emplace_back("filepath");
 				types.emplace_back(LogicalType::VARCHAR);
@@ -42,6 +49,8 @@ public:
 		std::vector<std::string> local_paths;  // Resolved local paths (for BIOMReader)
 		miint::ResolvedFileSet resolved_files; // RAII cleanup for temp files
 		size_t current_file_idx;
+		std::vector<idx_t> column_ids; // the bound column each output column holds (projection pushdown)
+		bool include_index = false;
 
 		idx_t MaxThreads() const override {
 			// Use conservative fixed-thread approach with 4 threads
@@ -57,6 +66,11 @@ public:
 			}
 		}
 	};
+
+	//! The table in a BIOM 2.x HDF5 file. `path` is the name the user gave (for errors); `local_path` the file
+	//! read. With `include_index`, a table with more ids on an axis than its INTEGER positions can number is
+	//! refused.
+	static miint::BIOMTable ReadBIOMFile(const std::string &path, const std::string &local_path, bool include_index);
 
 	struct LocalState : public LocalTableFunctionState {
 		std::string path; // Original path (for include_filepath display)
@@ -80,26 +94,7 @@ public:
 				global_state.current_file_idx++;
 			}
 
-			// The recorder holds the HDF5 mutex, and the reader's destructor closes HDF5 handles, so the reader
-			// lives inside the recorder's scope.
-			bool is_biom = false;
-			{
-				miint::Hdf5FailureRecorder hdf5_failure;
-				try {
-					is_biom = miint::BIOMReader::IsBIOM(local_path);
-					if (is_biom) {
-						auto reader = miint::BIOMReader(local_path);
-						table = reader.read();
-					}
-				} catch (const std::bad_alloc &) {
-					throw;
-				} catch (const std::exception &e) {
-					throw IOException("read_biom: cannot read '%s': %s", path, hdf5_failure.Explain(e.what()));
-				}
-			}
-			if (!is_biom) {
-				throw IOException("File is not a BIOM file: " + path);
-			}
+			table = ReadBIOMFile(path, local_path, global_state.include_index);
 
 			total_rows = table.nnz();
 			current_row = 0;
@@ -124,6 +119,9 @@ public:
 	static void SetResultVectorDouble(Vector &result_vector, const miint::BIOMTableField &field,
 	                                  const miint::BIOMTable &record, size_t current_row, size_t n_rows);
 	static void SetResultVectorFilepath(Vector &result_vector, const std::string &filepath, size_t num_records);
+
+	static void SetResultVectorIndex(Vector &result_vector, const std::vector<size_t> &indices, size_t current_row,
+	                                 size_t n_rows);
 
 	static TableFunction GetFunction();
 	static void Register(ExtensionLoader &loader);

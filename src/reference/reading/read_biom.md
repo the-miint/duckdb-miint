@@ -20,6 +20,7 @@ SELECT * FROM 'observations.biom';
     - **Glob patterns**: When a single VARCHAR contains glob characters (`*`, `?`, `[`), files are expanded and sorted alphabetically
     - **Arrays**: VARCHAR[] elements are treated as literal paths (no glob expansion)
 - `include_filepath` (BOOLEAN, optional, default false): Add filepath column to output
+- `include_index` (BOOLEAN, optional, default false): Add `sample_index` and `feature_index`, each cell's 0-based positions in its file's sample and feature id lists (as [`read_biom_ids`](#read_biom_idspath) gives them). Only the columns a query reads are built, so selecting the indices in place of the ids skips the id text. NULL is an error
 
 <!-- manual:columns -->
 #### BIOM output columns
@@ -29,17 +30,17 @@ SELECT * FROM 'observations.biom';
 | `sample_id` | VARCHAR | Sample identifier |
 | `feature_id` | VARCHAR | Feature/OGU/OTU/ASV identifier |
 | `value` | DOUBLE | Abundance/count value |
+| `sample_index`, `feature_index` | INTEGER, optional | Positions in the file's id lists when include_index=true |
 | `filepath` | VARCHAR, optional | File path when include_filepath=true |
 
 <!-- manual:notes -->
 #### How BIOM files are read
 
 - Reads BIOM format v2.1 files (HDF5-based)
-- Returns data in sparse COO (coordinate) format: one row per non-zero (sample, feature, value) entry
+- Returns data in sparse COO (coordinate) format: one row per (sample, feature, value) entry the file stores, as it stores it. A table biom-format writes stores only nonzero counts; an explicit zero or a cell stored twice, as another writer may store them, is returned as stored, not dropped or summed
 - Reads up to 4 files at a time, one thread per file
-- Zero values are not returned (sparse representation)
 - Supports reading multiple files which are concatenated in the output
-- A missing file and a file that is not BIOM are refused (`File not found: <file>`, `File is not a BIOM file: <file>`). A file HDF5 cannot open or read, being unreadable or damaged, is refused with the file and HDF5's reason (`read_biom: cannot read '<file>': H5Fopen failed: truncated file ...`)
+- A missing file and a file that is not BIOM are refused (`File not found: <file>`, `File is not a BIOM file: <file>`), and so is stdin (`read_biom: stdin is not supported`): HDF5 reads a file at random offsets. A file HDF5 cannot open or read, being unreadable or damaged, is refused with the file and HDF5's reason (`read_biom: cannot read '<file>': H5Fopen failed: truncated file ...`)
 
 <!-- manual:examples -->
 #### Query BIOM tables
@@ -136,4 +137,4 @@ ORDER BY filepath, sample_id;
 
 - Efficiently handles large sparse matrices
 - Parallel processing enabled by default
-- Only non-zero values are read/returned, optimizing memory usage
+- Only the stored entries are read, not the dense matrix
